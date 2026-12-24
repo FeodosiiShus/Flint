@@ -1070,17 +1070,21 @@ impl PickerDelegate for WorktreePickerDelegate {
             .map(|(ix, worktree)| {
                 StringMatchCandidate::new(
                     ix,
-                    &worktree.directory_name(worktree_name_anchor.as_deref()),
+                    // Spaces and dashes match each other, as in a new worktree's name.
+                    &worktree_name_from_query(
+                        &worktree.directory_name(worktree_name_anchor.as_deref()),
+                    ),
                 )
             })
             .collect();
 
         let executor = cx.background_executor().clone();
 
+        let match_query = normalized_query.clone();
         let task = cx.background_executor().spawn(async move {
             fuzzy::match_strings(
                 &candidates,
-                &query,
+                &match_query,
                 true,
                 true,
                 10000,
@@ -2352,6 +2356,25 @@ mod tests {
         worktrees
             .iter()
             .any(|worktree| worktree.path == *worktree_path)
+    }
+
+    #[gpui::test]
+    async fn test_a_query_with_spaces_finds_the_dashed_worktree(cx: &mut TestAppContext) {
+        let (_, worktree_picker, _repository, worktree_path, mut cx) =
+            init_worktree_picker_test(cx).await;
+
+        worktree_picker.update_in(&mut cx, |worktree_picker, window, cx| {
+            worktree_picker.picker.update(cx, |picker, cx| {
+                picker.set_query("dirty wt", window, cx);
+            })
+        });
+        cx.run_until_parked();
+
+        assert!(picker_contains_worktree(
+            &worktree_picker,
+            &worktree_path,
+            &mut cx
+        ));
     }
 
     #[gpui::test]

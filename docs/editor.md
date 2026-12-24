@@ -8,6 +8,8 @@ There is no need to press `⌘S`. Flint saves all modified files of the project 
 
 Untitled, conflicted, deleted and read-only files are left alone.
 
+If a file's encoding can't hold a character you typed, Flint doesn't save the file and names the character. Your text stays in the editor. Run `encoding selector: toggle` from the command palette, choose an encoding that can hold it, such as UTF-8, and save again.
+
 ```json
 {
   "autosave": "on_window_change",
@@ -73,6 +75,17 @@ The top right corner of the editor counts errors, warnings and weak warnings, or
 A Markdown file opens with its preview beside the text. Three buttons at the right end of the tab bar switch between the editor, both, and the preview. Click the middle one again to put the preview below the text. Flint uses your last choice for the next file.
 
 The preview follows the editor as you type and scroll. Links, images and task list checkboxes work in it. Scrolling the preview doesn't move the editor.
+
+## Images and videos
+
+Images and videos open in a tab.
+
+| Kind   | Formats                                                                                                    |
+| ------ | ---------------------------------------------------------------------------------------------------------- |
+| Images | PNG, JPEG, GIF, WebP, BMP, TIFF, ICO, TGA, DDS, QOI, PNM, HDR, EXR, Farbfeld                               |
+| Videos | WebM, MKV, MP4, M4V, MOV, QT, 3GP, 3G2, AVI, WMV, ASF, FLV, F4V, OGV, OGM, MPEG, VOB, M2TS, all with sound |
+
+AVIF, HEIC and JPEG XL images don't open. Videos with AV1 inside don't play in WebM and MKV files; VP8, VP9, H.264 and HEVC do.
 
 ## Breadcrumbs
 

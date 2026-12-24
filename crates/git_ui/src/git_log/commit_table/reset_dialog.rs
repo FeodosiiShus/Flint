@@ -362,26 +362,38 @@ async fn load_target_commit(
     })
 }
 
-async fn reset(
+async fn reset_confirmed_head(
     context: &BranchContext,
     target: String,
     mode: GitResetMode,
+    confirmed_branch: Option<String>,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
     let receiver = context.repository.update(cx, |repository, cx| {
-        repository.reset(target, mode.repository_mode(), cx)
+        repository.reset_confirmed_head(target, mode.repository_mode(), confirmed_branch, cx)
     });
     receiver.await?
 }
 
-async fn execute_reset(
+async fn move_head_back(
     context: &BranchContext,
-    target: String,
-    mode: GitResetMode,
+    commit: Oid,
+    parent: Oid,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    let receiver = context.repository.update(cx, |repository, _| {
+        repository.undo_commit(commit.to_string(), parent.to_string())
+    });
+    receiver.await?
+}
+
+fn report_reset(
+    context: &BranchContext,
+    result: Result<()>,
     presentation: ResetPresentation,
     cx: &mut AsyncWindowContext,
 ) -> bool {
-    match reset(context, target, mode, cx).await {
+    match result {
         Ok(()) => {
             notify(
                 context,
@@ -414,11 +426,24 @@ pub(crate) fn reset_current_branch_to(
             };
             cx.update(|window, app| {
                 let description = reset_description(&context, &target, app);
+                let confirmed_branch = context
+                    .repository
+                    .read(app)
+                    .branch
+                    .as_ref()
+                    .map(|branch| branch.name().to_string());
                 let mode = saved_reset_mode(app);
                 let dialog_context = context.clone();
                 let target_sha = target.sha;
                 context.open_modal(window, app, move |_, cx| {
-                    GitResetDialog::new(dialog_context, target_sha, description, mode, cx)
+                    GitResetDialog::new(
+                        dialog_context,
+                        target_sha,
+                        confirmed_branch,
+                        description,
+                        mode,
+                        cx,
+                    )
                 });
             })
             .log_err();
@@ -467,14 +492,8 @@ pub(crate) fn undo_commit(
                 .await
                 .log_err()
                 .map(|target| target.message);
-            let undone = execute_reset(
-                &context,
-                parent.to_string(),
-                GitResetMode::Soft,
-                UNDO_COMMIT_PRESENTATION,
-                cx,
-            )
-            .await;
+            let result = move_head_back(&context, commit.sha, parent, cx).await;
+            let undone = report_reset(&context, result, UNDO_COMMIT_PRESENTATION, cx);
             if undone && let Some(message) = message {
                 set_commit_message(&context, message, cx);
             }
@@ -526,6 +545,8 @@ fn set_commit_message(context: &BranchContext, message: SharedString, cx: &mut A
         let Some(git_panel) = workspace.read(app).panel::<GitPanel>(app) else {
             return;
         };
+        // Leaving amend mode restores the draft, so it has to come first.
+        git_panel.update(app, |git_panel, cx| git_panel.set_amend_pending(false, cx));
         let buffer = git_panel.read(app).commit_message_buffer(app);
         buffer.update(app, |buffer, cx| {
             buffer.set_text(message.to_string(), cx);
@@ -537,6 +558,7 @@ fn set_commit_message(context: &BranchContext, message: SharedString, cx: &mut A
 struct GitResetDialog {
     context: BranchContext,
     target: Oid,
+    confirmed_branch: Option<String>,
     description: Vec<DescriptionSegment>,
     mode: GitResetMode,
     focus_handle: FocusHandle,
@@ -546,6 +568,7 @@ impl GitResetDialog {
     fn new(
         context: BranchContext,
         target: Oid,
+        confirmed_branch: Option<String>,
         description: Vec<DescriptionSegment>,
         mode: GitResetMode,
         cx: &mut Context<Self>,
@@ -553,6 +576,7 @@ impl GitResetDialog {
         Self {
             context,
             target,
+            confirmed_branch,
             description,
             mode,
             focus_handle: cx.focus_handle(),
@@ -571,12 +595,15 @@ impl GitResetDialog {
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         let context = self.context.clone();
         let target = self.target.to_string();
+        let confirmed_branch = self.confirmed_branch.clone();
         let mode = self.mode;
         save_reset_mode(mode, cx);
         cx.emit(DismissEvent);
         window
             .spawn(cx, async move |cx| {
-                execute_reset(&context, target, mode, RESET_PRESENTATION, cx).await;
+                let result =
+                    reset_confirmed_head(&context, target, mode, confirmed_branch, cx).await;
+                report_reset(&context, result, RESET_PRESENTATION, cx);
             })
             .detach();
     }

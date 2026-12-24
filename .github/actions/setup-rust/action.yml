@@ -9,7 +9,7 @@ inputs:
     description: Whether to save the Rust cache after the job.
     default: "false"
   test-environment:
-    description: Whether to prepare nightly cargo with workspace feature unification, cargo-nextest and the graphics drivers.
+    description: Whether to prepare nightly cargo with workspace feature unification, GPUI leak detection, cargo-nextest and the graphics drivers.
     default: "false"
 
 outputs:
@@ -27,10 +27,13 @@ runs:
         TEST_ENVIRONMENT: ${{ inputs.test-environment }}
       run: |
         packages=(
+          libasound2-dev
+          libclang-dev
           libfontconfig1-dev
           libfreetype-dev
           libxkbcommon-dev
           libxkbcommon-x11-dev
+          nasm
           pkg-config
         )
         if [ "$TEST_ENVIRONMENT" = "true" ]; then
@@ -91,6 +94,7 @@ runs:
           {
             echo "CARGO_UNSTABLE_FEATURE_UNIFICATION=true"
             echo "CARGO_RESOLVER_FEATURE_UNIFICATION=workspace"
+            echo "GPUI_LEAK_DETECTION=1"
             echo "RUSTC=${stable_rustc}"
             echo "RUSTDOC=${stable_rustdoc}"
             echo "RUSTUP_TOOLCHAIN=${nightly}"

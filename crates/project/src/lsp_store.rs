@@ -1838,8 +1838,8 @@ impl LocalLspStore {
         logger: zlog::Logger,
         cx: &mut AsyncApp,
     ) -> Result<()> {
-        let (adapters_and_servers, settings, request_timeout) =
-            lsp_store.update(cx, |lsp_store, cx| {
+        let (adapters_and_servers, settings, prettier_allowed, request_timeout) = lsp_store
+            .update(cx, |lsp_store, cx| {
                 buffer.handle.update(cx, |buffer, cx| {
                     let adapters_and_servers =
                         if LocalLspStore::language_server_line_length_limit_exceeded(buffer, cx)
@@ -1855,10 +1855,19 @@ impl LocalLspStore {
                                 .collect::<Vec<_>>()
                         };
                     let settings = LanguageSettings::for_buffer(buffer, cx);
+                    let prettier_allowed = lsp_store.prettier_allowed(
+                        &settings,
+                        buffer.language().map(|language| language.name()),
+                    );
                     let request_timeout = ProjectSettings::get_global(cx)
                         .global_lsp_settings
                         .get_request_timeout();
-                    (adapters_and_servers, settings, request_timeout)
+                    (
+                        adapters_and_servers,
+                        settings,
+                        prettier_allowed,
+                        request_timeout,
+                    )
                 })
             })?;
         let had_existing_line_endings = buffer
@@ -1974,7 +1983,7 @@ impl LocalLspStore {
 
         // A project formatted by Biome must not be reformatted by Flint's bundled Prettier, so
         // `auto` picks such a server unless the project installs Prettier itself.
-        let auto_language_server_formatter = if settings.prettier.allowed
+        let auto_language_server_formatter = if prettier_allowed
             && formatters.contains(&Formatter::Auto)
             && let Some((adapter, _)) = adapters_and_servers
                 .iter()
@@ -2005,7 +2014,7 @@ impl LocalLspStore {
                 if let Some(language_server_formatter) = &auto_language_server_formatter {
                     zlog::trace!(logger => "Formatter set to auto: using the project's formatting language server");
                     language_server_formatter
-                } else if settings.prettier.allowed {
+                } else if prettier_allowed {
                     zlog::trace!(logger => "Formatter set to auto: defaulting to prettier");
                     &Formatter::Prettier
                 } else {
@@ -5450,16 +5459,27 @@ impl LspStore {
         }
     }
 
+    fn prettier_allowed(
+        &self,
+        settings: &LanguageSettings,
+        language_name: Option<LanguageName>,
+    ) -> bool {
+        settings.prettier.allowed
+            && (settings.formatter.as_ref().contains(&Formatter::Prettier)
+                || !language_name
+                    .is_some_and(|language_name| self.languages.is_highlight_only(&language_name)))
+    }
+
     fn on_buffer_settings_changed(&mut self, buffer: &Entity<Buffer>, cx: &mut Context<Self>) {
         let Some(prettier_store) = self.as_local().map(|s| s.prettier_store.clone()) else {
             return;
         };
         let buffer = buffer.read(cx);
-        if buffer.language().is_none() {
+        let Some(language) = buffer.language() else {
             return;
-        }
+        };
         let settings = LanguageSettings::for_buffer(buffer, cx);
-        if settings.prettier.allowed
+        if self.prettier_allowed(&settings, Some(language.name()))
             && let Some(prettier_plugins) = prettier_store::prettier_plugins_for_language(&settings)
         {
             let worktree_id = File::from_dyn(buffer.file()).map(|file| file.worktree_id(cx));
@@ -6005,7 +6025,7 @@ impl LspStore {
             );
         }
 
-        if settings.prettier.allowed
+        if self.prettier_allowed(&settings, Some(new_language.name()))
             && let Some(prettier_plugins) = prettier_store::prettier_plugins_for_language(&settings)
         {
             let prettier_store = self.as_local().map(|s| s.prettier_store.clone());
@@ -6367,11 +6387,15 @@ impl LspStore {
 
     pub fn supports_range_formatting(&self, buffer: &Entity<Buffer>, cx: &App) -> bool {
         let settings = LanguageSettings::for_buffer(buffer.read(cx), cx);
+        let prettier_allowed = self.prettier_allowed(
+            &settings,
+            buffer.read(cx).language().map(|language| language.name()),
+        );
         settings.formatter.as_ref().iter().any(|formatter| {
             match formatter {
                 Formatter::None => false,
                 Formatter::Auto => {
-                    settings.prettier.allowed
+                    prettier_allowed
                         || self.check_if_any_relevant_text_document_server_matches(
                             buffer,
                             "textDocument/rangeFormatting",
@@ -6808,7 +6832,7 @@ impl LspStore {
                             worktree_path,
                             language.name(),
                             language.manifest(),
-                            delegate.clone(),
+                            delegate,
                             cx,
                         )
                         .collect::<Vec<_>>();
@@ -9883,8 +9907,6 @@ impl LspStore {
         let line_ending = next_snapshot.line_ending();
 
         for language_server in language_servers {
-            let language_server = language_server.clone();
-
             // A buffer registered with only some of its servers is not open in the others, which
             // must not keep the edit from the servers that did open it.
             let Some(buffer_snapshots) = self

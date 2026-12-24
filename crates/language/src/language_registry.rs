@@ -465,6 +465,28 @@ impl LanguageRegistry {
         );
     }
 
+    /// Registers a built-in language that an extension providing a language with the same name
+    /// replaces for as long as it is installed.
+    pub fn register_replaceable_language(
+        &self,
+        name: LanguageName,
+        grammar_name: Option<Arc<str>>,
+        matcher: Arc<LanguageMatcher>,
+        hidden: bool,
+        manifest_name: Option<ManifestName>,
+        load: LanguageLoader,
+    ) {
+        self.register_language_with_origin(
+            name,
+            grammar_name,
+            matcher,
+            hidden,
+            manifest_name,
+            load,
+            LanguageOrigin::Replaceable,
+        );
+    }
+
     pub fn register_extension_language(
         &self,
         name: LanguageName,
@@ -594,6 +616,7 @@ impl LanguageRegistry {
             load: Arc::new(|| futures::future::ready(Err(anyhow!("already loaded"))).boxed()),
             loaded: true,
             origin: LanguageOrigin::Native,
+            replaced: None,
         });
         state.add(language);
     }
@@ -656,6 +679,10 @@ impl LanguageRegistry {
             .find_by_name_or_extension(string);
         let rx = self.get_or_load_language(language_id);
         async move { rx.await? }
+    }
+
+    pub fn is_highlight_only(&self, name: &LanguageName) -> bool {
+        self.state.read().available_languages.origin(name) == Some(LanguageOrigin::Replaceable)
     }
 
     pub fn available_language_for_name(self: &Arc<Self>, name: &str) -> Option<AvailableLanguage> {

@@ -1821,6 +1821,8 @@
   // }
   //
   "file_types": {
+    "Dockerfile": ["Dockerfile.*", "Containerfile.*"],
+    "Groovy": ["Jenkinsfile.*", "Jenkinsfile-*"],
     "JSONC": ["**/.zed/*.json", "**/.vscode/**/*.json", "**/{zed,Zed}/{settings,keymap}.json", "tsconfig*.json"],
     "Markdown": [".rules", ".cursorrules", ".windsurfrules", ".clinerules"],
     "Shell Script": [".env.*"],

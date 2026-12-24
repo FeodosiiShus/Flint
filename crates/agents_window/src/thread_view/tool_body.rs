@@ -18,7 +18,7 @@ use super::{
         MAX_SHOWN_LINES, PreparedDiff, PreparedLines, PreparedOutput, render_command,
         render_diff_card, render_lines, render_output,
     },
-    format::{relative_path, tool_label, total_counts},
+    format::{relative_path, tool_label, total_counts_if_ready},
     kiro_tools::{
         KiroToolKind, KiroToolView, kiro_fallback_label, kiro_tool_has_details, kiro_tool_view,
     },
@@ -90,7 +90,11 @@ pub(super) enum ToolSection {
 }
 
 fn summarize(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
-    let counts = (!tool.diffs.is_empty()).then(|| total_counts(&tool.diffs));
+    let counts = if tool.diffs.is_empty() {
+        None
+    } else {
+        total_counts_if_ready(&tool.diffs)
+    };
     let has_plain_body = !tool.diffs.is_empty() || shown_output(tool).is_some();
     let location = single_location(tool);
     let plain = |label: SharedString| ToolSummary {

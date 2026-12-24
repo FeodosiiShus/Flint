@@ -3,7 +3,6 @@ set -euo pipefail
 
 readonly target_triple="aarch64-apple-darwin"
 readonly install_script_url="https://raw.githubusercontent.com/FeodosiiShus/Flint/main/script/install.sh"
-readonly release_tag_pattern='^(nightly|v[0-9]+\.[0-9]+\.[0-9]+)$'
 
 fail() {
   echo "error: $*" >&2
@@ -11,18 +10,12 @@ fail() {
 }
 
 build_only=false
-tag=""
-for argument in "$@"; do
-  if [[ "${argument}" == "--build-only" ]]; then
-    build_only=true
-  elif [[ -z "${tag}" && "${argument}" =~ ${release_tag_pattern} ]]; then
-    tag="${argument}"
-  else
-    echo "Usage: ${0##*/} [--build-only] [nightly | vX.Y.Z]" >&2
-    exit 2
-  fi
-done
-tag="${tag:-nightly}"
+if [[ $# -eq 1 && "$1" == "--build-only" ]]; then
+  build_only=true
+elif [[ $# -ne 0 ]]; then
+  echo "Usage: ${0##*/} [--build-only]" >&2
+  exit 2
+fi
 
 [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]] || fail "the app can only be built on macOS on Apple Silicon"
 
@@ -48,12 +41,11 @@ script_directory="$(cd "$(dirname "$0")" && pwd -P)"
 common_git_directory="$(git -C "${script_directory}" rev-parse --path-format=absolute --git-common-dir)"
 main_checkout="$(dirname "${common_git_directory}")"
 
-if [[ "${tag}" == "nightly" ]]; then
-  git -C "${script_directory}" fetch origin main
-  commit="$(git -C "${script_directory}" rev-parse --verify "refs/remotes/origin/main^{commit}")"
-else
-  git -C "${script_directory}" fetch origin "refs/tags/${tag}:refs/tags/${tag}"
-  commit="$(git -C "${script_directory}" rev-parse --verify "refs/tags/${tag}^{commit}")"
+git -C "${script_directory}" fetch origin main
+commit="$(git -C "${script_directory}" rev-parse --verify "refs/remotes/origin/main^{commit}")"
+
+if [[ "${build_only}" == false ]]; then
+  "${script_directory}/publish-mac-release" --check "${commit}"
 fi
 
 publish_worktree="${FLINT_PUBLISH_WORKTREE:-/Users/Shared/Flint-publish}"
@@ -105,11 +97,7 @@ if [[ "${build_only}" == true ]]; then
   exit 0
 fi
 
-"${script_directory}/publish-mac-release" "${tag}" "${commit}" "${dmg}"
+"${script_directory}/publish-mac-release" "${commit}" "${dmg}"
 
 echo "Install with:"
-if [[ "${tag}" == "nightly" ]]; then
-  echo "curl -fsSL ${install_script_url} | sh"
-else
-  echo "curl -fsSL ${install_script_url} | FLINT_VERSION=${tag} sh"
-fi
+echo "curl -fsSL ${install_script_url} | sh"

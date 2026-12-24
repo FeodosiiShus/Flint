@@ -13,7 +13,7 @@ use file_content::{ByteContent, decode_byte_header};
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
 use futures::io::BufWriter;
-use futures::{AsyncWriteExt, FutureExt as _, select_biased};
+use futures::{AsyncWriteExt, FutureExt as _, StreamExt as _, TryStreamExt as _, select_biased};
 use gpui::{AppContext as _, AsyncApp, BackgroundExecutor, SharedString, Task};
 use parking_lot::Mutex;
 use rope::Rope;
@@ -54,6 +54,9 @@ pub const REMOTE_CANCELLED_BY_USER: &str = "Operation cancelled by user";
 /// %D - Ref names
 /// %x00 - Null byte separator, used to split up commit data
 static GRAPH_COMMIT_FORMAT: &str = "--format=%H%x00%P%x00%D%x00%ct";
+
+/// `log.decorate=full` would otherwise write `%D` with full ref names.
+const GRAPH_DECORATION: &str = "--decorate=short";
 
 /// Used to get commits that match with a search
 /// %H - Full commit hash
@@ -392,6 +395,7 @@ pub enum MergeOutcome {
     AlreadyUpToDate,
     Merged { output: String },
     Conflicted { output: String },
+    Uncommitted { output: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -399,6 +403,7 @@ pub enum RebaseAction {
     Start {
         upstream: String,
         branch: Option<String>,
+        fork_point: bool,
     },
     Continue,
     Skip,
@@ -409,6 +414,7 @@ pub enum RebaseAction {
 pub enum RebaseOutcome {
     Completed { output: String },
     Conflicted { output: String },
+    Stopped { output: String },
     Aborted,
 }
 
@@ -529,6 +535,8 @@ pub enum GitFailureKind {
     LocalChangesWouldBeOverwritten { files: Vec<String> },
     UntrackedFilesWouldBeOverwritten { files: Vec<String> },
     UnmergedFiles,
+    StashConflicts,
+    OperationInProgress { operation: RepositoryOperation },
     BranchNotFullyMerged,
     BranchCheckedOutInWorktree { path: String },
     RevisionNotFound,
@@ -558,9 +566,10 @@ const LOCAL_CHANGES_OVERWRITTEN_MARKERS: [&str; 2] = [
     "Your local changes to the following files would be overwritten by checkout",
     "Your local changes to the following files would be overwritten by merge",
 ];
-const UNTRACKED_FILES_OVERWRITTEN_MARKERS: [&str; 2] = [
+const UNTRACKED_FILES_OVERWRITTEN_MARKERS: [&str; 3] = [
     "The following untracked working tree files would be overwritten by checkout",
     "The following untracked working tree files would be overwritten by merge",
+    "Updating the following directories would lose untracked files in them",
 ];
 const UNMERGED_FILES_MARKERS: [&str; 4] = [
     "you need to resolve your current index first",
@@ -591,13 +600,15 @@ const NO_UPSTREAM_MESSAGE: &str = "has no upstream information";
 const RECENT_BRANCHES_REFLOG_DEPTH: &str = "200";
 const DEFAULT_BRANCH_REMOTES: [&str; 2] = ["upstream", "origin"];
 const GITLINK_FILE_MODE: u32 = 0o160000;
+const EXECUTABLE_FILE_MODE: u32 = 0o100755;
+const REGULAR_FILE_MODE: u32 = 0o100644;
 
 pub fn classify_git_failure(stderr: &str) -> GitFailureKind {
-    if let Some(files) = files_listed_after_marker(stderr, &LOCAL_CHANGES_OVERWRITTEN_MARKERS) {
-        return GitFailureKind::LocalChangesWouldBeOverwritten { files };
-    }
     if let Some(files) = files_listed_after_marker(stderr, &UNTRACKED_FILES_OVERWRITTEN_MARKERS) {
         return GitFailureKind::UntrackedFilesWouldBeOverwritten { files };
+    }
+    if let Some(files) = files_listed_after_marker(stderr, &LOCAL_CHANGES_OVERWRITTEN_MARKERS) {
+        return GitFailureKind::LocalChangesWouldBeOverwritten { files };
     }
     let lowered = stderr.to_lowercase();
     if mentions_any(&lowered, &UNMERGED_FILES_MARKERS) {
@@ -802,16 +813,20 @@ fn parse_commit_summaries(output: &str) -> Vec<CommitSummary> {
 
 async fn current_branch_name(git: &GitBinary) -> Result<Option<String>> {
     let output = git
-        .build_stable_command(&["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .build_stable_command(&["symbolic-ref", "--quiet", "HEAD"])
         .output()
         .await?;
-    if output.status.success() {
-        Ok(Some(
-            String::from_utf8_lossy(&output.stdout).trim().to_string(),
-        ))
-    } else {
-        Ok(None)
+    if !output.status.success() {
+        return Ok(None);
     }
+    let reference = String::from_utf8_lossy(&output.stdout);
+    let reference = reference.trim();
+    Ok(Some(
+        reference
+            .strip_prefix("refs/heads/")
+            .unwrap_or(reference)
+            .to_string(),
+    ))
 }
 
 async fn has_unmerged_files(git: &GitBinary, env: &HashMap<String, String>) -> Result<bool> {
@@ -823,6 +838,14 @@ async fn has_unmerged_files(git: &GitBinary, env: &HashMap<String, String>) -> R
 }
 
 const LITERAL_PATHSPECS_ENV: &str = "GIT_LITERAL_PATHSPECS";
+const KEEP_IGNORED_FILES: &str = "--no-overwrite-ignore";
+const MAX_CONCURRENT_REVISION_LOADS: usize = 8;
+const GIT_USAGE_ERROR_EXIT_CODE: i32 = 129;
+const ENGLISH_UTF8_LOCALE: &str = if cfg!(target_os = "macos") {
+    "en_US.UTF-8"
+} else {
+    "C.UTF-8"
+};
 // Windows limits the whole command line to 32767 characters.
 const MAX_PATHSPEC_ARGUMENT_BYTES: usize = if cfg!(windows) { 24_000 } else { 100_000 };
 const MERGE_MESSAGE_FILE: &str = "MERGE_MSG";
@@ -951,19 +974,83 @@ fn is_missing_revision_error(message: &str) -> bool {
         || lowered.starts_with("error: cannot read object")
 }
 
-async fn load_filtered_revision(git: &GitBinary, revision: &str) -> Result<Option<Vec<u8>>> {
+fn is_missing_diff_base_error(revision: &str, message: &str) -> bool {
+    let names_conflict_stage = [":1:", ":2:", ":3:"]
+        .iter()
+        .any(|stage| revision.starts_with(stage));
+    let names_diff_base =
+        revision.starts_with("HEAD:") || (revision.starts_with(':') && !names_conflict_stage);
+    let message = message.trim().to_lowercase();
+    names_diff_base
+        && (message.starts_with("fatal: invalid object name 'head'")
+            || (message.starts_with("fatal: path '")
+                && (message.contains("' exists on disk, but not in ")
+                    || message.contains("' does not exist "))))
+}
+
+async fn is_tree_or_commit(git: &GitBinary, revision: &str, content: &[u8]) -> Result<bool> {
+    if !content.contains(&0) && !content.starts_with(b"tree ") {
+        return Ok(false);
+    }
+    let output = ensure_git_success(
+        git.build_stable_command(&["cat-file", "-t", revision])
+            .output()
+            .await?,
+    )?;
+    Ok(output.stdout.trim_ascii() != b"blob")
+}
+
+async fn disabled_filter_drivers(git: &GitBinary) -> Result<Vec<String>> {
+    if git.is_trusted {
+        return Ok(Vec::new());
+    }
+    let output = git
+        .build_stable_command(&["config", "-z", "--name-only", "--get-regexp", "^filter\\."])
+        .output()
+        .await?;
+    if output.status.code() == Some(1) {
+        return Ok(Vec::new());
+    }
+    let settings = ensure_git_success(output)?.stdout;
+    let settings = String::from_utf8_lossy(&settings);
+    let drivers = settings
+        .split_terminator('\0')
+        .filter_map(|setting| setting.rsplit_once('.').map(|(driver, _)| driver))
+        .collect::<std::collections::BTreeSet<_>>();
+    Ok(drivers
+        .into_iter()
+        .flat_map(|driver| {
+            [
+                format!("{driver}.smudge="),
+                format!("{driver}.process="),
+                format!("{driver}.required=false"),
+            ]
+        })
+        .flat_map(|setting| ["-c".to_string(), setting])
+        .collect())
+}
+
+async fn load_filtered_revision(
+    git: &GitBinary,
+    disabled_filter_drivers: &[String],
+    revision: &str,
+) -> Result<Option<Vec<u8>>> {
     anyhow::ensure!(
         !revision.starts_with('-'),
         "revision spec {revision:?} must not start with a dash"
     );
-    let output = git
-        .build_stable_command(&["cat-file", "--filters", revision])
-        .output()
-        .await?;
+    let mut arguments = disabled_filter_drivers
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    arguments.extend(["cat-file", "--filters", revision]);
+    let output = git.build_stable_command(&arguments).output().await?;
     if output.status.success() {
-        return Ok(Some(output.stdout));
+        let is_file = !is_tree_or_commit(git, revision, &output.stdout).await?;
+        return Ok(is_file.then_some(output.stdout));
     }
-    if is_missing_revision_error(&String::from_utf8_lossy(&output.stderr)) {
+    let message = String::from_utf8_lossy(&output.stderr);
+    if is_missing_revision_error(&message) || is_missing_diff_base_error(revision, &message) {
         return Ok(None);
     }
     Err(git_failure_from_output(&output))
@@ -1039,6 +1126,113 @@ async fn staged_deletions_missing_from_worktree(
     Ok(deletions)
 }
 
+async fn staged_paths(git: &GitBinary, env: &HashMap<String, String>) -> Result<Vec<RepoPath>> {
+    let output = ensure_git_success(
+        git.build_stable_command_with_env(
+            &["diff", "--cached", "--name-only", "--no-renames", "-z"],
+            env,
+        )
+        .output()
+        .await?,
+    )?;
+    nul_separated_paths(&output.stdout)
+}
+
+fn ensure_stash_keeps_operation(git: &GitBinary) -> Result<()> {
+    let (operation, name) = match probe_operation_in_progress(&git.git_directory) {
+        Some(operation @ RepositoryOperation::Merge) => (operation, "merge"),
+        Some(operation @ RepositoryOperation::CherryPick) => (operation, "cherry-pick"),
+        Some(operation @ RepositoryOperation::Revert) => (operation, "revert"),
+        Some(RepositoryOperation::Rebase) | None => return Ok(()),
+    };
+    Err(anyhow::Error::new(GitFailure {
+        kind: GitFailureKind::OperationInProgress { operation },
+        message: format!(
+            "There is an unfinished {name}, and stashing would make Git forget it. \
+             Complete or abort the {name} first."
+        ),
+    }))
+}
+
+fn with_failure_prefix(prefix: &str, error: anyhow::Error) -> anyhow::Error {
+    match error.downcast::<GitFailure>() {
+        Ok(failure) => anyhow::Error::new(GitFailure {
+            kind: failure.kind,
+            message: format!("{prefix}\n{}", failure.message),
+        }),
+        Err(error) => anyhow!("{prefix}\n{error}"),
+    }
+}
+
+async fn restore_stash(
+    git: &GitBinary,
+    arguments: &[String],
+    failure_prefix: &str,
+    env: &HashMap<String, String>,
+) -> Result<()> {
+    let had_unmerged_files = has_unmerged_files(git, env).await?;
+    let output = git
+        .build_stable_command_with_env(arguments, env)
+        .output()
+        .await?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let message = joined_output(&output);
+    let kind = if !had_unmerged_files && has_unmerged_files(git, env).await? {
+        GitFailureKind::StashConflicts
+    } else {
+        classify_git_failure(&String::from_utf8_lossy(&output.stderr))
+    };
+    Err(with_failure_prefix(
+        failure_prefix,
+        anyhow::Error::new(GitFailure { kind, message }),
+    ))
+}
+
+async fn push_stash(
+    git: &GitBinary,
+    paths: &[RepoPath],
+    message: Option<&str>,
+    env: &HashMap<String, String>,
+) -> Result<()> {
+    let mut arguments = vec!["stash", "push", "--quiet", "--include-untracked"];
+    if let Some(message) = message {
+        arguments.extend_from_slice(&["--message", message]);
+    }
+    if !paths.is_empty() {
+        arguments.extend_from_slice(&["--pathspec-from-file=-", "--pathspec-file-nul"]);
+    }
+    let mut command = git.build_stable_command_with_env(&arguments, env);
+    if !paths.is_empty() {
+        command.env(LITERAL_PATHSPECS_ENV, "1");
+    }
+    ensure_git_success(command.output_with_input(&nul_terminated(paths)).await?)?;
+    Ok(())
+}
+
+async fn stash_selected_paths(
+    mut git: GitBinary,
+    paths: &[RepoPath],
+    message: Option<&str>,
+    env: &HashMap<String, String>,
+) -> Result<()> {
+    let selected = paths.iter().collect::<HashSet<_>>();
+    let other_staged_paths = staged_paths(&git, env)
+        .await?
+        .into_iter()
+        .filter(|path| !selected.contains(path))
+        .collect::<Vec<_>>();
+    git.with_temp_index(async |git| {
+        let deletions = staged_deletions_missing_from_worktree(git, paths, env).await?;
+        run_pathspec_command(git, &["reset", "--quiet"], &other_staged_paths, env).await?;
+        run_pathspec_command(git, &["reset", "--quiet"], &deletions, env).await?;
+        push_stash(git, paths, message, env).await
+    })
+    .await?;
+    run_pathspec_command(&git, &["reset", "--quiet"], paths, env).await
+}
+
 fn without_paths(mut paths: Vec<RepoPath>, excluded: &[RepoPath]) -> Vec<RepoPath> {
     if !excluded.is_empty() {
         paths.retain(|path| !excluded.contains(path));
@@ -1046,16 +1240,17 @@ fn without_paths(mut paths: Vec<RepoPath>, excluded: &[RepoPath]) -> Vec<RepoPat
     paths
 }
 
-async fn list_index_entries(
+async fn list_files(
     git: &GitBinary,
-    listing_flag: &str,
+    listing_flags: &[&str],
     paths: &[RepoPath],
     env: &HashMap<String, String>,
 ) -> Result<Vec<u8>> {
     let mut listing = Vec::new();
     for chunk in chunk_pathspecs(paths) {
         let output = ensure_git_success(
-            git.build_stable_command_with_env(&["ls-files", listing_flag, "-z"], env)
+            git.build_stable_command_with_env(&["ls-files", "-z"], env)
+                .args(listing_flags)
                 .env(LITERAL_PATHSPECS_ENV, "1")
                 .arg("--")
                 .args(chunk.iter().map(|path| path.as_unix_str()))
@@ -1067,13 +1262,104 @@ async fn list_index_entries(
     Ok(listing)
 }
 
+fn parse_index_mode(listing: &[u8], path: &RepoPath) -> Result<Option<u32>> {
+    let listing = String::from_utf8_lossy(listing);
+    let depth = path.as_unix_str().matches('/').count();
+    let entry = listing
+        .split('\0')
+        .filter_map(|record| record.split_once('\t'))
+        .find(|(_, listed_path)| listed_path.matches('/').count() == depth);
+    let Some((metadata, _)) = entry else {
+        return Ok(None);
+    };
+    if !metadata.ends_with(" 0") {
+        return Err(anyhow::Error::new(GitFailure {
+            kind: GitFailureKind::UnmergedFiles,
+            message: format!(
+                "{} has merge conflicts. Resolve them before you stage or unstage a part of it.",
+                path.as_unix_str()
+            ),
+        }));
+    }
+    parse_file_mode(metadata).map(Some)
+}
+
+fn parse_file_mode(metadata: &str) -> Result<u32> {
+    let mode = metadata.split(' ').next().unwrap_or_default();
+    u32::from_str_radix(mode, 8).with_context(|| format!("invalid file mode in {metadata:?}"))
+}
+
+async fn committed_mode(
+    git: &GitBinary,
+    path: &RepoPath,
+    env: &HashMap<String, String>,
+) -> Result<Option<u32>> {
+    if resolve_commit(git, "HEAD").await?.is_none() {
+        return Ok(None);
+    }
+    let output = git
+        .build_stable_command_with_env(&["ls-tree", "-z", "HEAD", "--"], env)
+        .env(LITERAL_PATHSPECS_ENV, "1")
+        .arg(path.as_unix_str())
+        .output()
+        .await?;
+    let listing = ensure_git_success(output)?.stdout;
+    let listing = String::from_utf8_lossy(&listing);
+    (!listing.is_empty())
+        .then(|| parse_file_mode(&listing))
+        .transpose()
+}
+
+async fn keeps_line_endings_of_index(
+    git: &GitBinary,
+    path: &RepoPath,
+    env: &HashMap<String, String>,
+) -> Result<bool> {
+    let listing = list_files(git, &["--eol"], std::slice::from_ref(path), env).await?;
+    let listing = String::from_utf8_lossy(&listing);
+    let Some((line_endings, _)) = listing.split_once('\t') else {
+        return Ok(false);
+    };
+    let has_crlf = line_endings.starts_with("i/crlf") || line_endings.starts_with("i/mixed");
+    let is_converted_only_automatically =
+        line_endings
+            .split_once("attr/")
+            .is_some_and(|(_, attribute)| {
+                attribute.trim().is_empty() || attribute.starts_with("text=auto")
+            });
+    if !has_crlf || !is_converted_only_automatically {
+        return Ok(false);
+    }
+    let output = git
+        .build_stable_command_with_env(
+            &[
+                "check-attr",
+                "-z",
+                "filter",
+                "ident",
+                "working-tree-encoding",
+                "--",
+            ],
+            env,
+        )
+        .arg(path.as_unix_str())
+        .output()
+        .await?;
+    let attributes = ensure_git_success(output)?.stdout;
+    Ok(String::from_utf8_lossy(&attributes)
+        .split_terminator('\0')
+        .skip(2)
+        .step_by(3)
+        .all(|value| value == "unspecified"))
+}
+
 async fn stage_conflicted_gitlinks(
     git: &GitBinary,
     paths: &[RepoPath],
     side: ConflictSide,
     env: &HashMap<String, String>,
 ) -> Result<Vec<RepoPath>> {
-    let listing = list_index_entries(git, "--unmerged", paths, env).await?;
+    let listing = list_files(git, &["--unmerged"], paths, env).await?;
     let mut staged = Vec::new();
     for entry in parse_unmerged_entries(&listing)? {
         let (oid, mode) = match side {
@@ -1099,7 +1385,7 @@ async fn staged_gitlink_paths(
     paths: &[RepoPath],
     env: &HashMap<String, String>,
 ) -> Result<Vec<RepoPath>> {
-    let listing = list_index_entries(git, "--stage", paths, env).await?;
+    let listing = list_files(git, &["--stage"], paths, env).await?;
     let gitlink_prefix = format!("{GITLINK_FILE_MODE:o} ");
     String::from_utf8_lossy(&listing)
         .split('\0')
@@ -1107,6 +1393,366 @@ async fn staged_gitlink_paths(
         .filter(|(metadata, _)| metadata.starts_with(&gitlink_prefix) && metadata.ends_with(" 0"))
         .map(|(_, path)| RepoPath::new(path))
         .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EndangeredFiles {
+    Ignored,
+    IgnoredAndUntracked,
+}
+
+fn added_files_listing(base: &str, target: &str) -> Vec<String> {
+    changed_files_listing("--diff-filter=A", &[base.to_string(), target.to_string()])
+}
+
+fn changed_files_listing(diff_filter: &str, revisions: &[String]) -> Vec<String> {
+    let mut arguments = ["diff", "--name-only", "-z", "--no-renames", diff_filter]
+        .map(str::to_string)
+        .to_vec();
+    arguments.extend_from_slice(revisions);
+    arguments.push("--".to_string());
+    arguments
+}
+
+fn committed_files_listing(diff_filter: &str, revisions: &[String]) -> Vec<String> {
+    let mut arguments = [
+        "log",
+        "--format=",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--root",
+        diff_filter,
+    ]
+    .map(str::to_string)
+    .to_vec();
+    arguments.extend_from_slice(revisions);
+    arguments.push("--".to_string());
+    arguments
+}
+
+fn nul_terminated(paths: &[RepoPath]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for path in paths {
+        bytes.extend_from_slice(path.as_unix_str().as_bytes());
+        bytes.push(0);
+    }
+    bytes
+}
+
+fn nul_separated_paths(listing: &[u8]) -> Result<Vec<RepoPath>> {
+    String::from_utf8_lossy(listing)
+        .split('\0')
+        .map(|path| path.trim_start_matches('\n'))
+        .filter(|path| !path.is_empty())
+        .map(RepoPath::new)
+        .collect()
+}
+
+enum OnDisk {
+    Missing,
+    Directory,
+    File,
+    InsideFile(RepoPath),
+}
+
+struct DiskProbe<'a> {
+    working_directory: &'a Path,
+    directories: HashSet<PathBuf>,
+}
+
+impl<'a> DiskProbe<'a> {
+    fn new(working_directory: &'a Path) -> Self {
+        Self {
+            working_directory,
+            directories: HashSet::new(),
+        }
+    }
+
+    fn is_directory(&mut self, path: &RelPath) -> Result<Option<bool>> {
+        if self.directories.contains(path.as_std_path()) {
+            return Ok(Some(true));
+        }
+        let absolute_path = self.working_directory.join(path.as_std_path());
+        match std::fs::symlink_metadata(&absolute_path) {
+            Ok(metadata) if metadata.is_dir() => {
+                self.directories.insert(path.as_std_path().to_path_buf());
+                Ok(Some(true))
+            }
+            Ok(_) => Ok(Some(false)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => {
+                Err(error).with_context(|| format!("reading {}", absolute_path.display()))
+            }
+        }
+    }
+
+    fn probe(&mut self, path: &RepoPath) -> Result<OnDisk> {
+        let mut parents = path
+            .ancestors()
+            .skip(1)
+            .filter(|parent| !parent.is_empty())
+            .collect::<Vec<_>>();
+        parents.reverse();
+        for parent in parents {
+            match self.is_directory(parent)? {
+                Some(true) => {}
+                Some(false) => return Ok(OnDisk::InsideFile(RepoPath::from_rel_path(parent))),
+                None => return Ok(OnDisk::Missing),
+            }
+        }
+        Ok(match self.is_directory(path)? {
+            Some(true) => OnDisk::Directory,
+            Some(false) => OnDisk::File,
+            None => OnDisk::Missing,
+        })
+    }
+}
+
+fn split_paths_inside_replaced_folders(
+    working_directory: &Path,
+    paths: Vec<RepoPath>,
+) -> Result<(Vec<RepoPath>, Vec<RepoPath>)> {
+    let mut probe = DiskProbe::new(working_directory);
+    let mut inside_replaced_folders = Vec::new();
+    let mut others = Vec::new();
+    for path in paths {
+        match probe.probe(&path)? {
+            OnDisk::InsideFile(_) => inside_replaced_folders.push(path),
+            OnDisk::Missing | OnDisk::Directory | OnDisk::File => others.push(path),
+        }
+    }
+    Ok((inside_replaced_folders, others))
+}
+
+#[derive(Default)]
+struct PathsInTheWay {
+    files: Vec<RepoPath>,
+    directories: Vec<RepoPath>,
+}
+
+fn paths_in_the_way(
+    working_directory: &Path,
+    incoming: impl IntoIterator<Item = RepoPath>,
+) -> Result<PathsInTheWay> {
+    let mut probe = DiskProbe::new(working_directory);
+    let mut in_the_way = PathsInTheWay::default();
+    for path in incoming {
+        match probe.probe(&path)? {
+            OnDisk::Missing => {}
+            OnDisk::Directory => in_the_way.directories.push(path),
+            OnDisk::File => in_the_way.files.push(path),
+            OnDisk::InsideFile(file) => in_the_way.files.push(file),
+        }
+    }
+    Ok(in_the_way)
+}
+
+async fn ignored_paths(
+    git: &GitBinary,
+    paths: &[RepoPath],
+    env: &HashMap<String, String>,
+) -> Result<Vec<RepoPath>> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let output = git
+        .build_stable_command_with_env(&["check-ignore", "-z", "--stdin"], env)
+        .output_with_input(&nul_terminated(paths))
+        .await?;
+    if output.status.code() == Some(1) {
+        return Ok(Vec::new());
+    }
+    nul_separated_paths(&ensure_git_success(output)?.stdout)
+}
+
+async fn ensure_local_files_survive(
+    git: &GitBinary,
+    operation: &str,
+    incoming_listings: &[Vec<String>],
+    endangered: EndangeredFiles,
+    env: &HashMap<String, String>,
+) -> Result<()> {
+    let mut incoming = std::collections::BTreeSet::new();
+    for arguments in incoming_listings {
+        let output = git
+            .build_stable_command_with_env(arguments, env)
+            .output()
+            .await?;
+        if !output.status.success() {
+            log::debug!(
+                "leaving the {operation} to git, which can't list its files: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
+        }
+        incoming.extend(nul_separated_paths(&output.stdout)?);
+    }
+    let PathsInTheWay {
+        mut files,
+        directories,
+    } = paths_in_the_way(&git.working_directory, incoming)?;
+    let endangered_paths = match endangered {
+        EndangeredFiles::Ignored => {
+            let mut ignored = ignored_paths(git, &files, env).await?;
+            let listing = list_files(
+                git,
+                &["--others", "--ignored", "--exclude-standard"],
+                &directories,
+                env,
+            )
+            .await?;
+            ignored.extend(nul_separated_paths(&listing)?);
+            ignored
+        }
+        EndangeredFiles::IgnoredAndUntracked => {
+            files.extend(directories);
+            nul_separated_paths(&list_files(git, &["--others"], &files, env).await?)?
+        }
+    };
+    if endangered_paths.is_empty() {
+        return Ok(());
+    }
+    let files = endangered_paths
+        .iter()
+        .map(|path| path.as_unix_str().to_string())
+        .collect::<Vec<_>>();
+    let message = format!(
+        "The following untracked working tree files would be overwritten by {operation}:\n\t{}\n\
+         Please move or remove them before you {operation}.",
+        files.join("\n\t")
+    );
+    Err(anyhow::Error::new(GitFailure {
+        kind: GitFailureKind::UntrackedFilesWouldBeOverwritten { files },
+        message,
+    }))
+}
+
+async fn ensure_merge_keeps_local_files(
+    git: &GitBinary,
+    operation: &str,
+    reference: &str,
+    env: &HashMap<String, String>,
+) -> Result<()> {
+    ensure_local_files_survive(
+        git,
+        operation,
+        &[changed_files_listing(
+            "--diff-filter=d",
+            &[format!("HEAD...{reference}")],
+        )],
+        EndangeredFiles::Ignored,
+        env,
+    )
+    .await
+}
+
+async fn rebase_is_up_to_date(
+    git: &GitBinary,
+    upstream: &str,
+    branch: &str,
+    env: &HashMap<String, String>,
+) -> Result<bool> {
+    let upstream_is_ancestor = git
+        .build_stable_command_with_env(&["merge-base", "--is-ancestor", upstream, branch], env)
+        .output()
+        .await?
+        .status
+        .success();
+    if !upstream_is_ancestor {
+        return Ok(false);
+    }
+    let range = format!("{upstream}..{branch}");
+    let merges = ensure_git_success(
+        git.build_stable_command_with_env(
+            &["rev-list", "--merges", "--max-count=1", &range, "--"],
+            env,
+        )
+        .output()
+        .await?,
+    )?;
+    Ok(merges.stdout.is_empty())
+}
+
+async fn ensure_rebase_keeps_local_files(
+    git: &GitBinary,
+    operation: &str,
+    upstream: &str,
+    branch: Option<&str>,
+    env: &HashMap<String, String>,
+) -> Result<()> {
+    let rebased =
+        qualify_ambiguous_reference(git, branch.unwrap_or("HEAD").to_string(), env).await?;
+    let rebased = rebased.as_str();
+    let listings = if rebase_is_up_to_date(git, upstream, rebased, env).await? {
+        vec![added_files_listing("HEAD", rebased)]
+    } else {
+        vec![
+            added_files_listing("HEAD", upstream),
+            committed_files_listing("--diff-filter=d", &[format!("{upstream}..{rebased}")]),
+        ]
+    };
+    ensure_local_files_survive(git, operation, &listings, EndangeredFiles::Ignored, env).await
+}
+
+async fn ensure_commits_keep_local_files(
+    git: &GitBinary,
+    operation: &str,
+    diff_filter: &str,
+    commits: &[Oid],
+    env: &HashMap<String, String>,
+) -> Result<()> {
+    if commits.is_empty() {
+        return Ok(());
+    }
+    let mut revisions = vec!["--no-walk".to_string()];
+    revisions.extend(commits.iter().map(ToString::to_string));
+    ensure_local_files_survive(
+        git,
+        operation,
+        &[committed_files_listing(diff_filter, &revisions)],
+        EndangeredFiles::Ignored,
+        env,
+    )
+    .await
+}
+
+async fn ensure_forced_switch_keeps_local_files(
+    git: &GitBinary,
+    operation: &str,
+    target: &str,
+    env: &HashMap<String, String>,
+) -> Result<()> {
+    ensure_revision_is_not_an_option(target)?;
+    // Git switches to the branch, but would diff a tag of the same name.
+    let target = qualify_ambiguous_reference(git, target.to_string(), env).await?;
+    ensure_local_files_survive(
+        git,
+        operation,
+        &[added_files_listing("HEAD", &target)],
+        EndangeredFiles::IgnoredAndUntracked,
+        env,
+    )
+    .await
+}
+
+async fn ensure_stash_keeps_local_files(
+    git: &GitBinary,
+    index: Option<usize>,
+    env: &HashMap<String, String>,
+) -> Result<()> {
+    let stash = format!("stash@{{{}}}", index.unwrap_or(0));
+    ensure_local_files_survive(
+        git,
+        "unstash",
+        &[changed_files_listing(
+            "--diff-filter=d",
+            &[format!("{stash}^1"), stash],
+        )],
+        EndangeredFiles::Ignored,
+        env,
+    )
+    .await
 }
 
 fn refspecs_fetch_branch(refspecs: &str, branch: &str) -> bool {
@@ -1212,21 +1858,42 @@ async fn verify_fetched_branch(
     Ok(())
 }
 
-async fn has_pull_preference(git: &GitBinary, env: &HashMap<String, String>) -> Result<bool> {
-    let mut keys = vec!["pull.rebase".to_string(), "pull.ff".to_string()];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PullPreference {
+    Unset,
+    Merge,
+    Rebase,
+}
+
+async fn configured_pull_preference(
+    git: &GitBinary,
+    env: &HashMap<String, String>,
+) -> Result<PullPreference> {
+    let mut rebase_keys = Vec::new();
     if let Some(branch) = current_branch_name(git).await? {
-        keys.push(format!("branch.{branch}.rebase"));
+        rebase_keys.push(format!("branch.{branch}.rebase"));
     }
-    for key in keys {
+    rebase_keys.push("pull.rebase".to_string());
+    for key in rebase_keys {
         let output = git
-            .build_stable_command_with_env(&["config", "--get", &key], env)
+            .build_stable_command_with_env(&["config", "--type=bool", "--get", &key], env)
             .output()
             .await?;
-        if output.status.success() {
-            return Ok(true);
+        match output.status.code() {
+            Some(0) if output.stdout.trim_ascii() == b"false" => return Ok(PullPreference::Merge),
+            Some(1) => {}
+            _ => return Ok(PullPreference::Rebase),
         }
     }
-    Ok(false)
+    let fast_forward = git
+        .build_stable_command_with_env(&["config", "--get", "pull.ff"], env)
+        .output()
+        .await?;
+    Ok(if fast_forward.status.success() {
+        PullPreference::Merge
+    } else {
+        PullPreference::Unset
+    })
 }
 
 async fn empty_tree_oid(git: &GitBinary) -> Result<String> {
@@ -1280,6 +1947,10 @@ async fn merge_in_worktree(
     let reference = qualify_ambiguous_reference(&git, reference, &env).await?;
     let merge_was_in_progress = git_dir.join(MERGE_HEAD_FILE).exists();
     let unmerged_before_merge = has_unmerged_files(&git, &env).await?;
+    let could_have_started = !merge_was_in_progress && !unmerged_before_merge;
+    if could_have_started {
+        ensure_merge_keeps_local_files(&git, "merge", &reference, &env).await?;
+    }
     let output = git
         .build_stable_command_with_env(&["merge", "--no-edit", &reference], &env)
         .output()
@@ -1293,12 +1964,14 @@ async fn merge_in_worktree(
             output: joined_output(&output),
         });
     }
-    let could_have_started = !merge_was_in_progress && !unmerged_before_merge;
     if could_have_started {
-        let conflicted =
-            git_dir.join(MERGE_HEAD_FILE).exists() || has_unmerged_files(&git, &env).await?;
-        if conflicted {
+        if has_unmerged_files(&git, &env).await? {
             return Ok(MergeOutcome::Conflicted {
+                output: joined_output(&output),
+            });
+        }
+        if git_dir.join(MERGE_HEAD_FILE).exists() {
+            return Ok(MergeOutcome::Uncommitted {
                 output: joined_output(&output),
             });
         }
@@ -1314,10 +1987,22 @@ async fn rebase_in_worktree(
 ) -> Result<RebaseOutcome> {
     let git = git?;
     let starts_rebase = matches!(action, RebaseAction::Start { .. });
+    let rebase_was_in_progress =
+        probe_operation_in_progress(&git_dir) == Some(RepositoryOperation::Rebase);
     let args = match &action {
-        RebaseAction::Start { upstream, branch } => {
+        RebaseAction::Start {
+            upstream,
+            branch,
+            fork_point,
+        } => {
             let upstream = qualify_ambiguous_reference(&git, upstream.clone(), &env).await?;
-            let mut args = vec!["rebase".to_string(), upstream];
+            if !rebase_was_in_progress {
+                ensure_rebase_keeps_local_files(&git, "rebase", &upstream, branch.as_deref(), &env)
+                    .await?;
+            }
+            let mut args = vec!["rebase".to_string()];
+            args.extend(fork_point.then(|| "--fork-point".to_string()));
+            args.push(upstream);
             args.extend(branch.iter().cloned());
             args
         }
@@ -1325,8 +2010,6 @@ async fn rebase_in_worktree(
         RebaseAction::Skip => vec!["rebase".to_string(), "--skip".to_string()],
         RebaseAction::Abort => vec!["rebase".to_string(), "--abort".to_string()],
     };
-    let rebase_was_in_progress =
-        probe_operation_in_progress(&git_dir) == Some(RepositoryOperation::Rebase);
     let output = git
         .build_stable_command_with_env(&args, &env)
         .env("GIT_EDITOR", "true")
@@ -1336,17 +2019,20 @@ async fn rebase_in_worktree(
         ensure_git_success(output)?;
         return Ok(RebaseOutcome::Aborted);
     }
-    if output.status.success() {
+    let rebase_in_progress =
+        probe_operation_in_progress(&git_dir) == Some(RepositoryOperation::Rebase);
+    if output.status.success() && !rebase_in_progress {
         return Ok(RebaseOutcome::Completed {
             output: joined_output(&output),
         });
     }
-    let rebase_in_progress =
-        probe_operation_in_progress(&git_dir) == Some(RepositoryOperation::Rebase);
     let rejected_before_starting = starts_rebase && rebase_was_in_progress;
     if rebase_in_progress && !rejected_before_starting {
-        return Ok(RebaseOutcome::Conflicted {
-            output: joined_output(&output),
+        let output = joined_output(&output);
+        return Ok(if has_unmerged_files(&git, &env).await? {
+            RebaseOutcome::Conflicted { output }
+        } else {
+            RebaseOutcome::Stopped { output }
         });
     }
     Err(git_failure_from_output(&output))
@@ -1362,7 +2048,6 @@ async fn run_network_git(
     let mut command = git.build_command(args);
     command
         .envs(env.iter())
-        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1382,7 +2067,7 @@ async fn delete_remote_branch_in_worktree(
         "push".to_string(),
         remote.clone(),
         "--delete".to_string(),
-        branch,
+        format!("refs/heads/{branch}"),
     ];
     match run_network_git(&git, &delete_args, &env, ask_pass, executor).await {
         Err(error) if error.to_string().contains(REMOTE_REF_MISSING_MESSAGE) => {
@@ -1518,51 +2203,42 @@ async fn configured_work_tree(git: &GitBinary, common_dir: &Path) -> Option<Path
     Some(common_dir.join(work_tree))
 }
 
-pub fn parse_worktrees_from_str<T: AsRef<str>>(
-    raw_worktrees: T,
-    main_worktree_path: Option<&Path>,
-) -> Vec<Worktree> {
+fn parse_worktrees(output: &[u8], main_worktree_path: Option<&Path>) -> Vec<Worktree> {
     let mut worktrees = Vec::new();
-    let normalized = raw_worktrees.as_ref().replace("\r\n", "\n");
-    let entries = normalized.split("\n\n");
-    for entry in entries {
+    let mut fields = output.split(|byte| *byte == 0).peekable();
+    while fields.peek().is_some() {
         let mut path = None;
         let mut sha = None;
         let mut ref_name = None;
-
         let mut is_bare = false;
 
-        for line in entry.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            if let Some(rest) = line.strip_prefix("worktree ") {
-                path = Some(rest.to_string());
-            } else if let Some(rest) = line.strip_prefix("HEAD ") {
-                sha = Some(rest.to_string());
-            } else if let Some(rest) = line.strip_prefix("branch ") {
-                ref_name = Some(rest.to_string());
-            } else if line == "bare" {
+        for field in fields.by_ref().take_while(|field| !field.is_empty()) {
+            if let Some(value) = field.strip_prefix(b"worktree ") {
+                #[cfg(unix)]
+                let value = <OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(value);
+                #[cfg(not(unix))]
+                let value = OsString::from(String::from_utf8_lossy(value).into_owned());
+                path = Some(PathBuf::from(value));
+            } else if let Some(value) = field.strip_prefix(b"HEAD ") {
+                sha = Some(String::from_utf8_lossy(value));
+            } else if let Some(value) = field.strip_prefix(b"branch ") {
+                ref_name = Some(String::from_utf8_lossy(value));
+            } else if field == b"bare" {
                 is_bare = true;
             }
-            // Ignore other lines: detached, locked, prunable, etc.
         }
 
         if let (Some(path), Some(sha)) = (path, sha) {
-            let path = PathBuf::from(path);
-            let is_main =
-                main_worktree_path.is_some_and(|main_worktree_path| path == main_worktree_path);
+            let is_main = main_worktree_path.is_some_and(|main_path| path == main_path);
             worktrees.push(Worktree {
                 path,
-                ref_name: ref_name.map(Into::into),
-                sha: sha.into(),
+                ref_name: ref_name.map(|name| name.into_owned().into()),
+                sha: sha.into_owned().into(),
                 is_main,
                 is_bare,
             });
         }
     }
-
     worktrees
 }
 
@@ -1598,6 +2274,8 @@ pub struct CommitOptions {
     pub signoff: bool,
     pub allow_empty: bool,
     pub no_verify: bool,
+    pub include_tracked_changes: bool,
+    pub strip_comments: bool,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -2384,6 +3062,7 @@ pub trait GitRepository: Send + Sync {
         limit: usize,
     ) -> BoxFuture<'_, Result<Vec<CommitSummary>>>;
     fn operation_in_progress(&self) -> BoxFuture<'_, Result<Option<RepositoryOperation>>>;
+    fn current_branch(&self) -> BoxFuture<'_, Result<Option<String>>>;
     /// The branch a rebase in progress is rebasing, from git's `head-name` file; HEAD is
     /// detached during a rebase, so the branch is not known otherwise.
     fn rebased_branch(&self) -> BoxFuture<'_, Result<Option<String>>>;
@@ -2552,6 +3231,13 @@ pub trait GitRepository: Send + Sync {
         &self,
         commit: String,
         mode: ResetMode,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<()>>;
+
+    fn undo_commit(
+        &self,
+        commit: String,
+        parent: String,
         env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>>;
 
@@ -3136,12 +3822,19 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 ensure_revision_is_not_an_option(&commit)?;
+                // Showing an annotated tag prints the tag itself before its commit. A
+                // `:/text` search would take the suffix as part of the text.
+                let revision = if commit.starts_with(":/") {
+                    commit.clone()
+                } else {
+                    format!("{commit}^{{commit}}")
+                };
                 let output = git
                     .build_command(&[
                         "show",
                         "--no-patch",
                         "--format=%H%x00%B%x00%at%x00%ae%x00%an%x00",
-                        &commit,
+                        &revision,
                         // `commit` reaches here as whatever the user typed, so it can name
                         // a branch that also names a path in the working tree.
                         "--",
@@ -3197,6 +3890,7 @@ impl GitRepository for RealGitRepository {
                     "--raw",
                     "--no-abbrev",
                     "--first-parent",
+                    "--root",
                 ])
                 .arg(&commit)
                 .arg("--")
@@ -3298,8 +3992,21 @@ impl GitRepository for RealGitRepository {
             let mode_flag = match mode {
                 ResetMode::Mixed => "--mixed",
                 ResetMode::Soft => "--soft",
-                ResetMode::Hard => "--hard",
-                ResetMode::Keep => "--keep",
+                ResetMode::Hard => {
+                    ensure_forced_switch_keeps_local_files(&git, "reset", &commit, &env).await?;
+                    "--hard"
+                }
+                ResetMode::Keep => {
+                    ensure_local_files_survive(
+                        &git,
+                        "reset",
+                        &[added_files_listing("HEAD", &commit)],
+                        EndangeredFiles::Ignored,
+                        &env,
+                    )
+                    .await?;
+                    "--keep"
+                }
             };
 
             let output = git
@@ -3326,23 +4033,9 @@ impl GitRepository for RealGitRepository {
         let git = self.git_binary_in_worktree();
         async move {
             let git = git?;
-            if paths.is_empty() {
-                return Ok(());
-            }
-
-            let output = git
-                .build_command(&["checkout", &commit, "--"])
-                .envs(env.iter())
-                .env(LITERAL_PATHSPECS_ENV, "1")
-                .args(paths.iter().map(|path| path.as_unix_str()))
-                .output()
-                .await?;
-            anyhow::ensure!(
-                output.status.success(),
-                "Failed to checkout files:\n{}",
-                String::from_utf8_lossy(&output.stderr),
-            );
-            Ok(())
+            run_pathspec_command(&git, &["checkout", &commit], &paths, &env)
+                .await
+                .map_err(|error| with_failure_prefix("Failed to checkout files:", error))
         }
         .boxed()
     }
@@ -3419,66 +4112,58 @@ impl GitRepository for RealGitRepository {
         let git = self.git_binary();
         self.executor
             .spawn(async move {
-                let mode = if is_executable { "100755" } else { "100644" };
-
-                if let Some(content) = content {
-                    let mut child = git
-                        .build_command(&[
-                            "hash-object",
-                            "-w",
-                            "--stdin",
-                            "--path",
-                            path.as_unix_str(),
-                        ])
-                        .envs(env.iter())
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::piped())
-                        .spawn()?;
-                    let mut stdin = child.stdin.take().context("hash-object has no stdin")?;
-                    stdin.write_all(&content).await?;
-                    stdin.flush().await?;
-                    drop(stdin);
-                    let output = child.output().await?;
-                    anyhow::ensure!(
-                        output.status.success(),
-                        GitBinaryCommandError {
-                            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-                            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-                            status: output.status,
-                        }
-                    );
-                    let sha = str::from_utf8(&output.stdout)?.trim();
-
-                    log::debug!("indexing SHA: {sha}, path {path:?}");
-
-                    let output = git
-                        .build_command(&["update-index", "--add", "--cacheinfo", mode, sha])
-                        .envs(env.iter())
-                        .arg(path.as_unix_str())
-                        .output()
-                        .await?;
-
-                    anyhow::ensure!(
-                        output.status.success(),
-                        "Failed to stage:\n{}",
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                } else {
+                let staged =
+                    list_files(&git, &["--stage"], std::slice::from_ref(&path), &env).await?;
+                let staged_mode = parse_index_mode(&staged, &path)?;
+                let Some(content) = content else {
                     log::debug!("removing path {path:?} from the index");
-                    let output = git
-                        .build_command(&["update-index", "--force-remove", "--"])
-                        .envs(env.iter())
-                        .arg(path.as_unix_str())
-                        .output()
-                        .await?;
-                    anyhow::ensure!(
-                        output.status.success(),
-                        "Failed to unstage:\n{}",
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                }
+                    return run_pathspec_command(
+                        &git,
+                        &["update-index", "--force-remove"],
+                        &[path],
+                        &env,
+                    )
+                    .await
+                    .map_err(|error| with_failure_prefix("Failed to unstage:", error));
+                };
+                let mode = match staged_mode {
+                    Some(mode) => mode,
+                    None => match committed_mode(&git, &path, &env).await? {
+                        Some(mode) => mode,
+                        None if is_executable => EXECUTABLE_FILE_MODE,
+                        None => REGULAR_FILE_MODE,
+                    },
+                };
+                anyhow::ensure!(
+                    mode == EXECUTABLE_FILE_MODE || mode == REGULAR_FILE_MODE,
+                    "{} is a link, and only the whole link can be staged or unstaged.",
+                    path.as_unix_str()
+                );
 
+                let mut arguments = vec!["hash-object", "-w", "--stdin"];
+                if keeps_line_endings_of_index(&git, &path, &env).await? {
+                    arguments.push("--no-filters");
+                } else {
+                    arguments.extend(["--path", path.as_unix_str()]);
+                }
+                let output = git
+                    .build_stable_command_with_env(&arguments, &env)
+                    .output_with_input(&content)
+                    .await?;
+                let sha = String::from_utf8(ensure_git_success(output)?.stdout)?;
+                let sha = sha.trim();
+                log::debug!("indexing SHA: {sha}, path {path:?}");
+
+                let cache_info = format!("{mode:o},{sha},{}", path.as_unix_str());
+                let output = git
+                    .build_stable_command_with_env(
+                        &["update-index", "--add", "--cacheinfo", &cache_info],
+                        &env,
+                    )
+                    .output()
+                    .await?;
+                ensure_git_success(output)
+                    .map_err(|error| with_failure_prefix("Failed to stage:", error))?;
                 Ok(())
             })
             .boxed()
@@ -3626,7 +4311,11 @@ impl GitRepository for RealGitRepository {
         log::debug!("Checking for git status in {path_prefixes:?}");
         self.executor.spawn(async move {
             let git = git?;
-            let output = git.build_command(&args).output().await?;
+            let output = git
+                .build_command(&args)
+                .env(LITERAL_PATHSPECS_ENV, "1")
+                .output()
+                .await?;
             if output.status.success() {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 stdout.parse()
@@ -3919,7 +4608,7 @@ impl GitRepository for RealGitRepository {
                         upstream.slashed_remote = slashed_remote(&upstream.ref_name, &remotes);
                     }
                 }
-                if branches.is_empty() {
+                if !branches.iter().any(|branch| branch.is_head) {
                     let args = vec!["symbolic-ref", "--quiet", "HEAD"];
 
                     let output = git.build_command(&args).output().await?;
@@ -3951,21 +4640,32 @@ impl GitRepository for RealGitRepository {
         let working_directory = self.working_directory.clone();
         self.executor
             .spawn(async move {
-                let output = git
-                    .build_command(&["worktree", "list", "--porcelain"])
+                let mut output = git
+                    .build_command(&["worktree", "list", "--porcelain", "-z"])
                     .output()
                     .await?;
+                if output.status.code() == Some(GIT_USAGE_ERROR_EXIT_CODE) {
+                    output = git
+                        .build_command(&["worktree", "list", "--porcelain"])
+                        .output()
+                        .await?;
+                    if output.status.success() {
+                        output.stdout = String::from_utf8_lossy(&output.stdout)
+                            .lines()
+                            .flat_map(|line| line.trim().bytes().chain([0]))
+                            .collect();
+                    }
+                }
                 if !output.status.success() {
                     let stderr = String::from_utf8_lossy(&output.stderr);
                     anyhow::bail!("git worktree list failed: {stderr}");
                 }
-                let stdout = String::from_utf8_lossy(&output.stdout);
                 if let Some(main_worktree_path) = original_repo_path_from_common_dir(&common_dir) {
                     let main_worktree_path = canonical_or_original(main_worktree_path);
-                    return Ok(parse_worktrees_from_str(&stdout, Some(&main_worktree_path)));
+                    return Ok(parse_worktrees(&output.stdout, Some(&main_worktree_path)));
                 }
 
-                let mut worktrees = parse_worktrees_from_str(&stdout, None);
+                let mut worktrees = parse_worktrees(&output.stdout, None);
                 let main_directory = if git_dir == common_dir {
                     working_directory
                 } else {
@@ -4140,7 +4840,9 @@ impl GitRepository for RealGitRepository {
                 if create {
                     git_binary.run(&["checkout", "-b", &branch_name]).await?;
                 } else {
-                    git_binary.run(&["checkout", &branch_name]).await?;
+                    git_binary
+                        .run(&["checkout", KEEP_IGNORED_FILES, &branch_name, "--"])
+                        .await?;
                 }
                 anyhow::Ok(())
             })
@@ -4157,7 +4859,9 @@ impl GitRepository for RealGitRepository {
                 .await
                 .is_ok()
             {
-                git_binary.run_stable(&["checkout", &name]).await?;
+                git_binary
+                    .run_stable(&["checkout", KEEP_IGNORED_FILES, &name, "--"])
+                    .await?;
                 return anyhow::Ok(());
             }
 
@@ -4192,7 +4896,9 @@ impl GitRepository for RealGitRepository {
                         .await?;
                 }
 
-                git_binary.run_stable(&["checkout", branch_name]).await?;
+                git_binary
+                    .run_stable(&["checkout", KEEP_IGNORED_FILES, branch_name, "--"])
+                    .await?;
                 return anyhow::Ok(());
             }
 
@@ -4210,7 +4916,7 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 let git_binary = git_binary?;
-                let mut args = vec!["switch", "-c", &name];
+                let mut args = vec!["switch", KEEP_IGNORED_FILES, "-c", &name];
                 let base_branch_str;
                 if let Some(ref base) = base_branch {
                     base_branch_str = base.clone();
@@ -4343,6 +5049,35 @@ impl GitRepository for RealGitRepository {
             .boxed()
     }
 
+    fn current_branch(&self) -> BoxFuture<'_, Result<Option<String>>> {
+        let git = self.git_binary();
+        classify_task(
+            self.executor
+                .spawn(async move { current_branch_name(&git).await }),
+        )
+    }
+
+    fn undo_commit(
+        &self,
+        commit: String,
+        parent: String,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<()>> {
+        let git = self.git_binary_in_worktree();
+        classify_task(self.executor.spawn(async move {
+            let reason = format!("reset: moving to {parent}");
+            ensure_git_success(
+                git?.build_stable_command_with_env(
+                    &["update-ref", "-m", &reason, "HEAD", &parent, &commit],
+                    &env,
+                )
+                .output()
+                .await?,
+            )?;
+            anyhow::Ok(())
+        }))
+    }
+
     fn rebased_branch(&self) -> BoxFuture<'_, Result<Option<String>>> {
         let git_dir = self.path();
         self.executor
@@ -4372,7 +5107,7 @@ impl GitRepository for RealGitRepository {
             }
             let sha = String::from_utf8_lossy(&resolved.stdout).trim().to_string();
             ensure_git_success(
-                git.build_stable_command(&["checkout", "--detach", &sha, "--"])
+                git.build_stable_command(&["checkout", KEEP_IGNORED_FILES, "--detach", &sha, "--"])
                     .output()
                     .await?,
             )?;
@@ -4384,6 +5119,8 @@ impl GitRepository for RealGitRepository {
         let git = self.git_binary_in_worktree();
         classify_task(self.executor.spawn(async move {
             let git = git?;
+            ensure_forced_switch_keeps_local_files(&git, "checkout", &name, &HashMap::default())
+                .await?;
             ensure_git_success(
                 git.build_stable_command(&["checkout", "--force", &name, "--"])
                     .output()
@@ -4408,7 +5145,14 @@ impl GitRepository for RealGitRepository {
                 && current_branch_name(&git).await?.as_deref() == Some(name.as_str());
             let args: Vec<&str> = if checkout || overwrites_current_branch {
                 let flag = if overwrite { "-B" } else { "-b" };
-                vec!["checkout", flag, &name, &start_point, "--"]
+                vec![
+                    "checkout",
+                    KEEP_IGNORED_FILES,
+                    flag,
+                    &name,
+                    &start_point,
+                    "--",
+                ]
             } else if overwrite {
                 vec!["branch", "-f", &name, &start_point]
             } else {
@@ -4495,6 +5239,7 @@ impl GitRepository for RealGitRepository {
         let git = self.git_binary_in_worktree();
         classify_task(self.executor.spawn(async move {
             let git = git?;
+            ensure_forced_switch_keeps_local_files(&git, "reset", &commit, &env).await?;
             ensure_git_success(
                 git.build_stable_command_with_env(&["reset", "--hard", &commit, "--"], &env)
                     .output()
@@ -4651,8 +5396,15 @@ impl GitRepository for RealGitRepository {
         let git = self.git_binary_in_worktree();
         classify_task(self.executor.spawn(async move {
             let git = git?;
-            let mut args = vec!["checkout"];
+            let mut args = vec!["checkout", KEEP_IGNORED_FILES];
             if force {
+                ensure_forced_switch_keeps_local_files(
+                    &git,
+                    "checkout",
+                    &start_point,
+                    &HashMap::default(),
+                )
+                .await?;
                 args.push("--force");
             }
             args.extend([
@@ -4675,8 +5427,15 @@ impl GitRepository for RealGitRepository {
         let git = self.git_binary_in_worktree();
         classify_task(self.executor.spawn(async move {
             let git = git?;
-            let mut args = vec!["checkout"];
+            let mut args = vec!["checkout", KEEP_IGNORED_FILES];
             if force {
+                ensure_forced_switch_keeps_local_files(
+                    &git,
+                    "checkout",
+                    &name,
+                    &HashMap::default(),
+                )
+                .await?;
                 args.push("--force");
             }
             args.extend(["--ignore-other-worktrees", name.as_str(), "--"]);
@@ -4716,28 +5475,37 @@ impl GitRepository for RealGitRepository {
         let git_dir = self.path();
         classify_task(self.executor.spawn(async move {
             let git = git?;
-            let output = git
-                .build_stable_command_with_env(&["cherry-pick", "--continue"], &env)
-                .env("GIT_EDITOR", "true")
-                .output()
-                .await?;
-            if output.status.success() {
-                return anyhow::Ok(CherryPickOutcome::Completed {
-                    output: joined_output(&output),
-                });
+            let head_before = resolve_commit(&git, "HEAD").await?;
+            let mut step = "--continue";
+            loop {
+                let output = git
+                    .build_stable_command_with_env(&["cherry-pick", step], &env)
+                    .env("GIT_EDITOR", "true")
+                    .output()
+                    .await?;
+                let joined = joined_output(&output);
+                let in_progress =
+                    probe_operation_in_progress(&git_dir) == Some(RepositoryOperation::CherryPick);
+                if output.status.success() {
+                    return anyhow::Ok(if resolve_commit(&git, "HEAD").await? == head_before {
+                        CherryPickOutcome::Empty { output: joined }
+                    } else {
+                        CherryPickOutcome::Completed { output: joined }
+                    });
+                }
+                if !in_progress {
+                    return Err(git_failure_from_output(&output));
+                }
+                if joined.contains("CONFLICT") && has_unmerged_files(&git, &env).await? {
+                    return anyhow::Ok(CherryPickOutcome::Conflicted { output: joined });
+                }
+                if !joined.contains("previous cherry-pick is now empty")
+                    && !joined.contains("nothing to commit")
+                {
+                    return Err(git_failure_from_output(&output));
+                }
+                step = "--skip";
             }
-            let joined = joined_output(&output);
-            if joined.contains("previous cherry-pick is now empty")
-                || joined.contains("nothing to commit")
-            {
-                return anyhow::Ok(CherryPickOutcome::Empty { output: joined });
-            }
-            if probe_operation_in_progress(&git_dir) == Some(RepositoryOperation::CherryPick)
-                && joined.contains("CONFLICT")
-            {
-                return anyhow::Ok(CherryPickOutcome::Conflicted { output: joined });
-            }
-            Err(git_failure_from_output(&output))
         }))
     }
 
@@ -4817,15 +5585,31 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 let git_binary = git_binary?;
+                let base = match diff {
+                    DiffStatType::IndexToWorktree => None,
+                    DiffStatType::HeadToIndex | DiffStatType::HeadToWorktree => {
+                        Some(match resolve_commit(&git_binary, "HEAD").await? {
+                            Some(commit) => commit,
+                            None => empty_tree_oid(&git_binary).await?,
+                        })
+                    }
+                };
                 let mut args: Vec<String> = vec![
                     "diff".into(),
                     "--numstat".into(),
+                    "--diff-algorithm=histogram".into(),
                     "--no-renames".into(),
+                    "--no-ext-diff".into(),
+                    "--no-textconv".into(),
+                    "--no-color".into(),
                     "-z".into(),
                 ];
                 match diff {
-                    DiffStatType::HeadToIndex => args.extend(["--cached".into(), "HEAD".into()]),
-                    DiffStatType::HeadToWorktree => args.push("HEAD".into()),
+                    DiffStatType::HeadToIndex => {
+                        args.push("--cached".into());
+                        args.extend(base);
+                    }
+                    DiffStatType::HeadToWorktree => args.extend(base),
                     DiffStatType::IndexToWorktree => {}
                 }
                 if !path_prefixes.is_empty() {
@@ -4836,8 +5620,13 @@ impl GitRepository for RealGitRepository {
                             .map(|p| p.as_std_path().to_string_lossy().into_owned()),
                     );
                 }
-                let output = git_binary.run(&args).await?;
-                Ok(crate::status::parse_numstat(&output))
+                let mut command = git_binary.build_stable_command(&args);
+                if !path_prefixes.is_empty() {
+                    command.env(LITERAL_PATHSPECS_ENV, "1");
+                }
+                let output = ensure_git_success(command.output().await?)?;
+                let stdout = String::from_utf8(output.stdout)?;
+                Ok(crate::status::parse_numstat(&stdout))
             })
             .boxed()
     }
@@ -4851,20 +5640,27 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 let git = git?;
-                if !paths.is_empty() {
-                    let output = git
-                        .build_command(&["update-index", "--add", "--remove", "--"])
-                        .envs(env.iter())
-                        .args(paths.iter().map(|p| p.as_unix_str()))
-                        .output()
-                        .await?;
-                    anyhow::ensure!(
-                        output.status.success(),
-                        "Failed to stage paths:\n{}",
-                        String::from_utf8_lossy(&output.stderr),
-                    );
-                }
-                Ok(())
+                let (inside_replaced_folders, paths) =
+                    split_paths_inside_replaced_folders(&git.working_directory, paths)?;
+                let staged = async {
+                    run_pathspec_command(
+                        &git,
+                        &["update-index", "--force-remove"],
+                        &inside_replaced_folders,
+                        &env,
+                    )
+                    .await?;
+                    run_pathspec_command(
+                        &git,
+                        &["update-index", "--add", "--remove", "--replace"],
+                        &paths,
+                        &env,
+                    )
+                    .await
+                };
+                staged
+                    .await
+                    .map_err(|error| with_failure_prefix("Failed to stage paths:", error))
             })
             .boxed()
     }
@@ -4879,22 +5675,9 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 let git = git?;
-                if !paths.is_empty() {
-                    let output = git
-                        .build_command(&["reset", "--quiet", "--"])
-                        .envs(env.iter())
-                        .env(LITERAL_PATHSPECS_ENV, "1")
-                        .args(paths.iter().map(|p| p.as_std_path()))
-                        .output()
-                        .await?;
-
-                    anyhow::ensure!(
-                        output.status.success(),
-                        "Failed to unstage:\n{}",
-                        String::from_utf8_lossy(&output.stderr),
-                    );
-                }
-                Ok(())
+                run_pathspec_command(&git, &["reset", "--quiet"], &paths, &env)
+                    .await
+                    .map_err(|error| with_failure_prefix("Failed to unstage:", error))
             })
             .boxed()
     }
@@ -4908,48 +5691,25 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 let git = git?;
-                if !paths.is_empty() {
-                    let output = git
-                        .build_command(&["update-index", "--unresolve", "--"])
-                        .envs(env.iter())
-                        .args(paths.iter().map(|path| path.as_unix_str()))
-                        .output()
-                        .await?;
-                    anyhow::ensure!(
-                        output.status.success(),
-                        "Failed to unresolve paths:\n{}",
-                        String::from_utf8_lossy(&output.stderr),
-                    );
-                    let output = git
-                        .build_command(&["ls-files", "--unmerged", "-z", "--"])
-                        .envs(env.iter())
-                        .env(LITERAL_PATHSPECS_ENV, "1")
-                        .args(paths.iter().map(|path| path.as_unix_str()))
-                        .output()
-                        .await?;
-                    anyhow::ensure!(
-                        output.status.success(),
-                        "Failed to list unmerged paths:\n{}",
-                        String::from_utf8_lossy(&output.stderr),
-                    );
-                    let unmerged_listing = String::from_utf8_lossy(&output.stdout);
-                    for (checkout_mode, group) in conflict_checkout_groups(&unmerged_listing) {
-                        if group.is_empty() {
-                            continue;
-                        }
-                        let output = git
-                            .build_command(&["checkout", checkout_mode, "--"])
-                            .envs(env.iter())
-                            .env(LITERAL_PATHSPECS_ENV, "1")
-                            .args(group.iter())
-                            .output()
-                            .await?;
-                        anyhow::ensure!(
-                            output.status.success(),
-                            "Failed to recreate conflicted merge:\n{}",
-                            String::from_utf8_lossy(&output.stderr),
-                        );
-                    }
+                run_pathspec_command(&git, &["update-index", "--unresolve"], &paths, &env)
+                    .await
+                    .map_err(|error| with_failure_prefix("Failed to unresolve paths:", error))?;
+                let unmerged_listing = list_files(&git, &["--unmerged"], &paths, &env)
+                    .await
+                    .map_err(|error| {
+                        with_failure_prefix("Failed to list unmerged paths:", error)
+                    })?;
+                let unmerged_listing = String::from_utf8_lossy(&unmerged_listing);
+                for (checkout_mode, group) in conflict_checkout_groups(&unmerged_listing) {
+                    let group = group
+                        .iter()
+                        .map(RepoPath::new)
+                        .collect::<Result<Vec<_>>>()?;
+                    run_pathspec_command(&git, &["checkout", checkout_mode], &group, &env)
+                        .await
+                        .map_err(|error| {
+                            with_failure_prefix("Failed to recreate conflicted merge:", error)
+                        })?;
                 }
                 Ok(())
             })
@@ -4988,12 +5748,19 @@ impl GitRepository for RealGitRepository {
     ) -> BoxFuture<'_, Result<Vec<Option<Vec<u8>>>>> {
         let git = self.git_binary();
         classify_task(self.executor.spawn(async move {
-            futures::future::try_join_all(
-                revisions
-                    .iter()
-                    .map(|revision| load_filtered_revision(&git, revision)),
-            )
-            .await
+            let disabled_filter_drivers = disabled_filter_drivers(&git).await?;
+            let git = &git;
+            let disabled_filter_drivers = &disabled_filter_drivers;
+            let loads = revisions
+                .into_iter()
+                .map(|revision| async move {
+                    load_filtered_revision(git, disabled_filter_drivers, &revision).await
+                })
+                .collect::<Vec<_>>();
+            futures::stream::iter(loads)
+                .buffered(MAX_CONCURRENT_REVISION_LOADS)
+                .try_collect()
+                .await
         }))
     }
 
@@ -5148,37 +5915,13 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 let git = git?;
-                let deletions = staged_deletions_missing_from_worktree(&git, &paths, &env).await?;
-                run_pathspec_command(&git, &["reset", "--quiet"], &deletions, &env).await?;
-                let mut args = vec!["stash", "push", "--quiet", "--include-untracked"];
-                if let Some(message) = message.as_deref() {
-                    args.extend_from_slice(&["--message", message]);
+                ensure_stash_keeps_operation(&git)?;
+                if paths.is_empty() {
+                    push_stash(&git, &paths, message.as_deref(), &env).await
+                } else {
+                    stash_selected_paths(git, &paths, message.as_deref(), &env).await
                 }
-                args.push("--");
-                let mut command = git.build_command(&args);
-                command.envs(env.iter());
-                if !paths.is_empty() {
-                    command.env(LITERAL_PATHSPECS_ENV, "1");
-                }
-                let output = command
-                    .args(paths.iter().map(|p| p.as_unix_str()))
-                    .output()
-                    .await?;
-
-                if !output.status.success() {
-                    run_pathspec_command(
-                        &git,
-                        &["update-index", "--force-remove"],
-                        &deletions,
-                        &env,
-                    )
-                    .await?;
-                    anyhow::bail!(
-                        "Failed to stash:\n{}",
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                }
-                Ok(())
+                .map_err(|error| with_failure_prefix("Failed to stash:", error))
             })
             .boxed()
     }
@@ -5192,6 +5935,7 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 let git = git?;
+                ensure_stash_keeps_operation(&git)?;
                 let mut args = vec!["stash", "push", "--quiet"];
                 if let Some(message) = message.as_deref() {
                     args.extend_from_slice(&["--message", message]);
@@ -5217,6 +5961,7 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 let git = git?;
+                ensure_stash_keeps_operation(&git)?;
                 // `--staged` cannot be expressed as a pathspec: a partially staged
                 // file would otherwise have its unstaged hunks stashed too.
                 let mut args = vec!["stash", "push", "--quiet", "--staged"];
@@ -5245,6 +5990,7 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 let git = git?;
+                ensure_stash_keeps_local_files(&git, index, &env).await?;
                 let mut args = vec!["stash".to_string(), "pop".to_string()];
                 if restore_index {
                     args.push("--index".to_string());
@@ -5252,17 +5998,7 @@ impl GitRepository for RealGitRepository {
                 if let Some(index) = index {
                     args.push(format!("stash@{{{}}}", index));
                 }
-                let output = git
-                    .build_stable_command_with_env(&args, &env)
-                    .output()
-                    .await?;
-
-                anyhow::ensure!(
-                    output.status.success(),
-                    "Failed to stash pop:\n{}",
-                    joined_output(&output)
-                );
-                Ok(())
+                restore_stash(&git, &args, "Failed to stash pop:", &env).await
             })
             .boxed()
     }
@@ -5276,21 +6012,12 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 let git = git?;
+                ensure_stash_keeps_local_files(&git, index, &env).await?;
                 let mut args = vec!["stash".to_string(), "apply".to_string()];
                 if let Some(index) = index {
                     args.push(format!("stash@{{{}}}", index));
                 }
-                let output = git
-                    .build_stable_command_with_env(&args, &env)
-                    .output()
-                    .await?;
-
-                anyhow::ensure!(
-                    output.status.success(),
-                    "Failed to apply stash:\n{}",
-                    joined_output(&output)
-                );
-                Ok(())
+                restore_stash(&git, &args, "Failed to apply stash:", &env).await
             })
             .boxed()
     }
@@ -5342,7 +6069,6 @@ impl GitRepository for RealGitRepository {
             let mut cmd = git.build_command(&["commit", "--quiet", "-m"]);
             cmd.envs(env.iter())
                 .arg(&message.to_string())
-                .arg("--cleanup=strip")
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
 
@@ -5360,6 +6086,14 @@ impl GitRepository for RealGitRepository {
 
             if options.no_verify {
                 cmd.arg("--no-verify");
+            }
+
+            if options.include_tracked_changes {
+                cmd.arg("--all");
+            }
+
+            if options.strip_comments {
+                cmd.arg("--cleanup=strip");
             }
 
             if let Some((name, email)) = name_and_email {
@@ -5493,22 +6227,53 @@ impl GitRepository for RealGitRepository {
                 is_trusted,
             )
             .with_console(console);
-            let mut command = git.build_command(&["pull"]);
-            command.envs(env.iter());
-
-            if rebase {
-                command.arg("--rebase");
-            } else if !has_pull_preference(&git, &env).await? {
-                command.arg("--no-rebase");
-            }
-
-            command
+            let preference = if rebase {
+                PullPreference::Rebase
+            } else {
+                configured_pull_preference(&git, &env).await?
+            };
+            let mut fetch = git.build_command(&["fetch", "--write-fetch-head"]);
+            fetch
+                .envs(env.iter())
+                .arg(&remote_name)
+                .args(&branch_name)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut pull = git.build_command(&["pull"]);
+            pull.envs(env.iter())
+                .args(match preference {
+                    PullPreference::Rebase if rebase => Some("--rebase"),
+                    PullPreference::Unset => Some("--no-rebase"),
+                    PullPreference::Rebase | PullPreference::Merge => None,
+                })
                 .arg(remote_name)
                 .args(branch_name)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
 
-            run_git_command(env, ask_pass, command, executor).await
+            let ask_pass = open_askpass_session(&env, ask_pass, executor).await?;
+            if let Some(ask_pass) = &ask_pass {
+                use_askpass_session(&mut fetch, ask_pass, &env);
+                use_askpass_session(&mut pull, ask_pass, &env);
+            }
+            run_askpass_command(ask_pass, async {
+                let fetched = remote_command_output(fetch.output().await?)?;
+                match preference {
+                    PullPreference::Rebase => {
+                        ensure_rebase_keeps_local_files(&git, "pull", "FETCH_HEAD", None, &env)
+                            .await?;
+                    }
+                    PullPreference::Unset | PullPreference::Merge => {
+                        ensure_merge_keeps_local_files(&git, "pull", "FETCH_HEAD", &env).await?;
+                    }
+                }
+                let pulled = remote_command_output(pull.output().await?)?;
+                Ok(RemoteCommandOutput {
+                    stdout: pulled.stdout,
+                    stderr: fetched.stderr + &pulled.stderr,
+                })
+            })
+            .await
         }
         .boxed()
     }
@@ -6046,7 +6811,12 @@ impl GitRepository for RealGitRepository {
                 return Ok(());
             }
             let log_source_args = log_source.get_args()?;
-            let mut git_log_command = vec!["log", GRAPH_COMMIT_FORMAT, log_order.as_arg()];
+            let mut git_log_command = vec![
+                "log",
+                GRAPH_COMMIT_FORMAT,
+                GRAPH_DECORATION,
+                log_order.as_arg(),
+            ];
             git_log_command.extend(log_source_args.iter().map(|arg| arg.as_ref()));
             let mut command = git.build_command(&git_log_command);
             command.env(LITERAL_PATHSPECS_ENV, "1");
@@ -6215,6 +6985,7 @@ impl GitRepository for RealGitRepository {
                 "log",
                 max_count_arg.as_str(),
                 "--full-diff",
+                "--root",
                 "--no-renames",
                 "--name-only",
                 "-z",
@@ -6287,6 +7058,8 @@ impl GitRepository for RealGitRepository {
                 args.push("-x".to_string());
             }
             args.extend(commits.iter().rev().map(ToString::to_string));
+            ensure_commits_keep_local_files(&git, "cherry-pick", "--diff-filter=d", &commits, &env)
+                .await?;
             let application = apply_commits(
                 &git,
                 &git_dir,
@@ -6317,6 +7090,8 @@ impl GitRepository for RealGitRepository {
             let git = git?;
             let mut args = vec!["revert".to_string(), "--no-edit".to_string()];
             args.extend(commits.iter().map(ToString::to_string));
+            ensure_commits_keep_local_files(&git, "revert", "--diff-filter=a", &commits, &env)
+                .await?;
             let application = apply_commits(
                 &git,
                 &git_dir,
@@ -7051,6 +7826,7 @@ impl GitBinary {
         // and anything after that separator is read as a pathspec rather than as
         // an option.
         let subcommand_index = command.get_args().count();
+        let is_stash = args.first().is_some_and(|name| name.as_ref() == "stash");
         let mut args = args.iter();
         if let Some(subcommand) = args.next() {
             let is_diff = subcommand.as_ref() == "diff";
@@ -7068,7 +7844,7 @@ impl GitBinary {
         let console = self
             .console
             .clone()
-            .filter(|_| self.index_file_path.is_none())
+            .filter(|_| self.index_file_path.is_none() || is_stash)
             .map(|sink| GitCommandConsole {
                 sink,
                 working_directory: self.working_directory.clone(),
@@ -7094,7 +7870,7 @@ impl GitBinary {
     {
         let mut command = self.build_command(args);
         command.envs(env.iter());
-        command.env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0");
+        command.env("GIT_TERMINAL_PROMPT", "0");
         command
     }
 
@@ -7184,13 +7960,40 @@ impl GitCommand {
         self
     }
 
+    fn use_english_output(&mut self) {
+        self.command
+            .env("LC_ALL", ENGLISH_UTF8_LOCALE)
+            .env("LANGUAGE", "");
+    }
+
     pub(crate) fn spawn(&mut self) -> std::io::Result<GitChild> {
+        self.use_english_output();
         let console = self.start_console_run();
         let child = self.command.spawn()?;
         Ok(GitChild { child, console })
     }
 
+    async fn output_with_input(&mut self, input: &[u8]) -> Result<Output> {
+        let mut child = self
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stdin = child.stdin.take().context("git process has no stdin")?;
+        let write = async move {
+            stdin.write_all(input).await?;
+            stdin.close().await
+        };
+        let (written, output) = futures::join!(write, child.output());
+        let output = output?;
+        if output.status.success() {
+            written.context("writing to git")?;
+        }
+        Ok(output)
+    }
+
     pub(crate) async fn output(&mut self) -> std::io::Result<Output> {
+        self.use_english_output();
         let console = self.start_console_run();
         let output = self.command.output().await?;
         if let Some(console) = console {
@@ -7317,38 +8120,55 @@ async fn run_git_command_collecting_output<OutputFuture>(
 where
     OutputFuture: Future<Output = std::io::Result<Output>>,
 {
-    if env.contains_key("GIT_ASKPASS") {
-        let git_process = command.spawn()?;
-        let output = collect_output(git_process).await?;
-        remote_command_output(output)
-    } else {
-        let ask_pass = AskPassSession::new(executor, ask_pass).await?;
-        command
-            .env("GIT_ASKPASS", ask_pass.script_path())
-            .env("SSH_ASKPASS", ask_pass.script_path())
-            .env("SSH_ASKPASS_REQUIRE", "force");
-
-        if !env.contains_key("GIT_CONFIG_COUNT")
-            && let Some(gpg_wrapper) = ask_pass.gpg_wrapper_path()
-        {
-            command
-                .env("GIT_CONFIG_COUNT", "1")
-                .env("GIT_CONFIG_KEY_0", "gpg.program")
-                .env("GIT_CONFIG_VALUE_0", gpg_wrapper);
-        }
-
-        #[cfg(target_os = "windows")]
-        command.env("ZED_ASKPASS_SOCKET", ask_pass.socket_path());
-        let git_process = command.spawn()?;
-
-        run_askpass_command(ask_pass, collect_output(git_process)).await
+    let ask_pass = open_askpass_session(&env, ask_pass, executor).await?;
+    if let Some(ask_pass) = &ask_pass {
+        use_askpass_session(&mut command, ask_pass, &env);
     }
+    let output = collect_output(command.spawn()?);
+    run_askpass_command(ask_pass, async { remote_command_output(output.await?) }).await
 }
 
-async fn run_askpass_command(
-    mut ask_pass: AskPassSession,
-    git_output: impl Future<Output = std::io::Result<Output>>,
-) -> anyhow::Result<RemoteCommandOutput> {
+async fn open_askpass_session(
+    env: &HashMap<String, String>,
+    ask_pass: AskPassDelegate,
+    executor: BackgroundExecutor,
+) -> Result<Option<AskPassSession>> {
+    if env.contains_key("GIT_ASKPASS") {
+        return Ok(None);
+    }
+    Ok(Some(AskPassSession::new(executor, ask_pass).await?))
+}
+
+fn use_askpass_session(
+    command: &mut GitCommand,
+    ask_pass: &AskPassSession,
+    env: &HashMap<String, String>,
+) {
+    command
+        .env("GIT_ASKPASS", ask_pass.script_path())
+        .env("SSH_ASKPASS", ask_pass.script_path())
+        .env("SSH_ASKPASS_REQUIRE", "force");
+
+    if !env.contains_key("GIT_CONFIG_COUNT")
+        && let Some(gpg_wrapper) = ask_pass.gpg_wrapper_path()
+    {
+        command
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "gpg.program")
+            .env("GIT_CONFIG_VALUE_0", gpg_wrapper);
+    }
+
+    #[cfg(target_os = "windows")]
+    command.env("ZED_ASKPASS_SOCKET", ask_pass.socket_path());
+}
+
+async fn run_askpass_command<T>(
+    ask_pass: Option<AskPassSession>,
+    git_operation: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let Some(mut ask_pass) = ask_pass else {
+        return git_operation.await;
+    };
     select_biased! {
         // Git can legitimately run long without prompting (e.g. large fetches,
         // hooks), so completion is determined by the process itself.
@@ -7363,10 +8183,7 @@ async fn run_askpass_command(
                 }
             }
         }
-        output = git_output.fuse() => {
-            let output = output?;
-            remote_command_output(output)
-        }
+        output = git_operation.fuse() => output,
     }
 }
 
@@ -7683,7 +8500,12 @@ async fn read_graph_commits(
     log_order: LogOrder,
     args: &[Cow<'_, str>],
 ) -> Result<Vec<Arc<InitialGraphCommitData>>> {
-    let mut command_args = vec!["log", GRAPH_COMMIT_FORMAT, log_order.as_arg()];
+    let mut command_args = vec![
+        "log",
+        GRAPH_COMMIT_FORMAT,
+        GRAPH_DECORATION,
+        log_order.as_arg(),
+    ];
     command_args.extend(args.iter().map(|argument| argument.as_ref()));
     let output = git
         .build_command(&command_args)
@@ -11134,14 +11956,14 @@ exit 2
     }
 
     #[test]
-    fn test_parse_worktrees_from_str() {
+    fn test_parse_worktrees() {
         // Empty input
-        let result = parse_worktrees_from_str("", None);
+        let result = parse_worktrees(b"", None);
         assert!(result.is_empty());
 
         // Single worktree (main)
-        let input = "worktree /home/user/project\nHEAD abc123def\nbranch refs/heads/main\n\n";
-        let result = parse_worktrees_from_str(input, Some(Path::new("/home/user/project")));
+        let input = b"worktree /home/user/project\0HEAD abc123def\0branch refs/heads/main\0\0";
+        let result = parse_worktrees(input, Some(Path::new("/home/user/project")));
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].path, PathBuf::from("/home/user/project"));
         assert_eq!(result[0].sha.as_ref(), "abc123def");
@@ -11150,9 +11972,9 @@ exit 2
         assert!(!result[0].is_bare);
 
         // Multiple worktrees
-        let input = "worktree /home/user/project-wt\nHEAD def456\nbranch refs/heads/feature\n\n\
-                      worktree /home/user/project\nHEAD abc123\nbranch refs/heads/main\n\n";
-        let result = parse_worktrees_from_str(input, Some(Path::new("/home/user/project")));
+        let input = b"worktree /home/user/project-wt\0HEAD def456\0branch refs/heads/feature\0\0\
+                      worktree /home/user/project\0HEAD abc123\0branch refs/heads/main\0\0";
+        let result = parse_worktrees(input, Some(Path::new("/home/user/project")));
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].path, PathBuf::from("/home/user/project-wt"));
         assert_eq!(result[0].ref_name, Some("refs/heads/feature".into()));
@@ -11164,9 +11986,9 @@ exit 2
         assert!(!result[1].is_bare);
 
         // Detached HEAD entry (included with ref_name: None)
-        let input = "worktree /home/user/project\nHEAD abc123\nbranch refs/heads/main\n\n\
-                      worktree /home/user/detached\nHEAD def456\ndetached\n\n";
-        let result = parse_worktrees_from_str(input, Some(Path::new("/home/user/project")));
+        let input = b"worktree /home/user/project\0HEAD abc123\0branch refs/heads/main\0\0\
+                      worktree /home/user/detached\0HEAD def456\0detached\0\0";
+        let result = parse_worktrees(input, Some(Path::new("/home/user/project")));
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].path, PathBuf::from("/home/user/project"));
         assert_eq!(result[0].ref_name, Some("refs/heads/main".into()));
@@ -11178,9 +12000,9 @@ exit 2
         assert!(!result[1].is_bare);
 
         // Bare repo entry with no main worktree.
-        let input = "worktree /home/user/bare.git\nHEAD abc123\nbare\n\n\
-                      worktree /home/user/project\nHEAD def456\nbranch refs/heads/main\n\n";
-        let result = parse_worktrees_from_str(input, None);
+        let input = b"worktree /home/user/bare.git\0HEAD abc123\0bare\0\0\
+                      worktree /home/user/project\0HEAD def456\0branch refs/heads/main\0\0";
+        let result = parse_worktrees(input, None);
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].path, PathBuf::from("/home/user/bare.git"));
         assert_eq!(result[0].ref_name, None);
@@ -11192,10 +12014,10 @@ exit 2
         assert!(!result[1].is_bare);
 
         // Extra porcelain lines (locked, prunable) should be ignored
-        let input = "worktree /home/user/project\nHEAD abc123\nbranch refs/heads/main\n\n\
-                      worktree /home/user/locked-wt\nHEAD def456\nbranch refs/heads/locked-branch\nlocked\n\n\
-                      worktree /home/user/prunable-wt\nHEAD 789aaa\nbranch refs/heads/prunable-branch\nprunable\n\n";
-        let result = parse_worktrees_from_str(input, Some(Path::new("/home/user/project")));
+        let input = b"worktree /home/user/project\0HEAD abc123\0branch refs/heads/main\0\0\
+                      worktree /home/user/locked-wt\0HEAD def456\0branch refs/heads/locked-branch\0locked\0\0\
+                      worktree /home/user/prunable-wt\0HEAD 789aaa\0branch refs/heads/prunable-branch\0prunable\0\0";
+        let result = parse_worktrees(input, Some(Path::new("/home/user/project")));
         assert_eq!(result.len(), 3);
         assert_eq!(result[0].path, PathBuf::from("/home/user/project"));
         assert_eq!(result[0].ref_name, Some("refs/heads/main".into()));
@@ -11209,25 +12031,6 @@ exit 2
             Some("refs/heads/prunable-branch".into())
         );
         assert!(!result[2].is_main);
-
-        // Leading/trailing whitespace on lines should be tolerated
-        let input =
-            "  worktree /home/user/project  \n  HEAD abc123  \n  branch refs/heads/main  \n\n";
-        let result = parse_worktrees_from_str(input, Some(Path::new("/home/user/project")));
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].path, PathBuf::from("/home/user/project"));
-        assert_eq!(result[0].sha.as_ref(), "abc123");
-        assert_eq!(result[0].ref_name, Some("refs/heads/main".into()));
-        assert!(result[0].is_main);
-
-        // Windows-style line endings should be handled
-        let input = "worktree /home/user/project\r\nHEAD abc123\r\nbranch refs/heads/main\r\n\r\n";
-        let result = parse_worktrees_from_str(input, Some(Path::new("/home/user/project")));
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].path, PathBuf::from("/home/user/project"));
-        assert_eq!(result[0].sha.as_ref(), "abc123");
-        assert_eq!(result[0].ref_name, Some("refs/heads/main".into()));
-        assert!(result[0].is_main);
     }
 
     #[gpui::test]
@@ -13431,6 +14234,7 @@ exit 2
                 RebaseAction::Start {
                     upstream: "main".to_string(),
                     branch: Some("feature".to_string()),
+                    fork_point: false,
                 },
                 Arc::new(test_commit_envs()),
             )
@@ -13463,6 +14267,7 @@ exit 2
                 RebaseAction::Start {
                     upstream: "no-such-ref".to_string(),
                     branch: None,
+                    fork_point: false,
                 },
                 Arc::new(test_commit_envs()),
             )
@@ -13488,6 +14293,7 @@ exit 2
                 RebaseAction::Start {
                     upstream: "main".to_string(),
                     branch: Some("feature".to_string()),
+                    fork_point: false,
                 },
                 env.clone(),
             )
@@ -13529,6 +14335,7 @@ exit 2
                 RebaseAction::Start {
                     upstream: "main".to_string(),
                     branch: Some("feature".to_string()),
+                    fork_point: false,
                 },
                 env.clone(),
             )
@@ -13585,6 +14392,7 @@ exit 2
                 RebaseAction::Start {
                     upstream: "main".to_string(),
                     branch: Some("feature".to_string()),
+                    fork_point: false,
                 },
                 env.clone(),
             )
@@ -14995,5 +15803,207 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
         assert!(untracked.contains("nothing added to commit but untracked files present"));
         assert!(cherry_pick_stderr.contains("previous cherry-pick is now empty"));
         assert!(!"Already up to date".contains("nothing to commit"));
+    }
+
+    #[gpui::test]
+    async fn test_checkout_force_keeps_untracked_files_when_a_tag_shares_the_branch_name(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("repository directory");
+        let path = directory.path();
+        init_repo_with_base_commit(path);
+        git_command(path, ["tag", "release"]);
+        git_command(path, ["checkout", "-b", "release"]);
+        commit_file(path, "local.txt", "committed\n", "add local.txt");
+        git_command(path, ["checkout", "main"]);
+        fs::write(path.join("local.txt"), "untracked\n").expect("untracked file");
+
+        let result = open_real_repository(path, cx)
+            .checkout_force("release".into())
+            .await;
+
+        assert!(result.is_err(), "the untracked file would be overwritten");
+        assert_eq!(
+            fs::read_to_string(path.join("local.txt")).expect("untracked file"),
+            "untracked\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_rebase_keeps_ignored_files_when_a_tag_shares_the_branch_name(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("repository directory");
+        let path = directory.path();
+        init_repo_with_base_commit(path);
+        git_command(path, ["tag", "release"]);
+        git_command(path, ["checkout", "-b", "release"]);
+        commit_file(path, "local.txt", "committed\n", "add local.txt");
+        git_command(path, ["checkout", "main"]);
+        fs::write(path.join(".git/info/exclude"), "local.txt\n").expect("exclude file");
+        fs::write(path.join("local.txt"), "ignored\n").expect("ignored file");
+
+        let result = open_real_repository(path, cx)
+            .rebase(
+                RebaseAction::Start {
+                    upstream: "main".into(),
+                    branch: Some("release".into()),
+                    fork_point: false,
+                },
+                Arc::new(HashMap::default()),
+            )
+            .await;
+
+        assert!(result.is_err(), "the ignored file would be overwritten");
+        assert_eq!(
+            fs::read_to_string(path.join("local.txt")).expect("ignored file"),
+            "ignored\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_show_resolves_an_annotated_tag_to_its_commit(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("repository directory");
+        let path = directory.path();
+        init_repo_with_base_commit(path);
+        git_command(path, ["tag", "-a", "v1.0", "-m", "release"]);
+
+        let details = open_real_repository(path, cx)
+            .show("v1.0".into())
+            .await
+            .expect("an annotated tag names a commit");
+
+        assert_eq!(
+            details.sha.as_ref(),
+            git_command_output(path, ["rev-parse", "v1.0^{commit}"])
+        );
+    }
+
+    #[gpui::test]
+    async fn test_branches_report_an_unborn_head_beside_fetched_branches(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let (remote_directory, _clone_directory) =
+            clone_remote_repository_with_main_and_feature(directory.path());
+        let path = directory.path().join("fetched");
+        git_init_repo(&path);
+        git_command(
+            &path,
+            [
+                OsString::from("remote"),
+                OsString::from("add"),
+                OsString::from("origin"),
+                remote_directory.into(),
+            ],
+        );
+        git_command(&path, ["fetch", "origin"]);
+
+        let branches = open_real_repository(&path, cx)
+            .branches()
+            .await
+            .expect("branches")
+            .branches;
+
+        let head = branches.iter().find(|branch| branch.is_head);
+        assert_eq!(
+            head.map(|branch| branch.ref_name.as_ref()),
+            Some("refs/heads/main")
+        );
+    }
+
+    #[gpui::test]
+    async fn test_graph_ref_names_stay_short_when_git_decorates_full_names(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("repository directory");
+        let path = directory.path();
+        init_repo_with_base_commit(path);
+        git_command(path, ["tag", "v1"]);
+        git_command(path, ["config", "log.decorate", "full"]);
+        let repository = open_real_repository(path, cx);
+        let (sender, receiver) = smol::channel::unbounded();
+
+        repository
+            .initial_graph_data(LogSource::All, LogOrder::DateOrder, sender)
+            .await
+            .expect("graph data");
+
+        let mut ref_names = Vec::new();
+        while let Ok(chunk) = receiver.try_recv() {
+            ref_names.extend(
+                chunk
+                    .iter()
+                    .flat_map(|commit| commit.ref_names.iter().map(ToString::to_string)),
+            );
+        }
+        ref_names.sort();
+        assert_eq!(ref_names, ["HEAD -> main", "tag: v1"]);
+    }
+
+    #[gpui::test]
+    async fn test_load_commit_lists_the_files_of_a_root_commit_without_show_root(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("repository directory");
+        let path = directory.path();
+        init_repo_with_base_commit(path);
+        git_command(path, ["config", "log.showRoot", "false"]);
+        let root = git_command_output(path, ["rev-parse", "HEAD"]);
+
+        let diff = open_real_repository(path, cx)
+            .load_commit(root, false, cx.to_async())
+            .await
+            .expect("commit diff");
+
+        assert_eq!(diff.files.len(), 1);
+    }
+
+    #[gpui::test]
+    async fn test_status_of_a_file_name_that_looks_like_pathspec_magic(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("repository directory");
+        let path = directory.path();
+        init_repo_with_base_commit(path);
+        fs::write(path.join(":notes"), "one\n").expect("file");
+        fs::write(path.join("notes"), "two\n").expect("file");
+
+        let status = open_real_repository(path, cx)
+            .status(&[repo_path(":notes")])
+            .await
+            .expect("status");
+
+        let paths = status
+            .entries
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, [repo_path(":notes")]);
+    }
+
+    #[gpui::test]
+    async fn test_blame_labels_a_tag_that_shares_its_name_with_a_branch(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("repository directory");
+        let path = directory.path();
+        init_repo_with_base_commit(path);
+        git_command(path, ["tag", "v1"]);
+        git_command(path, ["branch", "v1"]);
+
+        let blame = open_real_repository(path, cx)
+            .blame(
+                repo_path("file.txt"),
+                Rope::from("base\n"),
+                LineEnding::Unix,
+            )
+            .await
+            .expect("blame");
+
+        let tag_names = blame.tag_names.values().flatten().collect::<Vec<_>>();
+        assert_eq!(tag_names, ["v1"]);
     }
 }

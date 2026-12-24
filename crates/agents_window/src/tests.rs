@@ -145,7 +145,7 @@ pub(crate) mod window {
     pub(crate) fn open(
         app_state: Arc<AppState>,
         folders: Vec<PathBuf>,
-        launcher: Arc<FakeLauncher>,
+        launcher: Arc<dyn crate::acp::AgentLauncher>,
         cx: &mut TestAppContext,
     ) -> (Entity<AgentsWindow>, VisualTestContext) {
         let services = AgentsServices {
@@ -3575,6 +3575,112 @@ pub(crate) mod window {
             cx.try_global::<AgentActivity>()
                 .and_then(|activity| activity.project_activity(Path::new("/code/app")))
         })
+    }
+
+    #[gpui::test]
+    async fn session_activity_follows_the_symlink_to_the_open_project(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree("/code", json!({})).await;
+        fs.insert_tree("/trees/feature", json!({})).await;
+        fs.insert_symlink("/code/app", PathBuf::from("/trees/feature"))
+            .await;
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            cx,
+        );
+        add_session(&view, Harness::KiroCli, "start", &mut cx);
+        cx.update(|_, cx| {
+            cx.update_global::<AgentActivity, _>(|activity, _| {
+                let root = Path::new("/trees/feature");
+                assert_eq!(
+                    activity.project_activity(root),
+                    Some(ActivityIndicatorKind::Completed)
+                );
+                activity.visit_project(root);
+                assert_eq!(activity.project_activity(Path::new("/code/app")), None);
+            });
+        });
+    }
+
+    struct MissingProgram;
+
+    impl crate::acp::AgentLauncher for MissingProgram {
+        fn launch(
+            &self,
+            _: &AgentCommand,
+            _: &Path,
+            _: &gpui::BackgroundExecutor,
+        ) -> anyhow::Result<crate::acp::AgentTransport> {
+            anyhow::bail!("no such file or directory")
+        }
+
+        fn home_directory(&self) -> PathBuf {
+            PathBuf::from("/home/nobody")
+        }
+    }
+
+    #[gpui::test]
+    async fn an_agent_that_cannot_start_shows_as_failed(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            Arc::new(MissingProgram),
+            cx,
+        );
+
+        add_session(&view, Harness::KiroCli, "start", &mut cx);
+
+        assert_eq!(
+            project_activity(&mut cx),
+            Some(ActivityIndicatorKind::Failed)
+        );
+    }
+
+    #[gpui::test]
+    async fn retrying_keeps_what_was_typed_after_the_failure(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let launcher = Arc::new(FakeLauncher::new(
+            |message: &Value, agent: &FakeAgentHandle| {
+                let id = &message["id"];
+                match method(message) {
+                    Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                    Some("session/new") => agent.fail(id, "the folder is gone"),
+                    _ => {}
+                }
+            },
+        ));
+        let (view, mut cx) = open(app_state, vec![PathBuf::from("/code/app")], launcher, cx);
+        let failed = add_session(&view, Harness::KiroCli, "start", &mut cx);
+        view.update_in(&mut cx, |this, window, cx| {
+            let session = this.active_session().expect("a session is active");
+            let composer = session
+                .view
+                .read(cx)
+                .composer_area
+                .read(cx)
+                .composer()
+                .clone();
+            composer.update(cx, |composer, cx| {
+                composer.set_text("and add tests", window, cx)
+            });
+        });
+        cx.run_until_parked();
+
+        cx.dispatch_action(RetrySession);
+        cx.run_until_parked();
+
+        view.read_with(&cx, |this, cx| {
+            let session = this.active_session().expect("a session is active");
+            assert_ne!(session.id, failed, "the session was started again");
+            assert_eq!(
+                session.view.read(cx).composer_area.read(cx).draft(cx).text,
+                "and add tests"
+            );
+        });
     }
 
     async fn session_tab_activity_lifecycle(harness: Harness, cx: &mut TestAppContext) {

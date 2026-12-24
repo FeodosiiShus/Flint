@@ -883,7 +883,7 @@ impl TitleBar {
                 let activity_debug_title = tab.title.clone();
                 let agent_activity = cx
                     .try_global::<AgentActivity>()
-                    .and_then(|activity| activity.project_activity(tab.path.as_ref()));
+                    .and_then(|activity| activity.workspace_activity(tab.workspace.read(cx), cx));
                 let dragged = DraggedProjectTab {
                     workspace: tab.workspace.clone(),
                     title: tab.title.clone(),
@@ -1078,13 +1078,7 @@ impl TitleBar {
                                         .debug_selector(move || {
                                             format!("PROJECT_TAB_{label}-{activity_debug_title}")
                                         })
-                                        .child(
-                                            ActivityIndicator::new(
-                                                ("project-tab-activity", workspace_id.as_u64()),
-                                                kind,
-                                            )
-                                            .size(IconSize::Small),
-                                        ),
+                                        .child(ActivityIndicator::new(kind).size(IconSize::Small)),
                                 )
                             }),
                     );
@@ -1958,6 +1952,42 @@ mod tests {
             cx.debug_bounds("PROJECT_TAB-zed").is_some(),
             "the newly active project's title bar shows the same tabs"
         );
+    }
+
+    #[gpui::test]
+    async fn project_tab_includes_activity_from_secondary_worktrees(cx: &mut TestAppContext) {
+        let (workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
+        let (fs, project) = workspace.read_with(cx, |workspace, _| {
+            (
+                workspace.app_state().fs.clone(),
+                workspace.project().clone(),
+            )
+        });
+        let root = Path::new("/worktrees/feature");
+        fs.create_dir(root).await.expect("create secondary root");
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(root, true, cx)
+            })
+            .await
+            .expect("add secondary worktree");
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            cx.update_default_global::<AgentActivity, _>(|activity, _| {
+                let primary = activity.register_session(PathBuf::from(PROJECT_ROOT));
+                activity.session_turn_finished(primary);
+                let secondary = activity.register_session(root.join("src"));
+                activity.session_working(secondary);
+            });
+        });
+        draw_title_bar(cx);
+        let indicator = project_tab_bounds(cx, "PROJECT_TAB_SNAKE-flint");
+        assert!(
+            quads_inside(cx, indicator).len() >= 5,
+            "the running indicator paints its dots"
+        );
+        assert_eq!(cx.debug_bounds("PROJECT_TAB_COMPLETED-flint"), None);
     }
 
     #[gpui::test]

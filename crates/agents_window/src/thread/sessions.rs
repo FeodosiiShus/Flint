@@ -516,9 +516,10 @@ impl AgentThread {
             request,
             kept,
             "Could not resume the session",
-            move |this| {
+            move |this, cx| {
                 if picking_up_terminal {
                     this.omp.in_terminal = false;
+                    this.arm_schedule(cx);
                 }
             },
             cx,
@@ -553,7 +554,7 @@ impl AgentThread {
             request,
             kept,
             "Could not start a new conversation",
-            |_| {},
+            |_, _| {},
             cx,
         );
     }
@@ -586,7 +587,7 @@ impl AgentThread {
         request: impl Future<Output = Result<OpenedSession>> + 'static,
         kept: Vec<KeptChoice>,
         failure: &'static str,
-        on_open: impl FnOnce(&mut Self) + 'static,
+        on_open: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let loading = self.begin_loading(loading, cx);
@@ -602,7 +603,7 @@ impl AgentThread {
                 match opened {
                     Ok(opened) => {
                         this.adopt_session(opened);
-                        on_open(this);
+                        on_open(this, cx);
                         Some(this.set_up_session(kept, false, cx))
                     }
                     Err(error) => {

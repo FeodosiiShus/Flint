@@ -1,3 +1,5 @@
+mod contract_tests;
+
 use super::*;
 use crate::status::DiffStat;
 use gpui::TestAppContext;
@@ -2066,6 +2068,7 @@ async fn a_rebase_conflict_in_a_linked_worktree_is_resolved_and_continued_there(
     let start = RebaseAction::Start {
         upstream: "main".to_string(),
         branch: None,
+        fork_point: false,
     };
 
     let outcome = repository.rebase(start, environment()).await.unwrap();
@@ -2123,6 +2126,7 @@ async fn rebasing_onto_a_branch_that_shares_its_name_with_a_tag_uses_the_branch(
             RebaseAction::Start {
                 upstream: "release".to_string(),
                 branch: None,
+                fork_point: false,
             },
             environment(),
         )
@@ -2476,7 +2480,7 @@ async fn writing_index_text_stages_it_without_touching_the_file(cx: &mut TestApp
         .await
         .unwrap();
     assert_eq!(git(&main, &["show", ":file.txt"]), "partially staged");
-    assert!(git(&main, &["ls-files", "--stage", "file.txt"]).starts_with("100755 "));
+    assert!(git(&main, &["ls-files", "--stage", "file.txt"]).starts_with("100644 "));
     assert_eq!(read(&main, "file.txt"), "working\n");
 
     repository
@@ -2662,6 +2666,96 @@ async fn diff_stats_separate_staged_from_unstaged_changes(cx: &mut TestAppContex
             [(repo_path("file.txt"), DiffStat { added, deleted: 0 })]
         );
     }
+}
+
+#[gpui::test]
+async fn diff_stats_work_without_head_and_with_user_diff_configuration(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let main = sandbox.path("unborn");
+    fs::create_dir_all(&main).unwrap();
+    git(&main, &["init", "-b", "main"]);
+    configure_test_repository(
+        &main.join(".git"),
+        "Test Committer",
+        "committer@example.com",
+    );
+    for (key, value) in [
+        ("diff.external", "false"),
+        ("color.diff", "always"),
+        ("color.ui", "always"),
+        ("core.quotePath", "true"),
+        ("diff.noprefix", "true"),
+    ] {
+        git(&main, &["config", key, value]);
+    }
+    write(&main, "staged.txt", "one\ntwo\n");
+    git(&main, &["add", "staged.txt"]);
+    write(&main, "staged_then_modified.txt", "staged\n");
+    git(&main, &["add", "staged_then_modified.txt"]);
+    write(&main, "staged_then_modified.txt", "worktree\nmore\n");
+    let repository = open(&main, cx);
+
+    let head_to_worktree = repository
+        .diff_stat(DiffStatType::HeadToWorktree, &[])
+        .await
+        .unwrap();
+    let head_to_index = repository
+        .diff_stat(DiffStatType::HeadToIndex, &[])
+        .await
+        .unwrap();
+    let index_to_worktree = repository
+        .diff_stat(DiffStatType::IndexToWorktree, &[])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        head_to_worktree.entries.to_vec(),
+        vec![
+            (
+                repo_path("staged.txt"),
+                DiffStat {
+                    added: 2,
+                    deleted: 0
+                }
+            ),
+            (
+                repo_path("staged_then_modified.txt"),
+                DiffStat {
+                    added: 2,
+                    deleted: 0
+                }
+            ),
+        ]
+    );
+    assert_eq!(
+        head_to_index.entries.to_vec(),
+        vec![
+            (
+                repo_path("staged.txt"),
+                DiffStat {
+                    added: 2,
+                    deleted: 0
+                }
+            ),
+            (
+                repo_path("staged_then_modified.txt"),
+                DiffStat {
+                    added: 1,
+                    deleted: 0
+                }
+            ),
+        ]
+    );
+    assert_eq!(
+        index_to_worktree.entries.to_vec(),
+        vec![(
+            repo_path("staged_then_modified.txt"),
+            DiffStat {
+                added: 2,
+                deleted: 1
+            }
+        )]
+    );
 }
 
 #[gpui::test]

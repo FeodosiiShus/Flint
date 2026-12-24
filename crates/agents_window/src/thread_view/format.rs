@@ -5,7 +5,7 @@ use std::{path::Path, time::Duration};
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use ui::prelude::*;
 
-use crate::thread::{ComputedDiff, Subagent, ToolEntry, TurnStats};
+use crate::thread::{ComputedDiff, DiffState, Subagent, ToolEntry, TurnStats};
 
 pub(crate) fn line_counts(added: usize, removed: usize) -> AnyElement {
     h_flex()
@@ -27,6 +27,15 @@ pub(crate) fn total_counts(diffs: &[ComputedDiff]) -> (usize, usize) {
     diffs.iter().fold((0, 0), |(added, removed), diff| {
         (added + diff.added, removed + diff.removed)
     })
+}
+
+/// `None` while a diff is still being compared or is too large to be, as its counts would
+/// read as `+0 -0`.
+pub(crate) fn total_counts_if_ready(diffs: &[ComputedDiff]) -> Option<(usize, usize)> {
+    diffs
+        .iter()
+        .all(|diff| diff.state == DiffState::Ready)
+        .then(|| total_counts(diffs))
 }
 
 pub(crate) fn files_changed_label(count: usize) -> String {

@@ -468,6 +468,42 @@ async fn keywords_glow_only_for_harnesses_that_act_on_them(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn the_model_picker_opens_on_the_current_model(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let mut models = omp_models();
+    models[0]["currentValue"] = json!("anthropic/claude-haiku-4-5");
+    let launcher = agent(json!([]), models);
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    let picker = view.update_in(cx, |view, window, cx| {
+        let option = view
+            .thread
+            .read(cx)
+            .option(OptionCategory::Model)
+            .cloned()
+            .expect("omp's models");
+        let delegate = ModelPickerDelegate::new(view.thread.downgrade(), &option);
+        cx.new(|cx| Picker::list(delegate, window, cx).popover())
+    });
+    cx.run_until_parked();
+
+    picker.update_in(cx, |picker, window, cx| {
+        picker.delegate.confirm(false, window, cx)
+    });
+    cx.run_until_parked();
+
+    view.read_with(cx, |view, cx| {
+        assert_eq!(
+            view.thread
+                .read(cx)
+                .option(OptionCategory::Model)
+                .map(|model| model.current.clone()),
+            Some("anthropic/claude-haiku-4-5".into()),
+            "confirming an untouched picker keeps the model"
+        );
+    });
+}
+
+#[gpui::test]
 async fn the_model_picker_groups_by_provider_and_switches(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), omp_models());

@@ -67,8 +67,8 @@ mod tests {
                 Icon::new(IconName::LoadCircle)
                     .with_rotate_animation(2)
                     .into_any_element(),
-                ActivityIndicator::new("first", ActivityIndicatorKind::Running).into_any_element(),
-                ActivityIndicator::new("second", ActivityIndicatorKind::Running).into_any_element(),
+                ActivityIndicator::new(ActivityIndicatorKind::Running).into_any_element(),
+                ActivityIndicator::new(ActivityIndicatorKind::Running).into_any_element(),
                 SpinnerLabel::new().into_any_element(),
                 LoadingLabel::new("Loading").into_any_element(),
             ];

@@ -4,6 +4,21 @@ Flint is based on [Zed](https://github.com/zed-industries/zed), licensed under G
 
 The licenses of Rust dependencies are collected by [`cargo-about`](https://github.com/EmbarkStudios/cargo-about) from [`script/licenses/zed-licenses.toml`](../script/licenses/zed-licenses.toml) when the app is bundled, and are included in the app. The build fails if a dependency has a license that isn't on the accepted list.
 
+[FFmpeg](https://ffmpeg.org) is linked into the app under LGPL-2.1-or-later, without its GPL parts. The `ffmpeg-sys-next` crate downloads its source from GitHub and compiles it.
+
+These files in `crates/grammars/src` come from the grammars they highlight, all licensed under MIT:
+
+| In Flint                                                                                                       | Source                                                  |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `{awk,clojure,jq,nix,perl,rego,solidity,sql,starlark,typst}/highlights.scm` and `php/injections.scm`, changed | [arborium](https://github.com/bearcove/arborium) 2.18.2 |
+| `less/highlights.scm`, changed                                                                                 | The `tree-sitter-less` 1.0.0 crate                      |
+| `scss/highlights.scm`, changed                                                                                 | The `tree-sitter-scss` 1.0.0 crate                      |
+| `svelte/highlights.scm`, changed                                                                               | The `tree-sitter-svelte-ng` 1.0.2 crate                 |
+| `nginx/highlights.scm`                                                                                         | The `tree-sitter-nginx` 1.0.1 crate                     |
+| `prisma/highlights.scm`                                                                                        | The `tree-sitter-prisma-io` 1.6.0 crate                 |
+
+The font selection for text in SVG images, in `crates/gpui/src/svg_renderer.rs`, is changed from `FontdbResolver` in `crates/usvg/src/text/fontdb.rs` of [resvg](https://github.com/linebender/resvg) 0.51.0, licensed under Apache-2.0 or MIT.
+
 The rest of this page lists what comes from [JetBrains/intellij-community](https://github.com/JetBrains/intellij-community), licensed under Apache-2.0. JetBrains and IntelliJ names and logos are trademarks of JetBrains s.r.o.
 
 ## Code and colors

@@ -352,6 +352,11 @@ impl ModalLayer {
     pub fn has_active_modal(&self) -> bool {
         self.active_modal.is_some()
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn forget_last_picker(&mut self) {
+        self.stashed_modal = None;
+    }
 }
 
 impl Render for ModalLayer {

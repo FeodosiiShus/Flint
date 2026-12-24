@@ -1,12 +1,10 @@
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
-#[cfg(target_os = "macos")]
-use gpui::ObjectFit;
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Entity, EntityId, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString, Size, Styled, Task,
-    WeakEntity, Window, canvas, div, fill, px,
+    MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, SharedString, Size,
+    Styled, StyledImage, Subscription, Task, WeakEntity, Window, canvas, div, fill, img, px,
 };
 use path::PathStyle;
 use project::Project;
@@ -24,12 +22,27 @@ use crate::{
     video_player::{PlaybackStatus, VideoBackend, VideoFrame, create_video_backend},
 };
 
+const PROGRESS_UPDATES_PER_SECOND: f64 = 10.0;
+
 pub struct VideoView {
     item: Entity<VideoItem>,
     focus_handle: FocusHandle,
     player: Box<dyn VideoBackend>,
     seek_preview: Option<f32>,
     loading: LoadingGate,
+    /// The image of the last rendered frame, which stays in the sprite atlas until it is dropped.
+    displayed_image: Option<Arc<RenderImage>>,
+    rendered_playback: Option<PlaybackSnapshot>,
+    is_polling: bool,
+    _item_subscription: Subscription,
+}
+
+#[derive(PartialEq)]
+struct PlaybackSnapshot {
+    status: PlaybackStatus,
+    is_playing: bool,
+    progress_step: u64,
+    frame_address: Option<usize>,
 }
 
 impl VideoView {
@@ -44,13 +57,55 @@ impl VideoView {
         player: Box<dyn VideoBackend>,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.on_release(|this, cx| {
+            if let Some(image) = this.displayed_image.take() {
+                cx.drop_image(image, None);
+            }
+        })
+        .detach();
+        let item_subscription = cx.observe(&item, |_, _, cx| {
+            cx.emit(MediaViewerEvent::UpdateTab);
+            cx.notify();
+        });
         Self {
+            _item_subscription: item_subscription,
             item,
             focus_handle: cx.focus_handle(),
             player,
             seek_preview: None,
             loading: LoadingGate::new(),
+            displayed_image: None,
+            rendered_playback: None,
+            is_polling: false,
         }
+    }
+
+    fn playback_snapshot(&self) -> PlaybackSnapshot {
+        PlaybackSnapshot {
+            status: self.player.status(),
+            is_playing: self.player.is_playing(),
+            progress_step: (self.player.current_time() * PROGRESS_UPDATES_PER_SECOND) as u64,
+            frame_address: self.player.frame().map(|frame| frame.address()),
+        }
+    }
+
+    fn poll_on_next_frame(&mut self, window: &Window, cx: &Context<Self>) {
+        if std::mem::replace(&mut self.is_polling, true) {
+            return;
+        }
+        let view = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            view.update(cx, |view, cx| {
+                view.is_polling = false;
+                view.player.poll();
+                if view.rendered_playback != Some(view.playback_snapshot()) {
+                    cx.notify();
+                } else if view.player.needs_animation_frame() {
+                    view.poll_on_next_frame(window, cx);
+                }
+            })
+            .ok();
+        });
     }
 
     #[cfg(test)]
@@ -62,6 +117,11 @@ impl VideoView {
         self.player = player;
         self.seek_preview = None;
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn displayed_image(&self) -> Option<&Arc<RenderImage>> {
+        self.displayed_image.as_ref()
     }
 
     #[cfg(test)]
@@ -186,18 +246,34 @@ impl VideoView {
         .size_full()
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     fn render_frame(frame: VideoFrame) -> AnyElement {
-        #[cfg(target_os = "macos")]
-        {
-            gpui::surface(frame)
+        match frame {
+            #[cfg(target_os = "macos")]
+            VideoFrame::Surface(surface) => gpui::surface(surface)
                 .object_fit(ObjectFit::Contain)
                 .size_full()
-                .into_any_element()
+                .into_any_element(),
+            VideoFrame::Image(image) => img(image)
+                .object_fit(ObjectFit::Contain)
+                .size_full()
+                .into_any_element(),
         }
-        #[cfg(not(target_os = "macos"))]
+    }
+
+    fn update_displayed_image(&mut self, frame: Option<&VideoFrame>, window: &mut Window) {
+        let image = match frame {
+            Some(VideoFrame::Image(image)) => Some(image.clone()),
+            #[cfg(target_os = "macos")]
+            Some(VideoFrame::Surface(_)) => None,
+            None => None,
+        };
+        if image != self.displayed_image
+            && let Some(previous_image) = std::mem::replace(&mut self.displayed_image, image)
         {
-            div().size_full().into_any_element()
+            // It is part of the presented scene until the next frame is drawn.
+            window.on_next_frame(move |window, _cx| {
+                window.drop_image(previous_image).log_err();
+            });
         }
     }
 }
@@ -237,8 +313,14 @@ impl Focusable for VideoView {
 impl Render for VideoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.player.poll();
+        if matches!(self.player.status(), PlaybackStatus::Failed(_))
+            && let Some(fallback) = self.player.fallback()
+        {
+            self.player = fallback;
+        }
+        self.rendered_playback = Some(self.playback_snapshot());
         if self.player.needs_animation_frame() {
-            window.request_animation_frame();
+            self.poll_on_next_frame(window, cx);
         }
 
         let background = cx.theme().colors().editor_background;
@@ -250,6 +332,7 @@ impl Render for VideoView {
         // The player reports its state only when it is asked, which happens once per frame.
         let waiting = frame.is_none() && status == PlaybackStatus::Loading;
         self.loading.set_loading(waiting, cx);
+        self.update_displayed_image(frame.as_ref(), window);
         let playing = self.player.is_playing();
         let duration = self.player.duration();
         let current_time = self.player.current_time();

@@ -5,7 +5,7 @@ use picker::{Picker, PickerDelegate};
 use project::Project;
 use std::sync::Arc;
 use ui::{ListItem, ListItemSpacing, prelude::*};
-use workspace::ModalView;
+use workspace::{ModalView, notifications::DetachAndPromptErr as _};
 
 actions!(
     line_ending_selector,
@@ -130,10 +130,10 @@ impl PickerDelegate for LineEndingSelectorDelegate {
             });
             let buffer = self.buffer.clone();
             let project = self.project.clone();
-            cx.defer(move |cx| {
-                project.update(cx, |this, cx| {
-                    this.save_buffer(buffer, cx).detach();
-                });
+            window.defer(cx, move |window, cx| {
+                project
+                    .update(cx, |this, cx| this.save_buffer(buffer, cx))
+                    .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
             });
         }
         self.dismissed(window, cx);

@@ -17,11 +17,14 @@ use crate::branch_operations::integrate::{
 use crate::branch_operations::new_branch_dialog::{
     self, NewBranchDialogOptions, NewBranchRequest, initial_branch_name,
 };
-use crate::branch_operations::ongoing::{RebaseReport, conflicts_remain, rebase_conflict_notice};
+use crate::branch_operations::ongoing::{
+    RebaseReport, conflicts_remain, forget_stash_of_previous_operation, keep_stash_for_operation,
+    rebase_conflict_notice, report_halted_rebase, skip_empty_commits,
+};
 use crate::branch_operations::ref_diff::display_ref_name;
 use crate::branch_operations::smart_operation::{
-    RestoreLabels, SmartChoice, SmartOperation, confirm_smart_operation, restore_local_changes,
-    stash_local_changes,
+    RestoreLabels, SmartChoice, SmartOperation, confirm_smart_operation, forget_operation_stash,
+    local_changes_not_restored_notice, restore_local_changes, stash_local_changes,
 };
 use crate::branch_operations::{
     BranchContext, BranchNotice, checking_out_from_progress_title,
@@ -312,10 +315,11 @@ impl Completion {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum StepOutcome {
     Completed,
     RebaseStopped,
+    RebaseHalted { output: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -908,7 +912,7 @@ async fn execute_step(
                 });
                 if force_resets_current_branch(name, *overwrite, current.as_deref()) {
                     let reset = repository.update(cx, |repository, _| {
-                        repository.reset_hard(start_point.clone())
+                        repository.reset_hard(start_point.clone(), name.clone())
                     });
                     receive(reset).await?;
                 } else {
@@ -943,11 +947,14 @@ async fn execute_step(
                 repository.rebase(RebaseAction::Start {
                     upstream: upstream.clone(),
                     branch: Some(branch.clone()),
+                    fork_point: false,
                 })
             });
-            match receive(receiver).await? {
+            let outcome = receive(receiver).await?;
+            match skip_empty_commits(repository, outcome, cx).await? {
                 RebaseOutcome::Completed { .. } => Ok(StepOutcome::Completed),
                 RebaseOutcome::Conflicted { .. } => Ok(StepOutcome::RebaseStopped),
+                RebaseOutcome::Stopped { output } => Ok(StepOutcome::RebaseHalted { output }),
                 RebaseOutcome::Aborted => Err(anyhow!("The rebase was aborted")),
             }
         }
@@ -975,6 +982,18 @@ async fn announce(
         }
         StepOutcome::RebaseStopped => {
             resolve_stopped_checkout_rebase(context, run, initial_branch, stash, cx).await
+        }
+        StepOutcome::RebaseHalted { output } => {
+            if let CheckoutStep::RebaseOnto { upstream, branch } = &run.step {
+                let report = RebaseReport {
+                    branch: Some(branch.clone()),
+                    onto: Some(upstream.clone()),
+                    stash,
+                    ..RebaseReport::default()
+                };
+                report_halted_rebase(context, &report, &output, cx);
+            }
+            StepOutcome::RebaseStopped
         }
     }
 }
@@ -1028,6 +1047,12 @@ async fn resolve_stopped_checkout_rebase(
         };
         cx.update(|_, app| context.notify(rebase_conflict_notice(context, &report), app))
             .log_err();
+    } else if stash.is_some() {
+        integrate::notify(
+            context,
+            local_changes_not_restored_notice(run.operation.verb()),
+            cx,
+        );
     }
     StepOutcome::RebaseStopped
 }
@@ -1168,19 +1193,15 @@ async fn stash_and_retry(
         .log_err()
         .flatten()
         .map(|name| name.to_string());
+    if stash.is_none() && matches!(run.step, CheckoutStep::RebaseOnto { .. }) {
+        forget_stash_of_previous_operation(context, cx).await;
+    }
     let outcome = match execute_step(&context.repository, &run.step, false, cx).await {
         Ok(StepOutcome::Completed) => Some(StepOutcome::Completed),
-        Ok(StepOutcome::RebaseStopped) => Some(
-            announce(
-                context,
-                run,
-                StepOutcome::RebaseStopped,
-                initial_branch,
-                stash,
-                cx,
-            )
-            .await,
-        ),
+        Ok(stopped @ (StepOutcome::RebaseStopped | StepOutcome::RebaseHalted { .. })) => {
+            keep_stash_for_operation(context, stash, cx).await;
+            Some(announce(context, run, stopped, initial_branch, stash, cx).await)
+        }
         Err(error) => {
             report_failure(context, run, &error, cx);
             None
@@ -1218,6 +1239,10 @@ async fn restore_stashed_changes(
     };
     if let Err(error) = restoring.await {
         integrate::notify_failure(context, LOCAL_CHANGES_NOT_RESTORED_TITLE, &error, cx);
+    }
+    if stash.is_some() {
+        cx.update(|_, cx| forget_operation_stash(&context.repository, cx))
+            .log_err();
     }
 }
 

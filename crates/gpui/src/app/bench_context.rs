@@ -513,7 +513,17 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
         benchmark_name: Option<&'static str>,
         bencher: &'a mut criterion::Bencher<'measurement, BenchMeasurement>,
     ) -> Self {
-        Self::build(platform, benchmark_name, bencher, BenchReport::default())
+        Self::build(
+            platform,
+            benchmark_name,
+            Some(bencher),
+            BenchReport::default(),
+        )
+    }
+
+    #[allow(missing_docs)]
+    pub fn without_bencher(platform: Rc<dyn Platform>) -> Self {
+        Self::build(platform, None, None, BenchReport::default())
     }
 
     /// Creates a new benchmark app context backed by the provided platform.
@@ -528,13 +538,13 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
         bencher: &'a mut criterion::Bencher<'measurement, BenchMeasurement>,
         report: BenchReport,
     ) -> Self {
-        Self::build(platform, benchmark_name, bencher, report)
+        Self::build(platform, benchmark_name, Some(bencher), report)
     }
 
     fn build(
         platform: Rc<dyn Platform>,
         benchmark_name: Option<&'static str>,
-        bencher: &'a mut criterion::Bencher<'measurement, BenchMeasurement>,
+        bencher: Option<&'a mut criterion::Bencher<'measurement, BenchMeasurement>>,
         report: BenchReport,
     ) -> Self {
         let background_executor = platform.background_executor();
@@ -559,7 +569,7 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
             background_executor,
             foreground_executor,
             benchmark_name,
-            bencher: Rc::new(RefCell::new(Some(bencher))),
+            bencher: Rc::new(RefCell::new(bencher)),
             report,
         }
     }
@@ -961,6 +971,11 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
         self.replace_bencher(bencher);
     }
 
+    #[allow(missing_docs)]
+    pub fn draw_scheduled_frames(&self) -> bool {
+        self.dispatch_pending_frames(|| true)
+    }
+
     fn dispatch_pending_frames(&self, mut should_continue: impl FnMut() -> bool) -> bool {
         let pending: Vec<_> = {
             let mut app = self.app.borrow_mut();
@@ -1040,7 +1055,10 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
         benchmark_kind: &str,
     ) -> &'a mut criterion::Bencher<'measurement, BenchMeasurement> {
         self.bencher.borrow_mut().take().unwrap_or_else(|| {
-            panic!("cannot start {benchmark_kind}: benchmark measurement is already running")
+            panic!(
+                "cannot start {benchmark_kind}: there is no Criterion bencher, or benchmark \
+                 measurement is already running"
+            )
         })
     }
 

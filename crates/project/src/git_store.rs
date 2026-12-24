@@ -53,7 +53,7 @@ use git::{
     },
     stash::{GitStash, StashEntry},
     status::{
-        self, DiffStat, DiffTreeType, FileStatus, GitSummary, StatusCode, TrackedStatus, TreeDiff,
+        DiffStat, DiffTreeType, FileStatus, GitSummary, StatusCode, TrackedStatus, TreeDiff,
         TreeDiffStatus, UnmergedStatus, UnmergedStatusCode,
     },
 };
@@ -78,6 +78,7 @@ use settings::{GitDiffBaseSetting, Settings, SettingsLocation, SettingsStore, Wo
 use smallvec::SmallVec;
 use smol::future::yield_now;
 use std::{
+    borrow::Cow,
     cmp::Ordering,
     collections::{BTreeSet, HashSet, VecDeque, hash_map::Entry},
     future::Future,
@@ -252,6 +253,22 @@ fn pending_hunks(
             )
         })
         .collect()
+}
+
+fn index_base_changed(
+    loaded: Option<&str>,
+    current: Option<&str>,
+    current_line_ending: Option<text::LineEnding>,
+) -> bool {
+    !matches_normalized_text(loaded, current)
+        || loaded.and_then(first_line_ending) != current_line_ending
+}
+
+fn matches_normalized_text(loaded: Option<&str>, current: Option<&str>) -> bool {
+    loaded
+        .map(|loaded| text::LineEnding::normalize_cow(Cow::Borrowed(loaded)))
+        .as_deref()
+        == current
 }
 
 fn decode_git_text(bytes: Vec<u8>) -> Result<String> {
@@ -764,6 +781,7 @@ pub struct Repository {
     repository_state: Shared<Task<Result<RepositoryState, String>>>,
     initial_graph_data: HashMap<(LogSource, LogOrder), InitialGitGraphData>,
     scanned_tags: Vec<Tag>,
+    reported_scan_error: Option<String>,
     commit_data_handler: CommitDataHandlerState,
     commit_data: HashMap<Oid, CommitDataState>,
 }
@@ -1566,6 +1584,7 @@ impl GitStore {
         let buffer_id = buffer.read(cx).remote_id();
         self.write_hunks(
             buffer_id,
+            true,
             move |this, cx| this.prepare_stage_hunks(buffer, unstaged_diff, worktree_ranges, cx),
             cx,
         )
@@ -1695,6 +1714,7 @@ impl GitStore {
         let buffer_id = buffer.read(cx).remote_id();
         self.write_hunks(
             buffer_id,
+            false,
             move |this, cx| {
                 this.prepare_unstage_uncommitted_hunks(
                     buffer,
@@ -1780,6 +1800,7 @@ impl GitStore {
             .context("failed to find git state for index text buffer")?;
         self.write_hunks(
             buffer_id,
+            false,
             move |this, cx| {
                 this.prepare_unstage_staged_hunks(buffer_id, staged_diff, index_ranges, cx)
             },
@@ -1846,6 +1867,7 @@ impl GitStore {
     fn write_hunks(
         &mut self,
         buffer_id: BufferId,
+        stage: bool,
         prepare: impl FnOnce(
             &mut Self,
             &mut Context<Self>,
@@ -1853,6 +1875,14 @@ impl GitStore {
         + 'static,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        let is_symlink = self
+            .buffer_store
+            .read(cx)
+            .get(buffer_id)
+            .is_some_and(|buffer| Self::buffer_is_symlink(&buffer, cx));
+        if is_symlink {
+            return self.stage_or_unstage_link(buffer_id, stage, cx);
+        }
         let index_is_stale = self
             .diffs
             .get(&buffer_id)
@@ -1866,6 +1896,34 @@ impl GitStore {
             });
             self.report_index_write(buffer_id, written, cx);
         }
+        Ok(())
+    }
+
+    fn stage_or_unstage_link(
+        &mut self,
+        buffer_id: BufferId,
+        stage: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let (repository, repo_path) = self
+            .repository_and_path_for_buffer_id(buffer_id, cx)
+            .context("buffer is no longer in a git repository")?;
+        cx.spawn(async move |this, cx| {
+            let written = repository.update(cx, |repository, cx| {
+                if stage {
+                    repository.stage_entries(vec![repo_path], cx)
+                } else {
+                    repository.unstage_entries(vec![repo_path], cx)
+                }
+            });
+            if let Err(error) = written.await {
+                this.update(cx, |_, cx| {
+                    cx.emit(GitStoreEvent::IndexWriteError(error));
+                })
+                .ok();
+            }
+        })
+        .detach();
         Ok(())
     }
 
@@ -1888,11 +1946,6 @@ impl GitStore {
         let (repository, repo_path) = self
             .repository_and_path_for_buffer_id(buffer_id, cx)
             .context("buffer is no longer in a git repository")?;
-        let is_symlink = self
-            .buffer_store
-            .read(cx)
-            .get(buffer_id)
-            .is_some_and(|buffer| Self::buffer_is_symlink(&buffer, cx));
         let (finished_sender, finished) = oneshot::channel::<()>();
         diff_state.update(cx, |diff_state, _| {
             diff_state.queued_index_write = Some(QueuedIndexWrite {
@@ -1910,11 +1963,9 @@ impl GitStore {
                 None,
                 move |state, mut cx| async move {
                     let result: Result<()> = async {
-                        let diff_bases = if is_symlink {
-                            DiffBasesChange::SetBoth(None)
-                        } else {
-                            Repository::load_diff_bases(state.clone(), buffer_id, repo_path).await?
-                        };
+                        let diff_bases =
+                            Repository::load_diff_bases(state.clone(), buffer_id, repo_path)
+                                .await?;
                         Self::apply_loaded_diff_bases(&this, buffer_id, diff_bases, &mut cx)
                             .await?;
                         let prepared = this.update(&mut cx, prepare)??;
@@ -4186,12 +4237,13 @@ impl GitStore {
 
         repository_handle
             .update(&mut cx, |repository_handle, cx| {
-                if restore_index {
-                    repository_handle.stash_pop_with_index(stash_index, cx)
+                let stash = repository_handle.cached_stash_at(stash_index)?;
+                anyhow::Ok(if restore_index {
+                    repository_handle.stash_pop_with_index(stash, cx)
                 } else {
-                    repository_handle.stash_pop(stash_index, cx)
-                }
-            })
+                    repository_handle.stash_pop(stash, cx)
+                })
+            })?
             .await?;
 
         Ok(proto::Ack {})
@@ -4208,8 +4260,9 @@ impl GitStore {
 
         repository_handle
             .update(&mut cx, |repository_handle, cx| {
-                repository_handle.stash_apply(stash_index, cx)
-            })
+                let stash = repository_handle.cached_stash_at(stash_index)?;
+                anyhow::Ok(repository_handle.stash_apply(stash, cx))
+            })?
             .await?;
 
         Ok(proto::Ack {})
@@ -4226,8 +4279,9 @@ impl GitStore {
 
         repository_handle
             .update(&mut cx, |repository_handle, cx| {
-                repository_handle.stash_drop(stash_index, cx)
-            })
+                let stash = repository_handle.cached_stash_at(stash_index)?;
+                anyhow::Ok(repository_handle.stash_drop(stash, cx))
+            })?
             .await??;
 
         Ok(proto::Ack {})
@@ -4326,6 +4380,8 @@ impl GitStore {
                         signoff: options.signoff,
                         allow_empty: options.allow_empty,
                         no_verify: options.no_verify,
+                        include_tracked_changes: false,
+                        strip_comments: true,
                     },
                     askpass,
                     cx,
@@ -6929,6 +6985,37 @@ impl RepositorySnapshot {
     }
 }
 
+#[derive(Debug)]
+pub struct MissingStash;
+
+impl std::fmt::Display for MissingStash {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("This stash no longer exists. It may have been popped or dropped.")
+    }
+}
+
+impl std::error::Error for MissingStash {}
+
+fn index_of_stash(stashes: &GitStash, stash: Oid) -> Result<usize, MissingStash> {
+    stashes
+        .entries
+        .iter()
+        .find(|entry| entry.oid == stash)
+        .map(|entry| entry.index)
+        .ok_or(MissingStash)
+}
+
+async fn current_stash_index(
+    backend: &dyn GitRepository,
+    stash: Option<Oid>,
+) -> Result<Option<usize>> {
+    let Some(stash) = stash else {
+        return Ok(None);
+    };
+    let stashes = backend.stash_entries().await?;
+    Ok(Some(index_of_stash(&stashes, stash)?))
+}
+
 pub fn stash_to_proto(entry: &StashEntry) -> proto::StashEntry {
     proto::StashEntry {
         oid: entry.oid.as_bytes().to_vec(),
@@ -7131,6 +7218,7 @@ impl Repository {
             job_debug_queue: job_debug_queue::GitJobDebugQueue::new(),
             initial_graph_data: Default::default(),
             scanned_tags: Vec::new(),
+            reported_scan_error: None,
             commit_data: Default::default(),
             commit_data_handler: CommitDataHandlerState::Closed,
         };
@@ -7186,6 +7274,7 @@ impl Repository {
             job_id: 0,
             initial_graph_data: Default::default(),
             scanned_tags: Vec::new(),
+            reported_scan_error: None,
             commit_data: Default::default(),
             commit_data_handler: CommitDataHandlerState::Closed,
         }
@@ -7270,8 +7359,12 @@ impl Repository {
                                         buffer,
                                         repo_path,
                                         is_symlink,
-                                        (has_unstaged_diff || has_staged_diff)
-                                            .then(|| diff_state.index_text.clone()),
+                                        (has_unstaged_diff || has_staged_diff).then(|| {
+                                            (
+                                                diff_state.index_text.clone(),
+                                                diff_state.index_line_ending,
+                                            )
+                                        }),
                                         (has_staged_diff || has_uncommitted_diff)
                                             .then(|| diff_state.head_text.clone()),
                                     ))
@@ -7283,30 +7376,40 @@ impl Repository {
 
                 let buffer_diff_base_changes = cx
                     .background_spawn(async move {
-                        let mut revisions = Vec::new();
-                        for (_, repo_path, is_symlink, current_index_text, current_head_text) in
-                            &repo_diff_state_updates
-                        {
-                            if current_index_text.is_some() && !*is_symlink {
-                                revisions.push(format!(":{}", repo_path.as_unix_str()));
-                            }
-                            if current_head_text.is_some() && !*is_symlink {
-                                revisions.push(format!("HEAD:{}", repo_path.as_unix_str()));
-                            }
+                        let mut loaded_bases = Vec::with_capacity(repo_diff_state_updates.len());
+                        for chunk in repo_diff_state_updates.chunks(MAX_CONCURRENT_OBJECT_READS) {
+                            let loads = chunk.iter().map(
+                                |(_, repo_path, is_symlink, current_index, current_head_text)| {
+                                    let mut revisions = Vec::new();
+                                    if current_index.is_some() && !*is_symlink {
+                                        revisions.push(format!(":{}", repo_path.as_unix_str()));
+                                    }
+                                    if current_head_text.is_some() && !*is_symlink {
+                                        revisions.push(format!("HEAD:{}", repo_path.as_unix_str()));
+                                    }
+                                    backend.load_revisions_filtered(revisions)
+                                },
+                            );
+                            loaded_bases.extend(future::join_all(loads).await);
                         }
 
-                        let mut loaded_revisions = backend
-                            .load_revisions(revisions)
-                            .await
-                            .log_err()
-                            .into_iter()
-                            .flatten();
-
                         let mut changes = Vec::new();
-                        for (buffer, _, is_symlink, current_index_text, current_head_text) in
-                            &repo_diff_state_updates
+                        for (
+                            (buffer, repo_path, is_symlink, current_index, current_head_text),
+                            loaded,
+                        ) in repo_diff_state_updates.iter().zip(loaded_bases)
                         {
-                            let index_text = (current_index_text.is_some() && !*is_symlink)
+                            let Some(loaded) = loaded
+                                .with_context(|| {
+                                    format!("loading the diff bases of {}", repo_path.as_unix_str())
+                                })
+                                .log_err()
+                            else {
+                                continue;
+                            };
+                            let mut loaded_revisions = loaded.into_iter();
+
+                            let index_text = (current_index.is_some() && !*is_symlink)
                                 .then(|| loaded_revisions.next().flatten())
                                 .flatten()
                                 .and_then(|bytes| decode_git_text(bytes).log_err());
@@ -7316,43 +7419,55 @@ impl Repository {
                                 .flatten()
                                 .and_then(|bytes| decode_git_text(bytes).log_err());
 
-                            let change =
-                                match (current_index_text.as_ref(), current_head_text.as_ref()) {
-                                    (Some(current_index), Some(current_head)) => {
-                                        let index_changed =
-                                            index_text.as_deref() != current_index.as_deref();
-                                        let head_changed =
-                                            head_text.as_deref() != current_head.as_deref();
-                                        if index_changed && head_changed {
-                                            if index_text == head_text {
-                                                Some(DiffBasesChange::SetBoth(head_text))
-                                            } else {
-                                                Some(DiffBasesChange::SetEach {
-                                                    index: index_text,
-                                                    head: head_text,
-                                                })
-                                            }
-                                        } else if index_changed {
-                                            Some(DiffBasesChange::SetIndex(index_text))
-                                        } else if head_changed {
-                                            Some(DiffBasesChange::SetHead(head_text))
+                            let change = match (current_index.as_ref(), current_head_text.as_ref())
+                            {
+                                (
+                                    Some((current_index, current_line_ending)),
+                                    Some(current_head),
+                                ) => {
+                                    let index_changed = index_base_changed(
+                                        index_text.as_deref(),
+                                        current_index.as_deref(),
+                                        *current_line_ending,
+                                    );
+                                    let head_changed = !matches_normalized_text(
+                                        head_text.as_deref(),
+                                        current_head.as_deref(),
+                                    );
+                                    if index_changed && head_changed {
+                                        if index_text == head_text {
+                                            Some(DiffBasesChange::SetBoth(head_text))
                                         } else {
-                                            None
+                                            Some(DiffBasesChange::SetEach {
+                                                index: index_text,
+                                                head: head_text,
+                                            })
                                         }
+                                    } else if index_changed {
+                                        Some(DiffBasesChange::SetIndex(index_text))
+                                    } else if head_changed {
+                                        Some(DiffBasesChange::SetHead(head_text))
+                                    } else {
+                                        None
                                     }
-                                    (Some(current_index), None) => {
-                                        let index_changed =
-                                            index_text.as_deref() != current_index.as_deref();
-                                        index_changed
-                                            .then_some(DiffBasesChange::SetIndex(index_text))
-                                    }
-                                    (None, Some(current_head)) => {
-                                        let head_changed =
-                                            head_text.as_deref() != current_head.as_deref();
-                                        head_changed.then_some(DiffBasesChange::SetHead(head_text))
-                                    }
-                                    (None, None) => None,
-                                };
+                                }
+                                (Some((current_index, current_line_ending)), None) => {
+                                    let index_changed = index_base_changed(
+                                        index_text.as_deref(),
+                                        current_index.as_deref(),
+                                        *current_line_ending,
+                                    );
+                                    index_changed.then_some(DiffBasesChange::SetIndex(index_text))
+                                }
+                                (None, Some(current_head)) => {
+                                    let head_changed = !matches_normalized_text(
+                                        head_text.as_deref(),
+                                        current_head.as_deref(),
+                                    );
+                                    head_changed.then_some(DiffBasesChange::SetHead(head_text))
+                                }
+                                (None, None) => None,
+                            };
 
                             changes.push((buffer.clone(), change))
                         }
@@ -7666,6 +7781,26 @@ impl Repository {
         reset_mode: ResetMode,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Result<()>> {
+        self.send_reset(commit, reset_mode, None, cx)
+    }
+
+    pub fn reset_confirmed_head(
+        &mut self,
+        commit: String,
+        reset_mode: ResetMode,
+        confirmed_branch: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<()>> {
+        self.send_reset(commit, reset_mode, Some(confirmed_branch), cx)
+    }
+
+    fn send_reset(
+        &mut self,
+        commit: String,
+        reset_mode: ResetMode,
+        confirmed_head: Option<Option<String>>,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<()>> {
         let id = self.id;
 
         let receiver = self.send_job("reset", None, move |git_repo, _| async move {
@@ -7674,7 +7809,16 @@ impl Repository {
                     backend,
                     environment,
                     ..
-                }) => backend.reset(commit, reset_mode, environment).await,
+                }) => {
+                    if let Some(confirmed_branch) = confirmed_head {
+                        let current_branch = backend.current_branch().await?;
+                        ensure_head_is_still_confirmed(
+                            confirmed_branch.as_deref(),
+                            current_branch.as_deref(),
+                        )?;
+                    }
+                    backend.reset(commit, reset_mode, environment).await
+                }
                 RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
                     client
                         .request(proto::GitReset {
@@ -7698,6 +7842,41 @@ impl Repository {
         self.rescan(cx);
 
         receiver
+    }
+
+    pub fn undo_commit(&mut self, commit: String, parent: String) -> oneshot::Receiver<Result<()>> {
+        let id = self.id;
+        self.send_git_operation("undo_commit", None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState {
+                    backend,
+                    environment,
+                    ..
+                }) => {
+                    let merging =
+                        backend.operation_in_progress().await? == Some(RepositoryOperation::Merge);
+                    anyhow::ensure!(
+                        !merging && backend.unmerged_entries().await?.is_empty(),
+                        "fatal: Cannot do a soft reset in the middle of a merge."
+                    );
+                    backend
+                        .undo_commit(commit, parent, environment.clone())
+                        .await
+                }
+                RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                    client
+                        .request(proto::GitReset {
+                            project_id: project_id.0,
+                            repository_id: id.to_proto(),
+                            commit: parent,
+                            mode: git_reset::ResetMode::Soft.into(),
+                        })
+                        .await?;
+
+                    Ok(())
+                }
+            }
+        })
     }
 
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
@@ -9378,40 +9557,65 @@ impl Repository {
         cx.background_spawn(async move { stashed.await? })
     }
 
+    fn cached_stash_at(&self, index: Option<usize>) -> Result<Option<Oid>> {
+        let Some(index) = index else {
+            return Ok(None);
+        };
+        let entry = self
+            .snapshot
+            .stash_entries
+            .entries
+            .iter()
+            .find(|entry| entry.index == index)
+            .ok_or(MissingStash)?;
+        Ok(Some(entry.oid))
+    }
+
+    fn cached_stash_index(&self, stash: Option<Oid>) -> Result<Option<usize>> {
+        let index = stash.map(|stash| index_of_stash(&self.snapshot.stash_entries, stash));
+        Ok(index.transpose()?)
+    }
+
     pub fn stash_pop(
         &mut self,
-        index: Option<usize>,
+        stash: Option<Oid>,
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<()>> {
-        self.pop_stash(index, false, cx)
+        self.pop_stash(stash, false, cx)
     }
 
     /// Like `stash_pop`, but also stages again what was staged. Fails without changing anything
     /// when that part no longer applies.
     pub fn stash_pop_with_index(
         &mut self,
-        index: Option<usize>,
+        stash: Option<Oid>,
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<()>> {
-        self.pop_stash(index, true, cx)
+        self.pop_stash(stash, true, cx)
     }
 
     fn pop_stash(
         &mut self,
-        index: Option<usize>,
+        stash: Option<Oid>,
         restore_index: bool,
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<()>> {
         let id = self.id;
+        let this = cx.weak_entity();
         let popped: oneshot::Receiver<Result<()>> =
-            self.send_git_operation("stash_pop", None, move |git_repo, _cx| async move {
+            self.send_git_operation("stash_pop", None, move |git_repo, mut cx| async move {
                 match git_repo {
                     RepositoryState::Local(LocalRepositoryState {
                         backend,
                         environment,
                         ..
-                    }) => backend.stash_pop(index, restore_index, environment).await,
+                    }) => {
+                        let index = current_stash_index(backend.as_ref(), stash).await?;
+                        backend.stash_pop(index, restore_index, environment).await
+                    }
                     RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                        let index =
+                            this.update(&mut cx, |this, _| this.cached_stash_index(stash))??;
                         client
                             .request(proto::StashPop {
                                 project_id: project_id.0,
@@ -9430,19 +9634,25 @@ impl Repository {
 
     pub fn stash_apply(
         &mut self,
-        index: Option<usize>,
+        stash: Option<Oid>,
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<()>> {
         let id = self.id;
+        let this = cx.weak_entity();
         let applied: oneshot::Receiver<Result<()>> =
-            self.send_git_operation("stash_apply", None, move |git_repo, _cx| async move {
+            self.send_git_operation("stash_apply", None, move |git_repo, mut cx| async move {
                 match git_repo {
                     RepositoryState::Local(LocalRepositoryState {
                         backend,
                         environment,
                         ..
-                    }) => backend.stash_apply(index, environment).await,
+                    }) => {
+                        let index = current_stash_index(backend.as_ref(), stash).await?;
+                        backend.stash_apply(index, environment).await
+                    }
                     RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                        let index =
+                            this.update(&mut cx, |this, _| this.cached_stash_index(stash))??;
                         client
                             .request(proto::StashApply {
                                 project_id: project_id.0,
@@ -9465,13 +9675,8 @@ impl Repository {
     ) -> oneshot::Receiver<Result<()>> {
         let id = self.id;
         let work_dir = self.snapshot.work_directory_abs_path.clone();
-        let path_display = repo_path.as_ref().display(PathStyle::Unix);
         let path = repo_path.as_unix_str().to_owned();
-        let file_path_str = if is_dir {
-            format!("{}/", path_display)
-        } else {
-            path_display.to_string()
-        };
+        let file_path_str = ignore_pattern(&path, is_dir);
 
         self.send_git_operation(
             "add_path_to_gitignore",
@@ -9510,13 +9715,8 @@ impl Repository {
     ) -> oneshot::Receiver<Result<()>> {
         let id = self.id;
         let repository_dir = self.snapshot.common_dir_abs_path.clone();
-        let path_display = repo_path.as_ref().display(PathStyle::Unix);
         let path = repo_path.as_unix_str().to_owned();
-        let file_path_str = if is_dir {
-            format!("{}/", path_display)
-        } else {
-            path_display.to_string()
-        };
+        let file_path_str = ignore_pattern(&path, is_dir);
 
         self.send_git_operation(
             "add_path_to_git_info_exclude",
@@ -9550,7 +9750,7 @@ impl Repository {
 
     pub fn stash_drop(
         &mut self,
-        index: Option<usize>,
+        stash: Option<Oid>,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<anyhow::Result<()>> {
         let id = self.id;
@@ -9570,6 +9770,7 @@ impl Repository {
                     environment,
                     ..
                 }) => {
+                    let index = current_stash_index(backend.as_ref(), stash).await?;
                     // TODO would be nice to not have to do this manually
                     let result = backend.stash_drop(index, environment).await;
                     if result.is_ok()
@@ -9590,6 +9791,8 @@ impl Repository {
                     result
                 }
                 RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                    let index =
+                        this.update(&mut cx, |this, _| this.cached_stash_index(stash))??;
                     client
                         .request(proto::StashDrop {
                             project_id: project_id.0,
@@ -9643,16 +9846,29 @@ impl Repository {
         name_and_email: Option<(SharedString, SharedString)>,
         options: CommitOptions,
         askpass: AskPassDelegate,
+        cx: &mut App,
+    ) -> oneshot::Receiver<Result<()>> {
+        self.commit_with_saved_paths(message, name_and_email, options, Vec::new(), askpass, cx)
+    }
+
+    pub fn commit_with_saved_paths(
+        &mut self,
+        message: SharedString,
+        name_and_email: Option<(SharedString, SharedString)>,
+        options: CommitOptions,
+        saved_paths: Vec<RepoPath>,
+        askpass: AskPassDelegate,
         _cx: &mut App,
     ) -> oneshot::Receiver<Result<()>> {
         let id = self.id;
+        let this = self.this.clone();
         let askpass_delegates = self.askpass_delegates.clone();
         let askpass_id = util::post_inc(&mut self.latest_askpass_id);
 
         self.send_git_operation(
             "commit",
             Some(SharedString::new_static("git commit")),
-            move |git_repo, _cx| async move {
+            move |git_repo, mut cx| async move {
                 match git_repo {
                     RepositoryState::Local(LocalRepositoryState {
                         backend,
@@ -9664,6 +9880,29 @@ impl Repository {
                             .await
                     }
                     RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                        if options.include_tracked_changes {
+                            let paths = this.update(&mut cx, |repository, _| {
+                                repository
+                                    .cached_status()
+                                    .filter(|entry| !entry.status.is_created())
+                                    .map(|entry| entry.repo_path)
+                                    .chain(saved_paths)
+                                    .collect::<BTreeSet<_>>()
+                            })?;
+                            if !paths.is_empty() {
+                                client
+                                    .request(proto::Stage {
+                                        project_id: project_id.0,
+                                        repository_id: id.to_proto(),
+                                        paths: paths
+                                            .into_iter()
+                                            .map(|repo_path| repo_path.as_unix_str().to_owned())
+                                            .collect(),
+                                    })
+                                    .await
+                                    .context("sending stage request")?;
+                            }
+                        }
                         let _askpass_operation =
                             RemoteAskPassOperation::new(askpass_id, askpass, askpass_delegates);
                         let (name, email) = name_and_email.unzip();
@@ -10025,17 +10264,28 @@ impl Repository {
                         environment,
                         ..
                     }) => {
-                        let executable = match fs.metadata(&abs_path).await {
-                            Ok(Some(meta)) => meta.is_executable,
-                            Ok(None) => false,
-                            Err(_err) => false,
-                        };
-                        let content = content.map(|content| {
-                            encode_text(line_ending.apply(content), encoding, has_bom)
-                        });
-                        backend
-                            .set_index_text(path.clone(), content, environment.clone(), executable)
-                            .await
+                        let executable = matches!(
+                            fs.metadata(&abs_path).await,
+                            Ok(Some(metadata)) if metadata.is_executable
+                        );
+                        match content
+                            .map(|content| {
+                                encode_text(line_ending.apply(content), encoding, has_bom)
+                            })
+                            .transpose()
+                        {
+                            Ok(content) => {
+                                backend
+                                    .set_index_text(
+                                        path.clone(),
+                                        content,
+                                        environment.clone(),
+                                        executable,
+                                    )
+                                    .await
+                            }
+                            Err(error) => Err(error.into()),
+                        }
                     }
                     RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => client
                         .request(proto::SetIndexText {
@@ -10574,40 +10824,19 @@ impl Repository {
             move |repo, cx| async move {
                 match repo {
                     RepositoryState::Local(LocalRepositoryState { backend, fs, .. }) => {
-                        // When forcing, delete the worktree directory ourselves before
-                        // invoking git. `git worktree remove` can remove the admin
-                        // metadata in `.git/worktrees/<name>` but fail to delete the
-                        // working directory (it continues past directory-removal errors),
-                        // leaving an orphaned folder on disk. Deleting first guarantees
-                        // the directory is gone, and `git worktree remove --force`
-                        // tolerates a missing working tree while cleaning up the admin
-                        // entry. We keep this inside the `Local` arm so that for remote
-                        // projects the deletion runs on the remote machine (where the
-                        // `GitRemoveWorktree` RPC is handled against the local repo on
-                        // the headless server) using its own filesystem.
-                        //
                         // After a successful removal, also delete any empty ancestor
                         // directories between the worktree path and the configured
                         // base directory used when creating linked worktrees.
                         //
-                        // Non-force removals are left untouched before git runs:
-                        // `git worktree remove` must see the dirty working tree to
-                        // refuse the operation.
-                        if force && !git_refuses_forced_worktree_removal(fs.as_ref(), &path).await {
-                            fs.remove_dir(
-                                &path,
-                                RemoveOptions {
-                                    recursive: true,
-                                    ignore_if_not_exists: true,
-                                },
-                            )
-                            .await
-                            .with_context(|| {
-                                format!("failed to delete worktree directory '{}'", path.display())
-                            })?;
+                        // We keep this inside the `Local` arm so that for remote
+                        // projects the deletion runs on the remote machine (where the
+                        // `GitRemoveWorktree` RPC is handled against the local repo on
+                        // the headless server) using its own filesystem.
+                        if force {
+                            force_remove_worktree(fs.as_ref(), backend.as_ref(), &path).await?;
+                        } else {
+                            backend.remove_worktree(path.clone(), false).await?;
                         }
-
-                        backend.remove_worktree(path.clone(), force).await?;
 
                         let managed_worktree_base = cx.update(|cx| {
                             let setting = &ProjectSettings::get_global(cx).git.worktree_directory;
@@ -11244,7 +11473,11 @@ impl Repository {
         })
     }
 
-    pub fn reset_hard(&mut self, commit: String) -> oneshot::Receiver<Result<()>> {
+    pub fn reset_hard(
+        &mut self,
+        commit: String,
+        confirmed_branch: String,
+    ) -> oneshot::Receiver<Result<()>> {
         self.send_git_operation(
             "reset_hard",
             Some(format!("git reset --hard {commit}").into()),
@@ -11254,7 +11487,14 @@ impl Repository {
                         backend,
                         environment,
                         ..
-                    }) => backend.reset_hard(commit, environment.clone()).await,
+                    }) => {
+                        let current_branch = backend.current_branch().await?;
+                        ensure_head_is_still_confirmed(
+                            Some(&confirmed_branch),
+                            current_branch.as_deref(),
+                        )?;
+                        backend.reset_hard(commit, environment.clone()).await
+                    }
                     RepositoryState::Remote(_) => Err(anyhow!(
                         "hard reset is not supported for remote repositories"
                     )),
@@ -11977,8 +12217,10 @@ impl Repository {
         let rx = self.send_job("load_staged_text", None, move |state, _| async move {
             match state {
                 RepositoryState::Local(LocalRepositoryState { backend, .. }) => backend
-                    .load_index_text(repo_path)
-                    .await
+                    .load_revisions_filtered(vec![format!(":{}", repo_path.as_unix_str())])
+                    .await?
+                    .pop()
+                    .flatten()
                     .map(decode_git_text)
                     .transpose(),
                 RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
@@ -12019,7 +12261,10 @@ impl Repository {
                     format!("HEAD:{}", repo_path.as_unix_str()),
                     format!(":{}", repo_path.as_unix_str()),
                 ];
-                let mut loaded_revisions = backend.load_revisions(revisions).await?.into_iter();
+                let mut loaded_revisions = backend
+                    .load_revisions_filtered(revisions)
+                    .await?
+                    .into_iter();
                 let committed_text = loaded_revisions
                     .next()
                     .flatten()
@@ -12202,8 +12447,6 @@ impl Repository {
                     return Ok(());
                 }
 
-                let has_head = prev_snapshot.head_commit.is_some();
-
                 let changed_path_statuses = cx
                     .background_spawn(async move {
                         let changed_paths = GitStore::coalesce_repo_paths(
@@ -12217,20 +12460,13 @@ impl Repository {
                         let changed_paths_vec = changed_paths.iter().cloned().collect::<Vec<_>>();
 
                         let status_task = backend.status(&changed_paths_vec);
-                        let diff_stat_future = |diff| {
-                            if has_head {
-                                backend.diff_stat(diff, &changed_paths_vec)
-                            } else {
-                                future::ready(Ok(status::GitDiffStat::default())).boxed()
-                            }
-                        };
-
                         let (statuses, diff_stats, staged_diff_stats, unstaged_diff_stats) =
                             futures::future::try_join4(
                                 status_task,
-                                diff_stat_future(DiffStatType::HeadToWorktree),
-                                diff_stat_future(DiffStatType::HeadToIndex),
-                                diff_stat_future(DiffStatType::IndexToWorktree),
+                                backend.diff_stat(DiffStatType::HeadToWorktree, &changed_paths_vec),
+                                backend.diff_stat(DiffStatType::HeadToIndex, &changed_paths_vec),
+                                backend
+                                    .diff_stat(DiffStatType::IndexToWorktree, &changed_paths_vec),
                             )
                             .await?;
 
@@ -12423,6 +12659,16 @@ impl Repository {
     }
 }
 
+fn ensure_head_is_still_confirmed(confirmed: Option<&str>, current: Option<&str>) -> Result<()> {
+    anyhow::ensure!(
+        current == confirmed,
+        "Nothing was reset: HEAD moved from {} to {} after you confirmed the reset.",
+        confirmed.unwrap_or("a detached HEAD"),
+        current.unwrap_or("a detached HEAD"),
+    );
+    Ok(())
+}
+
 fn format_job_key(key: &GitJobKey) -> SharedString {
     match key {
         GitJobKey::WriteIndex(paths) => {
@@ -12543,19 +12789,48 @@ pub fn worktrees_directory_for_repo(
     Ok(resolved)
 }
 
-async fn git_refuses_forced_worktree_removal(fs: &dyn Fs, worktree_path: &Path) -> bool {
-    let dot_git_path = worktree_path.join(".git");
-    if fs.is_dir(&dot_git_path).await {
-        return true;
-    }
-    let Ok(dot_git_contents) = fs.load(&dot_git_path).await else {
-        return false;
-    };
-    let Some(git_dir) = dot_git_contents.strip_prefix("gitdir:") else {
-        return false;
-    };
-    fs.is_file(&worktree_path.join(git_dir.trim()).join("locked"))
+async fn force_remove_worktree(
+    fs: &dyn Fs,
+    backend: &dyn GitRepository,
+    worktree_path: &Path,
+) -> Result<()> {
+    let was_listed = is_listed_worktree(backend, worktree_path).await?;
+    let Err(removal_error) = backend
+        .remove_worktree(worktree_path.to_path_buf(), true)
         .await
+    else {
+        return Ok(());
+    };
+    let is_still_listed = is_listed_worktree(backend, worktree_path)
+        .await
+        .log_err()
+        .unwrap_or(true);
+    if !was_listed || is_still_listed {
+        return Err(removal_error);
+    }
+
+    log::warn!("git removed the worktree but left its folder behind: {removal_error:#}");
+    fs.remove_dir(
+        worktree_path,
+        RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: true,
+        },
+    )
+    .await
+    .with_context(|| {
+        format!(
+            "failed to delete worktree directory '{}' after git reported: {removal_error:#}",
+            worktree_path.display()
+        )
+    })
+}
+
+async fn is_listed_worktree(backend: &dyn GitRepository, worktree_path: &Path) -> Result<bool> {
+    let worktrees = backend.worktrees().await?;
+    Ok(worktrees
+        .iter()
+        .any(|worktree| worktree.path == worktree_path))
 }
 
 async fn remove_empty_managed_worktree_ancestors(fs: &dyn Fs, child_path: &Path, base_path: &Path) {
@@ -13218,6 +13493,32 @@ fn proto_to_commit_details(proto: &proto::GitCommitDetails) -> CommitDetails {
     }
 }
 
+/// The ignore file pattern that matches `path`, relative to the repository root,
+/// and nothing else.
+fn ignore_pattern(path: &str, is_dir: bool) -> String {
+    let mut pattern = String::with_capacity(path.len() + 2);
+    // A pattern without a slash would match the name in every folder.
+    if !path.contains('/') {
+        pattern.push('/');
+    }
+    for character in path.chars() {
+        let starts_the_line = pattern.is_empty() && matches!(character, '#' | '!');
+        if starts_the_line || matches!(character, '\\' | '*' | '?' | '[') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    if is_dir {
+        pattern.push('/');
+    } else {
+        // Git drops trailing spaces unless each is escaped.
+        let spaces = pattern.len() - pattern.trim_end_matches(' ').len();
+        pattern.truncate(pattern.len() - spaces);
+        pattern.push_str(&"\\ ".repeat(spaces));
+    }
+    pattern
+}
+
 async fn append_pattern_to_ignore_file(
     fs: Arc<dyn Fs>,
     file_path: PathBuf,
@@ -13238,7 +13539,10 @@ async fn append_pattern_to_ignore_file(
         }
     };
 
-    if existing_content.lines().any(|line| line.trim() == pattern) {
+    if existing_content
+        .lines()
+        .any(|line| line == pattern || line.trim() == pattern)
+    {
         return Ok(());
     }
 
@@ -13573,8 +13877,8 @@ mod tests {
             (encoding_rs::UTF_16BE, false),
             (encoding_rs::UTF_16BE, true),
         ] {
-            let old_bytes = encode_text(old_text.to_owned(), encoding, has_bom);
-            let new_bytes = encode_text(new_text.to_owned(), encoding, has_bom);
+            let old_bytes = encode_text(old_text.to_owned(), encoding, has_bom).unwrap();
+            let new_bytes = encode_text(new_text.to_owned(), encoding, has_bom).unwrap();
             let decoded_old = decode_git_text(old_bytes).unwrap();
             let decoded_new = decode_git_text(new_bytes).unwrap();
             assert_eq!(decoded_old, old_text);
@@ -13595,7 +13899,7 @@ mod tests {
                 old_text.find("строка два").unwrap()..old_text.len()
             );
             assert_eq!(
-                decode_git_text(encode_text(sparse_nul_text.clone(), encoding, has_bom))
+                decode_git_text(encode_text(sparse_nul_text.clone(), encoding, has_bom).unwrap())
                     .unwrap_err()
                     .to_string(),
                 "Binary files are not supported"
@@ -14569,33 +14873,22 @@ async fn compute_snapshot(
                     &RelPath::new(".".as_ref(), PathStyle::local()).unwrap(),
                 )])
                 .await
-                .log_err()
-                .unwrap_or_default()
         }
     };
     let diff_stats_future = {
-        let snapshot = snapshot.clone();
         let backend = backend.clone();
         async move {
-            if snapshot.head_commit.is_some() {
-                futures::future::join3(
-                    backend.diff_stat(DiffStatType::HeadToWorktree, &[]),
-                    backend.diff_stat(DiffStatType::HeadToIndex, &[]),
-                    backend.diff_stat(DiffStatType::IndexToWorktree, &[]),
-                )
-                .await
-            } else {
-                (
-                    Ok(status::GitDiffStat::default()),
-                    Ok(status::GitDiffStat::default()),
-                    Ok(status::GitDiffStat::default()),
-                )
-            }
+            futures::future::join3(
+                backend.diff_stat(DiffStatType::HeadToWorktree, &[]),
+                backend.diff_stat(DiffStatType::HeadToIndex, &[]),
+                backend.diff_stat(DiffStatType::IndexToWorktree, &[]),
+            )
+            .await
         }
     };
     let stash_entries_future = {
         let backend = backend.clone();
-        async move { backend.stash_entries().await.log_err().unwrap_or_default() }
+        async move { backend.stash_entries().await }
     };
 
     let (statuses, diff_stats, stash_entries) =
@@ -14605,6 +14898,14 @@ async fn compute_snapshot(
     let staged_diff_stats = staged_diff_stats.log_err().unwrap_or_default();
     let unstaged_diff_stats = unstaged_diff_stats.log_err().unwrap_or_default();
     log::debug!("fetched statuses, diff stats, stash entries");
+
+    let scan_error = statuses
+        .as_ref()
+        .err()
+        .or(stash_entries.as_ref().err())
+        .map(|error| format!("{error:#}"));
+    let statuses = statuses.log_err();
+    let stash_entries = stash_entries.log_err();
 
     let diff_stat_map: HashMap<&RepoPath, DiffStat> =
         diff_stats.entries.iter().map(|(p, s)| (p, *s)).collect();
@@ -14618,47 +14919,68 @@ async fn compute_snapshot(
         .iter()
         .map(|(p, s)| (p, *s))
         .collect();
-    let mut conflicted_paths = Vec::new();
-    let statuses_by_path = SumTree::from_iter(
-        statuses.entries.iter().map(|(repo_path, status)| {
-            if status.is_conflicted() {
-                conflicted_paths.push(repo_path.clone());
-            }
-            StatusEntry {
-                repo_path: repo_path.clone(),
-                status: *status,
-                diff_stat: diff_stat_map.get(repo_path).copied(),
-                staged_diff_stat: staged_diff_stat_map.get(repo_path).copied(),
-                unstaged_diff_stat: unstaged_diff_stat_map.get(repo_path).copied(),
-            }
-        }),
-        (),
-    );
+    let scanned_statuses = match statuses {
+        Some(statuses) => {
+            let mut conflicted_paths = Vec::new();
+            let statuses_by_path = SumTree::from_iter(
+                statuses.entries.iter().map(|(repo_path, status)| {
+                    if status.is_conflicted() {
+                        conflicted_paths.push(repo_path.clone());
+                    }
+                    StatusEntry {
+                        repo_path: repo_path.clone(),
+                        status: *status,
+                        diff_stat: diff_stat_map.get(repo_path).copied(),
+                        staged_diff_stat: staged_diff_stat_map.get(repo_path).copied(),
+                        unstaged_diff_stat: unstaged_diff_stat_map.get(repo_path).copied(),
+                    }
+                }),
+                (),
+            );
 
-    let (merge_details, conflicts_changed) = cx
-        .background_spawn({
-            let backend = backend.clone();
-            let mut merge_details = snapshot.merge.clone();
-            async move {
-                let conflicts_changed = merge_details.update(&backend, conflicted_paths).await;
-                (merge_details, conflicts_changed)
-            }
-        })
-        .await;
-    log::debug!("new merge details: {merge_details:?}");
+            let (merge_details, conflicts_changed) = cx
+                .background_spawn({
+                    let backend = backend.clone();
+                    let mut merge_details = snapshot.merge.clone();
+                    async move {
+                        let conflicts_changed =
+                            merge_details.update(&backend, conflicted_paths).await;
+                        (merge_details, conflicts_changed)
+                    }
+                })
+                .await;
+            log::debug!("new merge details: {merge_details:?}");
+            Some((statuses_by_path, merge_details, conflicts_changed))
+        }
+        None => None,
+    };
 
     this.update(cx, |this, cx| {
-        if conflicts_changed || statuses_by_path != this.snapshot.statuses_by_path {
-            cx.emit(RepositoryEvent::StatusesChanged);
+        this.snapshot.scan_id += 1;
+
+        if let Some((statuses_by_path, merge_details, conflicts_changed)) = scanned_statuses {
+            if conflicts_changed || statuses_by_path != this.snapshot.statuses_by_path {
+                cx.emit(RepositoryEvent::StatusesChanged);
+            }
+            this.snapshot.merge = merge_details;
+            this.snapshot.statuses_by_path = statuses_by_path;
         }
-        if stash_entries != this.snapshot.stash_entries {
-            cx.emit(RepositoryEvent::StashEntriesChanged);
+        if let Some(stash_entries) = stash_entries {
+            if stash_entries != this.snapshot.stash_entries {
+                cx.emit(RepositoryEvent::StashEntriesChanged);
+            }
+            this.snapshot.stash_entries = stash_entries;
         }
 
-        this.snapshot.scan_id += 1;
-        this.snapshot.merge = merge_details;
-        this.snapshot.statuses_by_path = statuses_by_path;
-        this.snapshot.stash_entries = stash_entries;
+        if scan_error != this.reported_scan_error {
+            if let Some(error) = &scan_error
+                && let Some(git_store) = this.git_store()
+            {
+                let error = anyhow::Error::msg(error.clone());
+                git_store.update(cx, |_, cx| cx.emit(GitStoreEvent::IndexWriteError(error)));
+            }
+            this.reported_scan_error = scan_error;
+        }
 
         this.snapshot.clone()
     })

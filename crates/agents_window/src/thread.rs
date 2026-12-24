@@ -1634,6 +1634,8 @@ impl AgentThread {
                 .and_then(|child| this.children.get(child))
                 .is_some_and(|child| child.is_running())
         });
+        // Taken whatever the outcome, so that it cannot silence a later turn's error.
+        let kiro_error_shown = self.take_kiro_turn_error();
         let kiro_usage = self.take_kiro_turn_usage();
         let merge_outcome = match &response {
             Ok(response) if response.stop_reason == schema::StopReason::Cancelled => {
@@ -1674,7 +1676,7 @@ impl AgentThread {
                 }
                 // Kiro already showed why the turn failed; its prompt error
                 // only repeats it as "Internal error".
-                if !self.take_kiro_turn_error() {
+                if !kiro_error_shown {
                     self.entries.push(ThreadEntry::Notice {
                         text: format!("{error:#}").into(),
                         is_error: true,

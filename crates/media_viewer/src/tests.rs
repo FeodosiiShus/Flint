@@ -1,9 +1,16 @@
-use std::{any::TypeId, cell::RefCell, path::Path, rc::Rc};
+use std::{
+    any::TypeId,
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    thread,
+    time::{Duration, Instant},
+};
 
 use fs::FakeFs;
 use gpui::{
-    BorrowAppContext as _, Entity, Focusable as _, Modifiers, MouseButton, Point, SharedString,
-    TestAppContext, VisualTestContext, point, px, size,
+    BorrowAppContext as _, Entity, Focusable as _, Modifiers, MouseButton, Point, RenderImage,
+    SharedString, TestAppContext, VisualTestContext, point, px, size,
 };
 use project::{Project, ProjectPath, WorktreeId};
 use serde_json::json;
@@ -18,7 +25,7 @@ use workspace::{
 
 use crate::{
     ImageView, VideoView, is_video_file, tab_title,
-    video_player::{PlaybackStatus, VideoBackend, VideoFrame},
+    video_player::{PlaybackStatus, VideoBackend, VideoFrame, create_video_backend},
     video_view::format_time,
 };
 
@@ -202,6 +209,7 @@ struct FakeVideoState {
 
 struct FakeVideoBackend {
     state: Rc<RefCell<FakeVideoState>>,
+    fallback: Option<Rc<RefCell<FakeVideoState>>>,
 }
 
 impl FakeVideoBackend {
@@ -232,6 +240,7 @@ impl FakeVideoBackend {
         (
             Self {
                 state: state.clone(),
+                fallback: None,
             },
             state,
         )
@@ -283,6 +292,13 @@ impl VideoBackend for FakeVideoBackend {
 
     fn needs_animation_frame(&self) -> bool {
         self.state.borrow().needs_animation_frame
+    }
+
+    fn fallback(&self) -> Option<Box<dyn VideoBackend>> {
+        Some(Box::new(Self {
+            state: self.fallback.clone()?,
+            fallback: None,
+        }))
     }
 }
 
@@ -638,6 +654,49 @@ async fn video_tabs_preview_pin_close_and_split(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn video_tab_follows_a_renamed_file(cx: &mut TestAppContext) {
+    let (workspace, project, worktree_id, cx) =
+        open_workspace(cx, json!({ "clip.mp4": "" }), &[]).await;
+    let handle = open_path(&workspace, worktree_id, "clip.mp4", false, cx).await;
+    let entry_id = cx.update(|_, cx| {
+        project
+            .read(cx)
+            .entry_for_path(
+                &ProjectPath {
+                    worktree_id,
+                    path: rel_path("clip.mp4").into(),
+                },
+                cx,
+            )
+            .expect("the video has an entry")
+            .id
+    });
+
+    project
+        .update(cx, |project, cx| {
+            project.rename_entry(
+                entry_id,
+                ProjectPath {
+                    worktree_id,
+                    path: rel_path("renamed.mp4").into(),
+                },
+                cx,
+            )
+        })
+        .await
+        .expect("the file is renamed");
+    cx.run_until_parked();
+
+    assert_media_item(
+        handle.as_ref(),
+        TypeId::of::<VideoView>(),
+        "renamed.mp4",
+        worktree_id,
+        cx,
+    );
+}
+
+#[gpui::test]
 async fn video_controls_play_pause_and_seek_with_fake_backend(cx: &mut TestAppContext) {
     let (workspace, _project, worktree_id, cx) =
         open_workspace(cx, json!({ "clip.mp4": "" }), &[]).await;
@@ -894,4 +953,241 @@ async fn invalid_image_falls_back_to_invalid_item_view_and_text_is_unsupported(
     let items_len = cx.read(|cx| workspace.read(cx).active_pane().read(cx).items_len());
     assert_eq!(items_len, 1, "an unsupported text file does not open a tab");
     assert!(cx.opened_url().is_none());
+}
+
+/// VP9 and Opus: a second of red, then a second of blue.
+fn webm_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("test_data/red_then_blue.webm")
+}
+
+fn is_red(image: &RenderImage) -> bool {
+    let [blue, green, red, alpha] = center_pixel(image);
+    red > 200 && green < 50 && blue < 50 && alpha == 255
+}
+
+fn is_blue(image: &RenderImage) -> bool {
+    let [blue, green, red, alpha] = center_pixel(image);
+    blue > 200 && green < 50 && red < 50 && alpha == 255
+}
+
+fn center_pixel(image: &RenderImage) -> [u8; 4] {
+    let size = image.size(0);
+    let (width, height) = (size.width.0 as usize, size.height.0 as usize);
+    let offset = (height / 2 * width + width / 2) * 4;
+    image
+        .as_bytes(0)
+        .and_then(|bytes| bytes.get(offset..)?.first_chunk())
+        .copied()
+        .expect("the frame has a center pixel")
+}
+
+fn wait_until(description: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out: {description}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn wait_for_frame(
+    description: &str,
+    backend: &mut dyn VideoBackend,
+    condition: fn(&RenderImage) -> bool,
+) {
+    wait_until(description, || {
+        backend.poll();
+        match backend.frame() {
+            Some(VideoFrame::Image(image)) => condition(&image),
+            #[cfg(target_os = "macos")]
+            Some(VideoFrame::Surface(_)) => panic!("webm is not played by AVFoundation"),
+            None => false,
+        }
+    });
+}
+
+#[test]
+fn webm_plays_seeks_and_replays() {
+    let mut backend = create_video_backend(Some(webm_path()));
+    wait_for_frame("first frame while paused", backend.as_mut(), is_red);
+    assert!(matches!(backend.status(), PlaybackStatus::Ready));
+    assert!(!backend.is_playing());
+    assert_eq!(backend.current_time(), 0.0);
+    let duration = backend.duration().expect("the duration is known");
+    assert!((duration - 2.0).abs() < 0.1, "{duration}");
+
+    backend.seek(1.5);
+    wait_for_frame("frame of a seek while paused", backend.as_mut(), is_blue);
+    assert_eq!(backend.current_time(), 1.5);
+    backend.seek(0.7);
+    wait_for_frame("frame of a seek backwards", backend.as_mut(), is_red);
+
+    backend.play();
+    assert!(backend.is_playing());
+    wait_for_frame("playback reaches blue", backend.as_mut(), is_blue);
+    assert!(backend.current_time() >= 1.0, "{}", backend.current_time());
+    wait_until("playback stops at the end", || {
+        backend.poll();
+        !backend.is_playing()
+    });
+    assert_eq!(backend.current_time(), duration);
+
+    backend.play();
+    wait_for_frame("replay starts over", backend.as_mut(), is_red);
+    backend.pause();
+    assert!(backend.current_time() < 1.0, "{}", backend.current_time());
+
+    backend.seek(duration);
+    wait_for_frame(
+        "a seek to the end shows the last frame",
+        backend.as_mut(),
+        is_blue,
+    );
+}
+
+#[test]
+fn webm_without_a_decoder_fails() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("test_data/av1.webm");
+    let mut backend = create_video_backend(Some(path));
+    wait_until("the AV1 video fails", || {
+        backend.poll();
+        matches!(backend.status(), PlaybackStatus::Failed(_))
+    });
+}
+
+#[test]
+fn damaged_and_missing_videos_fail() {
+    let mut missing = create_video_backend(Some("/missing/clip.webm".into()));
+    missing.poll();
+    assert!(matches!(missing.status(), PlaybackStatus::Failed(_)));
+
+    let directory = tempfile::tempdir().expect("creating a directory");
+    let path = directory.path().join("clip.webm");
+    std::fs::write(&path, "not a video").expect("writing the file");
+    let mut damaged = create_video_backend(Some(path));
+    wait_until("the damaged video fails", || {
+        damaged.poll();
+        matches!(damaged.status(), PlaybackStatus::Failed(_))
+    });
+    assert!(!damaged.needs_animation_frame());
+}
+
+#[gpui::test]
+async fn webm_frames_are_rendered_and_released(cx: &mut TestAppContext) {
+    let (workspace, _project, worktree_id, cx) =
+        open_workspace(cx, json!({ "clip.webm": "" }), &[]).await;
+    let view = open_path(&workspace, worktree_id, "clip.webm", false, cx)
+        .await
+        .downcast::<VideoView>()
+        .expect("active item is a VideoView");
+    // The project has a fake file system, which the player can't read from.
+    view.update(cx, |view, cx| {
+        view.replace_backend(create_video_backend(Some(webm_path())), cx);
+    });
+
+    let displayed_image = |condition: fn(&RenderImage) -> bool, cx: &mut VisualTestContext| {
+        let mut displayed = None;
+        wait_until("the view shows the frame", || {
+            draw_window(cx);
+            displayed = view
+                .read_with(cx, |view, _| view.displayed_image().cloned())
+                .filter(|image| condition(image));
+            displayed.is_some()
+        });
+        displayed.expect("the view shows a frame")
+    };
+    let is_in_atlas = |image: &RenderImage, cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.has_image_atlas_entry(image))
+    };
+
+    let red = displayed_image(is_red, cx);
+    assert!(is_in_atlas(&red, cx));
+
+    let seek_bounds = cx.debug_bounds("video-seek").expect("seek bar is rendered");
+    cx.simulate_click(
+        Point::new(
+            seek_bounds.origin.x + seek_bounds.size.width * 0.75,
+            seek_bounds.center().y,
+        ),
+        Modifiers::none(),
+    );
+    let blue = displayed_image(is_blue, cx);
+    assert!(is_in_atlas(&blue, cx));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(!is_in_atlas(&red, cx), "the replaced frame is released");
+    assert!(is_in_atlas(&blue, cx));
+}
+
+#[gpui::test]
+async fn playback_redraws_only_when_the_picture_or_the_progress_changes(cx: &mut TestAppContext) {
+    let (workspace, _project, worktree_id, cx) =
+        open_workspace(cx, json!({ "clip.mp4": "" }), &[]).await;
+    let view = open_path(&workspace, worktree_id, "clip.mp4", false, cx)
+        .await
+        .downcast::<VideoView>()
+        .expect("active item is a VideoView");
+    let (backend, state) = FakeVideoBackend::ready();
+    {
+        let mut state = state.borrow_mut();
+        state.playing = true;
+        state.needs_animation_frame = true;
+    }
+    view.update(cx, |view, cx| view.replace_backend(Box::new(backend), cx));
+    draw_window(cx);
+
+    let redraws = Rc::new(RefCell::new(0));
+    let _subscription = cx.update(|_, cx| {
+        cx.observe(&view, {
+            let redraws = redraws.clone();
+            move |_, _| *redraws.borrow_mut() += 1
+        })
+    });
+    let present_frames = |count: usize, cx: &mut VisualTestContext| {
+        for _ in 0..count {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    };
+
+    let polls_before = state.borrow().polls;
+    present_frames(5, cx);
+    assert_eq!(
+        *redraws.borrow(),
+        0,
+        "the same picture is not drawn again for every frame of the display"
+    );
+    assert!(
+        state.borrow().polls >= polls_before + 5,
+        "the player is still asked for a new picture on every frame"
+    );
+
+    state.borrow_mut().current_time += 1.0;
+    present_frames(1, cx);
+    assert_eq!(*redraws.borrow(), 1, "the progress bar moves");
+
+    draw_window(cx);
+    state.borrow_mut().playing = false;
+    present_frames(1, cx);
+    assert_eq!(*redraws.borrow(), 2, "the end of playback is shown");
+}
+
+#[gpui::test]
+async fn failed_backend_is_replaced_by_its_fallback(cx: &mut TestAppContext) {
+    let (workspace, _project, worktree_id, cx) =
+        open_workspace(cx, json!({ "clip.mp4": "" }), &[]).await;
+    let view = open_path(&workspace, worktree_id, "clip.mp4", false, cx)
+        .await
+        .downcast::<VideoView>()
+        .expect("active item is a VideoView");
+    let (mut backend, _) = FakeVideoBackend::failed(FAILED_VIDEO_MESSAGE);
+    let (fallback, fallback_state) = FakeVideoBackend::ready();
+    backend.fallback = Some(fallback.state);
+    view.update(cx, |view, cx| view.replace_backend(Box::new(backend), cx));
+    draw_window(cx);
+
+    assert!(cx.debug_bounds("video-error").is_none());
+    let play_bounds = cx
+        .debug_bounds("video-play-pause")
+        .expect("play/pause control is rendered");
+    cx.simulate_click(play_bounds.center(), Modifiers::none());
+    assert_eq!(fallback_state.borrow().plays, 1);
 }

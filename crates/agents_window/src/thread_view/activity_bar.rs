@@ -9,14 +9,14 @@ use ui::{GLASS_RADIUS_SMALL, Tooltip, prelude::*};
 
 use super::{
     composer::{ComposerArea, ComposerEvent},
-    format::{files_changed_label, line_counts, relative_path, total_counts},
+    format::{files_changed_label, line_counts, relative_path, total_counts_if_ready},
     named,
 };
 use crate::{
     SendMessage, StopTurn, composer_card,
     inspector::file_icon,
     text_style::{AgentText, text_field},
-    thread::{PlanItem, message_queue::QueuedMessageId},
+    thread::{DiffState, PlanItem, message_queue::QueuedMessageId},
 };
 
 /// How high the rows of one part get before they scroll.
@@ -203,7 +203,7 @@ impl ComposerArea {
             return None;
         }
         let is_open = self.is_section_open(ActivitySection::Edits);
-        let (added, removed) = total_counts(changed);
+        let counts = total_counts_if_ready(changed);
         let review = named(
             "review-changes",
             Button::new("review-changes", "Review")
@@ -228,7 +228,9 @@ impl ComposerArea {
                 .flex_1()
                 .min_w_0()
                 .gap_2()
-                .child(line_counts(added, removed))
+                .when_some(counts, |detail, (added, removed)| {
+                    detail.child(line_counts(added, removed))
+                })
                 .child(div().flex_1())
                 .child(review)
                 .into_any_element(),
@@ -257,7 +259,9 @@ impl ComposerArea {
                                 .truncate(),
                         )
                         .child(div().flex_1())
-                        .child(line_counts(diff.added, diff.removed))
+                        .when(diff.state == DiffState::Ready, |row| {
+                            row.child(line_counts(diff.added, diff.removed))
+                        })
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(ComposerEvent::ShowChanges(Some(path.clone())))
                         }))

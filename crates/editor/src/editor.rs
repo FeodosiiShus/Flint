@@ -2171,8 +2171,6 @@ impl Editor {
             .detach();
         cx.on_blur(&focus_handle, window, Self::handle_blur)
             .detach();
-        cx.observe_pending_input(window, Self::observe_pending_input)
-            .detach();
 
         let show_indent_guides = if matches!(mode, EditorMode::SingleLine) {
             Some(false)
@@ -2357,6 +2355,7 @@ impl Editor {
             gutter_hover_button: (None, None),
             hovered_diff_hunk_row: None,
             _subscriptions: vec![
+                cx.observe_pending_input(window, Self::observe_pending_input),
                 cx.observe(&multi_buffer, Self::on_buffer_changed),
                 cx.subscribe_in(&multi_buffer, window, Self::on_buffer_event),
                 cx.observe_in(&display_map, window, Self::on_display_map_changed),

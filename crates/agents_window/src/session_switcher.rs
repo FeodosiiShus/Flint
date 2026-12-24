@@ -213,13 +213,7 @@ impl SessionSwitcher {
                     .project_name(entry.project_name.clone())
                     .timestamp(format_timestamp(session.last_interaction, Utc::now()))
                     .when_some(session.activity, |this, activity| {
-                        this.status_slot(
-                            ActivityIndicator::new(
-                                id.element("session-switcher-activity"),
-                                activity,
-                            )
-                            .size(IconSize::XSmall),
-                        )
+                        this.status_slot(ActivityIndicator::new(activity).size(IconSize::XSmall))
                     })
                     .selected(index == self.selected_index)
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {

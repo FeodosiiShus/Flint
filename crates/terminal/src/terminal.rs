@@ -1602,6 +1602,10 @@ impl Terminal {
                     return;
                 }
 
+                if title == self.breadcrumb_text {
+                    return;
+                }
+
                 // An agent CLI's tab shows the session name it puts in the title. Agents animate
                 // a spinner before that name many times a second, which leaves the tab as it is.
                 let session_title_changed =
@@ -1613,6 +1617,9 @@ impl Terminal {
                 }
             }
             TerminalBackendEvent::ResetTitle => {
+                if self.breadcrumb_text.is_empty() {
+                    return;
+                }
                 let session_title_changed = agent_session_title(&self.breadcrumb_text).is_some();
                 self.breadcrumb_text = String::new();
                 cx.emit(Event::BreadcrumbsChanged);
@@ -3012,6 +3019,40 @@ impl Terminal {
         ai_harness_for_command(self.foreground_process_command_name()?.as_str())
     }
 
+    pub fn agent_state(&self) -> Option<AgentState> {
+        agent_state_from_title(self.ai_harness()?, &self.breadcrumb_text)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_foreground_command(
+        &mut self,
+        command: &str,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let previous_command = self.foreground_process_command_name();
+        let info = match &self.terminal_type {
+            TerminalType::Pty { info, .. } => info.clone(),
+            TerminalType::DisplayOnly => {
+                let info = Arc::new(PtyProcessInfo::new(ProcessIdGetter::new(-1, 0)));
+                self.terminal_type = TerminalType::Pty {
+                    resources: PtyResources::Released,
+                    info: info.clone(),
+                };
+                info
+            }
+        };
+        info.simulate_process(pty_info::ProcessInfo {
+            name: command.to_string(),
+            cwd: PathBuf::from("/project"),
+            argv: vec![command.to_string()],
+        });
+        self.write_raw_output(format!("\x1b]0;{title}\x07").as_bytes(), cx);
+        if self.foreground_process_command_name() != previous_command {
+            cx.emit(Event::TitleChanged);
+        }
+    }
+
     /// Normalizes the command name of the foreground process, if one is known.
     pub fn foreground_process_command_name(&self) -> Option<String> {
         match &self.terminal_type {
@@ -3379,6 +3420,13 @@ impl Drop for Terminal {
 
 impl EventEmitter<Event> for Terminal {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentState {
+    Working,
+    NeedsAttention,
+    Idle,
+}
+
 /// An AI coding agent's command-line harness, named in terminal tabs.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AiHarness {
@@ -3497,16 +3545,120 @@ fn agent_session_title(terminal_title: &str) -> Option<String> {
     if let Some(after_brand) = title.strip_prefix('π') {
         title = after_brand.trim_start();
     }
-    let mut characters = title.chars();
-    if let Some(first) = characters.next()
-        && !first.is_alphanumeric()
+    let unmarked = title.strip_prefix("● ").unwrap_or(title);
+    if let Some(session) = ["[ ! ] ", "[ . ] "]
+        .iter()
+        .find_map(|marker| unmarked.strip_prefix(marker))
     {
-        let rest = characters.as_str();
-        if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-            title = rest.trim_start();
+        title = session.trim_start();
+    } else {
+        let mut characters = title.chars();
+        if let Some(first) = characters.next()
+            && !first.is_alphanumeric()
+        {
+            let rest = characters.as_str();
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                title = rest.trim_start();
+            }
         }
     }
     (!title.is_empty() && title.is_ascii()).then(|| title.to_string())
+}
+
+fn agent_state_from_title(harness: &AiHarness, terminal_title: &str) -> Option<AgentState> {
+    let title = terminal_title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    match harness.command {
+        "omp" => omp_state(title),
+        "claude" => claude_state(title),
+        "codex" => Some(codex_state(title)),
+        "gemini" => gemini_state(title),
+        "qwen" => Some(qwen_state(title)),
+        "cursor-agent" => cursor_agent_state(title),
+        "kiro-cli" | "kiro-cli-chat" => kiro_state(title),
+        _ => None,
+    }
+}
+
+fn omp_state(title: &str) -> Option<AgentState> {
+    let (_, after_brand) = title.split_once('π')?;
+    let mut marker = after_brand
+        .strip_prefix(' ')?
+        .split_whitespace()
+        .next()?
+        .chars();
+    match (marker.next()?, marker.next()) {
+        ('>', None) => Some(AgentState::Idle),
+        ('!', None) => Some(AgentState::NeedsAttention),
+        (_, None) => Some(AgentState::Working),
+        (_, Some(_)) => None,
+    }
+}
+
+fn claude_state(title: &str) -> Option<AgentState> {
+    if title.ends_with("awaiting input · claude agents") {
+        return Some(AgentState::NeedsAttention);
+    }
+    match title.chars().next()? {
+        '✳' => Some(AgentState::Idle),
+        '◐' | '◑' | '\u{2801}'..='\u{28ff}' => Some(AgentState::Working),
+        _ => None,
+    }
+}
+
+fn codex_state(title: &str) -> AgentState {
+    const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+    let title = title.strip_prefix("● ").unwrap_or(title);
+    if title.starts_with("[ ! ] Action Required") || title.starts_with("[ . ] Action Required") {
+        AgentState::NeedsAttention
+    } else if title
+        .split_whitespace()
+        .any(|word| SPINNER_FRAMES.contains(&word))
+    {
+        AgentState::Working
+    } else {
+        AgentState::Idle
+    }
+}
+
+fn gemini_state(title: &str) -> Option<AgentState> {
+    match title.chars().next()? {
+        '✦' | '⏲' => Some(AgentState::Working),
+        '✋' => Some(AgentState::NeedsAttention),
+        '◇' => Some(AgentState::Idle),
+        _ => None,
+    }
+}
+
+fn qwen_state(title: &str) -> AgentState {
+    match title.chars().next() {
+        Some('◐') => AgentState::Working,
+        Some('✳') => AgentState::NeedsAttention,
+        _ => AgentState::Idle,
+    }
+}
+
+fn cursor_agent_state(title: &str) -> Option<AgentState> {
+    let (_, status) = title.rsplit_once(" - ")?;
+    match status.chars().next()? {
+        '⏳' | '📤' | '📂' | '🔄' | '⌨' | '🧭' | '📋' => Some(AgentState::Working),
+        '❓' | '🔐' => Some(AgentState::NeedsAttention),
+        '✅' | '📝' => Some(AgentState::Idle),
+        _ => None,
+    }
+}
+
+fn kiro_state(title: &str) -> Option<AgentState> {
+    let (marker, _) = title.split_once("kiro: ")?;
+    match marker.trim_end() {
+        "" => Some(AgentState::Idle),
+        "◆" | "!" => Some(AgentState::NeedsAttention),
+        "◐" | "◓" | "◑" | "◒" | "-" | "\\" | "|" | "/" => Some(AgentState::Working),
+        _ => None,
+    }
 }
 
 fn ai_harness_for_command(command: &str) -> Option<&'static AiHarness> {
@@ -3874,6 +4026,16 @@ mod tests {
             (&["omp"], "π > Explore repository", "Explore repository"),
             (&["omp"], "π ⠙ Explore repository", "Explore repository"),
             (&["codex"], "Refactor tests", "Refactor tests"),
+            (
+                &["codex"],
+                "[ ! ] Action Required | project",
+                "Action Required | project",
+            ),
+            (
+                &["codex"],
+                "● [ . ] Action Required | project",
+                "Action Required | project",
+            ),
             (&["gemini"], "", "project"),
             (&["claude"], "✳", "project"),
             (&["omp"], "π > Проверить tsconfig", "project"),
@@ -4032,6 +4194,242 @@ mod tests {
         });
     }
 
+    #[test]
+    fn agent_state_is_read_from_the_title_each_harness_writes() {
+        use AgentState::{Idle, NeedsAttention, Working};
+
+        let cases: &[(&str, &str, Option<AgentState>)] = &[
+            ("omp", "π ⠙ Fix login", Some(Working)),
+            ("omp", "π ⠸ Fix login", Some(Working)),
+            ("omp", "π ⢰ Fix login", Some(Working)),
+            ("omp", "π ⣠ Fix login", Some(Working)),
+            ("omp", "π ⣄ Fix login", Some(Working)),
+            ("omp", "π ⡆ Fix login", Some(Working)),
+            ("omp", "π ⠇ Fix login", Some(Working)),
+            ("omp", "π ⠋ Fix login", Some(Working)),
+            ("omp", "π ⠁ Fix login", Some(Working)),
+            ("omp", "π ⠂ Fix login", Some(Working)),
+            ("omp", "π ⠄ Fix login", Some(Working)),
+            ("omp", "π ⠠ Fix login", Some(Working)),
+            ("omp", "π ⠐ Fix login", Some(Working)),
+            ("omp", "π ⠈ Fix login", Some(Working)),
+            ("omp", "π ○ Fix login", Some(Working)),
+            ("omp", "π ◔ Fix login", Some(Working)),
+            ("omp", "π ◑ Fix login", Some(Working)),
+            ("omp", "π ◕ Fix login", Some(Working)),
+            ("omp", "π ● Fix login", Some(Working)),
+            ("omp", "π - Fix login", Some(Working)),
+            ("omp", "π \\ Fix login", Some(Working)),
+            ("omp", "π | Fix login", Some(Working)),
+            ("omp", "π / Fix login", Some(Working)),
+            ("omp", "π : Fix login", Some(Working)),
+            ("omp", "π > Fix login", Some(Idle)),
+            ("omp", "π ! Fix login", Some(NeedsAttention)),
+            ("omp", "work box π ⠙ Fix login", Some(Working)),
+            ("omp", "[ssh] π ! Fix login", Some(NeedsAttention)),
+            ("omp", "π >", Some(Idle)),
+            ("omp", "π !", Some(NeedsAttention)),
+            ("omp", "π ⠙", Some(Working)),
+            ("omp", "π > Fix ! and > and π ! here", Some(Idle)),
+            ("omp", "π ! π > Fix", Some(NeedsAttention)),
+            ("omp", "π ⠙ !> π", Some(Working)),
+            ("omp", "π: Fix login", None),
+            ("omp", "π", None),
+            ("omp", "Fix login", None),
+            ("omp", "", None),
+            ("claude", "✳ Claude Code", Some(Idle)),
+            ("claude", "✳ Fix login", Some(Idle)),
+            ("claude", "◐ Fix login", Some(Working)),
+            ("claude", "◑ Fix login", Some(Working)),
+            ("claude", "⠂ Fix login", Some(Working)),
+            ("claude", "⠐ Fix login", Some(Working)),
+            (
+                "claude",
+                "2 awaiting input · claude agents",
+                Some(NeedsAttention),
+            ),
+            ("claude", "claude agents", None),
+            ("claude", "Fix login", None),
+            ("claude", "", None),
+            ("codex", "⠋ Fix login | project", Some(Working)),
+            ("codex", "⠏ project", Some(Working)),
+            ("codex", "project ⠙ Fix login", Some(Working)),
+            ("codex", "● ⠹ project", Some(Working)),
+            (
+                "codex",
+                "[ ! ] Action Required | Fix login | project",
+                Some(NeedsAttention),
+            ),
+            (
+                "codex",
+                "[ . ] Action Required | project",
+                Some(NeedsAttention),
+            ),
+            (
+                "codex",
+                "● [ ! ] Action Required | project",
+                Some(NeedsAttention),
+            ),
+            ("codex", "Fix login | project", Some(Idle)),
+            ("codex", "project", Some(Idle)),
+            ("codex", "", None),
+            ("gemini", "✦  Working… (project)     ", Some(Working)),
+            ("gemini", "✦  Reading the tests (project)", Some(Working)),
+            ("gemini", "⏲  Working… (project)", Some(Working)),
+            (
+                "gemini",
+                "✋  Action Required (project)",
+                Some(NeedsAttention),
+            ),
+            ("gemini", "◇  Ready (project)", Some(Idle)),
+            ("gemini", "Gemini CLI (project)", None),
+            ("qwen", "◐\u{fe0e} Fix login    ", Some(Working)),
+            ("qwen", "✳\u{fe0e} Fix login", Some(NeedsAttention)),
+            ("qwen", "Fix login", Some(Idle)),
+            ("qwen", "Qwen - project", Some(Idle)),
+            ("qwen", "", None),
+            ("cursor-agent", "Fix login - ⏳ Working ·..", Some(Working)),
+            (
+                "cursor-agent",
+                "Cursor Agent - ⌨\u{fe0f} Running shell command",
+                Some(Working),
+            ),
+            ("cursor-agent", "Fix login - 🧭 Planning", Some(Working)),
+            (
+                "cursor-agent",
+                "Fix - login - 🔐 Waiting for confirmation",
+                Some(NeedsAttention),
+            ),
+            (
+                "cursor-agent",
+                "Fix login - ❓ Waiting for you",
+                Some(NeedsAttention),
+            ),
+            ("cursor-agent", "Fix login - ✅ Ready (feature)", Some(Idle)),
+            ("cursor-agent", "Fix login - Planning", None),
+            ("cursor-agent", "Fix login", None),
+            ("kiro-cli", "◐ kiro: Fix login", Some(Working)),
+            ("kiro-cli", "◓ kiro: Fix login", Some(Working)),
+            ("kiro-cli", "◑ kiro: Fix login", Some(Working)),
+            ("kiro-cli", "◒ kiro: Fix login", Some(Working)),
+            ("kiro-cli", "/ kiro: Fix login", Some(Working)),
+            ("kiro-cli", "◆ kiro: Fix login", Some(NeedsAttention)),
+            ("kiro-cli", "! kiro: Fix login", Some(NeedsAttention)),
+            ("kiro-cli", "kiro: ~/project", Some(Idle)),
+            ("kiro-cli", "~/project", None),
+            ("kiro-cli-chat", "◐ kiro: Fix login", Some(Working)),
+            ("kiro-cli-chat", "kiro: Fix login", Some(Idle)),
+        ];
+        for (command, title, expected) in cases {
+            let harness = ai_harness_for_command(command).expect("a known harness");
+            assert_eq!(
+                agent_state_from_title(harness, title),
+                *expected,
+                "command: {command}, title: {title:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn harnesses_that_report_no_state_have_no_agent_state() {
+        for command in [
+            "opencode", "copilot", "amp", "aider", "crush", "goose", "droid",
+        ] {
+            let harness = ai_harness_for_command(command).expect("a known harness");
+            for title in [
+                "Fix login",
+                "OC | Fix login",
+                "OpenCode",
+                "crush ~/project",
+                "🪿 project",
+                "⠋ Fix login",
+            ] {
+                assert_eq!(
+                    agent_state_from_title(harness, title),
+                    None,
+                    "command: {command}, title: {title:?}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn agent_state_needs_a_harness_in_the_foreground(cx: &mut TestAppContext) {
+        let terminal = display_only_terminal(cx);
+        for (command, title, expected) in [
+            ("cargo", "π ⠙ Fix login", None),
+            ("omp", "π ⠙ Fix login", Some(AgentState::Working)),
+            ("zsh", "", None),
+        ] {
+            terminal.update(cx, |terminal, cx| {
+                terminal.simulate_foreground_command(command, title, cx)
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                terminal.read_with(cx, |terminal, _| terminal.agent_state()),
+                expected,
+                "command: {command}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn agent_state_survives_the_title_the_emulator_sends_again(cx: &mut TestAppContext) {
+        let terminal = display_only_terminal(cx);
+        terminal.update(cx, |terminal, cx| {
+            terminal.simulate_foreground_command("omp", "π ⠙ Fix login", cx)
+        });
+        cx.run_until_parked();
+        terminal.update(cx, |terminal, _| {
+            terminal.set_cursor_shape(SettingsCursorShape::Hollow)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            terminal.read_with(cx, |terminal, _| terminal.agent_state()),
+            Some(AgentState::Working)
+        );
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_agent_state_follows_the_title_of_a_real_process(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+
+        let (terminal, completion_rx) = build_test_terminal_with_arguments(
+            cx,
+            "bash".to_string(),
+            vec![
+                "-c".to_string(),
+                r#"exec -a omp bash -c 'printf "\033]0;π ⠙ Fix login\007"; read -r -t 30'"#
+                    .to_string(),
+            ],
+        )
+        .await;
+
+        let mut state = None;
+        for _ in 0..500 {
+            state = terminal.update(cx, |terminal, _| {
+                if let TerminalType::Pty { info, .. } = &terminal.terminal_type {
+                    info.load_for_test();
+                }
+                terminal.agent_state()
+            });
+            if state == Some(AgentState::Working) {
+                break;
+            }
+            cx.background_executor
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        assert_eq!(state, Some(AgentState::Working));
+
+        terminal.update(cx, |terminal, _| terminal.input(b"\n".to_vec()));
+        assert!(
+            completion_rx.recv().await.ok().flatten().is_some(),
+            "expected terminal completion after the fake agent reads a line"
+        );
+    }
+
     #[gpui::test]
     async fn resetting_a_session_title_notifies_tabs_once(cx: &mut TestAppContext) {
         let terminal = display_only_terminal(cx);
@@ -4053,6 +4451,40 @@ mod tests {
             terminal.process_event(TerminalBackendEvent::ResetTitle, cx);
         });
         assert_eq!(changes.get(), 2);
+    }
+
+    #[gpui::test]
+    async fn repeating_the_current_title_emits_nothing(cx: &mut TestAppContext) {
+        let terminal = display_only_terminal(cx);
+        let events = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| {
+            cx.subscribe(&terminal, {
+                let events = events.clone();
+                move |_, _, _| events.set(events.get() + 1)
+            })
+            .detach();
+        });
+        let title = |title: &str| TerminalBackendEvent::Title(title.into());
+
+        terminal.update(cx, |terminal, cx| {
+            terminal.process_event(TerminalBackendEvent::ResetTitle, cx)
+        });
+        assert_eq!(events.get(), 0);
+
+        terminal.update(cx, |terminal, cx| {
+            terminal.process_event(title("π > Fix login"), cx)
+        });
+        assert_eq!(events.get(), 2);
+
+        terminal.update(cx, |terminal, cx| {
+            terminal.process_event(title("π > Fix login"), cx)
+        });
+        assert_eq!(events.get(), 2);
+
+        terminal.update(cx, |terminal, cx| {
+            terminal.process_event(title("π > Review diff"), cx)
+        });
+        assert_eq!(events.get(), 4);
     }
 
     #[test]
@@ -4664,8 +5096,6 @@ mod tests {
         );
     }
 
-    // TODO should be tested on Linux too, but does not work there well
-    #[cfg(target_os = "macos")]
     #[gpui::test(iterations = 10)]
     async fn test_terminal_eof(cx: &mut TestAppContext) {
         init_test(cx);

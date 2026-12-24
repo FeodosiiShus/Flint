@@ -1,0 +1,15 @@
+name = "Makefile"
+grammar = "builtin-make"
+path_suffixes = ["Makefile", "makefile", "GNUmakefile", "BSDmakefile", "mk", "mak", "make"]
+modeline_aliases = ["make"]
+first_line_pattern = '^#!.*\bmake\b'
+line_comments = ["# "]
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+    { start = "'", end = "'", close = true, newline = false },
+]
+hard_tabs = true

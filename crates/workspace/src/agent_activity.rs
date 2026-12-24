@@ -1,5 +1,5 @@
 use collections::HashMap;
-use gpui::Global;
+use gpui::{EntityId, Global};
 use std::path::{Path, PathBuf};
 use ui::ActivityIndicatorKind;
 
@@ -17,9 +17,47 @@ enum Phase {
     Idle,
 }
 
+enum Owner {
+    Directory {
+        directory: PathBuf,
+        canonical_directory: Option<PathBuf>,
+    },
+    Workspace(EntityId),
+}
+
 struct Session {
-    directory: PathBuf,
+    owner: Owner,
     phase: Phase,
+}
+
+impl Session {
+    fn in_project(&self, project: &Path) -> bool {
+        match &self.owner {
+            Owner::Directory {
+                directory,
+                canonical_directory,
+            } => {
+                directory.starts_with(project)
+                    || canonical_directory
+                        .as_ref()
+                        .is_some_and(|path| path.starts_with(project))
+            }
+            Owner::Workspace(_) => false,
+        }
+    }
+
+    fn in_workspace(&self, workspace: EntityId) -> bool {
+        match &self.owner {
+            Owner::Workspace(owner) => *owner == workspace,
+            Owner::Directory { .. } => false,
+        }
+    }
+
+    fn visit(&mut self) {
+        if self.phase == Phase::Completed {
+            self.phase = Phase::Idle;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -32,16 +70,26 @@ impl Global for AgentActivity {}
 
 impl AgentActivity {
     pub fn register_session(&mut self, directory: PathBuf) -> AgentActivityId {
-        self.next_id += 1;
-        let id = AgentActivityId(self.next_id);
-        self.sessions.insert(
-            id,
-            Session {
-                directory,
-                phase: Phase::Starting,
-            },
-        );
-        id
+        self.register(Owner::Directory {
+            directory,
+            canonical_directory: None,
+        })
+    }
+
+    pub fn register_workspace_session(&mut self, workspace: EntityId) -> AgentActivityId {
+        self.register(Owner::Workspace(workspace))
+    }
+
+    pub fn set_canonical_directory(&mut self, id: AgentActivityId, path: PathBuf) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            match &mut session.owner {
+                Owner::Directory {
+                    canonical_directory,
+                    ..
+                } => *canonical_directory = Some(path),
+                Owner::Workspace(_) => {}
+            }
+        }
     }
 
     pub fn remove_session(&mut self, id: AgentActivityId) {
@@ -93,16 +141,22 @@ impl AgentActivity {
 
     pub fn visit_session(&mut self, id: AgentActivityId) {
         if let Some(session) = self.sessions.get_mut(&id) {
-            if session.phase == Phase::Completed {
-                session.phase = Phase::Idle;
-            }
+            session.visit();
         }
     }
 
     pub fn visit_project(&mut self, project: &Path) {
         for session in self.sessions.values_mut() {
-            if Self::in_project(&session.directory, project) && session.phase == Phase::Completed {
-                session.phase = Phase::Idle;
+            if session.in_project(project) {
+                session.visit();
+            }
+        }
+    }
+
+    pub fn visit_workspace_sessions(&mut self, workspace: EntityId) {
+        for session in self.sessions.values_mut() {
+            if session.in_workspace(workspace) {
+                session.visit();
             }
         }
     }
@@ -120,12 +174,32 @@ impl AgentActivity {
     }
 
     pub fn project_activity(&self, project: &Path) -> Option<ActivityIndicatorKind> {
+        self.matching_activity(|session| session.in_project(project))
+    }
+
+    pub fn workspace_activity(
+        &self,
+        workspace: &crate::Workspace,
+        cx: &gpui::App,
+    ) -> Option<ActivityIndicatorKind> {
+        let workspace_id = workspace.weak_handle().entity_id();
+        self.matching_activity(|session| {
+            session.in_workspace(workspace_id)
+                || workspace
+                    .visible_worktrees(cx)
+                    .any(|worktree| session.in_project(&worktree.read(cx).abs_path()))
+        })
+    }
+
+    fn matching_activity(
+        &self,
+        matches: impl Fn(&Session) -> bool,
+    ) -> Option<ActivityIndicatorKind> {
         let mut activity = None;
-        for session in self
-            .sessions
-            .values()
-            .filter(|session| Self::in_project(&session.directory, project))
-        {
+        for session in self.sessions.values() {
+            if !matches(session) {
+                continue;
+            }
             match session.phase {
                 Phase::Starting | Phase::Working => {
                     return Some(ActivityIndicatorKind::Running);
@@ -149,22 +223,121 @@ impl AgentActivity {
         activity
     }
 
+    fn register(&mut self, owner: Owner) -> AgentActivityId {
+        self.next_id += 1;
+        let id = AgentActivityId(self.next_id);
+        self.sessions.insert(
+            id,
+            Session {
+                owner,
+                phase: Phase::Starting,
+            },
+        );
+        id
+    }
+
     fn set_phase(&mut self, id: AgentActivityId, phase: Phase) {
         if let Some(session) = self.sessions.get_mut(&id) {
             session.phase = phase;
         }
-    }
-
-    fn in_project(directory: &Path, project: &Path) -> bool {
-        directory == project || directory.starts_with(project)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Workspace;
+    use fs::FakeFs;
+    use gpui::{AppContext as _, TestAppContext};
+    use project::Project;
+    use serde_json::json;
+    use settings::SettingsStore;
+    use util::path;
+
     fn project(path: &str) -> PathBuf {
         PathBuf::from(path)
+    }
+
+    #[test]
+    fn workspace_session_is_invisible_to_projects() {
+        let mut activity = AgentActivity::default();
+        let id = activity.register_workspace_session(EntityId::from(1));
+        activity.set_canonical_directory(id, project("/repo"));
+        assert_eq!(activity.project_activity(Path::new("/")), None);
+        assert_eq!(activity.project_activity(Path::new("/repo")), None);
+
+        activity.session_working(id);
+        activity.session_idle(id);
+        activity.visit_project(Path::new("/"));
+        activity.visit_project(Path::new("/repo"));
+        assert_eq!(
+            activity.session_activity(id),
+            Some(ActivityIndicatorKind::Completed)
+        );
+    }
+
+    #[test]
+    fn visit_workspace_sessions_clears_only_that_workspaces_completed_sessions() {
+        let mut activity = AgentActivity::default();
+        let visited = EntityId::from(1);
+        let other = EntityId::from(2);
+
+        let completed = activity.register_workspace_session(visited);
+        activity.session_working(completed);
+        activity.session_idle(completed);
+
+        let running = activity.register_workspace_session(visited);
+        activity.session_working(running);
+
+        let elsewhere = activity.register_workspace_session(other);
+        activity.session_working(elsewhere);
+        activity.session_idle(elsewhere);
+
+        activity.visit_workspace_sessions(visited);
+
+        assert_eq!(activity.session_activity(completed), None);
+        assert_eq!(
+            activity.session_activity(running),
+            Some(ActivityIndicatorKind::Running)
+        );
+        assert_eq!(
+            activity.session_activity(elsewhere),
+            Some(ActivityIndicatorKind::Completed)
+        );
+    }
+
+    #[gpui::test]
+    async fn workspace_activity_counts_only_its_own_workspace_sessions(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/repo"), json!({})).await;
+        let test_project = Project::test(fs, [path!("/repo").as_ref()], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(test_project, window, cx));
+        let other_workspace = cx.new(|_| ()).entity_id();
+
+        let mut activity = AgentActivity::default();
+        activity.register_workspace_session(other_workspace);
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(activity.workspace_activity(workspace, cx), None);
+        });
+
+        let own = activity.register_workspace_session(workspace.entity_id());
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(
+                activity.workspace_activity(workspace, cx),
+                Some(ActivityIndicatorKind::Running)
+            );
+        });
+
+        activity.remove_session(own);
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(activity.workspace_activity(workspace, cx), None);
+        });
     }
 
     #[test]

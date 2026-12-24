@@ -1354,7 +1354,9 @@ pub fn quota_text(window: &UsageWindow, now: DateTime<Utc>) -> String {
     let mut text = format!("{label} {percent:.0}%");
     if let Some(resets_at) = window.resets_at {
         let milliseconds = (resets_at - now).num_milliseconds().max(0) as f64;
-        let reset = if matches!(label, "5h" | "1d") {
+        // Some windows are named, as in `codex_other 5h`.
+        let span = label.rsplit(' ').next().unwrap_or(label);
+        let reset = if matches!(span, "5h" | "1d") {
             minute_span((milliseconds / 60_000.).round() as i64)
         } else {
             hour_span((milliseconds / 3_600_000.).round() as i64)

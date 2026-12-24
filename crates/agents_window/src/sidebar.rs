@@ -819,12 +819,9 @@ impl AgentsSidebar {
         };
         let status = if header.has_running_sessions {
             Some(
-                ActivityIndicator::new(
-                    SharedString::from(format!("{prefix}agent-project-running-{path}")),
-                    ActivityIndicatorKind::Running,
-                )
-                .size(IconSize::XSmall)
-                .into_any_element(),
+                ActivityIndicator::new(ActivityIndicatorKind::Running)
+                    .size(IconSize::XSmall)
+                    .into_any_element(),
             )
         } else if header.waiting_session_count > 0 {
             let message = if header.waiting_session_count == 1 {
@@ -1415,10 +1412,7 @@ fn render_activity(id: ThreadId, activity: ActivityIndicatorKind) -> impl IntoEl
     };
     div()
         .debug_selector(move || format!("agent-session-{label}-{id}"))
-        .child(
-            ActivityIndicator::new(id.element("agent-session-activity"), activity)
-                .size(IconSize::XSmall),
-        )
+        .child(ActivityIndicator::new(activity).size(IconSize::XSmall))
 }
 
 /// The byte offsets in `candidate` of the first case-insensitive occurrence of `query`.

@@ -3999,6 +3999,11 @@ pub async fn copy_recursive<'a>(
     target: &'a Path,
     options: CopyOptions,
 ) -> Result<()> {
+    // Overwriting starts by removing the target, which would take the source with it.
+    anyhow::ensure!(
+        !(options.overwrite && source.starts_with(target)),
+        "cannot replace {target:?} with {source:?}, which is inside it"
+    );
     for (item, is_dir) in read_dir_items(fs, source).await? {
         let Ok(item_relative_path) = item.strip_prefix(source) else {
             continue;
@@ -4016,15 +4021,17 @@ pub async fn copy_recursive<'a>(
                     anyhow::bail!("{target_item:?} already exists");
                 }
             }
-            let _ = fs
-                .remove_dir(
-                    &target_item,
-                    RemoveOptions {
-                        recursive: true,
-                        ignore_if_not_exists: true,
-                    },
-                )
-                .await;
+            if options.overwrite {
+                let _ = fs
+                    .remove_dir(
+                        &target_item,
+                        RemoveOptions {
+                            recursive: true,
+                            ignore_if_not_exists: true,
+                        },
+                    )
+                    .await;
+            }
             fs.create_dir(&target_item).await?;
         } else {
             fs.copy_file(&item, &target_item, options).await?;

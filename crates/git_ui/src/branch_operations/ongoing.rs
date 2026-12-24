@@ -1,15 +1,24 @@
 use anyhow::Result;
+use db::kvp::KeyValueStore;
 use git::Oid;
 use git::repository::{
     CherryPickOutcome, GitFailureKind, RebaseAction, RebaseOutcome, RepositoryOperation,
     UnmergedEntry,
 };
-use gpui::{Action as _, App, AsyncWindowContext, PromptLevel, Window};
+use gpui::{Action as _, App, AsyncWindowContext, Entity, PromptLevel, Window};
+use project::git_store::Repository;
 use util::ResultExt as _;
 
 use super::integrate;
-use super::smart_operation::{RestoreLabels, rebase_stash_message, stash_local_changes};
+use super::smart_operation::{
+    RestoreLabels, UPDATE_OPERATION_TITLE, forget_operation_stash,
+    local_changes_not_restored_notice, operation_stash_key, rebase_stash_message,
+    remember_operation_stash, stash_local_changes,
+};
 use super::{BranchContext, BranchNotice};
+use crate::merge_tool::conflict_resolution::driver::{
+    RebaseStop, classify_rebase_stop, rebase_error_notice, stopped_for_editing_notice,
+};
 use crate::merge_tool::conflict_resolution::{
     ConflictParams, RebaseCustomizerSpec, RebaseUpstream, ResolveMode, ResolverBehavior,
     retain_entries_on_disk,
@@ -127,17 +136,111 @@ fn operation_stash(context: &BranchContext, cx: &App) -> Option<Oid> {
         .map(|entry| entry.oid)
 }
 
+fn remembered_operation(context: &BranchContext, cx: &App) -> Option<String> {
+    let key = operation_stash_key(context.repository.read(cx));
+    let record = KeyValueStore::global(cx)
+        .read_kvp(&key)
+        .log_err()
+        .flatten()?;
+    record
+        .split_once(' ')
+        .map(|(_, operation)| operation.to_string())
+}
+
+async fn operation_identity(
+    context: &BranchContext,
+    cx: &mut AsyncWindowContext,
+) -> Result<Option<String>> {
+    let Some(operation) = integrate::operation_in_progress(context, cx).await? else {
+        return Ok(None);
+    };
+    let revisions: &[&str] = match operation {
+        RepositoryOperation::Merge => &["HEAD", "MERGE_HEAD"],
+        RepositoryOperation::Rebase => &["ORIG_HEAD"],
+        RepositoryOperation::CherryPick => &["CHERRY_PICK_HEAD"],
+        RepositoryOperation::Revert => &["REVERT_HEAD"],
+    };
+    let mut identity = abort_operation_names(operation).0.to_string();
+    for revision in revisions {
+        let shown = context
+            .repository
+            .update(cx, |repository, _| repository.show(revision.to_string()));
+        if let Some(commit) = shown.await?.log_err() {
+            identity.push(' ');
+            identity.push_str(&commit.sha);
+        }
+    }
+    Ok(Some(identity))
+}
+
+pub(super) async fn keep_stash_for_operation(
+    context: &BranchContext,
+    stash: Option<Oid>,
+    cx: &mut AsyncWindowContext,
+) {
+    let Some(stash) = stash else {
+        return;
+    };
+    match operation_identity(context, cx).await {
+        Ok(Some(operation)) => {
+            cx.update(|_, app| {
+                remember_operation_stash(&context.repository, format!("{stash} {operation}"), app)
+            })
+            .log_err();
+        }
+        Ok(None) => {}
+        Err(error) => log::warn!("could not tie the stash to its operation: {error:#}"),
+    }
+}
+
+pub(crate) async fn forget_stash_of_previous_operation(
+    context: &BranchContext,
+    cx: &mut AsyncWindowContext,
+) {
+    match integrate::operation_in_progress(context, cx).await {
+        Ok(None) => {
+            cx.update(|_, app| forget_operation_stash(&context.repository, app))
+                .log_err();
+        }
+        Ok(Some(_)) => {}
+        Err(error) => log::warn!("could not check for an operation in progress: {error:#}"),
+    }
+}
+
+async fn stash_of_current_operation(
+    context: &BranchContext,
+    cx: &mut AsyncWindowContext,
+) -> Option<Oid> {
+    let (stash, remembered) = cx
+        .update(|_, app| {
+            (
+                operation_stash(context, app),
+                remembered_operation(context, app),
+            )
+        })
+        .log_err()?;
+    let stash = stash?;
+    match operation_identity(context, cx).await {
+        Ok(Some(current)) if Some(&current) == remembered.as_ref() => Some(stash),
+        Ok(_) => {
+            cx.update(|_, app| forget_operation_stash(&context.repository, app))
+                .log_err();
+            None
+        }
+        Err(error) => {
+            log::warn!("could not check which operation the stash belongs to: {error:#}");
+            None
+        }
+    }
+}
+
 pub fn run_ongoing_action(
     context: BranchContext,
     action: OngoingOperationAction,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let stash = operation_stash(&context, cx);
-    let report = RebaseReport {
-        stash,
-        ..RebaseReport::default()
-    };
+    let report = RebaseReport::default();
     match action {
         OngoingOperationAction::AbortRebase => abort_rebase(context, report, window, cx),
         OngoingOperationAction::ContinueRebase => {
@@ -146,7 +249,7 @@ pub fn run_ongoing_action(
         OngoingOperationAction::SkipCommit => {
             advance_rebase_in_background(context, report, RebaseAction::Skip, window, cx)
         }
-        OngoingOperationAction::AbortMerge => abort_merge(context, stash, window, cx),
+        OngoingOperationAction::AbortMerge => abort_merge(context, window, cx),
         OngoingOperationAction::AbortCherryPick => {
             abort_operation(context, RepositoryOperation::CherryPick, window, cx)
         }
@@ -353,19 +456,16 @@ pub(super) async fn start_rebase(
     report.stash = cx
         .update(|_, app| stash_local_changes(context, rebase_stash_message(), app))?
         .await?;
+    if report.stash.is_none() {
+        forget_stash_of_previous_operation(context, cx).await;
+    }
     let action = RebaseAction::Start {
         upstream,
         branch: None,
+        fork_point: report.update.is_some(),
     };
     match rebase_once(context, action, cx).await {
-        Ok(outcome) => {
-            let conflicts = match &outcome {
-                RebaseOutcome::Conflicted { .. } => UpdateConflicts::Encountered,
-                RebaseOutcome::Completed { .. } | RebaseOutcome::Aborted => UpdateConflicts::None,
-            };
-            finish_rebase(context, &report, outcome, cx).await?;
-            Ok(conflicts)
-        }
+        Ok(outcome) => finish_rebase(context, &report, outcome, cx).await,
         Err(error) => {
             integrate::restore_stash(context, report.stash, rebase_restore_labels(&report), cx)
                 .await;
@@ -375,22 +475,71 @@ pub(super) async fn start_rebase(
     }
 }
 
-pub(super) async fn finish_rebase(
+pub(super) async fn skip_empty_commits(
+    repository: &Entity<Repository>,
+    mut outcome: RebaseOutcome,
+    cx: &mut AsyncWindowContext,
+) -> Result<RebaseOutcome> {
+    while let RebaseOutcome::Stopped { output } = &outcome
+        && classify_rebase_stop(output) == RebaseStop::NothingToCommit
+    {
+        outcome = repository
+            .update(cx, |repository, _| repository.rebase(RebaseAction::Skip))
+            .await??;
+    }
+    Ok(outcome)
+}
+
+async fn finish_rebase(
     context: &BranchContext,
     report: &RebaseReport,
     outcome: RebaseOutcome,
     cx: &mut AsyncWindowContext,
-) -> Result<()> {
-    match outcome {
+) -> Result<UpdateConflicts> {
+    match skip_empty_commits(&context.repository, outcome, cx).await? {
         RebaseOutcome::Completed { .. } => complete_rebase(context, report, cx).await,
-        RebaseOutcome::Conflicted { .. } => resolve_stopped_rebase(context, report, cx).await?,
+        RebaseOutcome::Conflicted { .. } => {
+            keep_stash_for_operation(context, report.stash, cx).await;
+            resolve_stopped_rebase(context, report, cx).await?;
+            return Ok(UpdateConflicts::Encountered);
+        }
+        RebaseOutcome::Stopped { output } => {
+            keep_stash_for_operation(context, report.stash, cx).await;
+            report_halted_rebase(context, report, &output, cx);
+        }
         RebaseOutcome::Aborted => {
             integrate::restore_stash(context, report.stash, rebase_restore_labels(report), cx)
                 .await;
             integrate::notify(context, BranchNotice::info(REBASE_ABORTED_MESSAGE), cx);
         }
     }
-    Ok(())
+    Ok(UpdateConflicts::None)
+}
+
+pub(super) fn report_halted_rebase(
+    context: &BranchContext,
+    report: &RebaseReport,
+    output: &str,
+    cx: &mut AsyncWindowContext,
+) {
+    let notice = match classify_rebase_stop(output) {
+        RebaseStop::StoppedForEditing => stopped_for_editing_notice(),
+        RebaseStop::NothingToCommit | RebaseStop::Other => rebase_error_notice(output),
+    };
+    integrate::notify(context, notice, cx);
+    report_kept_stash(context, report, cx);
+}
+
+fn report_kept_stash(context: &BranchContext, report: &RebaseReport, cx: &mut AsyncWindowContext) {
+    if report.stash.is_none() {
+        return;
+    }
+    let operation = if report.update.is_some() {
+        UPDATE_OPERATION_TITLE
+    } else {
+        REBASE_RESTORE_OPERATION_TITLE
+    };
+    integrate::notify(context, local_changes_not_restored_notice(operation), cx);
 }
 
 async fn complete_rebase(
@@ -476,8 +625,12 @@ pub(super) async fn resolve_stopped_rebase(
     })?;
     if resolution.await.proceed {
         complete_rebase(context, report, cx).await;
-    } else if report.update.is_none() && conflicts_remain(context, cx).await {
-        integrate::notify(context, rebase_conflict_notice(context, report), cx);
+    } else if conflicts_remain(context, cx).await {
+        if report.update.is_none() {
+            integrate::notify(context, rebase_conflict_notice(context, report), cx);
+        }
+    } else {
+        report_kept_stash(context, report, cx);
     }
     Ok(())
 }
@@ -488,7 +641,11 @@ async fn resolve_rebase_from_notification(
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
     if conflicts_remain(context, cx).await {
-        return resolve_stopped_rebase(context, report, cx).await;
+        let report = RebaseReport {
+            stash: stash_of_current_operation(context, cx).await,
+            ..report.clone()
+        };
+        return resolve_stopped_rebase(context, &report, cx).await;
     }
     let answer = cx.prompt(
         PromptLevel::Info,
@@ -508,10 +665,7 @@ pub(super) fn resolve_rebase_action(
 ) -> impl Fn(&mut Window, &mut App) + 'static {
     move |window, cx| {
         let context = context.clone();
-        let report = RebaseReport {
-            stash: report.stash.or_else(|| operation_stash(&context, cx)),
-            ..report.clone()
-        };
+        let report = report.clone();
         window
             .spawn(cx, async move |cx| {
                 if let Err(error) = resolve_rebase_from_notification(&context, &report, cx).await {
@@ -630,9 +784,15 @@ async fn advance_rebase(
     action: RebaseAction,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
+    let report = &RebaseReport {
+        stash: stash_of_current_operation(context, cx).await,
+        ..report.clone()
+    };
     let aborting = matches!(action, RebaseAction::Abort);
     match rebase_once(context, action, cx).await {
-        Ok(outcome) => finish_rebase(context, report, outcome, cx).await,
+        Ok(outcome) => finish_rebase(context, report, outcome, cx)
+            .await
+            .map(|_| ()),
         Err(error) if aborting => {
             integrate::notify_failure(context, REBASE_ABORT_FAILED_TITLE, &error, cx);
             Ok(())
@@ -644,26 +804,17 @@ async fn advance_rebase(
     }
 }
 
-pub(super) fn abort_merge(
-    context: BranchContext,
-    stash: Option<Oid>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn abort_merge(context: BranchContext, window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
-            if let Err(error) = abort_merge_flow(&context, stash, cx).await {
+            if let Err(error) = abort_merge_flow(&context, cx).await {
                 integrate::notify_failure(&context, MERGE_ABORT_FAILED_TITLE, &error, cx);
             }
         })
         .detach();
 }
 
-async fn abort_merge_flow(
-    context: &BranchContext,
-    stash: Option<Oid>,
-    cx: &mut AsyncWindowContext,
-) -> Result<()> {
+async fn abort_merge_flow(context: &BranchContext, cx: &mut AsyncWindowContext) -> Result<()> {
     let mention = cx.update(|_, app| integrate::repository_mention(context, app))?;
     let message = format!("Abort merge{mention}?");
     let answer = cx.prompt(
@@ -675,6 +826,7 @@ async fn abort_merge_flow(
     if !matches!(answer.await, Ok(0)) {
         return Ok(());
     }
+    let stash = stash_of_current_operation(context, cx).await;
     let receiver = context
         .repository
         .update(cx, |repository, _| repository.merge_abort());

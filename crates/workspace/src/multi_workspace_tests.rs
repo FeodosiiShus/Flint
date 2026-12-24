@@ -4,7 +4,7 @@ use std::{
 };
 
 use super::*;
-use crate::{AppState, item::test::TestItem};
+use crate::{AgentActivity, AppState, item::test::TestItem};
 use fs::{FakeFs, Fs};
 use gpui::{
     AnyWindowHandle, TestActivation, TestAppContext, UpdateGlobal as _, VisualTestContext,
@@ -46,6 +46,42 @@ fn setup_multi_workspace<'a>(
     cx.run_until_parked();
 
     (multi_workspace, cx)
+}
+
+#[gpui::test]
+async fn test_activating_a_workspace_clears_its_completed_agent_session(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let first_project = Project::test(fs.clone(), None, cx).await;
+    let second_project = Project::test(fs, None, cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(first_project, window, cx));
+    let first =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.test_add_workspace(second_project, window, cx);
+    });
+
+    let session = cx.update(|_, cx| {
+        cx.update_default_global::<AgentActivity, _>(|activity, _| {
+            let session = activity.register_workspace_session(first.entity_id());
+            activity.session_working(session);
+            activity.session_idle(session);
+            session
+        })
+    });
+    let session_activity = |cx: &App| cx.global::<AgentActivity>().session_activity(session);
+    cx.update(|_, cx| {
+        assert_eq!(
+            session_activity(cx),
+            Some(ui::ActivityIndicatorKind::Completed)
+        );
+    });
+
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.activate(first.clone(), None, window, cx);
+    });
+    cx.update(|_, cx| assert_eq!(session_activity(cx), None));
 }
 
 #[gpui::test]
@@ -2139,6 +2175,38 @@ async fn test_dragging_a_project_tab_reorders_the_tabs(cx: &mut TestAppContext) 
             "reordering the tabs keeps the active project"
         );
     });
+}
+
+#[gpui::test]
+async fn test_project_tabs_with_same_named_folders_get_their_full_paths(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/a/src/app", json!({ "main.rs": "" })).await;
+    fs.insert_tree("/b/src/app", json!({ "main.rs": "" })).await;
+    let first = Project::test(fs.clone(), ["/a/src/app".as_ref()], cx).await;
+    let second = Project::test(fs, ["/b/src/app".as_ref()], cx).await;
+
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(first, window, cx));
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.test_add_workspace(second, window, cx);
+    });
+    cx.run_until_parked();
+
+    let titles = multi_workspace.read_with(cx, |multi_workspace, cx| {
+        multi_workspace
+            .project_tabs(cx)
+            .into_iter()
+            .map(|tab| tab.title.to_string())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        titles,
+        vec![
+            "app [/a/src/app]".to_string(),
+            "app [/b/src/app]".to_string()
+        ]
+    );
 }
 
 #[gpui::test]

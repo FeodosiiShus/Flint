@@ -1,0 +1,14 @@
+name = "Elixir"
+grammar = "builtin-elixir"
+path_suffixes = ["ex", "exs"]
+first_line_pattern = '^#!.*\belixir\b'
+line_comments = ["# "]
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+    { start = "'", end = "'", close = true, newline = false },
+]
+tab_size = 2

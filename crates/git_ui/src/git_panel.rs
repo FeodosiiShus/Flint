@@ -20,7 +20,7 @@ use db::kvp::KeyValueStore;
 use editor::{Editor, EditorMode, EditorStyle, MultiBuffer, MultiBufferOffset, RewrapOptions};
 use git::repository::{
     CommitDetails, CommitOptions, FetchOptions, GitCommitTemplate, PushOptions, Remote,
-    RemoteCommandOutput, ResetMode, Upstream, UpstreamTracking,
+    RemoteCommandOutput, Upstream, UpstreamTracking,
 };
 use git::status::StageStatus;
 use git::{
@@ -306,6 +306,8 @@ pub struct GitPanel {
     pending_remote_operation: Option<RemoteOperationKind>,
     amend_pending: bool,
     original_commit_message: Option<String>,
+    /// The commit a pending amend would rewrite.
+    amend_head: Option<SharedString>,
     pending_commit_message_restores: BTreeMap<String, SerializedCommitMessage>,
     signoff_enabled: bool,
     skip_hooks_enabled: bool,
@@ -479,6 +481,7 @@ impl GitPanel {
                 pending_remote_operation: None,
                 amend_pending,
                 original_commit_message,
+                amend_head: None,
                 pending_commit_message_restores,
                 signoff_enabled,
                 skip_hooks_enabled: false,
@@ -1010,10 +1013,16 @@ impl GitPanel {
 
         let recent_sha = head_commit.sha.to_string();
         let detail_task = self.load_commit_details(recent_sha, cx);
+        let version = self.commit_message_buffer(cx).read(cx).version();
         cx.spawn(async move |this, cx| {
             if let Ok(message) = detail_task.await.map(|detail| detail.message) {
                 this.update(cx, |this, cx| {
-                    this.commit_message_buffer(cx).update(cx, |buffer, cx| {
+                    let buffer = this.commit_message_buffer(cx);
+                    // Amend was left, or the message typed over, while the commit loaded.
+                    if !this.amend_pending || buffer.read(cx).has_edits_since(&version) {
+                        return;
+                    }
+                    buffer.update(cx, |buffer, cx| {
                         let start = buffer.anchor_before(0);
                         let end = buffer.anchor_after(buffer.len());
                         buffer.edit([(start..end, message)], None, cx);
@@ -1084,7 +1093,35 @@ impl GitPanel {
             signoff: self.signoff_enabled,
             allow_empty: false,
             no_verify: self.skip_hooks_enabled,
+            include_tracked_changes: false,
+            strip_comments: false,
         }
+    }
+
+    fn message_keeps_git_comment_lines(&self, cx: &App) -> bool {
+        let mut message = self.commit_editor.read(cx).text(cx);
+        if message.is_empty() {
+            message = self.suggest_commit_message(cx).unwrap_or_default();
+        }
+        let template = self
+            .commit_template
+            .as_ref()
+            .map(|commit_template| commit_template.template.as_str());
+        let merge_message = self
+            .active_repository
+            .as_ref()
+            .and_then(|repository| repository.read(cx).merge.message.as_ref())
+            .map(SharedString::as_str);
+        template
+            .into_iter()
+            .chain(merge_message)
+            .flat_map(str::lines)
+            .filter(|source_line| source_line.starts_with('#'))
+            .any(|comment| {
+                message
+                    .lines()
+                    .any(|line| line.trim_end() == comment.trim_end())
+            })
     }
 
     /// The repository's files with edits that aren't saved yet. A file that changed on disk
@@ -1170,6 +1207,13 @@ impl GitPanel {
             return None;
         };
 
+        let include_tracked_changes = !staged_only && !self.has_staged_changes();
+        let options = CommitOptions {
+            include_tracked_changes,
+            strip_comments: !options.amend && self.message_keeps_git_comment_lines(cx),
+            ..options
+        };
+
         // Like IntelliJ's `saveAllDocuments` before a commit: the commit must contain what the
         // editors show, or the committed files would still look changed afterwards.
         let edited_files = self.edited_files_in_repository(&active_repository, cx);
@@ -1183,48 +1227,43 @@ impl GitPanel {
             )
         });
         let notice_repository = active_repository.clone();
-        let task = if self.has_staged_changes() || staged_only {
-            cx.spawn(async move |_, cx| {
-                save_task.await?;
-                let commit_task = active_repository.update(cx, |repo, cx| {
-                    repo.commit(message.into(), None, options, askpass, cx)
-                });
-                commit_task.await?
-            })
-        } else {
-            let mut changed_files = self
-                .status_entries
-                .iter()
-                .filter(|status_entry| !status_entry.status.is_created())
-                .map(|status_entry| status_entry.repo_path.clone())
-                .collect::<Vec<_>>();
+        let mut saved_tracked_paths = Vec::new();
+        if include_tracked_changes {
             // A saved file that had no changes on disk becomes a tracked change; a new file stays
             // out of the commit as it would without the save.
             for (_, repo_path) in &edited_files {
                 let is_new_file = self.status_entries.iter().any(|status_entry| {
                     &status_entry.repo_path == repo_path && status_entry.status.is_created()
                 });
-                if !is_new_file && !changed_files.contains(repo_path) {
-                    changed_files.push(repo_path.clone());
+                if !is_new_file {
+                    saved_tracked_paths.push(repo_path.clone());
                 }
             }
 
-            if changed_files.is_empty() && !options.amend && !self.has_merge_to_conclude(cx) {
+            let has_tracked_changes = !saved_tracked_paths.is_empty()
+                || self
+                    .status_entries
+                    .iter()
+                    .any(|status_entry| !status_entry.status.is_created());
+            if !has_tracked_changes && !options.amend && !self.has_merge_to_conclude(cx) {
                 error_spawn("No changes to commit", window, cx);
                 return None;
             }
-
-            cx.spawn(async move |_, cx| {
-                save_task.await?;
-                let stage_task =
-                    active_repository.update(cx, |repo, cx| repo.stage_entries(changed_files, cx));
-                stage_task.await?;
-                let commit_task = active_repository.update(cx, |repo, cx| {
-                    repo.commit(message.into(), None, options, askpass, cx)
-                });
-                commit_task.await?
-            })
-        };
+        }
+        let task = cx.spawn(async move |_, cx| {
+            save_task.await?;
+            let commit_task = active_repository.update(cx, |repo, cx| {
+                repo.commit_with_saved_paths(
+                    message.into(),
+                    None,
+                    options,
+                    saved_tracked_paths,
+                    askpass,
+                    cx,
+                )
+            });
+            commit_task.await?
+        });
         let message_buffer = self.commit_message_buffer(cx);
         let (completion, receiver) = futures::channel::oneshot::channel();
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -1272,8 +1311,7 @@ impl GitPanel {
     }
 
     pub(crate) fn uncommit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Replacing a running commit or uncommit would drop its completion, and a second
-        // `reset HEAD^` queued behind the first one would undo two commits.
+        // Replacing a running commit or uncommit would drop its completion.
         if self.pending_commit.is_some() {
             return;
         }
@@ -1288,9 +1326,17 @@ impl GitPanel {
             let result = maybe!(async {
                 if let Ok(true) = confirmation.await {
                     let prior_head = prior_head.await?;
+                    let parent = repo
+                        .update(cx, |repo, cx| {
+                            repo.show_commit(format!("{}^", prior_head.sha), cx)
+                        })
+                        .await
+                        .with_context(|| {
+                            format!("Could not find the parent of commit {}", prior_head.sha)
+                        })?;
 
-                    repo.update(cx, |repo, cx| {
-                        repo.reset("HEAD^".to_string(), ResetMode::Soft, cx)
+                    repo.update(cx, |repo, _| {
+                        repo.undo_commit(prior_head.sha.to_string(), parent.sha.to_string())
                     })
                     .await??;
 
@@ -1306,6 +1352,8 @@ impl GitPanel {
                 match result {
                     Ok(None) => {}
                     Ok(Some(prior_commit)) => {
+                        // Leaving amend mode restores the draft, so it has to come first.
+                        this.set_amend_pending(false, cx);
                         this.commit_editor.update(cx, |editor, cx| {
                             editor.set_text(prior_commit.message, window, cx)
                         });
@@ -2128,6 +2176,7 @@ impl GitPanel {
 
     fn update_status_entries(&mut self, cx: &mut Context<Self>) {
         self.active_repository = self.project.read(cx).active_repository(cx);
+        self.abandon_stale_amend(cx);
         self.status_entries.clear();
         self.single_staged_entry = None;
         self.single_tracked_entry = None;
@@ -2570,6 +2619,7 @@ impl GitPanel {
     /// restored, when `value` is `false` and there's a pending amend.
     pub fn set_amend_pending(&mut self, value: bool, cx: &mut Context<Self>) {
         if value && !self.amend_pending {
+            self.amend_head = self.head_sha(cx);
             let current_message = self.commit_message_buffer(cx).read(cx).text();
             self.original_commit_message = if current_message.trim().is_empty() {
                 None
@@ -2577,6 +2627,7 @@ impl GitPanel {
                 Some(current_message)
             };
         } else if !value && self.amend_pending {
+            self.amend_head = None;
             let message = self.original_commit_message.take().unwrap_or_default();
             self.commit_message_buffer(cx).update(cx, |buffer, cx| {
                 let start = buffer.anchor_before(0);
@@ -2588,6 +2639,27 @@ impl GitPanel {
         self.amend_pending = value;
         self.serialize(cx);
         cx.notify();
+    }
+
+    fn head_sha(&self, cx: &App) -> Option<SharedString> {
+        let repository = self.active_repository.as_ref()?.read(cx);
+        Some(repository.head_commit.as_ref()?.sha.clone())
+    }
+
+    /// Leaves amend mode when HEAD is no longer the commit it was started on, as after
+    /// switching branches: confirming would rewrite another commit with its message.
+    fn abandon_stale_amend(&mut self, cx: &mut Context<Self>) {
+        if !self.amend_pending || self.pending_commit.is_some() {
+            return;
+        }
+        let Some(head) = self.head_sha(cx) else {
+            return;
+        };
+        match &self.amend_head {
+            None => self.amend_head = Some(head),
+            Some(amend_head) if *amend_head != head => self.set_amend_pending(false, cx),
+            Some(_) => {}
+        }
     }
 
     pub fn signoff_enabled(&self) -> bool {
@@ -4067,6 +4139,84 @@ mod tests {
             let current_message = panel.commit_message_buffer(cx).read(cx).text();
             assert_eq!(current_message, "");
         });
+    }
+
+    async fn amend_test_panel(
+        cx: &mut TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<GitPanel>, VisualTestContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            "/root",
+            json!({"project": {".git": {}, "src": {"main.rs": "fn main() {}"}}}),
+        )
+        .await;
+        fs.set_head_for_repo(
+            Path::new(path!("/root/project/.git")),
+            &[("src/main.rs", "fn main() {}".to_string())],
+            "1111111111111111111111111111111111111111",
+        );
+        let project = Project::test(fs.clone(), [Path::new(path!("/root/project"))], cx).await;
+        let window_handle =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window_handle
+            .read_with(cx, |mw, _| mw.workspace().clone())
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+        let panel = workspace.update_in(&mut cx, GitPanel::new);
+        cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
+        cx.run_until_parked();
+        (fs, panel, cx)
+    }
+
+    fn set_draft(panel: &Entity<GitPanel>, text: &str, cx: &mut VisualTestContext) {
+        panel.update(cx, |panel, cx| {
+            panel
+                .commit_message_buffer(cx)
+                .update(cx, |buffer, cx| buffer.set_text(text, cx));
+        });
+    }
+
+    fn draft(panel: &Entity<GitPanel>, cx: &mut VisualTestContext) -> String {
+        panel.update(cx, |panel, cx| {
+            panel.commit_message_buffer(cx).read(cx).text()
+        })
+    }
+
+    #[gpui::test]
+    async fn test_amend_is_abandoned_once_head_moves(cx: &mut TestAppContext) {
+        let (fs, panel, mut cx) = amend_test_panel(cx).await;
+        let cx = &mut cx;
+        set_draft(&panel, "my draft", cx);
+        panel.update(cx, |panel, cx| panel.toggle_amend_pending(cx));
+        cx.run_until_parked();
+
+        fs.set_head_for_repo(
+            Path::new(path!("/root/project/.git")),
+            &[("src/main.rs", "fn main() {}".to_string())],
+            "2222222222222222222222222222222222222222",
+        );
+        cx.run_until_parked();
+        cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
+        cx.run_until_parked();
+
+        assert!(!panel.read_with(cx, |panel, _| panel.amend_pending()));
+        assert_eq!(draft(&panel, cx), "my draft");
+    }
+
+    #[gpui::test]
+    async fn test_amend_message_that_loads_late_keeps_the_restored_draft(cx: &mut TestAppContext) {
+        let (_fs, panel, mut cx) = amend_test_panel(cx).await;
+        let cx = &mut cx;
+        set_draft(&panel, "my draft", cx);
+
+        panel.update(cx, |panel, cx| {
+            panel.toggle_amend_pending(cx);
+            panel.toggle_amend_pending(cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(draft(&panel, cx), "my draft");
     }
 
     #[gpui::test]

@@ -27,7 +27,7 @@ use util::ResultExt as _;
 use crate::{
     SESSION_HEADER_HEIGHT,
     text_style::{AgentText, text_field},
-    thread::{AgentThread, DiffLine, FileDiff},
+    thread::{AgentThread, DiffLine, DiffState, FileDiff},
     thread_view::{
         PreparedDiff, copyable, files_changed_label, line_counts, named, relative_path, render_diff,
     },
@@ -132,6 +132,7 @@ struct ChangedFile {
     removed: usize,
     /// How often the agent has written the file; the tool that will write it is announced before.
     writes: usize,
+    state: DiffState,
 }
 
 /// The files of one agent session: what the agent changed, the files opened
@@ -439,6 +440,7 @@ impl Inspector {
                     added,
                     removed,
                     writes,
+                    state: computed.state,
                 }
             })
             .collect()
@@ -446,6 +448,12 @@ impl Inspector {
 
     fn total_line_counts(&self) -> (usize, usize) {
         total_line_counts(&self.changes)
+    }
+
+    fn counts_ready(&self) -> bool {
+        self.changes
+            .iter()
+            .all(|change| change.state == DiffState::Ready)
     }
 
     fn refresh_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -485,8 +493,11 @@ impl Inspector {
 
         let written_parents = written_files
             .iter()
-            .filter_map(|path| path.parent())
-            .filter(|parent| self.listings.contains_key(*parent))
+            .filter_map(|path| {
+                path.ancestors()
+                    .skip(1)
+                    .find(|ancestor| self.listings.contains_key(*ancestor))
+            })
             .map(Path::to_path_buf)
             .collect::<HashSet<_>>();
         for parent in written_parents {
@@ -807,7 +818,9 @@ impl Inspector {
                                 })),
                         ),
                     )
-                    .child(line_counts(change.added, change.removed))
+                    .when(change.state == DiffState::Ready, |header| {
+                        header.child(line_counts(change.added, change.removed))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.collapsed_changes.remove(&toggle_path) {
                             this.collapsed_changes.insert(toggle_path.clone());
@@ -852,6 +865,7 @@ impl Inspector {
     fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors();
         let (added, removed) = self.total_line_counts();
+        let counts_ready = self.counts_ready();
         let header = h_flex()
             .debug_selector(|| "inspector-changes-header".into())
             .w_full()
@@ -868,7 +882,7 @@ impl Inspector {
                     .color(Color::Muted),
             )
             .child(Label::new(files_changed_label(self.changes.len())).size(LabelSize::Default))
-            .child(line_counts(added, removed));
+            .when(counts_ready, |this| this.child(line_counts(added, removed)));
 
         let changes = if self.changes.is_empty() {
             div()

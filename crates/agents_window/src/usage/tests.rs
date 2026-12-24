@@ -2475,3 +2475,14 @@ fn parse_timestamp_keeps_utc_instant_across_offset() {
     let utc = at("2026-05-10T12:00:00Z").expect("a time");
     assert_eq!(at("2026-05-10T15:30:00+03:30"), Some(utc));
 }
+
+#[test]
+fn quota_text_counts_named_five_hour_windows_in_minutes() {
+    let now = at("2026-12-19T16:00:00Z").expect("a time");
+    let window = UsageWindow {
+        label: "codex_other 5h".into(),
+        used_percent: 20.,
+        resets_at: Some(now + chrono::Duration::minutes(20)),
+    };
+    assert_eq!(quota_text(&window, now), "codex_other 5h 20% (20m)");
+}

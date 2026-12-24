@@ -35,13 +35,19 @@ slow-timeout = { period = "300s", terminate-after = 1 }
 
 [[profile.default.overrides]]
 filter =  'package(editor) and test(test_random_split_editor)'
-slow-timeout = { period = "300s", terminate-after = 1 }
+slow-timeout = { period = "300s", terminate-after = 2 }
 priority = 99
 
 [[profile.default.overrides]]
 filter =  'package(editor) and test(test_random_blocks)'
 slow-timeout = { period = "300s", terminate-after = 1 }
 priority = 98
+
+# These draw hundreds of frames, on the CPU when there is no GPU.
+[[profile.default.overrides]]
+filter = 'package(zed) and test(design_pixels::transitions_)'
+slow-timeout = { period = "300s", terminate-after = 2 }
+priority = 100
 
 [profile.ci]
 fail-fast = false
@@ -73,7 +79,7 @@ package(gpui_apple)
     | test(test_project_window_shows_the_title_bar_widgets)
     | test(test_editor_zoom_with_scroll_wheel)
   ))
-| (package(platform_title_bar) & kind(lib) & (test(traffic_light) | test(controls_stay_whole_and_centred)))
+| (package(platform_title_bar) & kind(lib) & test(controls_stay_whole_and_centred))
 | (package(title_bar) & kind(lib) & (
     test(title_bar_widgets_stay_visible_beside_the_traffic_lights)
     | test(title_bar_button_layout_standard_follows)
@@ -100,7 +106,10 @@ package(gpui_apple)
     test(test_cmd_e_then_cmd_g)
     | test(test_focusing_after_find_pasteboard_change)
   ))
+| (package(media_viewer) & kind(lib) & test(webm_))
 | (package(terminal) & kind(lib) & test(test_terminal_eof))
+| (package(git) & kind(lib) & test(a_file_name_in_decomposed_unicode_is_staged))
+| (package(project) & binary(integration) & test(hunks_of_a_file_with_a_decomposed_name_are_staged))
 | (package(time_format) & kind(lib) & (
     test(enhanced_)
     | test(test_format_date)

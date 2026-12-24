@@ -80,7 +80,7 @@ pub(crate) enum ComposerEvent {
 
 /// What the user wrote in the composer and has not sent.
 pub(crate) struct ComposerDraft {
-    text: String,
+    pub(crate) text: String,
     images: Vec<PastedImage>,
 }
 
@@ -251,7 +251,7 @@ impl ComposerArea {
         this
     }
 
-    pub(super) fn composer(&self) -> &Entity<Editor> {
+    pub(crate) fn composer(&self) -> &Entity<Editor> {
         &self.composer
     }
 

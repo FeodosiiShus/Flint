@@ -1300,7 +1300,8 @@ fn steering_agent(
     pending_turn: Arc<Mutex<Option<Value>>>,
 ) -> Arc<FakeLauncher> {
     scripted_agent(
-        json!({"protocolVersion": 1, "_meta": {"steering": {"supported": true}}}),
+        json!({"protocolVersion": 1, "agentCapabilities": {"promptCapabilities": {"image": true}},
+            "_meta": {"steering": {"supported": true}}}),
         json!({"sessionId": "session-1"}),
         move |message, agent| match method(message) {
             Some("session/prompt") => {
@@ -1418,6 +1419,249 @@ async fn a_failing_steer_falls_back_to_waiting(cx: &mut TestAppContext) {
         .map(|prompt| &prompt["params"]["prompt"][0]["text"])
         .collect::<Vec<_>>();
     assert_eq!(texts, ["first", "second", "third"]);
+}
+
+fn send_with_image(thread: &Entity<AgentThread>, text: &str, data: &str, cx: &mut TestAppContext) {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .expect("base64");
+    let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes));
+    thread.update(cx, |thread, cx| {
+        thread.attach_images(vec![image]);
+        thread.send(text.to_string(), cx);
+    });
+    cx.run_until_parked();
+}
+
+fn text_block(text: &str) -> Value {
+    json!({"type": "text", "text": text})
+}
+
+fn image_block(data: &str) -> Value {
+    json!({"type": "image", "data": data, "mimeType": "image/png"})
+}
+
+fn end_turn(
+    launcher: &Arc<FakeLauncher>,
+    pending_turn: &Mutex<Option<Value>>,
+    cx: &mut TestAppContext,
+) {
+    let turn = pending_turn.lock().clone().expect("the first turn runs");
+    launcher
+        .agent()
+        .respond(&turn, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+}
+
+fn prompt_blocks_sent(launcher: &Arc<FakeLauncher>, name: &str) -> Vec<Value> {
+    requests(launcher, name)
+        .iter()
+        .map(|request| request["params"]["prompt"].clone())
+        .collect()
+}
+
+#[gpui::test]
+async fn a_steered_image_is_sent_once_with_its_own_text(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None));
+    let launcher = steering_agent(
+        |message, agent| agent.respond(&message["id"], json!({"outcome": "injected"})),
+        pending_turn.clone(),
+    );
+    let thread = start_harness(Harness::ClaudeCode, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+
+    send_with_image(&thread, "look at this", "c2hvdA==", cx);
+    end_turn(&launcher, &pending_turn, cx);
+    thread.update(cx, |thread, cx| thread.send("unrelated".into(), cx));
+    cx.run_until_parked();
+
+    assert_eq!(
+        prompt_blocks_sent(&launcher, "_session/steering"),
+        [json!([text_block("look at this"), image_block("c2hvdA==")])]
+    );
+    assert_eq!(
+        prompt_blocks_sent(&launcher, "session/prompt"),
+        [
+            json!([text_block("first")]),
+            json!([text_block("unrelated")])
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_refused_steer_keeps_its_image_for_its_own_turn(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None));
+    let launcher = steering_agent(
+        |message, agent| {
+            agent.respond(
+                &message["id"],
+                json!({"outcome": "promptRequired", "reason": "noRunningTurn"}),
+            )
+        },
+        pending_turn.clone(),
+    );
+    let thread = start_harness(Harness::Codex, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+
+    send_with_image(&thread, "look at this", "c2hvdA==", cx);
+    end_turn(&launcher, &pending_turn, cx);
+    thread.update(cx, |thread, cx| thread.send("unrelated".into(), cx));
+    cx.run_until_parked();
+
+    assert_eq!(
+        prompt_blocks_sent(&launcher, "session/prompt"),
+        [
+            json!([text_block("first")]),
+            json!([text_block("look at this"), image_block("c2hvdA==")]),
+            json!([text_block("unrelated")])
+        ]
+    );
+}
+
+#[gpui::test]
+async fn queued_messages_keep_their_own_images(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None));
+    let launcher = steering_agent(
+        |message, agent| agent.fail(&message["id"], "Method not found"),
+        pending_turn.clone(),
+    );
+    let thread = start_harness(Harness::Omp, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+
+    send_with_image(&thread, "the header", "b25l", cx);
+    send_with_image(&thread, "the footer", "dHdv", cx);
+    end_turn(&launcher, &pending_turn, cx);
+
+    assert_eq!(
+        prompt_blocks_sent(&launcher, "session/prompt"),
+        [
+            json!([text_block("first")]),
+            json!([text_block("the header"), image_block("b25l")]),
+        ]
+    );
+    let second = requests(&launcher, "session/prompt")
+        .last()
+        .map(|request| request["id"].clone())
+        .expect("the queued message runs");
+    launcher
+        .agent()
+        .respond(&second, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    assert_eq!(
+        prompt_blocks_sent(&launcher, "session/prompt").last(),
+        Some(&json!([text_block("the footer"), image_block("dHdv")]))
+    );
+}
+
+#[gpui::test]
+async fn stopping_keeps_a_queued_message_and_its_image_unsent(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None));
+    let launcher = steering_agent(
+        |message, agent| agent.fail(&message["id"], "Method not found"),
+        pending_turn.clone(),
+    );
+    let thread = start_harness(Harness::ClaudeCode, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+
+    send_with_image(&thread, "never mind", "c2hvdA==", cx);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    end_turn(&launcher, &pending_turn, cx);
+
+    assert_eq!(
+        prompt_blocks_sent(&launcher, "session/prompt"),
+        [json!([text_block("first")])]
+    );
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.queue().is_paused());
+        assert_eq!(
+            thread
+                .queue()
+                .iter()
+                .map(|queued| queued.message.images.len())
+                .collect::<Vec<_>>(),
+            [1]
+        );
+    });
+}
+
+#[gpui::test]
+async fn kiro_queues_an_image_follow_up_instead_of_steering_it(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None::<Value>));
+    let launcher = agent({
+        let pending_turn = pending_turn.clone();
+        move |message, agent| {
+            let mut pending_turn = pending_turn.lock();
+            if pending_turn.is_none() {
+                *pending_turn = Some(message["id"].clone());
+            } else {
+                agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+            }
+        }
+    });
+    let thread = start(&launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+
+    send_with_image(&thread, "look at this", "c2hvdA==", cx);
+    assert!(requests(&launcher, "_session/steer").is_empty());
+    end_turn(&launcher, &pending_turn, cx);
+
+    assert_eq!(
+        prompt_blocks_sent(&launcher, "session/prompt"),
+        [
+            json!([text_block("first")]),
+            json!([text_block("look at this"), image_block("c2hvdA==")])
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_message_sent_while_a_new_conversation_starts_reaches_it_with_its_image(
+    cx: &mut TestAppContext,
+) {
+    let pending_session = Arc::new(Mutex::new(None::<Value>));
+    let launcher = Arc::new(FakeLauncher::new({
+        let pending_session = pending_session.clone();
+        move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(
+                    id,
+                    json!({"protocolVersion": 1, "agentCapabilities": {
+                        "promptCapabilities": {"image": true}}}),
+                ),
+                Some("session/new") => {
+                    let mut pending_session = pending_session.lock();
+                    if pending_session.is_none() {
+                        *pending_session = Some(Value::Null);
+                        agent.respond(id, json!({"sessionId": "session-1"}));
+                    } else {
+                        *pending_session = Some(id.clone());
+                    }
+                }
+                Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+                _ => {}
+            }
+        }
+    }));
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.new_conversation(cx));
+    cx.run_until_parked();
+
+    send_with_image(&thread, "look at this", "c2hvdA==", cx);
+    let session_new = pending_session
+        .lock()
+        .clone()
+        .expect("a session is starting");
+    launcher
+        .agent()
+        .respond(&session_new, json!({"sessionId": "session-2"}));
+    cx.run_until_parked();
+
+    assert_eq!(
+        prompt_blocks_sent(&launcher, "session/prompt"),
+        [json!([text_block("look at this"), image_block("c2hvdA==")])]
+    );
 }
 
 #[gpui::test]
@@ -3619,4 +3863,166 @@ fn thread_ext_legacy_models_trim_current_model_id() {
     }}))
     .unwrap();
     assert_eq!(option.current.as_ref(), " a ");
+}
+
+fn ask_to_run_tests(launcher: &FakeLauncher) {
+    launcher.agent().ask(
+        "permission-1",
+        "session/request_permission",
+        json!({
+            "sessionId": "session-1",
+            "toolCall": {"toolCallId": "run-1", "title": "pnpm test", "kind": "execute", "status": "pending"},
+            "options": [{"optionId": "allow", "name": "Allow once", "kind": "allow_once"}],
+        }),
+    );
+}
+
+fn allow_the_request(thread: &Entity<AgentThread>, cx: &mut TestAppContext) {
+    let request_id = thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::NeedsApproval);
+        thread.permissions[0].request_id.clone()
+    });
+    thread.update(cx, |thread, cx| {
+        thread.answer_permission(&request_id, Some("allow".into()), cx)
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn answering_a_request_made_between_turns_leaves_the_agent_idle(cx: &mut TestAppContext) {
+    let launcher = agent(|message, agent| {
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let thread = start_harness(Harness::Codex, &launcher, Some("go"), None, cx);
+    cx.run_until_parked();
+
+    ask_to_run_tests(&launcher);
+    cx.run_until_parked();
+    allow_the_request(&thread, cx);
+
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle)
+    });
+}
+
+#[gpui::test]
+async fn answering_a_request_does_not_restart_the_turn_timer(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::Codex, &launcher, Some("go"), None, cx);
+    cx.run_until_parked();
+    let working = thread.read_with(cx, |thread, _| thread.status.clone());
+    assert!(matches!(working, ThreadStatus::Working { .. }));
+
+    ask_to_run_tests(&launcher);
+    cx.run_until_parked();
+    allow_the_request(&thread, cx);
+
+    thread.read_with(cx, |thread, _| assert_eq!(thread.status, working));
+}
+
+#[gpui::test]
+async fn replayed_messages_with_their_own_ids_stay_apart(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::Codex, &launcher, None, None, cx);
+    cx.run_until_parked();
+
+    for (id, text) in [
+        ("message-1", "first"),
+        ("message-1", " half"),
+        ("message-2", "second"),
+    ] {
+        launcher.agent().update(
+            "session-1",
+            json!({"sessionUpdate": "user_message_chunk", "messageId": id,
+                "content": {"type": "text", "text": text}}),
+        );
+    }
+    cx.run_until_parked();
+
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(summary(thread), ["user: first half", "user: second"]);
+    });
+}
+
+#[gpui::test]
+async fn a_turn_that_fails_after_a_reported_error_still_says_why(cx: &mut TestAppContext) {
+    let turns = Arc::new(Mutex::new(0));
+    let launcher = agent(move |message, agent| {
+        let mut turns = turns.lock();
+        *turns += 1;
+        if *turns == 1 {
+            agent.update(
+                "session-1",
+                json!({"sessionUpdate": "session_info_update", "_meta": {"kiro": {
+                    "kind": "display_error", "message": "MCP server down"}}}),
+            );
+            agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+        } else {
+            agent.fail(&message["id"], "the model is overloaded");
+        }
+    });
+    let thread = start(&launcher, Some("one"), None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("two".into(), cx));
+    cx.run_until_parked();
+
+    thread.read_with(cx, |thread, _| {
+        assert!(
+            summary(thread)
+                .iter()
+                .any(|entry| entry.contains("the model is overloaded")),
+            "{:?}",
+            summary(thread)
+        );
+    });
+}
+
+#[gpui::test]
+async fn a_failed_model_change_keeps_a_newer_choice(cx: &mut TestAppContext) {
+    let first_change = Arc::new(Mutex::new(None::<Value>));
+    let launcher = Arc::new(FakeLauncher::new({
+        let first_change = first_change.clone();
+        move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => agent.respond(
+                    id,
+                    json!({"sessionId": "session-1", "configOptions": config_options("auto")}),
+                ),
+                Some("session/set_config_option") => {
+                    let value = message["params"]["value"].as_str().unwrap_or_default();
+                    if value == "claude-sonnet-4.5" {
+                        *first_change.lock() = Some(id.clone());
+                    } else {
+                        agent.respond(id, json!({"configOptions": config_options(value)}));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }));
+    let thread = start_harness(Harness::Codex, &launcher, None, None, cx);
+    cx.run_until_parked();
+
+    thread.update(cx, |thread, cx| {
+        thread.set_option("model", "claude-sonnet-4.5".into(), cx)
+    });
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        thread.set_option("model", "claude-opus".into(), cx)
+    });
+    cx.run_until_parked();
+    let pending = first_change.lock().take().expect("the first change waits");
+    launcher.agent().fail(&pending, "not available");
+    cx.run_until_parked();
+
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread
+                .option(OptionCategory::Model)
+                .map(|model| model.current.as_ref()),
+            Some("claude-opus")
+        );
+    });
 }

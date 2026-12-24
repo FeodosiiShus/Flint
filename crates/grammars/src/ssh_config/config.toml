@@ -1,0 +1,12 @@
+name = "SSH Config"
+grammar = "builtin-ssh_config"
+path_suffixes = ["ssh/config", "ssh_config", "sshd_config"]
+modeline_aliases = ["sshconfig"]
+line_comments = ["# "]
+autoclose_before = ";:.,=}])>"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false },
+]

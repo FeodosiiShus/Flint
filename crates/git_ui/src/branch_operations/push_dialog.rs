@@ -348,7 +348,7 @@ fn push_rejected_answers(saved_method: UpdateMethod) -> [&'static str; 3] {
             PUSH_REJECTED_MERGE,
             PUSH_REJECTED_CANCEL,
         ],
-        UpdateMethod::Merge | UpdateMethod::BranchDefault => [
+        UpdateMethod::Merge => [
             PUSH_REJECTED_MERGE,
             PUSH_REJECTED_REBASE,
             PUSH_REJECTED_CANCEL,
@@ -1003,10 +1003,6 @@ mod tests {
             push_rejected_answers(UpdateMethod::Rebase),
             ["Rebase", "Merge", "Cancel"]
         );
-        assert_eq!(
-            push_rejected_answers(UpdateMethod::BranchDefault),
-            ["Merge", "Rebase", "Cancel"]
-        );
     }
 
     fn strings(values: &[&str]) -> Vec<String> {
@@ -1347,10 +1343,6 @@ mod tests {
         assert_eq!(
             push_rejected_message("feature/ünï"),
             "Push of the current branch \"feature/ünï\" was rejected. Remote changes need to be merged before pushing."
-        );
-        assert_eq!(
-            push_rejected_answers(UpdateMethod::BranchDefault),
-            ["Merge", "Rebase", "Cancel"]
         );
     }
 

@@ -1,7 +1,8 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::{Command, Output},
     rc::Rc,
@@ -10,7 +11,8 @@ use std::{
 
 use anyhow::Result;
 use askpass::AskPassDelegate;
-use buffer_diff::BufferDiff;
+use buffer_diff::{BufferDiff, BufferDiffSnapshot};
+use file_content::decode_text;
 use fs::RealFs;
 use git::{
     Oid,
@@ -18,17 +20,18 @@ use git::{
         CommitOptions, CreateWorktreeTarget, FetchOptions, MergeOutcome, PushOptions, RebaseAction,
         RebaseOutcome, Remote, RemoteCommandOutput, ResetMode, repo_path,
     },
-    status::FileStatus,
+    status::{DiffStat, FileStatus, StatusCode, TrackedStatus},
 };
-use gpui::{Entity, Task, TestAppContext};
-use language::{Buffer, Point};
+use gpui::{Entity, Subscription, Task, TestAppContext, UpdateGlobal as _};
+use language::{Buffer, OffsetRangeExt as _, Point};
 use pretty_assertions::assert_eq;
 use project::{
     Project,
-    git_store::{GitStoreEvent, Repository, RepositoryEvent},
+    git_store::{GitStoreEvent, MissingStash, Repository, RepositoryEvent},
 };
+use settings::SettingsStore;
 use tempfile::TempDir;
-use worktree::WorktreeModelHandle as _;
+use worktree::{Worktree, WorktreeModelHandle as _};
 
 const UNTOUCHED: &str = "one\ntwo\nthree\nfour\nfive\n";
 const FIRST_CHANGED: &str = "ONE\ntwo\nthree\nfour\nfive\n";
@@ -1494,6 +1497,7 @@ async fn rebasing_replays_the_branch_on_the_new_base(cx: &mut TestAppContext) {
         RebaseAction::Start {
             upstream: "topic".into(),
             branch: None,
+            fork_point: false,
         },
         cx,
     )
@@ -1519,6 +1523,7 @@ async fn aborting_a_conflicted_rebase_restores_head(cx: &mut TestAppContext) {
         RebaseAction::Start {
             upstream: "topic".into(),
             branch: None,
+            fork_point: false,
         },
         cx,
     )
@@ -1698,15 +1703,20 @@ async fn stashing_everything_and_popping_restores_the_work(cx: &mut TestAppConte
     .await;
 }
 
+fn stash_commit(directory: &Path, revision: &str) -> Oid {
+    git(directory, &["rev-parse", revision]).parse().unwrap()
+}
+
 #[gpui::test]
 async fn applying_a_stash_keeps_the_entry(cx: &mut TestAppContext) {
     let (_directory, main) = dirty_repository();
     let checkout = open(&main, cx).await;
     stash_everything(&checkout, cx).await;
+    let stash = stash_commit(&main, "stash@{0}");
 
     checkout
         .repository
-        .update(cx, |repository, cx| repository.stash_apply(Some(0), cx))
+        .update(cx, |repository, cx| repository.stash_apply(Some(stash), cx))
         .await
         .unwrap();
 
@@ -1721,11 +1731,12 @@ async fn dropping_an_older_stash_keeps_the_newer_one(cx: &mut TestAppContext) {
     git(&main, &["stash", "push", "-q", "-m", "older"]);
     write(&main, "a.txt", "newer\n");
     git(&main, &["stash", "push", "-q", "-m", "newer"]);
+    let older = stash_commit(&main, "stash@{1}");
     let checkout = open(&main, cx).await;
 
     checkout
         .repository
-        .update(cx, |repository, cx| repository.stash_drop(Some(1), cx))
+        .update(cx, |repository, cx| repository.stash_drop(Some(older), cx))
         .await
         .unwrap()
         .unwrap();
@@ -1741,6 +1752,35 @@ async fn dropping_an_older_stash_keeps_the_newer_one(cx: &mut TestAppContext) {
                 .all(|message| message.contains("newer"))
     })
     .await;
+}
+
+#[gpui::test]
+async fn dropping_a_shown_stash_spares_one_made_after_it_was_shown(cx: &mut TestAppContext) {
+    let (_directory, _root, main) = local_repository();
+    write(&main, "a.txt", "shown\n");
+    git(&main, &["stash", "push", "-q", "-m", "shown"]);
+    let shown = stash_commit(&main, "stash@{0}");
+    let checkout = open(&main, cx).await;
+    write(&main, "a.txt", "made later\n");
+    git(&main, &["stash", "push", "-q", "-m", "made later"]);
+
+    checkout
+        .repository
+        .update(cx, |repository, cx| repository.stash_drop(Some(shown), cx))
+        .await
+        .unwrap()
+        .unwrap();
+    let dropped_again = checkout
+        .repository
+        .update(cx, |repository, cx| repository.stash_drop(Some(shown), cx))
+        .await
+        .unwrap();
+
+    assert!(dropped_again.is_err_and(|error| error.is::<MissingStash>()));
+    assert_eq!(
+        git(&main, &["stash", "list", "--format=%s"]),
+        "On main: made later"
+    );
 }
 
 #[gpui::test]
@@ -1889,7 +1929,17 @@ async fn staging(head: &str, index: &str, worktree: &str, cx: &mut TestAppContex
     git(&main, &["add", "a.txt"]);
     write(&main, "a.txt", worktree);
     let checkout = open(&main, cx).await;
-    let buffer = open_buffer(&checkout, &main.join("a.txt"), cx).await;
+    open_staging(directory, main, checkout, "a.txt", cx).await
+}
+
+async fn open_staging(
+    directory: TempDir,
+    main: PathBuf,
+    checkout: Checkout,
+    file: &str,
+    cx: &mut TestAppContext,
+) -> Staging {
+    let buffer = open_buffer(&checkout, &main.join(file), cx).await;
     let diff = checkout
         .project
         .update(cx, |project, cx| {
@@ -1954,38 +2004,46 @@ fn issue(
             Some(repository.update(cx, |repository, cx| repository.unstage_all(cx)))
         }
         Operation::StageSecondHunk => {
-            let range = line_range(staging, 4, cx);
-            staging
-                .checkout
-                .project
-                .update(cx, |project, cx| {
-                    let unstaged = staging
-                        .diff
-                        .read(cx)
-                        .secondary_diff()
-                        .expect("uncommitted diff has an unstaged diff");
-                    project.stage_hunks(staging.buffer.clone(), unstaged, vec![range], cx)
-                })
-                .expect("hunk staging should be accepted");
+            stage_hunk_at(staging, 4, cx);
             None
         }
         Operation::UnstageFirstHunk => {
-            let range = line_range(staging, 0, cx);
-            staging
-                .checkout
-                .project
-                .update(cx, |project, cx| {
-                    project.unstage_uncommitted_hunks(
-                        staging.buffer.clone(),
-                        staging.diff.clone(),
-                        vec![range],
-                        cx,
-                    )
-                })
-                .expect("hunk unstaging should be accepted");
+            unstage_hunk_at(staging, 0, cx);
             None
         }
     }
+}
+
+fn stage_hunk_at(staging: &Staging, row: u32, cx: &mut TestAppContext) {
+    let range = line_range(staging, row, cx);
+    staging
+        .checkout
+        .project
+        .update(cx, |project, cx| {
+            let unstaged = staging
+                .diff
+                .read(cx)
+                .secondary_diff()
+                .expect("uncommitted diff has an unstaged diff");
+            project.stage_hunks(staging.buffer.clone(), unstaged, vec![range], cx)
+        })
+        .expect("hunk staging should be accepted");
+}
+
+fn unstage_hunk_at(staging: &Staging, row: u32, cx: &mut TestAppContext) {
+    let range = line_range(staging, row, cx);
+    staging
+        .checkout
+        .project
+        .update(cx, |project, cx| {
+            project.unstage_uncommitted_hunks(
+                staging.buffer.clone(),
+                staging.diff.clone(),
+                vec![range],
+                cx,
+            )
+        })
+        .expect("hunk unstaging should be accepted");
 }
 
 async fn assert_succession(
@@ -2206,6 +2264,307 @@ async fn staging_a_hunk_keeps_the_byte_order_mark(cx: &mut TestAppContext) {
     );
 }
 
+async fn open_trusted(directory: &Path, cx: &mut TestAppContext) -> Checkout {
+    crate::init_test(cx);
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.session.get_or_insert_default().trust_all_worktrees = Some(true);
+            });
+        });
+        project::trusted_worktrees::init(project::trusted_worktrees::DbTrustedPaths::default(), cx);
+    });
+    let (project, _tree, repository) = crate::open_real_git_project(directory, cx).await;
+    Checkout {
+        project,
+        repository,
+    }
+}
+
+fn reported_index_errors(
+    checkout: &Checkout,
+    cx: &mut TestAppContext,
+) -> (Rc<RefCell<Vec<String>>>, Subscription) {
+    let reported = Rc::new(RefCell::new(Vec::new()));
+    let git_store = checkout
+        .project
+        .read_with(cx, |project, _| project.git_store().clone());
+    let subscription = cx.update(|cx| {
+        let reported = reported.clone();
+        cx.subscribe(&git_store, move |_, event: &GitStoreEvent, _| {
+            if let GitStoreEvent::IndexWriteError(error) = event {
+                reported.borrow_mut().push(error.to_string());
+            }
+        })
+    });
+    (reported, subscription)
+}
+
+fn hunk_count(diff: &Entity<BufferDiff>, staging: &Staging, cx: &mut TestAppContext) -> usize {
+    let buffer = staging
+        .buffer
+        .read_with(cx, |buffer, _| buffer.text_snapshot());
+    diff.read_with(cx, |diff, cx| diff.snapshot(cx).hunks(&buffer).count())
+}
+
+fn assert_no_hunks(staging: &Staging, cx: &mut TestAppContext) {
+    let unstaged = staging.diff.read_with(cx, |diff, _| {
+        diff.secondary_diff()
+            .expect("uncommitted diff has an unstaged diff")
+    });
+    assert_eq!(hunk_count(&staging.diff, staging, cx), 0);
+    assert_eq!(hunk_count(&unstaged, staging, cx), 0);
+}
+
+async fn edit_buffer(staging: &Staging, text: &str, cx: &mut TestAppContext) {
+    staging
+        .buffer
+        .update(cx, |buffer, cx| buffer.set_text(text, cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(staging, cx).await;
+}
+
+fn index_mode(directory: &Path, file: &str) -> Option<String> {
+    git(directory, &["ls-files", "--stage", "--", file])
+        .split_whitespace()
+        .next()
+        .map(str::to_string)
+}
+
+#[gpui::test]
+async fn hunks_of_a_file_with_a_decomposed_name_are_staged_one_at_a_time(cx: &mut TestAppContext) {
+    let name = "\u{438}\u{306}.txt";
+    let (directory, root) = temporary_root();
+    let main = root.join("main");
+    init_repository(&main);
+    commit_file(&main, name, UNTOUCHED, "Initial commit");
+    write(&main, name, BOTH_CHANGED);
+    let checkout = open(&main, cx).await;
+    let staging = open_staging(directory, main, checkout, name, cx).await;
+
+    stage_hunk_at(&staging, 4, cx);
+    settle(&staging, cx).await;
+    assert_eq!(
+        index_contents(&staging.main, name).as_deref(),
+        Some(SECOND_CHANGED)
+    );
+
+    unstage_hunk_at(&staging, 4, cx);
+    settle(&staging, cx).await;
+    assert_eq!(
+        index_contents(&staging.main, name).as_deref(),
+        Some(UNTOUCHED)
+    );
+    assert_eq!(
+        git(&staging.main, &["diff", "--cached", "--name-status"]),
+        ""
+    );
+}
+
+#[gpui::test]
+async fn a_filtered_file_is_compared_with_its_checked_out_form(cx: &mut TestAppContext) {
+    let checked_out = "checkout\ntwo\nthree\nfour\nfive\n";
+    let (directory, root) = temporary_root();
+    let main = root.join("main");
+    init_repository(&main);
+    git(
+        &main,
+        &["config", "filter.swap.clean", "sed s/checkout/stored/"],
+    );
+    git(
+        &main,
+        &["config", "filter.swap.smudge", "sed s/stored/checkout/"],
+    );
+    commit_file(&main, ".gitattributes", "a.txt filter=swap\n", "Filter");
+    commit_file(&main, "a.txt", checked_out, "Initial commit");
+    assert_eq!(
+        index_contents(&main, "a.txt").as_deref(),
+        Some("stored\ntwo\nthree\nfour\nfive\n")
+    );
+    let checkout = open_trusted(&main, cx).await;
+    let staging = open_staging(directory, main, checkout, "a.txt", cx).await;
+    settle(&staging, cx).await;
+    assert_no_hunks(&staging, cx);
+
+    edit_buffer(&staging, "EDITED\ntwo\nthree\nfour\nFIVE\n", cx).await;
+    let buffer = staging
+        .buffer
+        .read_with(cx, |buffer, _| buffer.text_snapshot());
+    let restored = staging.diff.read_with(cx, |diff, cx| {
+        let snapshot = diff.snapshot(cx);
+        let base = snapshot.base_text_string().expect("diff has a base text");
+        snapshot
+            .hunks(&buffer)
+            .next()
+            .map(|hunk| base[hunk.diff_base_byte_range].to_string())
+    });
+    assert_eq!(restored.as_deref(), Some("checkout\n"));
+
+    stage_hunk_at(&staging, 4, cx);
+    settle(&staging, cx).await;
+    assert_eq!(
+        index_contents(&staging.main, "a.txt").as_deref(),
+        Some("stored\ntwo\nthree\nfour\nFIVE\n")
+    );
+}
+
+#[gpui::test]
+async fn a_checked_out_crlf_file_is_unchanged_and_stages_one_line(cx: &mut TestAppContext) {
+    let (directory, _root, main) = local_repository();
+    git(&main, &["config", "core.autocrlf", "true"]);
+    std::fs::remove_file(main.join("a.txt")).unwrap();
+    git(&main, &["checkout", "--", "a.txt"]);
+    assert_eq!(read(&main, "a.txt"), Some(UNTOUCHED.replace('\n', "\r\n")));
+    let checkout = open_trusted(&main, cx).await;
+    let staging = open_staging(directory, main, checkout, "a.txt", cx).await;
+    settle(&staging, cx).await;
+    assert_no_hunks(&staging, cx);
+
+    edit_buffer(&staging, BOTH_CHANGED, cx).await;
+    stage_hunk_at(&staging, 4, cx);
+    settle(&staging, cx).await;
+
+    assert_eq!(
+        index_contents(&staging.main, "a.txt").as_deref(),
+        Some(SECOND_CHANGED)
+    );
+}
+
+#[gpui::test]
+async fn staging_a_hunk_of_a_crlf_blob_changes_one_line_with_input_conversion(
+    cx: &mut TestAppContext,
+) {
+    let (directory, root) = temporary_root();
+    let main = root.join("main");
+    init_repository(&main);
+    commit_file(
+        &main,
+        "a.txt",
+        &UNTOUCHED.replace('\n', "\r\n"),
+        "Initial commit",
+    );
+    git(&main, &["config", "core.autocrlf", "input"]);
+    write(&main, "a.txt", &BOTH_CHANGED.replace('\n', "\r\n"));
+    let checkout = open_trusted(&main, cx).await;
+    let staging = open_staging(directory, main, checkout, "a.txt", cx).await;
+
+    stage_hunk_at(&staging, 4, cx);
+    settle(&staging, cx).await;
+
+    assert_eq!(
+        git(&staging.main, &["diff", "--cached", "--numstat"]),
+        "1\t1\ta.txt"
+    );
+}
+
+#[gpui::test]
+async fn a_hunk_of_a_conflicted_file_is_neither_staged_nor_unstaged(cx: &mut TestAppContext) {
+    let (directory, _root, main) = local_repository();
+    git(&main, &["checkout", "-q", "-b", "topic"]);
+    commit_file(&main, "a.txt", FIRST_CHANGED, "Topic change");
+    git(&main, &["checkout", "-q", "main"]);
+    commit_file(
+        &main,
+        "a.txt",
+        "uno\ntwo\nthree\nfour\nfive\n",
+        "Main change",
+    );
+    assert!(!git_output(&main, &["merge", "topic"]).status.success());
+    let index_before = git(&main, &["ls-files", "--stage"]);
+    let checkout = open(&main, cx).await;
+    let staging = open_staging(directory, main, checkout, "a.txt", cx).await;
+    let (reported, _subscription) = reported_index_errors(&staging.checkout, cx);
+
+    stage_hunk_at(&staging, 0, cx);
+    settle(&staging, cx).await;
+    unstage_hunk_at(&staging, 0, cx);
+    settle(&staging, cx).await;
+
+    assert_eq!(reported.borrow().len(), 2, "{:?}", reported.borrow());
+    assert!(
+        reported
+            .borrow()
+            .iter()
+            .all(|error| error.contains("has merge conflicts")),
+        "{:?}",
+        reported.borrow()
+    );
+    assert_ne!(git(&staging.main, &["ls-files", "--unmerged"]), "");
+    assert_eq!(git(&staging.main, &["ls-files", "--stage"]), index_before);
+    let buffer = staging
+        .buffer
+        .read_with(cx, |buffer, _| buffer.text_snapshot());
+    staging.diff.read_with(cx, |diff, cx| {
+        assert!(
+            diff.snapshot(cx)
+                .hunks(&buffer)
+                .all(|hunk| !hunk.status().is_pending())
+        );
+    });
+}
+
+#[gpui::test]
+async fn staging_a_hunk_of_a_file_made_non_executable_keeps_the_index_mode(
+    cx: &mut TestAppContext,
+) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (directory, _root, main) = local_repository();
+    let file = main.join("a.txt");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&main, &["commit", "-q", "-a", "-m", "Executable"]);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    write(&main, "a.txt", BOTH_CHANGED);
+    let checkout = open(&main, cx).await;
+    let staging = open_staging(directory, main, checkout, "a.txt", cx).await;
+
+    stage_hunk_at(&staging, 4, cx);
+    settle(&staging, cx).await;
+
+    assert_eq!(
+        index_contents(&staging.main, "a.txt").as_deref(),
+        Some(SECOND_CHANGED)
+    );
+    assert_eq!(
+        index_mode(&staging.main, "a.txt").as_deref(),
+        Some("100755")
+    );
+}
+
+#[gpui::test]
+async fn hunk_actions_on_a_symlink_stage_and_unstage_the_whole_link(cx: &mut TestAppContext) {
+    use std::os::unix::fs::symlink;
+
+    let (directory, _root, main) = local_repository();
+    write(&main, "first.txt", "first\n");
+    write(&main, "second.txt", "second\n");
+    symlink("first.txt", main.join("link")).unwrap();
+    git(&main, &["add", "--all"]);
+    git(&main, &["commit", "-q", "-m", "Link"]);
+    std::fs::remove_file(main.join("link")).unwrap();
+    symlink("second.txt", main.join("link")).unwrap();
+    git(&main, &["add", "link"]);
+    let checkout = open(&main, cx).await;
+    let staging = open_staging(directory, main, checkout, "link", cx).await;
+
+    unstage_hunk_at(&staging, 0, cx);
+    settle(&staging, cx).await;
+    assert_eq!(index_mode(&staging.main, "link").as_deref(), Some("120000"));
+    assert_eq!(
+        index_contents(&staging.main, "link").as_deref(),
+        Some("first.txt")
+    );
+
+    stage_hunk_at(&staging, 0, cx);
+    settle(&staging, cx).await;
+    assert_eq!(index_mode(&staging.main, "link").as_deref(), Some("120000"));
+    assert_eq!(
+        index_contents(&staging.main, "link").as_deref(),
+        Some("second.txt")
+    );
+}
+
 #[gpui::test]
 async fn staging_and_unstaging_a_deletion(cx: &mut TestAppContext) {
     let (_directory, _root, main) = local_repository();
@@ -2352,6 +2711,67 @@ async fn a_hunk_refused_by_a_locked_index_is_reported_and_can_be_retried(cx: &mu
         Some(SECOND_CHANGED)
     );
     assert_eq!(failures.get(), 1);
+}
+
+async fn rewrite_index(
+    checkout: &Checkout,
+    directory: &Path,
+    index: &[u8],
+    cx: &mut TestAppContext,
+) {
+    let scanned = checkout
+        .repository
+        .read_with(cx, |repository, _| repository.scan_id);
+    std::fs::write(directory.join(".git/index"), index).expect("index should be written");
+    wait_until(checkout, cx, "another scan", |repository| {
+        repository.scan_id > scanned
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn a_failing_status_keeps_the_listed_changes_and_is_reported_once(cx: &mut TestAppContext) {
+    let (_directory, _root, main) = local_repository();
+    write(&main, "a.txt", BOTH_CHANGED);
+    let checkout = open(&main, cx).await;
+    wait_until(&checkout, cx, "the change", |repository| {
+        changed_paths(repository) == ["a.txt"]
+    })
+    .await;
+    let reported = Rc::new(RefCell::new(Vec::new()));
+    let git_store = checkout
+        .project
+        .read_with(cx, |project, _| project.git_store().clone());
+    let _subscription = cx.update(|cx| {
+        let reported = reported.clone();
+        cx.subscribe(&git_store, move |_, event: &GitStoreEvent, _| {
+            if let GitStoreEvent::IndexWriteError(error) = event {
+                reported.borrow_mut().push(error.to_string());
+            }
+        })
+    });
+    let intact_index = std::fs::read(main.join(".git/index")).expect("index should be read");
+
+    rewrite_index(&checkout, &main, b"damaged", cx).await;
+    rewrite_index(&checkout, &main, b"damaged again", cx).await;
+
+    assert_eq!(
+        checkout
+            .repository
+            .read_with(cx, |repository, _| changed_paths(repository)),
+        ["a.txt"]
+    );
+    assert_eq!(reported.borrow().len(), 1, "{:?}", reported.borrow());
+    assert!(
+        reported.borrow()[0].contains("index file smaller than expected"),
+        "{:?}",
+        reported.borrow()
+    );
+
+    rewrite_index(&checkout, &main, &intact_index, cx).await;
+    rewrite_index(&checkout, &main, b"damaged", cx).await;
+
+    assert_eq!(reported.borrow().len(), 2, "{:?}", reported.borrow());
 }
 
 #[gpui::test]
@@ -2593,6 +3013,46 @@ async fn ignoring_a_path_from_a_subfolder_project_writes_the_root_gitignore(
         Some("app/secret.env\n")
     );
     git(&main, &["check-ignore", "-q", "app/secret.env"]);
+}
+
+#[gpui::test]
+async fn ignoring_a_file_ignores_exactly_that_file(cx: &mut TestAppContext) {
+    let (_directory, _root, main) = local_repository();
+    std::fs::create_dir_all(main.join("app/[id]")).unwrap();
+    std::fs::create_dir(main.join("sub")).unwrap();
+    let files = [
+        "#notes#",
+        "!keep",
+        "app/[id]/page.tsx",
+        "config.json",
+        "trailing ",
+    ];
+    for file in files {
+        write(&main, file, "content\n");
+    }
+    write(&main, "sub/config.json", "content\n");
+    let project = open_roots(&[&main], cx).await;
+    let repository = repository_at(&project, &main, cx);
+
+    for file in files {
+        repository
+            .update(cx, |repository, _| {
+                repository.add_path_to_gitignore(&repo_path(file), false)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    for file in files {
+        git(&main, &["check-ignore", "-q", "--no-index", "--", file]);
+    }
+    assert!(
+        !git_output(&main, &["check-ignore", "-q", "sub/config.json"])
+            .status
+            .success(),
+        "a file of the same name in another folder is not ignored"
+    );
 }
 
 fn repository_with_linked_worktree() -> (TempDir, PathBuf, PathBuf) {
@@ -2867,4 +3327,827 @@ async fn the_main_checkout_cannot_switch_to_a_branch_held_by_a_linked_worktree(
 
     assert!(refused.is_err());
     assert_eq!(git(&main, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+}
+
+fn write_file_bytes(directory: &Path, path: &str, contents: &[u8]) {
+    let path = directory.join(path);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("parent directory should be created");
+    }
+    std::fs::write(&path, contents).expect("file should be written");
+}
+
+fn decode_and_normalize(bytes: Vec<u8>) -> Option<String> {
+    let decoded = decode_text(bytes).ok()?;
+    let mut text = decoded.text;
+    text::LineEnding::normalize(&mut text);
+    Some(text)
+}
+
+fn cat_file_filters(directory: &Path, revision: &str) -> Option<Vec<u8>> {
+    let output = git_output(directory, &["cat-file", "--filters", revision]);
+    output.status.success().then_some(output.stdout)
+}
+
+struct GitTexts {
+    head: Option<String>,
+    index: Option<String>,
+    disk: String,
+}
+
+fn git_texts_for_path(directory: &Path, path: &str) -> Option<GitTexts> {
+    let head = match cat_file_filters(directory, &format!("HEAD:{}", path)) {
+        Some(bytes) => Some(decode_and_normalize(bytes)?),
+        None => None,
+    };
+    let index = match cat_file_filters(directory, &format!(":{}", path)) {
+        Some(bytes) => Some(decode_and_normalize(bytes)?),
+        None => None,
+    };
+    let disk = match std::fs::read(directory.join(path)) {
+        Ok(bytes) => decode_and_normalize(bytes)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => panic!("failed to read {path}: {error}"),
+    };
+    Some(GitTexts { head, index, disk })
+}
+
+fn head_reference(directory: &Path) -> String {
+    let output = git_output(directory, &["rev-parse", "--verify", "HEAD"]);
+    if output.status.success() {
+        return String::from_utf8(output.stdout)
+            .expect("head sha is utf-8")
+            .trim()
+            .to_string();
+    }
+    let output = git_output(directory, &["hash-object", "-t", "tree", "--stdin"]);
+    assert!(
+        output.status.success(),
+        "hash-object failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("empty tree sha is utf-8")
+        .trim()
+        .to_string()
+}
+
+fn git_numstat(directory: &Path, arguments: &[&str]) -> BTreeMap<String, Option<DiffStat>> {
+    let output = git_output(directory, arguments);
+    assert!(
+        output.status.success(),
+        "git {arguments:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut entries = BTreeMap::new();
+    for record in output.stdout.split(|byte| *byte == 0) {
+        if record.is_empty() {
+            continue;
+        }
+        let mut fields = record.splitn(3, |byte| *byte == b'\t');
+        let added = fields.next().expect("added field");
+        let deleted = fields.next().expect("deleted field");
+        let path_bytes = fields.next().expect("path field");
+        let path = std::str::from_utf8(path_bytes)
+            .expect("numstat path is utf-8")
+            .to_string();
+        let stat = if added == b"-" && deleted == b"-" {
+            None
+        } else {
+            let added = std::str::from_utf8(added)
+                .expect("added field is utf-8")
+                .parse::<u32>()
+                .expect("added field is a number");
+            let deleted = std::str::from_utf8(deleted)
+                .expect("deleted field is utf-8")
+                .parse::<u32>()
+                .expect("deleted field is a number");
+            Some(DiffStat { added, deleted })
+        };
+        entries.insert(path, stat);
+    }
+    entries
+}
+
+fn numeric_stats(entries: &BTreeMap<String, Option<DiffStat>>) -> BTreeMap<String, DiffStat> {
+    entries
+        .iter()
+        .filter_map(|(path, stat)| stat.map(|stat| (path.clone(), stat)))
+        .collect()
+}
+
+fn status_code_from_byte(byte: u8) -> StatusCode {
+    match byte {
+        b' ' | b'.' => StatusCode::Unmodified,
+        b'M' => StatusCode::Modified,
+        b'T' => StatusCode::TypeChanged,
+        b'A' => StatusCode::Added,
+        b'D' => StatusCode::Deleted,
+        b'R' => StatusCode::Renamed,
+        b'C' => StatusCode::Copied,
+        other => panic!("unexpected git status byte {}", other as char),
+    }
+}
+
+fn insert_reference_status(
+    statuses: &mut BTreeMap<String, FileStatus>,
+    path: String,
+    status: FileStatus,
+) {
+    const DELETED_IN_INDEX: FileStatus = FileStatus::index(StatusCode::Deleted);
+    let deleted_in_index_and_added_in_worktree = FileStatus::Tracked(TrackedStatus {
+        index_status: StatusCode::Deleted,
+        worktree_status: StatusCode::Added,
+    });
+    match statuses.get_mut(&path) {
+        None => {
+            statuses.insert(path, status);
+        }
+        Some(existing) => {
+            if *existing == DELETED_IN_INDEX && status == FileStatus::Untracked {
+                *existing = deleted_in_index_and_added_in_worktree;
+            } else if *existing == FileStatus::Untracked && status == DELETED_IN_INDEX {
+                *existing = deleted_in_index_and_added_in_worktree;
+            } else if *existing != status {
+                panic!("unexpected duplicate git status for {path}: {existing:?} and {status:?}");
+            }
+        }
+    }
+}
+
+fn reference_statuses(directory: &Path) -> BTreeMap<String, FileStatus> {
+    let output = git_output(
+        directory,
+        &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
+    );
+    assert!(
+        output.status.success(),
+        "git status failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut statuses = BTreeMap::new();
+    let mut records = output.stdout.split(|byte| *byte == 0);
+    while let Some(record) = records.next() {
+        if record.is_empty() {
+            continue;
+        }
+        let record = std::str::from_utf8(record).expect("git status record is utf-8");
+        if let Some(rest) = record.strip_prefix("1 ") {
+            let mut fields = rest.splitn(8, ' ');
+            let xy = fields.next().expect("status field");
+            let skipped = fields.by_ref().take(6).count();
+            assert_eq!(skipped, 6);
+            let path = fields.next().expect("path field");
+            let bytes = xy.as_bytes();
+            let status = FileStatus::Tracked(TrackedStatus {
+                index_status: status_code_from_byte(bytes[0]),
+                worktree_status: status_code_from_byte(bytes[1]),
+            });
+            insert_reference_status(&mut statuses, path.to_string(), status);
+        } else if let Some(rest) = record.strip_prefix("2 ") {
+            let mut fields = rest.splitn(9, ' ');
+            let xy = fields.next().expect("status field");
+            let skipped = fields.by_ref().take(7).count();
+            assert_eq!(skipped, 7);
+            let new_path = fields.next().expect("path field");
+            let old_record = records.next().expect("rename source path");
+            let old_path = std::str::from_utf8(old_record).expect("rename path is utf-8");
+            let bytes = xy.as_bytes();
+            let index_byte = bytes[0];
+            let worktree_byte = bytes[1];
+            if index_byte == b'R' {
+                insert_reference_status(
+                    &mut statuses,
+                    old_path.to_string(),
+                    FileStatus::Tracked(TrackedStatus {
+                        index_status: StatusCode::Deleted,
+                        worktree_status: StatusCode::Unmodified,
+                    }),
+                );
+            }
+            let new_index_status = match index_byte {
+                b'R' | b'C' => StatusCode::Added,
+                other => status_code_from_byte(other),
+            };
+            insert_reference_status(
+                &mut statuses,
+                new_path.to_string(),
+                FileStatus::Tracked(TrackedStatus {
+                    index_status: new_index_status,
+                    worktree_status: status_code_from_byte(worktree_byte),
+                }),
+            );
+        } else if let Some(path) = record.strip_prefix("? ") {
+            if !path.ends_with('/') {
+                insert_reference_status(&mut statuses, path.to_string(), FileStatus::Untracked);
+            }
+        } else if record.starts_with("! ") || record.starts_with("# ") {
+            continue;
+        } else {
+            panic!("unexpected git status record: {record:?}");
+        }
+    }
+    statuses
+}
+
+fn record_map_differences<T: PartialEq + std::fmt::Debug>(
+    label: &str,
+    expected: &BTreeMap<String, T>,
+    actual: &BTreeMap<String, T>,
+    mismatches: &mut Vec<String>,
+) {
+    let paths: BTreeSet<&String> = expected.keys().chain(actual.keys()).collect();
+    for path in paths {
+        if expected.get(path) != actual.get(path) {
+            mismatches.push(format!(
+                "{label} {path}: git={:?}, flint={:?}",
+                expected.get(path),
+                actual.get(path)
+            ));
+        }
+    }
+}
+
+fn flint_statuses(
+    repository: &Entity<Repository>,
+    cx: &mut TestAppContext,
+) -> BTreeMap<String, FileStatus> {
+    repository.read_with(cx, |repository, _| {
+        repository
+            .cached_status()
+            .map(|entry| (entry.repo_path.as_unix_str().to_string(), entry.status))
+            .collect()
+    })
+}
+
+fn status_mismatches(
+    repository: &Entity<Repository>,
+    directory: &Path,
+    cx: &mut TestAppContext,
+) -> Vec<String> {
+    let expected = reference_statuses(directory);
+    let actual = flint_statuses(repository, cx);
+    let mut mismatches = Vec::new();
+    record_map_differences("status", &expected, &actual, &mut mismatches);
+    mismatches
+}
+
+fn apply_diff_hunks(diff: &BufferDiffSnapshot) -> String {
+    let base = diff.base_text_string().unwrap_or_default();
+    let buffer = diff.buffer_snapshot();
+    let mut result = String::new();
+    let mut cursor = 0;
+    for hunk in diff.hunks(buffer) {
+        result.push_str(&base[cursor..hunk.diff_base_byte_range.start]);
+        let range = hunk.buffer_range.to_offset(buffer);
+        result.push_str(&buffer.text_for_range(range).collect::<String>());
+        cursor = hunk.diff_base_byte_range.end;
+    }
+    result.push_str(&base[cursor..]);
+    result
+}
+
+fn diff_snapshot_mismatches(
+    label: &str,
+    snapshot: &BufferDiffSnapshot,
+    expected_base: &Option<String>,
+    disk: &str,
+) -> Vec<String> {
+    let mut mismatches = Vec::new();
+    if snapshot.base_text_exists() != expected_base.is_some() {
+        mismatches.push(format!(
+            "{label} base exists: git={}, flint={}",
+            expected_base.is_some(),
+            snapshot.base_text_exists()
+        ));
+    }
+    let actual_base = snapshot.base_text_string();
+    if &actual_base != expected_base {
+        mismatches.push(format!(
+            "{label} base text: git={expected_base:?}, flint={actual_base:?}"
+        ));
+    }
+    let applied = apply_diff_hunks(snapshot);
+    if applied != disk {
+        mismatches.push(format!(
+            "{label} hunks applied to base: git disk={disk:?}, flint={applied:?}"
+        ));
+    }
+    mismatches
+}
+
+fn open_diffs_mismatches(
+    texts: &GitTexts,
+    uncommitted: &Entity<BufferDiff>,
+    unstaged: &Entity<BufferDiff>,
+    cx: &mut TestAppContext,
+) -> Vec<String> {
+    let mut mismatches = Vec::new();
+    let uncommitted_snapshot = uncommitted.read_with(cx, |diff, cx| diff.snapshot(cx));
+    mismatches.extend(diff_snapshot_mismatches(
+        "uncommitted",
+        &uncommitted_snapshot,
+        &texts.head,
+        &texts.disk,
+    ));
+    let unstaged_snapshot = unstaged.read_with(cx, |diff, cx| diff.snapshot(cx));
+    mismatches.extend(diff_snapshot_mismatches(
+        "unstaged",
+        &unstaged_snapshot,
+        &texts.index,
+        &texts.disk,
+    ));
+    mismatches
+}
+
+async fn compare_repository_against_git(
+    project: &Entity<Project>,
+    repository: &Entity<Repository>,
+    work_dir: &Path,
+    cx: &mut TestAppContext,
+) -> Vec<String> {
+    let expected_statuses = reference_statuses(work_dir);
+    let flint_statuses = flint_statuses(repository, cx);
+    let mut mismatches = Vec::new();
+    record_map_differences(
+        "status",
+        &expected_statuses,
+        &flint_statuses,
+        &mut mismatches,
+    );
+
+    let head = head_reference(work_dir);
+    let expected_head_to_worktree = numeric_stats(&git_numstat(
+        work_dir,
+        &["diff", "--numstat", "--no-renames", "-z", &head],
+    ));
+    let expected_head_to_index = numeric_stats(&git_numstat(
+        work_dir,
+        &["diff", "--numstat", "--no-renames", "--cached", "-z", &head],
+    ));
+    let expected_index_to_worktree = numeric_stats(&git_numstat(
+        work_dir,
+        &["diff", "--numstat", "--no-renames", "-z"],
+    ));
+
+    let (flint_head_to_worktree, flint_head_to_index, flint_index_to_worktree) = repository
+        .read_with(cx, |repository, _| {
+            let mut head_to_worktree = BTreeMap::new();
+            let mut head_to_index = BTreeMap::new();
+            let mut index_to_worktree = BTreeMap::new();
+            for entry in repository.cached_status() {
+                let path = entry.repo_path.as_unix_str().to_string();
+                if let Some(stat) = entry.diff_stat {
+                    head_to_worktree.insert(path.clone(), stat);
+                }
+                if let Some(stat) = entry.staged_diff_stat {
+                    head_to_index.insert(path.clone(), stat);
+                }
+                if let Some(stat) = entry.unstaged_diff_stat {
+                    index_to_worktree.insert(path, stat);
+                }
+            }
+            (head_to_worktree, head_to_index, index_to_worktree)
+        });
+
+    record_map_differences(
+        "diff stat HEAD..worktree",
+        &expected_head_to_worktree,
+        &flint_head_to_worktree,
+        &mut mismatches,
+    );
+    record_map_differences(
+        "diff stat HEAD..index",
+        &expected_head_to_index,
+        &flint_head_to_index,
+        &mut mismatches,
+    );
+    record_map_differences(
+        "diff stat index..worktree",
+        &expected_index_to_worktree,
+        &flint_index_to_worktree,
+        &mut mismatches,
+    );
+
+    let paths: BTreeSet<String> = expected_statuses
+        .keys()
+        .chain(flint_statuses.keys())
+        .cloned()
+        .collect();
+    for path in paths {
+        let absolute = work_dir.join(&path);
+        if let Ok(metadata) = std::fs::symlink_metadata(&absolute) {
+            if metadata.file_type().is_symlink() || metadata.is_dir() {
+                continue;
+            }
+        }
+        let Some(texts) = git_texts_for_path(work_dir, &path) else {
+            continue;
+        };
+        let buffer = match project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(absolute.clone(), cx)
+            })
+            .await
+        {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                mismatches.push(format!("{path}: opening buffer failed: {error:#}"));
+                continue;
+            }
+        };
+        let uncommitted = match project
+            .update(cx, |project, cx| {
+                project.open_uncommitted_diff(buffer.clone(), cx)
+            })
+            .await
+        {
+            Ok(diff) => diff,
+            Err(error) => {
+                mismatches.push(format!(
+                    "{path}: opening uncommitted diff failed: {error:#}"
+                ));
+                continue;
+            }
+        };
+        let unstaged = match project
+            .update(cx, |project, cx| {
+                project.open_unstaged_diff(buffer.clone(), cx)
+            })
+            .await
+        {
+            Ok(diff) => diff,
+            Err(error) => {
+                mismatches.push(format!("{path}: opening unstaged diff failed: {error:#}"));
+                continue;
+            }
+        };
+        let buffer_text = buffer.read_with(cx, |buffer, _| buffer.text());
+        if buffer_text != texts.disk {
+            mismatches.push(format!(
+                "{path}: buffer text={buffer_text:?}, disk={:?}",
+                texts.disk
+            ));
+        }
+        for message in open_diffs_mismatches(&texts, &uncommitted, &unstaged, cx) {
+            mismatches.push(format!("{path}: {message}"));
+        }
+    }
+    mismatches
+}
+
+fn utf16le_with_bom(text: &str) -> Vec<u8> {
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    bytes
+}
+
+async fn settle_external_change(
+    project: &Entity<Project>,
+    tree: &Entity<Worktree>,
+    cx: &mut TestAppContext,
+) {
+    tree.flush_fs_events(cx).await;
+    tree.flush_fs_events_in_root_git_repository(cx).await;
+    cx.executor().run_until_parked();
+    project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    cx.executor().run_until_parked();
+}
+
+async fn repository_after_scan(
+    project: &Entity<Project>,
+    work_directory: &Path,
+    cx: &mut TestAppContext,
+) -> Entity<Repository> {
+    for _ in 0..20 {
+        refresh_project(project, cx).await;
+        cx.executor().run_until_parked();
+        let found = project.read_with(cx, |project, cx| {
+            project
+                .repositories(cx)
+                .values()
+                .find(|repository| {
+                    repository.read(cx).work_directory_abs_path.as_ref() == work_directory
+                })
+                .cloned()
+        });
+        if let Some(repository) = found {
+            return repository;
+        }
+    }
+    repository_at(project, work_directory, cx)
+}
+
+async fn check_open_diffs_after(
+    _project: &Entity<Project>,
+    repository: &Entity<Repository>,
+    buffer: &Entity<Buffer>,
+    uncommitted: &Entity<BufferDiff>,
+    unstaged: &Entity<BufferDiff>,
+    work_dir: &Path,
+    path: &str,
+    step: &str,
+    mismatches: &mut Vec<String>,
+    cx: &mut TestAppContext,
+) {
+    for message in status_mismatches(repository, work_dir, cx) {
+        mismatches.push(format!("{step}: {message}"));
+    }
+    let Some(texts) = git_texts_for_path(work_dir, path) else {
+        mismatches.push(format!("{step}: {path} is not text"));
+        return;
+    };
+    let buffer_text = buffer.read_with(cx, |buffer, _| buffer.text());
+    if buffer_text != texts.disk {
+        mismatches.push(format!(
+            "{step}: buffer text={buffer_text:?}, disk={:?}",
+            texts.disk
+        ));
+    }
+    for message in open_diffs_mismatches(&texts, uncommitted, unstaged, cx) {
+        mismatches.push(format!("{step}: {message}"));
+    }
+}
+
+#[gpui::test]
+#[cfg(unix)]
+async fn working_tree_state_matches_git_and_open_diffs_match_disk(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    crate::init_test(cx);
+    cx.executor().allow_parking();
+    let (_main_directory, root) = temporary_root();
+    let main = root.join("main");
+    init_repository(&main);
+
+    for (key, value) in [
+        ("filter.swap.clean", "sed s/checkout/stored/"),
+        ("filter.swap.smudge", "sed s/stored/checkout/"),
+        ("diff.textconv.textconv", "cat"),
+        ("diff.algorithm", "histogram"),
+        ("color.ui", "always"),
+        ("color.diff", "always"),
+        ("core.quotePath", "true"),
+        ("diff.noprefix", "true"),
+        ("diff.external", "false"),
+    ] {
+        git(&main, &["config", key, value]);
+    }
+
+    write_file_bytes(
+        &main,
+        ".gitattributes",
+        b"*.eol text eol=crlf\n*.u16 working-tree-encoding=UTF-16\nfiltered.txt filter=swap\ntextconv.txt diff=textconv\n",
+    );
+    write_file_bytes(&main, "modified.txt", b"one\ntwo\nthree\n");
+    write_file_bytes(&main, "staged.txt", b"one\ntwo\nthree\n");
+    write_file_bytes(&main, "staged_then_modified.txt", b"one\ntwo\nthree\n");
+    write_file_bytes(&main, "deleted_in_worktree.txt", b"delete me\nline two\n");
+    write_file_bytes(
+        &main,
+        "deleted_in_index.txt",
+        b"remove from index\nline two\n",
+    );
+    write_file_bytes(
+        &main,
+        "deleted_only_in_index.txt",
+        b"still on disk\nline two\n",
+    );
+    write_file_bytes(&main, "rename_old.txt", b"one\ntwo\n");
+    write_file_bytes(&main, "noeol_before.txt", b"one\ntwo");
+    write_file_bytes(&main, "noeol_after.txt", b"one\ntwo\n");
+    write_file_bytes(&main, "noeol_both.txt", b"one\ntwo");
+    write_file_bytes(&main, "empty_to_content.txt", b"");
+    write_file_bytes(&main, "content_to_empty.txt", b"some\ncontent\n");
+    write_file_bytes(&main, "crlf_file.txt", b"one\r\ntwo\r\n");
+    write_file_bytes(&main, "eol_clean.eol", b"one\ntwo\n");
+    write_file_bytes(&main, "eol_modified.eol", b"one\ntwo\n");
+    write_file_bytes(&main, "bom.txt", b"\xef\xbb\xbfone\ntwo\n");
+    write_file_bytes(&main, "text.u16", &utf16le_with_bom("one\ntwo\n"));
+    write_file_bytes(&main, "filtered.txt", b"checkout\ntwo\n");
+    write_file_bytes(&main, "textconv.txt", b"one\ntwo\n");
+    write_file_bytes(&main, "binary.bin", b"\x00\x01\x02binary");
+    write_file_bytes(&main, "executable.txt", b"executable\n");
+    write_file_bytes(&main, "spaces \"quotes\" 'and' ж.txt", b"one\ntwo\n");
+    write_file_bytes(&main, "target_one.txt", b"target one\n");
+    write_file_bytes(&main, "target_two.txt", b"target two\n");
+    std::os::unix::fs::symlink("target_one.txt", main.join("link"))
+        .expect("symlink should be created");
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-q", "-m", "base"]);
+
+    write_file_bytes(&main, "eol_clean.eol", b"one\r\ntwo\r\n");
+    write_file_bytes(&main, "eol_modified.eol", b"one\r\nTWO\r\n");
+    write_file_bytes(&main, "crlf_file.txt", b"one\r\nTWO\r\n");
+    write_file_bytes(&main, "bom.txt", b"\xef\xbb\xbfone\nTWO\n");
+    write_file_bytes(&main, "text.u16", &utf16le_with_bom("one\nTWO\n"));
+    write_file_bytes(&main, "filtered.txt", b"checkout\nTWO\n");
+    write_file_bytes(&main, "textconv.txt", b"one\nTWO\n");
+    write_file_bytes(&main, "binary.bin", b"\x00\x01\x02changed");
+    write_file_bytes(&main, "modified.txt", b"one\nTWO\nthree\n");
+    write_file_bytes(&main, "staged.txt", b"ONE\ntwo\nthree\n");
+    git(&main, &["add", "staged.txt"]);
+    write_file_bytes(&main, "staged_then_modified.txt", b"ONE\ntwo\nthree\n");
+    git(&main, &["add", "staged_then_modified.txt"]);
+    write_file_bytes(
+        &main,
+        "staged_then_modified.txt",
+        b"ONE\nTWO\nthree\nfour\n",
+    );
+    write_file_bytes(&main, "added.txt", b"added\nline two\n");
+    git(&main, &["add", "added.txt"]);
+    write_file_bytes(&main, "untracked.txt", b"untracked\n");
+    std::fs::remove_file(main.join("deleted_in_worktree.txt")).expect("file should be removed");
+    git(&main, &["rm", "-q", "deleted_in_index.txt"]);
+    git(
+        &main,
+        &["rm", "--cached", "-q", "deleted_only_in_index.txt"],
+    );
+    git(&main, &["mv", "rename_old.txt", "rename_new.txt"]);
+    write_file_bytes(&main, "noeol_before.txt", b"one\ntwo\n");
+    write_file_bytes(&main, "noeol_after.txt", b"one\ntwo");
+    write_file_bytes(&main, "noeol_both.txt", b"one\nTWO");
+    write_file_bytes(&main, "empty_to_content.txt", b"now\ncontent\n");
+    write_file_bytes(&main, "content_to_empty.txt", b"");
+    write_file_bytes(&main, "spaces \"quotes\" 'and' ж.txt", b"one\nTWO\n");
+    let executable = main.join("executable.txt");
+    let mut permissions = std::fs::metadata(&executable)
+        .expect("executable metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&executable, permissions).expect("executable bit should be set");
+    std::fs::remove_file(main.join("link")).expect("old symlink should be removed");
+    std::os::unix::fs::symlink("target_two.txt", main.join("link"))
+        .expect("symlink should be retargeted");
+
+    let nested = main.join("vendor").join("nested");
+    std::fs::create_dir_all(&nested).expect("nested repository directory should be created");
+    init_repository(&nested);
+    commit_file(&nested, "lib.txt", "nested base\n", "nested base");
+    write_file_bytes(&nested, "lib.txt", b"nested changed\n");
+
+    let checkout = open_trusted(&main, cx).await;
+    refresh_project(&checkout.project, cx).await;
+    cx.executor().run_until_parked();
+    let main_repository = repository_after_scan(&checkout.project, &main, cx).await;
+    let nested_repository = repository_after_scan(&checkout.project, &nested, cx).await;
+    let mut mismatches =
+        compare_repository_against_git(&checkout.project, &main_repository, &main, cx).await;
+    mismatches.extend(
+        compare_repository_against_git(&checkout.project, &nested_repository, &nested, cx).await,
+    );
+
+    let (_unborn_directory, unborn_root) = temporary_root();
+    let unborn = unborn_root.join("unborn");
+    init_repository(&unborn);
+    write_file_bytes(&unborn, "staged.txt", b"staged\ncontent\n");
+    git(&unborn, &["add", "staged.txt"]);
+    write_file_bytes(&unborn, "staged_then_modified.txt", b"staged version\n");
+    git(&unborn, &["add", "staged_then_modified.txt"]);
+    write_file_bytes(
+        &unborn,
+        "staged_then_modified.txt",
+        b"worktree version\nmore\n",
+    );
+    write_file_bytes(&unborn, "untracked.txt", b"untracked\n");
+    let (unborn_project, _unborn_tree, unborn_active_repository) =
+        crate::open_real_git_project(&unborn, cx).await;
+    let unborn_repository = repository_after_scan(&unborn_project, &unborn, cx).await;
+    assert_eq!(unborn_active_repository, unborn_repository);
+    mismatches.extend(
+        compare_repository_against_git(&unborn_project, &unborn_repository, &unborn, cx).await,
+    );
+
+    if !mismatches.is_empty() {
+        panic!("Flint disagrees with Git:\n{}", mismatches.join("\n"));
+    }
+}
+
+#[gpui::test]
+async fn open_diffs_settle_on_git_after_external_git_commands(cx: &mut TestAppContext) {
+    crate::init_test(cx);
+    cx.executor().allow_parking();
+    let (_directory, _root, main) = local_repository();
+    write(&main, "a.txt", FIRST_CHANGED);
+    let checkout = open(&main, cx).await;
+    let tree = checkout.project.read_with(cx, |project, cx| {
+        project.worktrees(cx).next().expect("worktree should exist")
+    });
+    let buffer = open_buffer(&checkout, &main.join("a.txt"), cx).await;
+    let uncommitted = checkout
+        .project
+        .update(cx, |project, cx| {
+            project.open_uncommitted_diff(buffer.clone(), cx)
+        })
+        .await
+        .expect("uncommitted diff should open");
+    let unstaged = checkout
+        .project
+        .update(cx, |project, cx| {
+            project.open_unstaged_diff(buffer.clone(), cx)
+        })
+        .await
+        .expect("unstaged diff should open");
+    cx.executor().run_until_parked();
+
+    let mut mismatches = Vec::new();
+    check_open_diffs_after(
+        &checkout.project,
+        &checkout.repository,
+        &buffer,
+        &uncommitted,
+        &unstaged,
+        &main,
+        "a.txt",
+        "initial",
+        &mut mismatches,
+        cx,
+    )
+    .await;
+
+    git(&main, &["add", "a.txt"]);
+    settle_external_change(&checkout.project, &tree, cx).await;
+    check_open_diffs_after(
+        &checkout.project,
+        &checkout.repository,
+        &buffer,
+        &uncommitted,
+        &unstaged,
+        &main,
+        "a.txt",
+        "after git add",
+        &mut mismatches,
+        cx,
+    )
+    .await;
+
+    git(&main, &["commit", "-q", "-m", "terminal commit"]);
+    settle_external_change(&checkout.project, &tree, cx).await;
+    check_open_diffs_after(
+        &checkout.project,
+        &checkout.repository,
+        &buffer,
+        &uncommitted,
+        &unstaged,
+        &main,
+        "a.txt",
+        "after git commit",
+        &mut mismatches,
+        cx,
+    )
+    .await;
+
+    write(&main, "a.txt", BOTH_CHANGED);
+    settle_external_change(&checkout.project, &tree, cx).await;
+    check_open_diffs_after(
+        &checkout.project,
+        &checkout.repository,
+        &buffer,
+        &uncommitted,
+        &unstaged,
+        &main,
+        "a.txt",
+        "after external write",
+        &mut mismatches,
+        cx,
+    )
+    .await;
+
+    git(&main, &["checkout", "--", "a.txt"]);
+    settle_external_change(&checkout.project, &tree, cx).await;
+    check_open_diffs_after(
+        &checkout.project,
+        &checkout.repository,
+        &buffer,
+        &uncommitted,
+        &unstaged,
+        &main,
+        "a.txt",
+        "after git checkout",
+        &mut mismatches,
+        cx,
+    )
+    .await;
+
+    git(&main, &["reset", "--mixed", "HEAD~1"]);
+    settle_external_change(&checkout.project, &tree, cx).await;
+    check_open_diffs_after(
+        &checkout.project,
+        &checkout.repository,
+        &buffer,
+        &uncommitted,
+        &unstaged,
+        &main,
+        "a.txt",
+        "after git reset",
+        &mut mismatches,
+        cx,
+    )
+    .await;
+
+    if !mismatches.is_empty() {
+        panic!("Flint disagrees with Git:\n{}", mismatches.join("\n"));
+    }
 }

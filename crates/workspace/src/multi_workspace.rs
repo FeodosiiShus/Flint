@@ -1105,6 +1105,7 @@ impl MultiWorkspace {
                 for path in &visible_worktree_paths {
                     activity.visit_project(path);
                 }
+                activity.visit_workspace_sessions(workspace.entity_id());
             });
         }
         if self.workspace() == &workspace {
@@ -1808,20 +1809,27 @@ impl MultiWorkspace {
             })
             .collect();
 
+        let full_path = |path: &Path| path.compact().to_string_lossy().into_owned();
+        let parent_folder = |path: &Path, name: &str| {
+            path.parent()
+                .and_then(|parent| parent.file_name())
+                .filter(|parent| *parent != name)
+                .map(|parent| parent.to_string_lossy().into_owned())
+                .unwrap_or_else(|| full_path(path))
+        };
+
         tabs.iter()
             .map(|(workspace, name, path)| {
-                let shares_its_name = tabs
-                    .iter()
-                    .filter(|(_, other_name, _)| other_name == name)
-                    .count()
-                    > 1;
-                let title = if shares_its_name {
-                    let suffix = path
-                        .parent()
-                        .and_then(|parent| parent.file_name())
-                        .filter(|parent| *parent != name.as_ref())
-                        .map(|parent| parent.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.compact().to_string_lossy().into_owned());
+                let same_named = || tabs.iter().filter(|(_, other_name, _)| other_name == name);
+                let title = if same_named().count() > 1 {
+                    let mut suffix = parent_folder(path, name);
+                    let is_ambiguous = same_named()
+                        .filter(|(_, _, other_path)| parent_folder(other_path, name) == suffix)
+                        .count()
+                        > 1;
+                    if is_ambiguous {
+                        suffix = full_path(path);
+                    }
                     SharedString::from(format!("{name} [{suffix}]"))
                 } else {
                     name.clone()

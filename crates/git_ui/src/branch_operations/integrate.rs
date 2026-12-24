@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use anyhow::Result;
 use collections::HashSet;
 use db::kvp::KeyValueStore;
@@ -15,12 +13,14 @@ use regex::Regex;
 use settings::Settings as _;
 use util::{ResultExt as _, rel_path::RelPath};
 
-use super::ongoing::{self, RebaseReport, UpdateConflicts, UpdateProgress};
+use super::ongoing::{
+    self, RebaseReport, UpdateConflicts, UpdateProgress, keep_stash_for_operation,
+};
 use super::push_dialog::RejectedPushOutcome;
 use super::smart_operation::{
     RestoreLabels, SmartChoice, SmartOperation, UPDATE_OPERATION_TITLE, confirm_smart_operation,
-    local_changes_not_restored_notice, restore_local_changes, stash_local_changes,
-    stash_message_now,
+    forget_operation_stash, local_changes_not_restored_notice, restore_local_changes,
+    stash_local_changes, stash_message_now,
 };
 use super::update_dialog::{
     FixTrackedBranchDialog, ResetTarget, TrackedBranchChoice, UpdateOptionsDialog,
@@ -44,13 +44,13 @@ const VIEW_COMMITS_LABEL: &str = "View Commits";
 const NO_TRACKED_BRANCH_TITLE: &str = "Cannot update";
 const CHOOSE_UPSTREAM_BRANCH_LABEL: &str = "Choose upstream branch";
 const PUBLISHED_COMMIT_DETAIL: &str = "You are trying to rebase some commits already pushed to a protected branch.\n\nRebasing them would duplicate commits, which is not recommended and most likely unwanted.";
+const MERGE_NOT_COMMITTED_MESSAGE: &str = "The merge is not committed yet.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UpdateMethod {
     #[default]
     Merge,
     Rebase,
-    BranchDefault,
 }
 
 impl UpdateMethod {
@@ -58,7 +58,6 @@ impl UpdateMethod {
         match self {
             Self::Merge => "Merge",
             Self::Rebase => "Rebase",
-            Self::BranchDefault => "Branch Default",
         }
     }
 
@@ -66,14 +65,12 @@ impl UpdateMethod {
         match self {
             Self::Merge => "merge",
             Self::Rebase => "rebase",
-            Self::BranchDefault => "branch_default",
         }
     }
 
     fn from_stored(value: Option<&str>) -> Self {
         match value.map(str::trim) {
             Some("rebase") => Self::Rebase,
-            Some("branch_default") => Self::BranchDefault,
             _ => Self::Merge,
         }
     }
@@ -323,6 +320,7 @@ struct UpdateRequest {
     branch: String,
     upstream: String,
     remote: String,
+    remote_branch: String,
     rebase: bool,
 }
 
@@ -603,60 +601,7 @@ fn reset_confirmation_message(branch: &str, upstream: &str) -> String {
     )
 }
 
-fn parse_rebase_preference(value: &str) -> Option<bool> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "true" | "yes" | "on" | "1" | "merges" | "interactive" | "i" | "m" => Some(true),
-        "false" | "no" | "off" | "0" => Some(false),
-        _ => None,
-    }
-}
-
-async fn read_git_config(directory: &Path, key: &str) -> Option<String> {
-    let output = util::command::new_command("git")
-        .args(["config", "--get", key])
-        .current_dir(directory)
-        .output()
-        .await
-        .log_err()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-async fn configured_rebase_preference(directory: &Path, branch: &str) -> Option<bool> {
-    let branch_key = format!("branch.{branch}.rebase");
-    for key in [branch_key.as_str(), "pull.rebase"] {
-        if let Some(preference) = read_git_config(directory, key)
-            .await
-            .and_then(|value| parse_rebase_preference(&value))
-        {
-            return Some(preference);
-        }
-    }
-    None
-}
-
-async fn resolve_rebase(
-    context: &BranchContext,
-    method: UpdateMethod,
-    branch: &str,
-    cx: &mut AsyncWindowContext,
-) -> Result<bool> {
-    match method {
-        UpdateMethod::Merge => Ok(false),
-        UpdateMethod::Rebase => Ok(true),
-        UpdateMethod::BranchDefault => {
-            let directory =
-                cx.update(|_, app| context.repository.read(app).work_directory_abs_path.clone())?;
-            Ok(configured_rebase_preference(&directory, branch)
-                .await
-                .unwrap_or(false))
-        }
-    }
-}
-
-async fn operation_in_progress(
+pub(super) async fn operation_in_progress(
     context: &BranchContext,
     cx: &mut AsyncWindowContext,
 ) -> Result<Option<RepositoryOperation>> {
@@ -810,20 +755,17 @@ pub(super) async fn confirm_published_rebase(
     Ok(matches!(answer.await, Ok(0)))
 }
 
-async fn fetch_remote(
+async fn fetch(
     context: &BranchContext,
-    remote: &str,
+    options: FetchOptions,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
     let askpass = cx.update(|window, app| {
-        context.askpass_delegate(format!("git fetch {remote}"), window, app)
+        context.askpass_delegate(format!("git fetch {}", options.name()), window, app)
     })?;
-    let remote = Remote {
-        name: SharedString::from(remote.to_string()),
-    };
-    let receiver = context.repository.update(cx, |repository, cx| {
-        repository.fetch(FetchOptions::Remote(remote), askpass, cx)
-    });
+    let receiver = context
+        .repository
+        .update(cx, |repository, cx| repository.fetch(options, askpass, cx));
     receiver.await??;
     Ok(())
 }
@@ -843,12 +785,13 @@ async fn merge_once(
 async fn reset_hard(
     context: &BranchContext,
     commit: &str,
+    confirmed_branch: &str,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    let commit = commit.to_string();
-    let receiver = context
-        .repository
-        .update(cx, |repository, _| repository.reset_hard(commit));
+    let (commit, confirmed_branch) = (commit.to_string(), confirmed_branch.to_string());
+    let receiver = context.repository.update(cx, |repository, _| {
+        repository.reset_hard(commit, confirmed_branch)
+    });
     receiver.await?
 }
 
@@ -873,6 +816,8 @@ pub(super) async fn restore_stash(
             log::error!("could not restore stashed local changes: {error:#}");
         }
     }
+    cx.update(|_, app| forget_operation_stash(&context.repository, app))
+        .log_err();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1003,17 +948,45 @@ fn delete_merged_branch_label(name: &str) -> String {
 }
 
 fn merge_reference(context: &BranchContext, target: &RefTarget, cx: &App) -> String {
-    let tag_shares_branch_name = target.kind == RefKind::Tag
-        && context
-            .repository
-            .read(cx)
-            .branch_list
+    let branches = &context.repository.read(cx).branch_list;
+    let shares_branch_name = match target.kind {
+        RefKind::Local => false,
+        RefKind::Remote => branches
             .iter()
-            .any(|branch| branch.name() == &*target.name);
-    if tag_shares_branch_name {
+            .any(|branch| !branch.is_remote() && branch.name() == &*target.name),
+        RefKind::Tag => branches.iter().any(|branch| branch.name() == &*target.name),
+    };
+    if shares_branch_name {
         target.full_ref_name()
     } else {
         target.name.to_string()
+    }
+}
+
+async fn merge_is_unfinished(context: &BranchContext, cx: &mut AsyncWindowContext) -> Result<bool> {
+    Ok(operation_in_progress(context, cx).await? == Some(RepositoryOperation::Merge))
+}
+
+fn report_uncommitted_merge(
+    context: &BranchContext,
+    reference: &str,
+    output: Option<&str>,
+    stashed_before: Option<&str>,
+    cx: &mut AsyncWindowContext,
+) {
+    let notice = match output {
+        Some(output) => {
+            BranchNotice::error(format!("{}\n{MERGE_NOT_COMMITTED_MESSAGE}", output.trim()))
+        }
+        None => BranchNotice::warning(MERGE_NOT_COMMITTED_MESSAGE),
+    };
+    notify(
+        context,
+        notice.title(format!("Could Not Merge {reference}")),
+        cx,
+    );
+    if let Some(operation) = stashed_before {
+        notify(context, local_changes_not_restored_notice(operation), cx);
     }
 }
 
@@ -1036,6 +1009,7 @@ async fn merge_flow(
     }
 
     let protected_branches = cx.update(|_, app| protected_branch_patterns(app))?;
+    cx.update(|_, app| forget_operation_stash(&context.repository, app))?;
     match merge_with_smart_stash(context, &reference, cx).await? {
         MergeAttempt::Cancelled => {}
         MergeAttempt::Failed(error) => report_merge_failure(context, &reference, &error, cx),
@@ -1052,7 +1026,18 @@ async fn merge_flow(
                     cx,
                 );
             }
+            MergeOutcome::Uncommitted { output } => {
+                keep_stash_for_operation(context, stash, cx).await;
+                report_uncommitted_merge(
+                    context,
+                    &reference,
+                    Some(&output),
+                    stash.map(|_| MERGE_OPERATION_TITLE),
+                    cx,
+                );
+            }
             MergeOutcome::Conflicted { .. } => {
+                keep_stash_for_operation(context, stash, cx).await;
                 let params = ConflictParams::for_user_merge(&reference);
                 let resolution = resolve_merge_conflicts(
                     context,
@@ -1061,6 +1046,16 @@ async fn merge_flow(
                     cx,
                 )
                 .await?;
+                if resolution.proceed && merge_is_unfinished(context, cx).await? {
+                    report_uncommitted_merge(
+                        context,
+                        &reference,
+                        None,
+                        stash.map(|_| MERGE_OPERATION_TITLE),
+                        cx,
+                    );
+                    return Ok(());
+                }
                 match stash_after_conflicts(stash.is_some(), resolution.proceed) {
                     StashAfterConflicts::Restore => {
                         restore_stash(context, stash, merge_restore_labels(&reference), cx).await;
@@ -1161,6 +1156,7 @@ async fn pull_flow(
         branch: branch.to_string(),
         upstream: target.name.to_string(),
         remote: remote.to_string(),
+        remote_branch: target.name_without_remote(&remotes).to_string(),
         rebase,
     };
     update_from(context, request, cx).await?;
@@ -1185,11 +1181,15 @@ async fn update_current_flow(
         notify(context, no_tracked_branch_notice(context, &branch_name), cx);
         return Ok(());
     };
-    let rebase = resolve_rebase(context, method, &branch_name, cx).await?;
+    let rebase = match method {
+        UpdateMethod::Merge => false,
+        UpdateMethod::Rebase => true,
+    };
     let request = UpdateRequest {
         branch: branch_name,
         upstream: tracked.reference,
         remote: tracked.remote,
+        remote_branch: tracked.branch_name,
         rebase,
     };
     update_from(context, request, cx).await?;
@@ -1219,6 +1219,7 @@ pub(super) async fn update_after_rejected_push(
         branch: branch.name().to_string(),
         upstream: tracked.reference,
         remote: tracked.remote,
+        remote_branch: tracked.branch_name,
         rebase,
     };
     let updated = update_from(context, request, cx).await;
@@ -1254,10 +1255,7 @@ pub(super) fn open_fix_tracked_branch_dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let method = match saved_update_method(cx) {
-        UpdateMethod::Rebase => UpdateMethod::Rebase,
-        UpdateMethod::Merge | UpdateMethod::BranchDefault => UpdateMethod::Merge,
-    };
+    let method = saved_update_method(cx);
     let dialog_context = context.clone();
     context.open_modal(window, cx, move |window, cx| {
         FixTrackedBranchDialog::new(dialog_context, method, window, cx)
@@ -1283,6 +1281,7 @@ async fn update_from_choice(
         branch: branch.to_string(),
         upstream,
         remote: choice.remote.to_string(),
+        remote_branch: choice.branch,
         rebase: choice.method == UpdateMethod::Rebase,
     };
     update_from(context, request, cx).await?;
@@ -1336,7 +1335,13 @@ async fn update_from(
         return Ok(UpdateConflicts::None);
     }
 
-    fetch_remote(context, &request.remote, cx).await?;
+    let options = FetchOptions::RemoteBranch {
+        remote: Remote {
+            name: SharedString::from(request.remote.clone()),
+        },
+        branch: SharedString::from(request.remote_branch.clone()),
+    };
+    fetch(context, options, cx).await?;
 
     let upstream_ref = format!("refs/remotes/{}", request.upstream);
     let incoming = count_commits(context, "HEAD", &upstream_ref, cx).await?;
@@ -1444,7 +1449,13 @@ async fn merge_update(
     } else {
         None
     };
-    let attempt = match merge_once(context, &request.upstream, cx).await {
+    if stash.is_none() {
+        ongoing::forget_stash_of_previous_operation(context, cx).await;
+    }
+    let reference = cx.update(|_, app| {
+        merge_reference(context, &RefTarget::remote(request.upstream.clone()), app)
+    })?;
+    let attempt = match merge_once(context, &reference, cx).await {
         Ok(outcome) => MergeAttempt::Finished { outcome, stash },
         Err(error) => {
             restore_stash(context, stash, RestoreLabels::update(), cx).await;
@@ -1480,7 +1491,18 @@ async fn merge_update(
                 .await;
                 notify(context, notice, cx);
             }
+            MergeOutcome::Uncommitted { output } => {
+                keep_stash_for_operation(context, stash, cx).await;
+                report_uncommitted_merge(
+                    context,
+                    &request.upstream,
+                    Some(&output),
+                    stash.map(|_| UPDATE_OPERATION_TITLE),
+                    cx,
+                );
+            }
             MergeOutcome::Conflicted { .. } => {
+                keep_stash_for_operation(context, stash, cx).await;
                 let params = ConflictParams::for_update_by_merge();
                 let resolution = resolve_merge_conflicts(
                     context,
@@ -1489,6 +1511,16 @@ async fn merge_update(
                     cx,
                 )
                 .await?;
+                if resolution.proceed && merge_is_unfinished(context, cx).await? {
+                    report_uncommitted_merge(
+                        context,
+                        &request.upstream,
+                        None,
+                        stash.map(|_| UPDATE_OPERATION_TITLE),
+                        cx,
+                    );
+                    return Ok(conflicts);
+                }
                 match stash_after_conflicts(stash.is_some(), resolution.proceed) {
                     StashAfterConflicts::Restore => {
                         restore_stash(context, stash, RestoreLabels::update(), cx).await;
@@ -1658,7 +1690,10 @@ async fn reset_flow(context: &BranchContext, cx: &mut AsyncWindowContext) -> Res
     }
 
     let _progress = cx.update(|_, app| context.start_progress(UPDATE_PROGRESS_TITLE, app))?;
-    fetch_remote(context, &tracked.remote, cx).await?;
+    let options = FetchOptions::Remote(Remote {
+        name: SharedString::from(tracked.remote.clone()),
+    });
+    fetch(context, options, cx).await?;
     let upstream_ref = format!("refs/remotes/{}", tracked.reference);
     let overwritten = untracked_files_added_by(context, &upstream_ref, cx).await?;
     if !overwritten.is_empty() {
@@ -1672,7 +1707,7 @@ async fn reset_flow(context: &BranchContext, cx: &mut AsyncWindowContext) -> Res
     let stash = cx
         .update(|_, app| stash_local_changes(context, message, app))?
         .await?;
-    let result = reset_hard(context, &upstream_ref, cx).await;
+    let result = reset_hard(context, &upstream_ref, &branch_name, cx).await;
     restore_stash(
         context,
         stash,
@@ -1710,11 +1745,7 @@ mod tests {
 
     #[test]
     fn update_method_round_trips_through_its_stored_value() {
-        for method in [
-            UpdateMethod::Merge,
-            UpdateMethod::Rebase,
-            UpdateMethod::BranchDefault,
-        ] {
+        for method in [UpdateMethod::Merge, UpdateMethod::Rebase] {
             assert_eq!(
                 UpdateMethod::from_stored(Some(method.stored_value())),
                 method
@@ -1730,6 +1761,10 @@ mod tests {
             UpdateMethod::from_stored(Some("squash")),
             UpdateMethod::Merge
         );
+        assert_eq!(
+            UpdateMethod::from_stored(Some("branch_default")),
+            UpdateMethod::Merge
+        );
         assert_eq!(UpdateMethod::default(), UpdateMethod::Merge);
     }
 
@@ -1737,29 +1772,6 @@ mod tests {
     fn update_method_labels_match_the_settings_page_entries() {
         assert_eq!(UpdateMethod::Merge.label(), "Merge");
         assert_eq!(UpdateMethod::Rebase.label(), "Rebase");
-        assert_eq!(UpdateMethod::BranchDefault.label(), "Branch Default");
-    }
-
-    #[test]
-    fn git_rebase_preference_accepts_every_boolean_spelling_and_rebase_modes() {
-        for truthy in [
-            "true",
-            "TRUE",
-            "yes",
-            "on",
-            "1",
-            "merges",
-            "interactive",
-            "i",
-        ] {
-            assert_eq!(parse_rebase_preference(truthy), Some(true), "{truthy}");
-        }
-        for falsy in ["false", "No", "off", "0"] {
-            assert_eq!(parse_rebase_preference(falsy), Some(false), "{falsy}");
-        }
-        assert_eq!(parse_rebase_preference(""), None);
-        assert_eq!(parse_rebase_preference("sometimes"), None);
-        assert_eq!(parse_rebase_preference("  true\n"), Some(true));
     }
 
     fn default_patterns() -> Vec<String> {
@@ -2177,7 +2189,7 @@ mod tests {
     fn stored_update_methods_are_read_strictly_after_trimming() {
         for (stored, method) in [
             (Some(" rebase\n"), UpdateMethod::Rebase),
-            (Some("\tbranch_default "), UpdateMethod::BranchDefault),
+            (Some("\tbranch_default "), UpdateMethod::Merge),
             (Some("REBASE"), UpdateMethod::Merge),
             (Some("Rebase"), UpdateMethod::Merge),
             (Some("branch-default"), UpdateMethod::Merge),
@@ -2186,27 +2198,6 @@ mod tests {
             (None, UpdateMethod::Merge),
         ] {
             assert_eq!(UpdateMethod::from_stored(stored), method, "{stored:?}");
-        }
-    }
-
-    #[test]
-    fn rebase_preferences_are_case_insensitive_and_refuse_other_words() {
-        for (value, preference) in [
-            ("M", Some(true)),
-            ("I", Some(true)),
-            ("Merges", Some(true)),
-            ("INTERACTIVE", Some(true)),
-            ("OFF", Some(false)),
-            ("\tno\n", Some(false)),
-            ("2", None),
-            ("-1", None),
-            ("t", None),
-            ("y", None),
-            ("preserve", None),
-            ("true false", None),
-            ("ветка", None),
-        ] {
-            assert_eq!(parse_rebase_preference(value), preference, "{value:?}");
         }
     }
 
