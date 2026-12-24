@@ -709,11 +709,18 @@ match_path_case!(
     false
 );
 match_path_case!(
-    match_path_exclude_middle_component_not_matched,
+    match_path_exclude_middle_component,
     &[],
     &["target"],
     "src/target/debug/app",
-    true
+    false
+);
+match_path_case!(
+    match_path_exclude_middle_component_wins_over_include,
+    &["*.rs"],
+    &["target"],
+    "src/target/debug/app.rs",
+    false
 );
 match_path_case!(
     match_path_exclude_ending_component,
@@ -1170,6 +1177,43 @@ async fn buffer_search_empty_query_returns_nothing(cx: &mut TestAppContext) {
     let query = text("", false, true, false);
     assert!(
         search_in_buffer(cx, "anything", &query, None)
+            .await
+            .is_empty()
+    );
+}
+
+#[gpui::test]
+async fn regex_with_context_finds_matches_in_large_files(cx: &mut TestAppContext) {
+    let filler = "lorem ipsum dolor sit amet\n".repeat(60_000);
+    let content = format!("{filler}xfoo foo\n");
+    let end = filler.len();
+
+    for (query, expected) in [
+        (regex("foo", true, true, false, false), end + 5..end + 8),
+        (escaped("foo", true, false), end + 5..end + 8),
+        (
+            regex("(?<=x)foo", false, true, false, false),
+            end + 1..end + 4,
+        ),
+    ] {
+        assert_eq!(
+            query.detect(&mut Cursor::new(&content)).await.unwrap(),
+            Some(MatchPositionHint::ByteOffset(expected.start))
+        );
+        assert_eq!(
+            search_in_buffer(cx, &content, &query, None).await,
+            vec![expected]
+        );
+    }
+}
+
+#[gpui::test]
+async fn regex_with_endless_backtracking_gives_up(cx: &mut TestAppContext) {
+    let query = regex("(?:a|a)+(?=b)c", false, true, false, false);
+    let content = "a".repeat(64);
+    assert!(query.detect(&mut Cursor::new(&content)).await.is_err());
+    assert!(
+        search_in_buffer(cx, &content, &query, None)
             .await
             .is_empty()
     );

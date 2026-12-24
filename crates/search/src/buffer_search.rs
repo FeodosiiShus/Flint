@@ -3216,7 +3216,7 @@ mod tests {
             search_options: Some(SearchOptions::REGEX),
             replacement_text: "BAZ",
             replace_all: true,
-            expected_text: "Xfoo\nbar\n".to_string(),
+            expected_text: "XBAZ\n".to_string(),
         })
         .await;
 
@@ -3235,6 +3235,64 @@ mod tests {
             expected_text: "food: bar\nfoo: BAZ\n".to_string(),
         })
         .await;
+    }
+
+    #[gpui::test]
+    async fn test_replace_keeps_references_to_missing_groups(cx: &mut TestAppContext) {
+        let (editor, search_bar, cx) = init_test(cx);
+
+        for (text, search_text, replacement_text, expected_text) in [
+            ("10px 20px", r"(\d+)px", "$1rem", "10rem 20rem"),
+            ("4 5", r"(\d)", "$10", "40 50"),
+            ("scope", "scope", "$scope", "$scope"),
+            ("price", "price", "$5.00", "$5.00"),
+            ("home", "home", "${HOME}/bin", "${HOME}/bin"),
+            ("home", "home", "${HOME", "${HOME"),
+            ("10px", r"(?<size>\d+)px", "${size}em $size", "10em 10"),
+            ("10px", r"(\d+)(em)?px", "$1$2", "10"),
+            ("10px", r"(\d+)px", "$$1 $", "$1 $"),
+            ("10px", r"(\d+)px", r"\\$1\t$0", "\\10\t10px"),
+        ] {
+            editor.update_in(cx, |editor, window, cx| editor.set_text(text, window, cx));
+            run_replacement_test(ReplacementTestParams {
+                editor: &editor,
+                search_bar: &search_bar,
+                cx,
+                search_text,
+                search_options: Some(SearchOptions::REGEX),
+                replacement_text,
+                replace_all: true,
+                expected_text: expected_text.to_string(),
+            })
+            .await;
+        }
+    }
+
+    #[gpui::test]
+    async fn test_replace_multiline_match_that_depends_on_its_surroundings(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, search_bar, cx) = init_test(cx);
+
+        for (search_text, expected_text) in [
+            (r"\{\n(?=  one)", "f() BAZ  one\n}\n"),
+            (r"(?<=\{\n)  one", "f() {\nBAZ\n}\n"),
+        ] {
+            editor.update_in(cx, |editor, window, cx| {
+                editor.set_text("f() {\n  one\n}\n", window, cx)
+            });
+            run_replacement_test(ReplacementTestParams {
+                editor: &editor,
+                search_bar: &search_bar,
+                cx,
+                search_text,
+                search_options: Some(SearchOptions::REGEX),
+                replacement_text: "BAZ",
+                replace_all: true,
+                expected_text: expected_text.to_string(),
+            })
+            .await;
+        }
     }
 
     #[gpui::test]

@@ -6716,6 +6716,256 @@ pub mod tests {
     }
 
     #[gpui::test]
+    async fn test_replace_all_skips_excluded_folder_at_any_depth(cx: &mut TestAppContext) {
+        init_test(cx);
+        let SearchBarTest {
+            project,
+            search_view,
+            cx,
+            ..
+        } = &mut setup_search_bar_test(
+            json!({
+                "node_modules": { "top.js": "old" },
+                "packages": {
+                    "app": {
+                        "index.js": "old",
+                        "node_modules": { "library": { "nested.js": "old" } },
+                    },
+                },
+            }),
+            cx,
+        )
+        .await;
+
+        set_search_inputs(search_view, "old", "new", "node_modules", cx);
+        search_view.update(cx, |view, cx| view.search(SearchMode::Manual, cx));
+        cx.run_until_parked();
+        dispatch_replace_all(search_view, cx);
+        save_search_results(project, search_view, cx).await;
+
+        assert_eq!(
+            read_files(
+                project,
+                &[
+                    path!("/dir/node_modules/top.js"),
+                    path!("/dir/packages/app/index.js"),
+                    path!("/dir/packages/app/node_modules/library/nested.js"),
+                ],
+                cx,
+            )
+            .await,
+            ["old", "new", "old"]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_replace_all_leaves_text_that_changed_on_disk_after_the_search(
+        cx: &mut TestAppContext,
+    ) {
+        for regex in [false, true] {
+            init_test(cx);
+            let SearchBarTest {
+                project,
+                search_view,
+                cx,
+                ..
+            } = &mut setup_search_bar_test(
+                json!({
+                    "deleted.txt": "first\nkeep old end\nlast\n",
+                    "rewritten.txt": "first\ncall(old);\nlast\n",
+                    "unchanged.txt": "first\ncall(old);\nlast\n",
+                }),
+                cx,
+            )
+            .await;
+
+            set_search_inputs(search_view, "old", "new", "", cx);
+            search_view.update(cx, |view, cx| {
+                view.search_options.set(SearchOptions::REGEX, regex);
+                view.search(SearchMode::Manual, cx);
+            });
+            cx.run_until_parked();
+
+            let fs = project.read_with(cx, |project, _| project.fs().clone());
+            fs.write(
+                path!("/dir/deleted.txt").as_ref(),
+                b"first\nkeep end\nlast\n",
+            )
+            .await
+            .unwrap();
+            fs.write(
+                path!("/dir/rewritten.txt").as_ref(),
+                b"first\ncall(fixed);\nlast\n",
+            )
+            .await
+            .unwrap();
+            cx.run_until_parked();
+
+            dispatch_replace_all(search_view, cx);
+            save_search_results(project, search_view, cx).await;
+
+            assert_eq!(
+                read_files(
+                    project,
+                    &[
+                        path!("/dir/deleted.txt"),
+                        path!("/dir/rewritten.txt"),
+                        path!("/dir/unchanged.txt"),
+                    ],
+                    cx,
+                )
+                .await,
+                [
+                    "first\nkeep end\nlast\n",
+                    "first\ncall(fixed);\nlast\n",
+                    "first\ncall(new);\nlast\n",
+                ],
+                "regex: {regex}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_replace_all_uses_the_filters_on_screen(cx: &mut TestAppContext) {
+        init_test(cx);
+        let SearchBarTest {
+            project,
+            search_view,
+            cx,
+            ..
+        } = &mut setup_search_bar_test(
+            json!({ "source.txt": "old", "vendor": { "library.txt": "old" } }),
+            cx,
+        )
+        .await;
+        let files = [path!("/dir/source.txt"), path!("/dir/vendor/library.txt")];
+
+        set_search_inputs(search_view, "old", "new", "", cx);
+        search_view.update(cx, |view, cx| view.search(SearchMode::Manual, cx));
+        cx.run_until_parked();
+
+        set_search_inputs(search_view, "old", "new", "{vendor", cx);
+        dispatch_replace_all(search_view, cx);
+        save_search_results(project, search_view, cx).await;
+        assert_eq!(
+            read_files(project, &files, cx).await,
+            ["old", "old"],
+            "an exclude filter that can't be parsed must not be ignored"
+        );
+
+        set_search_inputs(search_view, "old", "new", "vendor", cx);
+        dispatch_replace_all(search_view, cx);
+        save_search_results(project, search_view, cx).await;
+        assert_eq!(read_files(project, &files, cx).await, ["new", "old"]);
+    }
+
+    #[gpui::test]
+    async fn test_replace_all_with_a_new_query_asks_about_unsaved_results(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.autosave = Some(settings::AutosaveSetting::Off);
+                });
+            });
+        });
+        let SearchBarTest {
+            project,
+            search_view,
+            cx,
+            ..
+        } = &mut setup_search_bar_test(json!({ "one.txt": "one", "two.txt": "two" }), cx).await;
+
+        set_search_inputs(search_view, "one", "changed", "", cx);
+        search_view.update(cx, |view, cx| view.search(SearchMode::Manual, cx));
+        cx.run_until_parked();
+        dispatch_replace_all(search_view, cx);
+        search_view.read_with(cx, |view, cx| assert!(view.is_dirty(cx)));
+
+        set_search_inputs(search_view, "two", "replaced", "", cx);
+        dispatch_replace_all(search_view, cx);
+        assert!(
+            cx.has_pending_prompt(),
+            "the unsaved replacements would leave the results without a question"
+        );
+        cx.simulate_prompt_answer("Save");
+        cx.run_until_parked();
+        save_search_results(project, search_view, cx).await;
+
+        assert_eq!(
+            read_files(project, &[path!("/dir/one.txt"), path!("/dir/two.txt")], cx).await,
+            ["changed", "replaced"]
+        );
+    }
+
+    fn set_search_inputs(
+        search_view: &Entity<ProjectSearchView>,
+        query: &str,
+        replacement: &str,
+        excluded_files: &str,
+        cx: &mut VisualTestContext,
+    ) {
+        search_view.update_in(cx, |view, window, cx| {
+            view.replace_enabled = true;
+            view.filters_enabled = true;
+            for (editor, text) in [
+                (&view.query_editor, query),
+                (&view.replacement_editor, replacement),
+                (&view.excluded_files_editor, excluded_files),
+            ] {
+                editor.update(cx, |editor, cx| editor.set_text(text, window, cx));
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn dispatch_replace_all(search_view: &Entity<ProjectSearchView>, cx: &mut VisualTestContext) {
+        search_view.update_in(cx, |view, window, cx| {
+            window.focus(&view.replacement_editor.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(ReplaceAll);
+        cx.run_until_parked();
+    }
+
+    async fn save_search_results(
+        project: &Entity<Project>,
+        search_view: &Entity<ProjectSearchView>,
+        cx: &mut VisualTestContext,
+    ) {
+        search_view
+            .update_in(cx, |view, window, cx| {
+                view.save(
+                    SaveOptions {
+                        format: false,
+                        force_format: false,
+                        autosave: false,
+                    },
+                    project.clone(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    async fn read_files(
+        project: &Entity<Project>,
+        paths: &[&str],
+        cx: &mut VisualTestContext,
+    ) -> Vec<String> {
+        let fs = project.read_with(cx, |project, _| project.fs().clone());
+        let mut contents = Vec::new();
+        for path in paths {
+            contents.push(fs.load(path.as_ref()).await.unwrap());
+        }
+        contents
+    }
+
+    #[gpui::test]
     async fn test_smartcase_overrides_explicit_case_sensitive(cx: &mut TestAppContext) {
         init_test(cx);
 
