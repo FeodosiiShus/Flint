@@ -140,6 +140,12 @@ class ShardTest(unittest.TestCase):
         self.assertEqual({entry.genre for entry in ordered[:3]}, {"FnValue"})
         self.assertEqual(ordered, ci_mutants.in_order_of_interest(mutants[::-1]))
 
+    def test_a_replacement_that_may_not_compile_comes_last(self):
+        changes = ["replace f with Default::default()", "replace f with None"]
+        mutants = [mutant(change, genre="FnValue") for change in changes] + [mutant("replace < with >")]
+        ordered = [entry.change for entry in ci_mutants.in_order_of_interest(mutants)]
+        self.assertEqual(ordered, ["replace f with None", "replace < with >", changes[0]])
+
     def test_a_crate_that_never_fits_is_left_out(self):
         costs = {"engine": Cost(self.budget, 1)}
         shards, left_out = ci_mutants.fill_shards([mutant("a")], costs)
@@ -149,11 +155,12 @@ class ShardTest(unittest.TestCase):
 class NoiseTest(unittest.TestCase):
     def test_replacements_that_never_compile_are_left_out(self):
         future = mutant("replace f -> BoxFuture<'_, ()> with BoxFuture::new(())")
+        ranges = mutant("replace h -> (Range<usize>, String) with (Range::new(0), String::new())")
         real = mutant("replace g -> BoxFuture<'_, ()> with ()")
         sources = {future.file: b"fn f() {}\n"}
-        kept, reasons = ci_mutants.without_noise([future, real], sources)
+        kept, reasons = ci_mutants.without_noise([future, ranges, real], sources)
         self.assertEqual(kept, [real])
-        self.assertEqual(sum(reasons.values()), 1)
+        self.assertEqual(sum(reasons.values()), 2)
 
 
 class ResultTest(unittest.TestCase):

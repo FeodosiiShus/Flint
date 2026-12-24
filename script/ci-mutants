@@ -57,10 +57,12 @@ STRING_OR_COMMENT = re.compile(
 MODULE = re.compile(r"^([ \t]*(?:pub(?:\([^)\n]*\))?\s+)?mod\s+\w+\s*;)", re.MULTILINE)
 SHIPPED_AND_TESTED_ON = ("macos", "linux")
 UNSHIPPED = "code for tests or for other systems"
-# Every replacement for a boxed future fails to compile: cargo-mutants wraps the value in the type
-# alias instead of a pinned box.
+# For a generic type that it doesn't know, cargo-mutants guesses constructors. These types don't
+# have them, and one function can bring dozens of such guesses.
 NOISE = {
-    "replacements that never compile": re.compile(r" with BoxFuture::"),
+    "replacements that never compile": re.compile(
+        r" with .*\b(BoxFuture|Entity|Range|Task)::(new|from|from_iter)\("
+    ),
 }
 # What a crate may add to the first build, and to the build of every mutant, before its tests are
 # too expensive to run for the crates that it uses. In seconds of `ci-plan`'s compile estimate.
@@ -265,7 +267,10 @@ def in_order_of_interest(mutants: list[Mutant]) -> list[Mutant]:
     for group in by_function.values():
         whole = [mutant for mutant in group if mutant.genre == "FnValue"]
         parts = [mutant for mutant in group if mutant.genre != "FnValue"]
-        ordered = whole[:1] + parts + whole[1:]
+        # Many types have no default value, and then the mutant doesn't compile.
+        whole.sort(key=lambda mutant: "Default::default()" in mutant.change)
+        first = 1 if whole and "Default::default()" not in whole[0].change else 0
+        ordered = whole[:first] + parts + whole[first:]
         ranked += [
             (position, ci_plan.digest(mutant.name), mutant)
             for position, mutant in enumerate(ordered)
@@ -338,10 +343,13 @@ def users_by_function(
     snapshot, package: str, functions: set[str]
 ) -> dict[str, set[str]]:
     """The crates built on `package` that mention each function by name. A name like `new` is
-    found everywhere and says nothing, so it has no users here."""
+    found everywhere and says nothing, and neither does one that a trait chose, so they have no
+    users here."""
     users: dict[str, set[str]] = {function: set() for function in functions}
     names: defaultdict[str, set[str]] = defaultdict(set)
     for function in functions - {""}:
+        if function.startswith("<impl"):
+            continue
         names[function.rsplit("::", 1)[-1]].add(function)
     if not names:
         return users
@@ -589,7 +597,7 @@ def summary(plan: Plan, outcomes: dict[str, str], problems: list[str], url: str)
     lines.append("")
     if missed:
         lines += [
-            "Each row is a change to the code that no test of its own crate notices. "
+            "Each row is a change to the code that no test which ran for its crate notices. "
             "Add the missing check, or ignore the row if the change makes no real difference.",
             "",
             "| Place | Change that survived | What is missing |",
