@@ -4,11 +4,12 @@ use agents_window::bench_support::AgentsScenario;
 use client::{Client, UserStore};
 use db::{AppDatabase, kvp::KeyValueStore};
 use fs::{Fs, RealFs};
-use gpui::{App, AppContext as _, px};
+use gpui::{App, AppContext as _, UpdateGlobal as _, px};
 use http_client::{BlockedHttpClient, HttpClientWithUrl};
 use language::LanguageRegistry;
 use node_runtime::NodeRuntime;
 use session::{AppSession, Session};
+use settings::SettingsStore;
 use workspace::{AppState, WorkspaceStore};
 
 use crate::{AppContext, start_app, wait_for};
@@ -64,8 +65,17 @@ impl OpenAgents {
 
     fn with_steps(steps: usize) -> Self {
         let mut app = start_app();
-        // Motion draws as many frames as fit into the time, so no two runs would do the same work.
-        app.update(|cx| cx.set_reduce_motion(true));
+        // Motion and the blinking caret draw as many frames as fit into the time, so no two runs
+        // would do the same work.
+        app.update(|cx| {
+            cx.set_reduce_motion(true);
+            SettingsStore::update_global(cx, |store, cx| {
+                store
+                    .set_user_settings(r#"{"cursor_blink": false}"#, cx)
+                    .result()
+                    .expect("the settings are valid");
+            });
+        });
         let app_state = app_state(&mut app);
         let scenario = app
             .update(|cx| AgentsScenario::open(app_state, steps, cx))
@@ -139,7 +149,7 @@ impl OpenAgents {
             self.app
                 .update(|cx| self.scenario.scroll(px(pixels_per_frame), cx))
                 .expect("the window is open");
-            self.app.draw_scheduled_frames();
+            self.draw();
         }
     }
 
@@ -150,9 +160,11 @@ impl OpenAgents {
             .expect("the window is open")
     }
 
+    /// Draws what changed at once, and then what followed from it in the background.
     fn draw(&mut self) {
         self.app.draw_scheduled_frames();
-        self.app.run_until_idle();
+        self.app.run_until_idle_without_frames();
+        self.app.draw_scheduled_frames();
     }
 }
 
