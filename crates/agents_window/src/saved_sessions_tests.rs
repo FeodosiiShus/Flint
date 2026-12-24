@@ -1050,7 +1050,7 @@ async fn stepping_past_unloaded_sessions_starts_only_the_last(cx: &mut TestAppCo
     window.press("cmd-n");
     let mut window = restart(window, launcher.clone());
 
-    window.press("cmd-shift-] cmd-shift-]");
+    window.press("cmd-} cmd-}");
     assert_eq!(window.active(), Some(first));
     assert_eq!(launch_count(&launcher), 0);
     window.cx.executor().advance_clock(STEP_LOAD_DELAY);
