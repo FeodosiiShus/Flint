@@ -235,8 +235,15 @@ class ResultTest(unittest.TestCase):
                 }
             )
         )
-        self.assertEqual(ci_mutants.read_outcomes(path), {"a": "missed", "b": "caught"})
-        self.assertEqual(ci_mutants.read_outcomes(self.directory / "none.json"), {})
+        self.assertEqual(ci_mutants.read_outcomes(path, ["a", "c"]), {"a": "missed"})
+        self.assertEqual(ci_mutants.read_outcomes(self.directory / "none.json", ["a"]), {})
+
+    def test_only_the_lines_of_the_chosen_mutants_are_in_the_diff(self):
+        text = "one\ntwo\nthree\nfour\nfive\n"
+        self.assertEqual(
+            ci_mutants.diff_of_lines({"a.rs": text}, {"a.rs": {5, 2, 3}}),
+            "--- a/a.rs\n+++ b/a.rs\n@@ -1,0 +2,2 @@\n+two\n+three\n@@ -2,0 +5,1 @@\n+five\n",
+        )
 
 
 if __name__ == "__main__":

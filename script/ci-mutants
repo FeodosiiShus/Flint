@@ -457,6 +457,42 @@ def nextest_arguments(tested_packages: list[str]) -> list[str]:
     return arguments
 
 
+def diff_of_lines(sources: dict[str, str], lines_by_file: dict[str, set[int]]) -> str:
+    """A diff that adds exactly these lines to files that have everything else already."""
+    pieces = []
+    for path, lines in sorted(lines_by_file.items()):
+        text = sources[path].split("\n")
+        pieces.append(f"--- a/{path}\n+++ b/{path}\n")
+        added = 0
+        blocks: list[list[int]] = []
+        for line in sorted(lines):
+            if blocks and blocks[-1][-1] == line - 1:
+                blocks[-1].append(line)
+            else:
+                blocks.append([line])
+        for block in blocks:
+            pieces.append(f"@@ -{block[0] - 1 - added},0 +{block[0]},{len(block)} @@\n")
+            pieces += [f"+{text[line - 1]}\n" for line in block]
+            added += len(block)
+    return "".join(pieces)
+
+
+def selection_arguments(checkout: Path, names: list[str], output: Path) -> list[str]:
+    """Makes cargo-mutants test these mutants. Its filter for names ignores the ones that delete a
+    field and would test all of those in the crate, so a diff keeps it to the lines as well."""
+    configuration = output / "mutants.toml"
+    patterns = [f"^{re.escape(name)}$" for name in names]
+    configuration.write_text(f"examine_re = {json.dumps(patterns)}\n", encoding="utf-8")
+    lines_by_file: defaultdict[str, set[int]] = defaultdict(set)
+    for name in names:
+        path, line, _ = name.split(":", 2)
+        lines_by_file[path].add(int(line))
+    sources = {path: (checkout / path).read_text(encoding="utf-8") for path in lines_by_file}
+    diff = output / "lines.diff"
+    diff.write_text(diff_of_lines(sources, lines_by_file), encoding="utf-8")
+    return [f"--config={configuration}", f"--in-diff={diff}"]
+
+
 def run_package(
     checkout: Path, tested_packages: list[str], names: list[str], output: Path, seconds: float | None
 ) -> tuple[dict[str, str], str | None]:
@@ -480,14 +516,11 @@ def run_package(
             return {}, f"tests of {', '.join(tested_packages)} fail without any mutation"
     test_seconds = time.monotonic() - started
 
-    configuration = output / "mutants.toml"
-    patterns = [f"^{re.escape(name)}$" for name in names]
-    configuration.write_text(f"examine_re = {json.dumps(patterns)}\n", encoding="utf-8")
     command = [
         "cargo",
         "mutants",
         "--in-place",
-        f"--config={configuration}",
+        *selection_arguments(checkout, names, output),
         f"--output={output}",
         f"--package={tested_packages[0]}",
         f"--test-package={','.join(tested_packages)}",
@@ -502,7 +535,7 @@ def run_package(
     if features:
         command.append(f"--features={features}")
     exit_code = run_until(command, checkout, deadline)
-    outcomes = read_outcomes(output / "mutants.out" / "outcomes.json")
+    outcomes = read_outcomes(output / "mutants.out" / "outcomes.json", names)
     if exit_code is None or exit_code in FINISHED_EXIT_CODES:
         return outcomes, None
     return outcomes, f"cargo-mutants ended with exit code {exit_code} in {tested_packages[0]}"
@@ -519,14 +552,15 @@ def run_until(command: list[str], directory: Path, deadline: float | None) -> in
         return None
 
 
-def read_outcomes(path: Path) -> dict[str, str]:
+def read_outcomes(path: Path, names: list[str]) -> dict[str, str]:
     if not path.exists():
         return {}
-    return {
+    outcomes = {
         outcome["scenario"]["Mutant"]["name"]: TESTED[outcome["summary"]]
         for outcome in json.loads(path.read_text(encoding="utf-8"))["outcomes"]
         if outcome["scenario"] != "Baseline"
     }
+    return {name: outcomes[name] for name in names if name in outcomes}
 
 
 # --- Results ---
