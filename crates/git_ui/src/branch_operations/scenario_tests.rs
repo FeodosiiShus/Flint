@@ -1489,6 +1489,37 @@ async fn pulling_with_rebase_replays_local_commits_on_the_chosen_remote_branch(
 }
 
 #[gpui::test]
+async fn a_branch_can_be_updated_right_after_it_was_checked_out(cx: &mut TestAppContext) {
+    let sandbox = tracked_topic(cx).await;
+    advance_remote(&sandbox, "topic", "newer.txt").await;
+    let RemoteSandbox {
+        directory,
+        root,
+        origin,
+        ..
+    } = sandbox;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    // The repository is scanned only after the checkout has finished.
+    let checkout = fixture
+        .context
+        .repository
+        .update(&mut fixture.cx, |repository, _| {
+            repository.change_branch("topic".to_string())
+        });
+    checkout
+        .await
+        .expect("the checkout runs")
+        .expect("the branch is checked out");
+    fixture.start(|context, window, cx| {
+        integrate::update_branch(context, RefTarget::local("topic"), window, cx)
+    });
+    reported(&mut fixture, "Updated topic from origin/topic").await;
+
+    assert_eq!(tip(&root, "HEAD").await, tip(&origin, "topic").await);
+}
+
+#[gpui::test]
 async fn updating_a_branch_that_is_not_checked_out_moves_only_its_ref(cx: &mut TestAppContext) {
     let sandbox = tracked_topic(cx).await;
     advance_remote(&sandbox, "topic", "newer.txt").await;
