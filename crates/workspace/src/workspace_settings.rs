@@ -356,13 +356,15 @@ mod tests {
     }
 
     #[gpui::test]
-    fn autosave_defaults_save_like_intellij(cx: &mut App) {
+    fn autosave_defaults_save_shortly_after_the_last_edit(cx: &mut App) {
         let store = SettingsStore::test(cx);
         let settings = store.get::<WorkspaceSettings>(None);
         assert_eq!(
             settings.autosave,
-            AutosaveSetting::OnWindowChange,
-            "files are saved when switching to another application or the built-in terminal"
+            AutosaveSetting::AfterDelay {
+                milliseconds: settings::DelayMs(500)
+            },
+            "files are saved half a second after the last edit"
         );
         assert_eq!(
             settings.autosave_when_idle,
