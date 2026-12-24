@@ -1,6 +1,12 @@
 use gpui::{Context, Task};
 use parking_lot::{MappedRwLockReadGuard, Mutex, RwLock, RwLockReadGuard};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 #[cfg(target_os = "windows")]
 use windows::Win32::{Foundation::HANDLE, System::Threading::GetProcessId};
@@ -82,6 +88,7 @@ pub(crate) struct PtyProcessInfo {
     last_foreground_pid: Mutex<Option<Pid>>,
     pub(crate) current: RwLock<Option<ProcessInfo>>,
     task: Mutex<Option<Task<()>>>,
+    refresh_again: AtomicBool,
 }
 
 impl PtyProcessInfo {
@@ -113,6 +120,7 @@ impl PtyProcessInfo {
             last_foreground_pid: Mutex::new(None),
             current: RwLock::new(None),
             task: Mutex::new(None),
+            refresh_again: AtomicBool::new(false),
         }
     }
 
@@ -196,6 +204,9 @@ impl PtyProcessInfo {
     /// Updates the cached process info, emitting a [`Event::TitleChanged`] event if the Zed-relevant info has changed
     pub(crate) fn emit_title_changed_if_changed(self: &Arc<Self>, cx: &mut Context<'_, Terminal>) {
         if self.task.lock().is_some() {
+            // The running refresh may have read the process before the change that this call is
+            // about, and nothing asks again until the terminal prints something else.
+            self.refresh_again.store(true, Ordering::Relaxed);
             return;
         }
         let this = self.clone();
@@ -233,6 +244,10 @@ impl PtyProcessInfo {
             }
             if let Some(this) = this.upgrade() {
                 this.task.lock().take();
+                if this.refresh_again.swap(false, Ordering::Relaxed) {
+                    term.update(cx, |_, cx| this.emit_title_changed_if_changed(cx))
+                        .ok();
+                }
             }
         }));
     }
