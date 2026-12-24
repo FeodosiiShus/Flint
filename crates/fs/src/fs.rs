@@ -1,5 +1,8 @@
+mod content_digest;
 pub mod fs_watcher;
 mod git_clone_progress;
+
+pub use content_digest::{ContentDigest, DigestingReader};
 
 use parking_lot::Mutex;
 use slotmap::{KeyData, SlotMap};

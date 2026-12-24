@@ -33,7 +33,10 @@ use project::{
     search::SearchQuery,
 };
 use rope::TextSummary;
-use rpc::proto::{self, update_view};
+use rpc::{
+    ErrorCode, ErrorExt as _,
+    proto::{self, update_view},
+};
 use settings::Settings;
 use std::{
     any::{Any, TypeId},
@@ -998,11 +1001,21 @@ impl Item for Editor {
             }
 
             if !buffers_to_save.is_empty() {
-                project
+                let saved = project
                     .update(cx, |project, cx| {
                         project.save_buffers(buffers_to_save.clone(), cx)
                     })
-                    .await?;
+                    .await;
+                match saved {
+                    // The buffer is marked as conflicting now, which stops further autosaves.
+                    Err(error)
+                        if options.autosave
+                            && error.error_code() == ErrorCode::FileChangedOnDisk =>
+                    {
+                        log::info!("autosave skipped: {error:#}");
+                    }
+                    saved => saved?,
+                }
             }
 
             Ok(())
@@ -3649,5 +3662,89 @@ mod tests {
             !cx.has_pending_prompt(),
             "autosave doesn't interrupt typing with a question"
         );
+    }
+
+    #[gpui::test]
+    async fn test_saving_over_an_external_write_that_was_not_noticed_yet_asks_first(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fs, editor, cx) = open_edited_file_changed_by_another_program(cx).await;
+
+        cx.dispatch_action(workspace::Save { save_intent: None });
+        cx.run_until_parked();
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "written by an agent\n"
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "cancelling is not an error");
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "written by an agent\n"
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "mine original\n");
+            assert!(editor.has_conflict(cx));
+        });
+
+        cx.dispatch_action(workspace::Save { save_intent: None });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Overwrite");
+        cx.run_until_parked();
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "mine original\n"
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert!(!editor.is_dirty(cx));
+            assert!(!editor.has_conflict(cx));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_repeated_saves_do_not_conflict_with_each_other(cx: &mut gpui::TestAppContext) {
+        let (fs, editor, cx) = open_edited_file_changed_by_another_program(cx).await;
+        cx.dispatch_action(workspace::Save { save_intent: None });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Overwrite");
+        cx.run_until_parked();
+
+        // The events of these writes are still held back.
+        for (input, expected) in [
+            ("first ", "mine first original\n"),
+            ("second ", "mine first second original\n"),
+        ] {
+            cx.simulate_input(input);
+            cx.executor().advance_clock(Duration::from_millis(500));
+            cx.run_until_parked();
+            assert_eq!(
+                fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+                expected
+            );
+        }
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("trailing space \nno final newline", window, cx)
+        });
+        cx.dispatch_action(workspace::Save { save_intent: None });
+        cx.simulate_input("!");
+        cx.dispatch_action(workspace::Save { save_intent: None });
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "trailing space\nno final newline!\n",
+            "saving formats the file"
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert!(!editor.is_dirty(cx));
+            assert!(!editor.has_conflict(cx));
+        });
+
+        fs.unpause_events_and_flush();
+        cx.run_until_parked();
+        cx.simulate_input("?");
+        editor.read_with(cx, |editor, cx| assert!(!editor.has_conflict(cx)));
     }
 }

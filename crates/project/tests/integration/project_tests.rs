@@ -9878,6 +9878,65 @@ async fn test_save_keeps_an_external_write_that_was_not_noticed_yet(cx: &mut gpu
 }
 
 #[gpui::test(iterations = 10)]
+async fn test_saves_do_not_conflict_without_an_external_change(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let (shift_jis, _, _) =
+        encoding_rs::SHIFT_JIS.encode("これは日本語の文章です。\r\n二行目です。\r\n");
+    let mut utf_16 = vec![0xFF, 0xFE];
+    utf_16.extend("one\r\ntwo\r\n".encode_utf16().flat_map(u16::to_le_bytes));
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dir"), json!({ "mixed": "one\r\ntwo\nthree\r\n" }))
+        .await;
+    fs.insert_file(path!("/dir/shift_jis"), shift_jis.into_owned())
+        .await;
+    fs.insert_file(path!("/dir/utf_16"), utf_16).await;
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+
+    for name in ["mixed", "shift_jis", "utf_16", "new"] {
+        let path = Path::new(path!("/dir")).join(name);
+        let buffer = project
+            .update(cx, |project, cx| project.open_local_buffer(&path, cx))
+            .await
+            .unwrap();
+        fs.pause_events();
+
+        // The modification time changes, but the content doesn't.
+        if name != "new" {
+            fs.touch_path(&path).await;
+        }
+        let saves = (0..3)
+            .map(|_| {
+                buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
+                project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+            })
+            .collect::<Vec<_>>();
+        for save in saves {
+            save.await
+                .unwrap_or_else(|error| panic!("saving {name} failed: {error:#}"));
+        }
+        fs.unpause_events_and_flush();
+        cx.run_until_parked();
+
+        buffer.update(cx, |buffer, cx| {
+            assert!(!buffer.is_dirty(), "{name}");
+            buffer.edit([(0..0, "x")], None, cx);
+            assert!(!buffer.has_conflict(), "{name}");
+        });
+        project
+            .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        buffer.read_with(cx, |buffer, _| assert!(!buffer.is_dirty(), "{name}"));
+        assert!(fs.load_bytes(&path).await.unwrap().starts_with(match name {
+            "utf_16" => b"\xFF\xFEx\0x\0x\0x\0",
+            _ => b"xxxx",
+        }));
+    }
+}
+
+#[gpui::test(iterations = 10)]
 async fn test_save_file_spawns_language_server(cx: &mut gpui::TestAppContext) {
     // Issue: #24349
     init_test(cx);
