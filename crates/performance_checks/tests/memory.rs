@@ -8,19 +8,25 @@ const WARM_UP_ROUNDS: usize = 40;
 const SERIES: usize = 8;
 const ROUNDS_PER_SERIES: usize = 20;
 const STEPS_OF_AGENT: usize = 20;
+/// The timers that limit how long an agent may take to answer are kept until they are due, up to
+/// two minutes after the session is gone, which is longer than this check runs.
+const TIMERS_OF_SESSION_BYTES: i64 = 512;
 
 fn main() {
     let growth = [
         (
             "file",
+            0,
             growth_per_series(ClosedEditor::with_file(2_000), open_and_close),
         ),
         (
             "diff",
+            0,
             growth_per_series(ClosedEditor::with_diff(20, 400), open_and_close),
         ),
         (
             "agent session",
+            TIMERS_OF_SESSION_BYTES,
             growth_per_series(
                 OpenAgents::with_conversation(STEPS_OF_AGENT),
                 start_and_delete_session,
@@ -31,10 +37,11 @@ fn main() {
     println!(
         "bytes added by every {ROUNDS_PER_SERIES} times something is opened and closed: {growth:?}"
     );
-    for (name, growth) in growth {
+    for (name, allowed_bytes, growth) in growth {
+        let allowed_bytes = allowed_bytes * ROUNDS_PER_SERIES as i64;
         assert!(
-            growth.iter().any(|bytes| *bytes <= 0),
-            "memory grows every time a {name} is opened and closed: {growth:?}"
+            growth.iter().any(|bytes| *bytes <= allowed_bytes),
+            "memory grows every time this is opened and closed: {name}, {growth:?}"
         );
     }
 }
