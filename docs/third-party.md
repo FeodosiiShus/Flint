@@ -17,6 +17,8 @@ These files in `crates/grammars/src` come from the grammars they highlight, all 
 | `nginx/highlights.scm`                                                                                         | The `tree-sitter-nginx` 1.0.1 crate                     |
 | `prisma/highlights.scm`                                                                                        | The `tree-sitter-prisma-io` 1.6.0 crate                 |
 
+The font selection for text in SVG images, in `crates/gpui/src/svg_renderer.rs`, is changed from `FontdbResolver` in `crates/usvg/src/text/fontdb.rs` of [resvg](https://github.com/linebender/resvg) 0.51.0, licensed under Apache-2.0 or MIT.
+
 The rest of this page lists what comes from [JetBrains/intellij-community](https://github.com/JetBrains/intellij-community), licensed under Apache-2.0. JetBrains and IntelliJ names and logos are trademarks of JetBrains s.r.o.
 
 ## Code and colors
