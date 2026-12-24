@@ -6247,6 +6247,8 @@ impl GitRepository for RealGitRepository {
                 is_trusted,
             )
             .with_console(console);
+            // Git prefers a remote tag over a remote branch of the same name.
+            let branch_name = branch_name.map(|name| format!("refs/heads/{name}"));
             let preference = if rebase {
                 PullPreference::Rebase
             } else {
