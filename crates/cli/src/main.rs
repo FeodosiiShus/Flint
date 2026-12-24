@@ -351,7 +351,6 @@ mod tests {
     // NOTE:
     // While POSIX symbolic links are somewhat supported on Windows, they are an opt in by the user, and thus
     // we assume that they are not supported out of the box.
-    #[cfg(not(windows))]
     #[test]
     fn test_parse_symlink_file() {
         let temp_tree = TempTree::new(json!({
@@ -371,7 +370,6 @@ mod tests {
         assert_eq!(result, target_path.to_string_lossy());
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn test_parse_symlink_dir() {
         let temp_tree = TempTree::new(json!({
