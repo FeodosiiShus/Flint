@@ -1728,10 +1728,10 @@ impl Buffer {
 
             let bytes = load_bytes_task.await?;
             let (bytes, digest) = cx
-                .background_spawn(async move {
+                .background_spawn(futures::future::lazy(move |_| {
                     let digest = ContentDigest::of_bytes(&bytes);
                     (bytes, digest)
-                })
+                }))
                 .await;
 
             anyhow::ensure!(
