@@ -2835,6 +2835,10 @@ mod tests {
             "[\n  1, // about one\n  2, // about two\n  3\n]",
             "[\n  1, // about one\n // about two\n  3\n]",
         );
+        check_remove_second(
+            "[\n  1, // about one\n  2 // about two\n]",
+            "[\n  1 // about one\n // about two\n]",
+        );
     }
 
     #[test]
