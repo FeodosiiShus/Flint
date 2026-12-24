@@ -508,6 +508,11 @@ pub fn replace_top_level_array_value_in_json_text(
                 }
             }
         } else {
+            let is_last =
+                std::iter::successors(cursor.node().next_sibling(), |node| node.next_sibling())
+                    .all(|node| {
+                        node.is_extra() || node.is_missing() || matches!(node.kind(), "," | "]")
+                    });
             while cursor.goto_previous_sibling()
                 && (cursor.node().is_extra() || cursor.node().is_missing())
             {}
@@ -518,7 +523,9 @@ pub fn replace_top_level_array_value_in_json_text(
                 let comments = text[comma_range.end..remove_range.start].trim_end();
                 remove_range.start = comma_range.start;
                 if !comments.is_empty() {
-                    replacement = comments.to_string();
+                    // The next element still needs the comma that the comments follow.
+                    let comma = if is_last { "" } else { "," };
+                    replacement = format!("{comma}{comments}");
                     // A comma or bracket left on a line comment's line would become part of it.
                     let rest = &text[remove_range.end..];
                     if rest.trim_start().starts_with(',') {
