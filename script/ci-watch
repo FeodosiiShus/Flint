@@ -12,8 +12,12 @@
       Show the newest checks and build of a branch (the current one by default) without waiting,
       and whether they belong to its latest commit.
 
+  script/ci-watch merge PULL_REQUEST
+      Merge a pull request into main if the checks of its latest commit passed. Refuses otherwise.
+
 The last lines name the commit, the run and its attempt, and what to do next.
-Exit status: 0 passed, 1 failed, 3 cancelled or replaced by a newer commit. "status" exits with 0.
+Exit status: 0 passed or merged, 1 failed or not merged, 3 cancelled or replaced by a newer commit.
+"status" exits with 0.
 """
 
 import argparse
@@ -119,7 +123,7 @@ def next_step(workflow, state, run, newer):
         return "a build of a branch publishes nothing."
     if state is State.FAILED:
         return "fix the cause, push, and start script/ci-watch checks again. Don't wait for the other jobs."
-    return f"merge with sha={run['head_sha']}"
+    return f"script/ci-watch merge <pull request> merges commit {run['head_sha']}"
 
 
 def summarize_jobs(jobs, now):
@@ -182,6 +186,7 @@ class Repository:
     def __init__(self, name):
         self.actions = f"repos/{name}/actions"
         self.git = f"repos/{name}/git"
+        self.pulls = f"repos/{name}/pulls"
 
     def latest_run(self, workflow, query):
         path = f"{self.actions}/workflows/{workflow}/runs?per_page=1&{query}"
@@ -301,6 +306,32 @@ class Repository:
             say(f"\n{name}: {state.value}, {describe(run, head)}\n{run['html_url']}")
             say(summarize_jobs(jobs, datetime.now(timezone.utc)))
 
+    def merge(self, number):
+        pull = github_json(f"{self.pulls}/{number}")
+        commit = pull["head"]["sha"]
+        run = self.latest_run(CHECKS_WORKFLOW, f"head_sha={commit}")
+        if pull["state"] != "open" or pull["draft"]:
+            obstacle = "it is closed or a draft"
+        elif pull["base"]["ref"] != "main":
+            obstacle = f"it goes into {pull['base']['ref']}, not into main"
+        elif not run:
+            obstacle = f"no checks ran for its latest commit {commit[:7]}"
+        elif run["status"] != "completed" or run["conclusion"] != "success":
+            result = run["conclusion"] or run["status"]
+            obstacle = f"the checks of its latest commit {commit[:7]} are not green: {result}"
+        else:
+            # With "sha" GitHub refuses if the branch has moved since.
+            merged = json.loads(
+                github(
+                    "--method", "PUT", f"{self.pulls}/{number}/merge",
+                    "--raw-field", "merge_method=merge", "--raw-field", f"sha={commit}",
+                )
+            )  # fmt: skip
+            say(f"Result: merged #{number}, commit {commit[:7]}, into main as {merged['sha'][:7]}")
+            return True
+        say(f"Result: not merged #{number}, {obstacle}")
+        return False
+
 
 def git(*arguments):
     return subprocess.run(
@@ -320,12 +351,16 @@ def main():
     build_parser.add_argument("--run", type=int)
     status_parser = commands.add_parser("status")
     status_parser.add_argument("--ref")
+    merge_parser = commands.add_parser("merge")
+    merge_parser.add_argument("pull_request", type=int)
     arguments = parser.parse_args()
 
     repository = Repository(os.environ.get("GH_REPO", DEFAULT_REPOSITORY))
     if arguments.command == "status":
         repository.show_status(arguments.ref or git("branch", "--show-current"))
         return
+    if arguments.command == "merge":
+        sys.exit(0 if repository.merge(arguments.pull_request) else 1)
     if arguments.command == "checks":
         commit = arguments.commit
         # The newer commit of a replaced run may come from another machine.

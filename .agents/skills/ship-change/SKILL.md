@@ -51,14 +51,13 @@ script/ci-watch status [--ref <branch>]
 
 ## 3. Merge
 
-As soon as the checks are green, merge without asking. `sha` makes GitHub refuse if the branch has moved since:
+As soon as the checks are green, merge without asking:
 
 ```sh
-gh api --method PUT "repos/FeodosiiShus/Flint/pulls/<number>/merge" \
-  --raw-field merge_method=merge --raw-field sha="$(git rev-parse HEAD)"
+script/ci-watch merge <number>
 ```
 
-Don't merge when a job is red, still running or cancelled. The two lines at the top of `README.md` stay where they are and don't hold up the merge.
+It refuses unless the checks of the latest commit passed. `.claude/settings.json` allows it without a prompt, but only as a command of its own, so don't chain it with others. Don't merge in another way, and never while a job is red, still running or cancelled. The two lines at the top of `README.md` stay where they are and don't hold up the merge.
 
 ## 4. Publish
 
