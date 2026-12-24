@@ -3011,3 +3011,50 @@ async fn restore_can_be_retried_after_collision(cx: &mut TestAppContext) {
         TrashRestoreError::AlreadyRestored
     ));
 }
+
+#[gpui::test]
+#[cfg(unix)]
+async fn test_realfs_copy_recursive_keeps_symlinks_inside_a_directory(
+    executor: BackgroundExecutor,
+) {
+    executor.allow_parking();
+    let temp_dir = TempDir::new().unwrap();
+    let source = temp_dir.path().join("source");
+    let target = temp_dir.path().join("target");
+    std::fs::create_dir_all(source.join("assets")).unwrap();
+    std::fs::write(source.join("assets/logo.svg"), "logo").unwrap();
+    std::os::unix::fs::symlink("assets", source.join("static")).unwrap();
+    std::os::unix::fs::symlink("missing", source.join("dangling")).unwrap();
+    let fs = RealFs::new(None, executor);
+
+    copy_recursive(fs.as_ref(), &source, &target, Default::default())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read_link(target.join("static")).ok(),
+        Some(PathBuf::from("assets"))
+    );
+    assert_eq!(
+        std::fs::read_link(target.join("dangling")).ok(),
+        Some(PathBuf::from("missing"))
+    );
+}
+
+#[gpui::test]
+#[cfg(unix)]
+async fn test_realfs_atomic_write_keeps_permissions(executor: BackgroundExecutor) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    executor.allow_parking();
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("settings.json");
+    std::fs::write(&path, "{}").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let fs = RealFs::new(None, executor);
+
+    fs.atomic_write(path.clone(), "{ }".into()).await.unwrap();
+
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o644);
+}

@@ -6405,3 +6405,143 @@ fn extra_labels_windows_flat_file() {
     assert_eq!(full_path, "");
     assert_eq!(path_positions, Vec::<usize>::new());
 }
+
+#[gpui::test]
+async fn test_create_file_in_named_worktree_while_another_is_focused(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree(path!("/roota"), json!({ "filea": "" }))
+        .await;
+    fs.insert_tree(path!("/rootb"), json!({ "fileb": "" }))
+        .await;
+    let project = Project::test(
+        app_state.fs.clone(),
+        [path!("/roota").as_ref(), path!("/rootb").as_ref()],
+        cx,
+    )
+    .await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+    let (worktree_id_a, worktree_id_b) = cx.read(|cx| {
+        let worktrees = workspace.read(cx).worktrees(cx).collect::<Vec<_>>();
+        (worktrees[0].read(cx).id(), worktrees[1].read(cx).id())
+    });
+    workspace
+        .update_in(cx, |workspace, window, cx| {
+            let path = ProjectPath {
+                worktree_id: worktree_id_a,
+                path: rel_path("filea").into(),
+            };
+            workspace.open_path(path, None, true, window, cx)
+        })
+        .await
+        .unwrap();
+
+    let picker = open_file_picker(&workspace, cx);
+    simulate_input(cx, "rootb/newfile");
+    let created = picker.update(cx, |picker, _| {
+        picker
+            .delegate
+            .matches
+            .matches
+            .iter()
+            .find_map(|m| match m {
+                Match::CreateNew(project_path) => Some(project_path.clone()),
+                Match::History { .. } | Match::Search(_) => None,
+            })
+    });
+    assert_eq!(
+        created,
+        Some(ProjectPath {
+            worktree_id: worktree_id_b,
+            path: rel_path("newfile").into()
+        })
+    );
+}
+
+#[gpui::test]
+async fn test_history_directory_match_is_not_prioritized(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            path!("/a_rather_long_project_directory_name"),
+            json!({ "zeta": { "main.rs": "" }, "zeta.rs": "" }),
+        )
+        .await;
+    let project = Project::test(
+        app_state.fs.clone(),
+        [path!("/a_rather_long_project_directory_name").as_ref()],
+        cx,
+    )
+    .await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+
+    open_close_queried_buffer("zeta/main", 1, "main.rs", &workspace, cx).await;
+
+    let picker = open_file_picker(&workspace, cx);
+    simulate_input(cx, "zeta");
+    picker.update(cx, |picker, _| {
+        assert_match_at_position(picker, 0, "zeta.rs");
+    });
+}
+
+#[gpui::test]
+async fn test_absolute_path_of_single_file_worktree_is_labeled(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree(path!("/root"), json!({ "a.txt": "" })).await;
+    fs.insert_tree(path!("/external"), json!({ "notes.txt": "" }))
+        .await;
+    let project = Project::test(
+        app_state.fs.clone(),
+        [
+            path!("/root").as_ref(),
+            path!("/external/notes.txt").as_ref(),
+        ],
+        cx,
+    )
+    .await;
+    let (picker, _, cx) = build_find_picker(project, cx);
+
+    simulate_input(cx, path!("/external/notes.txt"));
+    picker.update(cx, |picker, cx| {
+        let matches = collect_search_matches(picker).search_matches_only();
+        assert_eq!(matches.len(), 1);
+        let (file_name, ..) =
+            path_match_labels(&matches[0], picker.delegate.project.read(cx).path_style(cx));
+        assert_eq!(file_name, "notes.txt");
+    });
+}
+
+#[gpui::test]
+async fn test_single_file_worktree_match_resolves_to_the_file(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree(path!("/root"), json!({ "a.txt": "" })).await;
+    fs.insert_tree(path!("/external"), json!({ "notes.txt": "" }))
+        .await;
+    let project = Project::test(
+        app_state.fs.clone(),
+        [
+            path!("/root").as_ref(),
+            path!("/external/notes.txt").as_ref(),
+        ],
+        cx,
+    )
+    .await;
+    let (picker, _, cx) = build_find_picker(project, cx);
+
+    simulate_input(cx, "notes");
+    picker.update(cx, |picker, cx| {
+        let found = picker.delegate.matches.get(0).expect("a match");
+        assert_eq!(
+            found.abs_path(&picker.delegate.project, cx),
+            Some(PathBuf::from(path!("/external/notes.txt")))
+        );
+    });
+}

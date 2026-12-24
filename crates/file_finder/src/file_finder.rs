@@ -413,13 +413,16 @@ impl Match {
     fn abs_path(&self, project: &Entity<Project>, cx: &App) -> Option<PathBuf> {
         match self {
             Match::History { path, .. } => Some(path.absolute.clone()),
-            Match::Search(ProjectPanelOrdMatch(path_match)) => Some(
-                project
-                    .read(cx)
-                    .worktree_for_id(WorktreeId::from_usize(path_match.worktree_id), cx)?
-                    .read(cx)
-                    .absolutize(&path_match.path),
-            ),
+            Match::Search(ProjectPanelOrdMatch(path_match)) => {
+                let project_path = project_path_for_search_match(project, path_match, cx);
+                Some(
+                    project
+                        .read(cx)
+                        .worktree_for_id(project_path.worktree_id, cx)?
+                        .read(cx)
+                        .absolutize(&project_path.path),
+                )
+            }
             Match::CreateNew(_) => None,
         }
     }
@@ -696,8 +699,10 @@ fn matching_history_items<'a>(
             .into_iter()
             // filter matches where at least one matched position is in filename portion, to prevent directory matches, nucleo scores them higher as history items are matched against their full path
             .filter(|path_match| {
-                if let Some(filename) = path_match.path.file_name() {
-                    let filename_start = path_match.path.as_unix_str().len() - filename.len();
+                // Positions are offsets into the root name followed by the relative path.
+                let full_path = path_match.path_prefix.join(&path_match.path);
+                if let Some(filename) = full_path.file_name() {
+                    let filename_start = full_path.as_unix_str().len() - filename.len();
                     path_match
                         .positions
                         .iter()
@@ -1152,18 +1157,22 @@ impl FileFinderDelegate {
                     .collect::<Vec<_>>();
                 let worktree_count = available_worktree.len();
                 let mut expect_worktree = available_worktree.first().cloned();
+                let mut query_names_worktree = false;
                 for worktree in &available_worktree {
                     let worktree_root = worktree.read(cx).root_name();
                     if worktree_count > 1 {
                         if let Ok(suffix) = query_path.strip_prefix(worktree_root) {
                             query_path = Cow::Owned(suffix.to_owned());
                             expect_worktree = Some(worktree.clone());
+                            query_names_worktree = true;
                             break;
                         }
                     }
                 }
 
-                if let Some(FoundPath { ref project, .. }) = self.currently_opened_path {
+                if !query_names_worktree
+                    && let Some(FoundPath { ref project, .. }) = self.currently_opened_path
+                {
                     let worktree_id = project.worktree_id;
                     let focused_file_in_available_worktree = available_worktree
                         .iter()
@@ -1378,6 +1387,14 @@ impl FileFinderDelegate {
             if abs_file_exists {
                 project.update(cx, |project, cx| {
                     if let Some((worktree, relative_path)) = project.find_worktree(query_path, cx) {
+                        let worktree_snapshot = worktree.read(cx);
+                        // A single-file worktree has an empty relative path, which would
+                        // leave the match without a label.
+                        let relative_path = if worktree_snapshot.is_single_file() {
+                            worktree_snapshot.root_name().into()
+                        } else {
+                            relative_path
+                        };
                         path_matches.push(ProjectPanelOrdMatch(PathMatch {
                             score: 1.0,
                             positions: Vec::new(),

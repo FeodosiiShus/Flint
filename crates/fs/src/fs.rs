@@ -1082,6 +1082,12 @@ impl Fs for RealFs {
             let mut tmp_file =
                 tempfile::NamedTempFile::new_in(path.parent().unwrap_or(paths::temp_dir()))?;
             tmp_file.write_all(data.as_bytes())?;
+            // The temporary file is only readable by its owner, and replaces the destination.
+            match std::fs::metadata(&path) {
+                Ok(metadata) => tmp_file.as_file().set_permissions(metadata.permissions())?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
             tmp_file.persist(path)?;
             anyhow::Ok(())
         })
@@ -4004,7 +4010,11 @@ pub async fn copy_recursive<'a>(
         !(options.overwrite && source.starts_with(target)),
         "cannot replace {target:?} with {source:?}, which is inside it"
     );
-    for (item, is_dir) in read_dir_items(fs, source).await? {
+    // Links inside the source are copied as links: following them would duplicate their
+    // targets, fail on dangling ones and recurse forever on cycles.
+    let mut items = Vec::new();
+    read_recursive(fs, source, false, &mut items).await?;
+    for (item, kind) in items {
         let Ok(item_relative_path) = item.strip_prefix(source) else {
             continue;
         };
@@ -4013,7 +4023,19 @@ pub async fn copy_recursive<'a>(
         } else {
             target.join(item_relative_path)
         };
-        if is_dir {
+        if kind == ItemKind::Symlink {
+            if fs.read_link(&target_item).await.is_ok()
+                || fs.metadata(&target_item).await?.is_some()
+            {
+                if options.ignore_if_exists {
+                    continue;
+                }
+                anyhow::ensure!(options.overwrite, "{target_item:?} already exists");
+                fs.remove_file(&target_item, Default::default()).await?;
+            }
+            fs.create_symlink(&target_item, fs.read_link(&item).await?)
+                .await?;
+        } else if kind == ItemKind::Directory {
             if !options.overwrite && fs.metadata(&target_item).await.is_ok_and(|m| m.is_some()) {
                 if options.ignore_if_exists {
                     continue;
@@ -4045,14 +4067,25 @@ pub async fn copy_recursive<'a>(
 /// Returns a vector of tuples of (path, is_dir).
 pub async fn read_dir_items<'a>(fs: &'a dyn Fs, source: &'a Path) -> Result<Vec<(PathBuf, bool)>> {
     let mut items = Vec::new();
-    read_recursive(fs, source, &mut items).await?;
-    Ok(items)
+    read_recursive(fs, source, true, &mut items).await?;
+    Ok(items
+        .into_iter()
+        .map(|(path, kind)| (path, kind == ItemKind::Directory))
+        .collect())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ItemKind {
+    Directory,
+    File,
+    Symlink,
 }
 
 fn read_recursive<'a>(
     fs: &'a dyn Fs,
     source: &'a Path,
-    output: &'a mut Vec<(PathBuf, bool)>,
+    follow_symlinks: bool,
+    output: &'a mut Vec<(PathBuf, ItemKind)>,
 ) -> BoxFuture<'a, Result<()>> {
     use futures::future::FutureExt;
 
@@ -4062,16 +4095,19 @@ fn read_recursive<'a>(
             .await?
             .with_context(|| format!("path does not exist: {source:?}"))?;
 
-        if metadata.is_dir {
-            output.push((source.to_path_buf(), true));
+        // The source itself is followed; only links found inside it are kept as links.
+        if !follow_symlinks && metadata.is_symlink && !output.is_empty() {
+            output.push((source.to_path_buf(), ItemKind::Symlink));
+        } else if metadata.is_dir {
+            output.push((source.to_path_buf(), ItemKind::Directory));
             let mut children = fs.read_dir(source).await?;
             while let Some(child_path) = children.next().await {
                 if let Ok(child_path) = child_path {
-                    read_recursive(fs, &child_path, output).await?;
+                    read_recursive(fs, &child_path, follow_symlinks, output).await?;
                 }
             }
         } else {
-            output.push((source.to_path_buf(), false));
+            output.push((source.to_path_buf(), ItemKind::File));
         }
         Ok(())
     }

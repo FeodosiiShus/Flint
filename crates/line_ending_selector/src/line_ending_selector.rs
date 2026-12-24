@@ -128,13 +128,21 @@ impl PickerDelegate for LineEndingSelectorDelegate {
             self.buffer.update(cx, |this, cx| {
                 this.set_line_ending(*line_ending, cx);
             });
-            let buffer = self.buffer.clone();
-            let project = self.project.clone();
-            window.defer(cx, move |window, cx| {
-                project
-                    .update(cx, |this, cx| this.save_buffer(buffer, cx))
-                    .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
-            });
+            // An untitled buffer has nowhere to be written, and saving a conflicting one
+            // would silently overwrite the changes made on disk.
+            let can_save = {
+                let buffer = self.buffer.read(cx);
+                buffer.file().is_some() && !buffer.has_conflict()
+            };
+            if can_save {
+                let buffer = self.buffer.clone();
+                let project = self.project.clone();
+                window.defer(cx, move |window, cx| {
+                    project
+                        .update(cx, |this, cx| this.save_buffer(buffer, cx))
+                        .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
+                });
+            }
         }
         self.dismissed(window, cx);
     }
@@ -188,5 +196,114 @@ impl PickerDelegate for LineEndingSelectorDelegate {
         }
 
         Some(list_item)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use project::{FakeFs, Fs as _};
+    use std::path::Path;
+    use workspace::{AppState, MultiWorkspace, Workspace};
+
+    fn init_test(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            AppState::test(cx);
+            editor::init(cx);
+            super::init(cx);
+        });
+    }
+
+    async fn open_workspace(
+        fs: Arc<FakeFs>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Project>, Entity<Workspace>, &mut VisualTestContext) {
+        let project = Project::test(fs, [Path::new("/dir")], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        (project, workspace, cx)
+    }
+
+    fn choose_windows_line_ending(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        cx.dispatch_action(Toggle);
+        cx.run_until_parked();
+        let selector = workspace.update(cx, |workspace, cx| {
+            workspace.active_modal::<LineEndingSelector>(cx).unwrap()
+        });
+        let picker = selector.read_with(cx, |selector, _| selector.picker.clone());
+        picker.update_in(cx, |picker, window, cx| {
+            picker.delegate.selected_index = 1;
+            picker.delegate.confirm(false, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_line_ending_change_does_not_overwrite_a_conflicting_file(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.create_dir(Path::new("/dir")).await.unwrap();
+        fs.insert_file("/dir/a.txt", b"one\n".to_vec()).await;
+        let (_project, workspace, cx) = open_workspace(fs.clone(), cx).await;
+
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path("/dir/a.txt".into(), Default::default(), window, cx)
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        editor.update_in(cx, |editor, window, cx| {
+            editor.insert("mine ", window, cx);
+        });
+        fs.insert_file("/dir/a.txt", b"changed on disk\n".to_vec())
+            .await;
+        cx.run_until_parked();
+        let buffer = editor.read_with(cx, |editor, cx| editor.active_buffer(cx).unwrap());
+        assert!(buffer.read_with(cx, |buffer, _| buffer.has_conflict()));
+
+        choose_windows_line_ending(&workspace, cx);
+
+        assert_eq!(
+            fs.load(Path::new("/dir/a.txt")).await.unwrap(),
+            "changed on disk\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_line_ending_change_in_an_untitled_buffer(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.create_dir(Path::new("/dir")).await.unwrap();
+        let (project, workspace, cx) = open_workspace(fs, cx).await;
+
+        let buffer = project
+            .update(cx, |project, cx| project.create_buffer(None, true, cx))
+            .await
+            .unwrap();
+        workspace.update_in(cx, |workspace, window, cx| {
+            let editor =
+                cx.new(|cx| Editor::for_buffer(buffer.clone(), Some(project.clone()), window, cx));
+            workspace.add_item_to_center(Box::new(editor), window, cx);
+        });
+        cx.run_until_parked();
+
+        choose_windows_line_ending(&workspace, cx);
+
+        assert_eq!(
+            buffer.read_with(cx, |buffer, _| buffer.line_ending()),
+            LineEnding::Windows
+        );
+        assert!(
+            !cx.has_pending_prompt(),
+            "there is no file to save, so nothing should fail: {:?}",
+            cx.pending_prompt()
+        );
     }
 }

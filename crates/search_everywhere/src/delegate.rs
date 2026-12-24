@@ -18,7 +18,7 @@ use gpui::{
 };
 use language::Point;
 use picker::{Direction, ErasedEditor, Picker, PickerDelegate, PreviewUpdate};
-use project::{Project, ProjectPath, Symbol, WorktreeId};
+use project::{Project, ProjectPath, Symbol};
 use search::text_finder::{SearchMatch, TextFinder};
 use settings::Settings;
 use ui::{
@@ -589,17 +589,19 @@ impl SearchEverywhereDelegate {
         self.commands.get(action_match.candidate_id)
     }
 
-    fn abs_path_for_file_match(
+    pub(crate) fn abs_path_for_file_match(
         &self,
         path_match: &PathMatch,
         cx: &App,
     ) -> Option<std::path::PathBuf> {
+        let project_path =
+            file_finder::project_path_for_search_match(&self.project, path_match, cx);
         Some(
             self.project
                 .read(cx)
-                .worktree_for_id(WorktreeId::from_usize(path_match.worktree_id), cx)?
+                .worktree_for_id(project_path.worktree_id, cx)?
                 .read(cx)
-                .absolutize(&path_match.path),
+                .absolutize(&project_path.path),
         )
     }
 
@@ -703,6 +705,7 @@ impl SearchEverywhereDelegate {
     fn open_text_match(
         &self,
         search_match: &SearchMatch,
+        secondary: bool,
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) {
@@ -715,7 +718,11 @@ impl SearchEverywhereDelegate {
         );
         let path = search_match.path.clone();
         let open_task = workspace.update(cx, |workspace, cx| {
-            workspace.open_path_preview(path, None, true, false, true, window, cx)
+            if secondary {
+                workspace.split_path_preview(path, false, None, window, cx)
+            } else {
+                workspace.open_path_preview(path, None, true, false, true, window, cx)
+            }
         });
         cx.spawn_in(window, async move |_, cx| {
             let item = open_task.await.log_err()?;
@@ -1214,7 +1221,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 Section::Actions => self.run_action(index, secondary, window, cx),
                 Section::Text => {
                     if let Some(search_match) = self.results.text.get(index).cloned() {
-                        self.open_text_match(&search_match, window, cx);
+                        self.open_text_match(&search_match, secondary, window, cx);
                     }
                 }
             },

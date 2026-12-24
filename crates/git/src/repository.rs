@@ -729,6 +729,22 @@ fn probe_operation_in_progress(git_dir: &Path) -> Option<RepositoryOperation> {
     }
 }
 
+/// Committing a resolved conflict in the middle of a multi-commit cherry-pick or revert removes
+/// `CHERRY_PICK_HEAD`, but the sequencer still holds the remaining commits.
+fn sequencer_operation(git_dir: &Path) -> Option<RepositoryOperation> {
+    let todo = std::fs::read_to_string(git_dir.join("sequencer/todo")).ok()?;
+    let command = todo
+        .lines()
+        .find(|line| !line.is_empty() && !line.starts_with('#'))?
+        .split_whitespace()
+        .next()?;
+    match command {
+        "pick" => Some(RepositoryOperation::CherryPick),
+        "revert" => Some(RepositoryOperation::Revert),
+        _ => None,
+    }
+}
+
 /// Like IntelliJ's `GitRepositoryReader.readRebaseDirBranchFile`; `head-name` holds
 /// `detached HEAD` when the rebase started on a detached HEAD.
 fn read_rebased_branch(git_dir: &Path) -> Option<String> {
@@ -5045,7 +5061,11 @@ impl GitRepository for RealGitRepository {
     fn operation_in_progress(&self) -> BoxFuture<'_, Result<Option<RepositoryOperation>>> {
         let git_dir = self.path();
         self.executor
-            .spawn(async move { anyhow::Ok(probe_operation_in_progress(&git_dir)) })
+            .spawn(async move {
+                anyhow::Ok(
+                    probe_operation_in_progress(&git_dir).or_else(|| sequencer_operation(&git_dir)),
+                )
+            })
             .boxed()
     }
 
@@ -14830,6 +14850,78 @@ exit 2
             fs::read_to_string(&tracked_file).unwrap(),
             committed,
             "the forced checkout drops local changes"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_commit_in_the_middle_of_a_sequence_keeps_the_operation_in_progress(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        init_repo_with_base_commit(path);
+        git_command(path, ["checkout", "-b", "topic"]);
+        commit_file(path, "file.txt", "topic\n", "topic change");
+        let first = git_command_output(path, ["rev-parse", "HEAD"]);
+        commit_file(path, "other.txt", "second\n", "second topic change");
+        let second = git_command_output(path, ["rev-parse", "HEAD"]);
+        git_command(path, ["checkout", "main"]);
+        commit_file(path, "file.txt", "main\n", "main change");
+        let repository = open_real_repository(path, cx);
+
+        git_command_expecting_failure(path, ["cherry-pick", first.as_str(), second.as_str()]);
+        fs::write(path.join("file.txt"), "resolved\n").unwrap();
+        git_command(path, ["add", "file.txt"]);
+        git_command(path, ["commit", "--no-edit"]);
+
+        assert_eq!(
+            repository.operation_in_progress().await.unwrap(),
+            Some(RepositoryOperation::CherryPick)
+        );
+        repository
+            .continue_cherry_pick(Arc::new(test_commit_envs()))
+            .await
+            .unwrap();
+        assert_eq!(repository.operation_in_progress().await.unwrap(), None);
+        assert_eq!(
+            fs::read_to_string(path.join("other.txt")).unwrap(),
+            "second\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_blame_messages_stay_with_their_commits_whatever_they_contain(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        git_init_repo(path);
+        commit_file(path, "file.txt", "one\n", "Explain <MARKER> tags");
+        let first = git_command_output(path, ["rev-parse", "HEAD"]);
+        commit_file(path, "file.txt", "one\ntwo\n", "Add the second line");
+        let second = git_command_output(path, ["rev-parse", "HEAD"]);
+        let repository = open_real_repository(path, cx);
+
+        let blame = repository
+            .blame(
+                repo_path("file.txt"),
+                Rope::from("one\ntwo\n"),
+                LineEnding::Unix,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            blame.messages.get(&first.parse().unwrap()).cloned(),
+            Some("Explain &lt;MARKER&gt; tags".to_string())
+        );
+        assert_eq!(
+            blame.messages.get(&second.parse().unwrap()).cloned(),
+            Some("Add the second line".to_string())
         );
     }
 

@@ -206,6 +206,10 @@ impl ConflictSet {
                 // abandon the previous one and start a new one
                 conflict_start = Some(line_pos);
                 ours_start = Some(line_end + 1);
+                ours_end = None;
+                base_start = None;
+                base_end = None;
+                theirs_start = None;
 
                 let branch_name = branch_name.trim();
                 if !branch_name.is_empty() {
@@ -217,9 +221,10 @@ impl ConflictSet {
             {
                 ours_end = Some(line_pos);
                 base_start = Some(line_end + 1);
-            } else if line.starts_with("=======")
+            } else if line.trim_end() == "======="
                 && conflict_start.is_some()
                 && ours_start.is_some()
+                && theirs_start.is_none()
             {
                 // Set ours_end if not already set (would be set if we have base markers)
                 if ours_end.is_none() {

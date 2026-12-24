@@ -1774,3 +1774,45 @@ fn history_cursor_default_equality_and_reset() {
     cursor.reset();
     assert_eq!(cursor, initial);
 }
+
+#[test]
+fn whole_word_non_ascii_case_insensitive_rejects_partial_words() {
+    let query = text("мир", true, false, false);
+    assert_eq!(query.search_str("мирный эмир МИР"), vec![22..28]);
+}
+
+#[test]
+fn whole_word_applies_to_every_regex_alternative() {
+    let query = regex("foo|bar", true, true, false, false);
+    assert_eq!(
+        query.search_str("food crowbar foo bar"),
+        vec![13..16, 17..20]
+    );
+}
+
+#[test]
+fn whole_word_checks_the_edges_of_each_match_rather_than_of_the_pattern() {
+    let query = regex("foo|@bar", true, true, false, false);
+    assert_eq!(query.search_str("foo @bar"), vec![0..3, 4..8]);
+
+    let query = regex("foo|bar[0-9]", true, true, false, false);
+    assert_eq!(query.search_str("food bar1x"), Vec::<Range<usize>>::new());
+}
+
+#[gpui::test]
+async fn whole_word_text_search_in_selection_sees_surrounding_text(cx: &mut TestAppContext) {
+    let query = text("foo", true, true, false);
+    assert_eq!(
+        search_in_buffer(cx, "barfoo foo foobar", &query, Some(3..14)).await,
+        vec![4..7]
+    );
+}
+
+#[gpui::test]
+async fn regex_search_in_selection_sees_surrounding_text(cx: &mut TestAppContext) {
+    let query = regex("^foo|foo$", false, true, false, false);
+    assert_eq!(
+        search_in_buffer(cx, "barfoo foobar", &query, Some(3..10)).await,
+        Vec::<Range<usize>>::new()
+    );
+}

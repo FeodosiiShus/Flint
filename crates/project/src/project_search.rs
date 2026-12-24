@@ -161,6 +161,9 @@ impl Search {
             } else if searches_all_unnamed_buffers {
                 match (&self.kind, buffer.file()) {
                     (SearchKind::Local { .. }, Some(file)) => {
+                        if !matches_path_filters(&query, file.as_ref(), &self.worktree_store, cx) {
+                            continue;
+                        }
                         self.limit = self.limit.saturating_sub(1);
                         let sort_key = (file.worktree_id(cx).to_proto(), file.path().clone());
                         entryless_file_buffers.push((sort_key, handle));
@@ -563,7 +566,8 @@ impl Search {
                     if file.disk_state().is_deleted() {
                         return false;
                     }
-                    if !search_query.match_path(file.path()) {
+                    if !matches_path_filters(search_query, file.as_ref(), &self.worktree_store, cx)
+                    {
                         return false;
                     }
                     if !search_query.include_ignored()
@@ -583,6 +587,28 @@ impl Search {
         buffers.dedup_by_key(|buffer| buffer.entity_id());
 
         buffers
+    }
+}
+
+fn matches_path_filters(
+    query: &SearchQuery,
+    file: &dyn language::File,
+    worktree_store: &Entity<WorktreeStore>,
+    cx: &App,
+) -> bool {
+    if !query.filters_path() {
+        return true;
+    }
+    if query.match_full_paths()
+        && let Some(worktree) = worktree_store
+            .read(cx)
+            .worktree_for_id(file.worktree_id(cx), cx)
+    {
+        let mut full_path = worktree.read(cx).root_name().to_owned();
+        full_path.push(file.path());
+        query.match_path(&full_path)
+    } else {
+        query.match_path(file.path())
     }
 }
 
@@ -925,6 +951,12 @@ impl PathInclusionMatcher {
 
         let as_abs_path = LazyCell::new(move || snapshot.absolutize(&entry.path));
         let entry_path = &entry.path;
+        // In multi-root projects include globs may start with the root name.
+        let full_entry_path = self.query.match_full_paths().then(|| {
+            let mut full_path = snapshot.root_name().to_owned();
+            full_path.push(entry_path);
+            full_path
+        });
         // 3. Check Exclusions (Pruning)
         // If the current path is a child of an excluded path, we stop.
         let is_excluded = self.path_is_definitely_excluded(&entry_path, snapshot);
@@ -948,10 +980,15 @@ impl PathInclusionMatcher {
                 )
             } else {
                 RelPath::new(prefix, snapshot.path_style()).map_or((false, false), |prefix| {
-                    (
-                        prefix.starts_with(entry_path),
-                        entry_path.starts_with(&prefix),
-                    )
+                    [Some(entry_path.as_ref()), full_entry_path.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .fold((false, false), |(above, inside), path| {
+                            (
+                                above || prefix.starts_with(path),
+                                inside || path.starts_with(&prefix),
+                            )
+                        })
                 })
             };
 
