@@ -709,11 +709,18 @@ match_path_case!(
     false
 );
 match_path_case!(
-    match_path_exclude_middle_component_not_matched,
+    match_path_exclude_middle_component,
     &[],
     &["target"],
     "src/target/debug/app",
-    true
+    false
+);
+match_path_case!(
+    match_path_exclude_middle_component_wins_over_include,
+    &["*.rs"],
+    &["target"],
+    "src/target/debug/app.rs",
+    false
 );
 match_path_case!(
     match_path_exclude_ending_component,
@@ -1055,12 +1062,18 @@ fn escaped_regex_replacement_does_not_require_context() {
 }
 
 #[test]
-fn text_replacement_for_returns_replacement_for_any_hit() {
-    let query = text("foo", false, true, false).with_replacement("X".to_string());
-    assert_eq!(
-        query.replacement_for("hello world", 6..11).as_deref(),
-        Some("X")
-    );
+fn replacement_for_skips_text_that_is_not_a_match() {
+    for query in [
+        text("foo", false, true, false),
+        escaped("foo", false, true),
+        regex("foo", false, true, false, false),
+    ] {
+        let query = query.with_replacement("X".to_string());
+        assert_eq!(query.replacement_for("a foo", 2..5).as_deref(), Some("X"));
+        assert_eq!(query.replacement_for("hello world", 6..11), None);
+        assert_eq!(query.replacement_for("a food", 2..6), None);
+        assert_eq!(query.replacement_for("a foo", 2..2), None);
+    }
 }
 
 #[test]
@@ -1170,6 +1183,43 @@ async fn buffer_search_empty_query_returns_nothing(cx: &mut TestAppContext) {
     let query = text("", false, true, false);
     assert!(
         search_in_buffer(cx, "anything", &query, None)
+            .await
+            .is_empty()
+    );
+}
+
+#[gpui::test]
+async fn regex_with_context_finds_matches_in_large_files(cx: &mut TestAppContext) {
+    let filler = "lorem ipsum dolor sit amet\n".repeat(60_000);
+    let content = format!("{filler}xfoo foo\n");
+    let end = filler.len();
+
+    for (query, expected) in [
+        (regex("foo", true, true, false, false), end + 5..end + 8),
+        (escaped("foo", true, false), end + 5..end + 8),
+        (
+            regex("(?<=x)foo", false, true, false, false),
+            end + 1..end + 4,
+        ),
+    ] {
+        assert_eq!(
+            query.detect(&mut Cursor::new(&content)).await.unwrap(),
+            Some(MatchPositionHint::ByteOffset(expected.start))
+        );
+        assert_eq!(
+            search_in_buffer(cx, &content, &query, None).await,
+            vec![expected]
+        );
+    }
+}
+
+#[gpui::test]
+async fn regex_with_endless_backtracking_gives_up(cx: &mut TestAppContext) {
+    let query = regex("(?:a|a)+(?=b)c", false, true, false, false);
+    let content = "a".repeat(64);
+    assert!(query.detect(&mut Cursor::new(&content)).await.is_err());
+    assert!(
+        search_in_buffer(cx, &content, &query, None)
             .await
             .is_empty()
     );

@@ -1,7 +1,7 @@
 use crate::{
     ActiveDebugLine, Anchor, Autoscroll, BufferSerialization, Capability, Editor, EditorEvent,
     EditorSettings, ExcerptRange, FormatTarget, MultiBuffer, MultiBufferSnapshot, NavigationData,
-    SelectionEffects, ToPoint as _,
+    SelectionEffects, ToOffset as _, ToPoint as _,
     display_map::HighlightKey,
     editor_settings::{BreadcrumbsPlacement, SeedQuerySetting},
     persistence::{EditorDb, SerializedEditor},
@@ -24,7 +24,7 @@ use language::{
     proto::serialize_anchor as serialize_text_anchor,
 };
 use lsp::DiagnosticSeverity;
-use multi_buffer::{BufferOffset, MultiBufferOffset, MultiBufferRow, PathKey};
+use multi_buffer::{BufferOffset, MultiBufferOffset, PathKey};
 use project::{
     File, Project, ProjectItem as _, ProjectPath,
     git_store::GitStore,
@@ -66,8 +66,9 @@ use workspace::{
     },
 };
 use workspace::{
-    Pane, TabBarSettings, WorkspaceSettings,
+    Pane, TabBarSettings, Toast, WorkspaceSettings,
     item::{FollowEvent, ProjectItemKind},
+    notifications::NotificationId,
     searchable::SearchOptions,
 };
 
@@ -1698,38 +1699,60 @@ impl Editor {
     }
 }
 
-// Replace-all commonly expands several hits against the same line.
+// Replace-all commonly expands several hits in the same buffer.
 #[derive(Default)]
 struct SearchHitContext {
-    row: Option<u32>,
+    buffer_id: Option<BufferId>,
     text: String,
 }
 
 impl SearchHitContext {
-    fn for_hit(
+    /// Returns `None` when the text of `hit` is not a match of `query` any more, because it was
+    /// edited after the search.
+    fn replacement_for_hit(
         &mut self,
+        query: &SearchQuery,
         snapshot: &MultiBufferSnapshot,
         hit: &Range<Anchor>,
-    ) -> (&str, Range<usize>) {
-        let start = hit.start.to_point(snapshot);
-        let end = hit.end.to_point(snapshot);
-        let range = if start.row == end.row {
-            if self.row != Some(start.row) {
-                self.text.clear();
-                self.text.extend(snapshot.text_for_range(
-                    Point::new(start.row, 0)
-                        ..Point::new(start.row, snapshot.line_len(MultiBufferRow(start.row))),
-                ));
-                self.row = Some(start.row);
+    ) -> Option<Arc<str>> {
+        let range = hit.start.to_offset(snapshot)..hit.end.to_offset(snapshot);
+        if range.start > range.end {
+            return None;
+        }
+        let (buffer, range) = snapshot.range_to_buffer_range(range).or_else(|| {
+            let (buffer, range) = snapshot.anchor_range_to_buffer_anchor_range(hit.clone())?;
+            Some((buffer, range.to_offset(buffer)))
+        })?;
+        let replacement = if query.replacement_requires_context() {
+            if self.buffer_id != Some(buffer.remote_id()) {
+                self.text = buffer.text();
+                self.buffer_id = Some(buffer.remote_id());
             }
-            start.column as usize..end.column as usize
+            query.replacement_for(&self.text, range)
         } else {
-            self.row = None;
-            self.text.clear();
-            self.text.extend(snapshot.text_for_range(start..end));
-            0..self.text.len()
+            let text = buffer.text_for_range(range).collect::<String>();
+            query.replacement_for(&text, 0..text.len())
         };
-        (&self.text, range)
+        replacement.map(Arc::from)
+    }
+}
+
+impl Editor {
+    fn report_skipped_replacements(&self, count: usize, window: &mut Window, cx: &mut App) {
+        let Some(workspace) = self.workspace().filter(|_| count > 0) else {
+            return;
+        };
+        let matches = if count == 1 { "match" } else { "matches" };
+        let message = format!("Skipped {count} {matches}: the text changed after the search");
+        window.defer(cx, move |_, cx| {
+            struct SkippedReplacements;
+            workspace.update(cx, |workspace, cx| {
+                workspace.show_toast(
+                    Toast::new(NotificationId::unique::<SkippedReplacements>(), message).autohide(),
+                    cx,
+                );
+            });
+        });
     }
 }
 
@@ -1918,21 +1941,16 @@ impl SearchableItem for Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let replacement = if query.replacement_requires_context() {
-            let snapshot = self.buffer.read(cx).snapshot(cx);
-            let mut context = SearchHitContext::default();
-            let (line, hit) = context.for_hit(&snapshot, identifier);
-            query
-                .replacement_for(line, hit)
-                .map(|replacement| Arc::<str>::from(&*replacement))
-        } else {
-            query.replacement().map(Arc::<str>::from)
-        };
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let replacement =
+            SearchHitContext::default().replacement_for_hit(query, &snapshot, identifier);
 
         if let Some(replacement) = replacement {
             self.transact(window, cx, |this, _, cx| {
                 this.edit([(identifier.clone(), replacement)], cx);
             });
+        } else {
+            self.report_skipped_replacements(1, window, cx);
         }
     }
     fn replace_all(
@@ -1944,23 +1962,16 @@ impl SearchableItem for Editor {
         cx: &mut Context<Self>,
     ) {
         let snapshot = self.buffer.read(cx).snapshot(cx);
-        let mut edits = vec![];
-
-        // A regex might have replacement variables so we cannot apply
-        // the same replacement to all matches
-        if query.replacement_requires_context() {
-            let mut context = SearchHitContext::default();
-            edits = matches
-                .filter_map(|m| {
-                    let (line, hit) = context.for_hit(&snapshot, m);
-                    query
-                        .replacement_for(line, hit)
-                        .map(|replacement| (m.clone(), Arc::from(&*replacement)))
-                })
-                .collect();
-        } else if let Some(replacement) = query.replacement().map(Arc::<str>::from) {
-            edits = matches.map(|m| (m.clone(), replacement.clone())).collect();
-        }
+        let mut context = SearchHitContext::default();
+        let mut match_count = 0;
+        let edits = matches
+            .filter_map(|hit| {
+                match_count += 1;
+                let replacement = context.replacement_for_hit(query, &snapshot, hit)?;
+                Some((hit.clone(), replacement))
+            })
+            .collect::<Vec<_>>();
+        self.report_skipped_replacements(match_count - edits.len(), window, cx);
 
         if !edits.is_empty() {
             self.transact(window, cx, |this, _, cx| {

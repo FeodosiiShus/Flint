@@ -769,11 +769,12 @@ async fn consume_search_stream(
             if let Some(reused_results) = reused_results {
                 reused_results.finish(project_search, cx);
             }
-            project_search.search_state = if project_search.match_ranges.is_empty() {
-                SearchState::Completed(SearchCompletion::NoResults)
-            } else {
-                SearchState::Completed(SearchCompletion::Results { limit_reached })
-            };
+            project_search.search_state =
+                if project_search.match_ranges.is_empty() && !limit_reached {
+                    SearchState::Completed(SearchCompletion::NoResults)
+                } else {
+                    SearchState::Completed(SearchCompletion::Results { limit_reached })
+                };
             project_search.pending_search.take();
             cx.notify();
         })
@@ -1041,6 +1042,9 @@ impl Render for ProjectSearchView {
                     ..
                 } => "Searching…",
                 SearchState::Completed(SearchCompletion::NoResults) => "No Results",
+                SearchState::Completed(SearchCompletion::Results {
+                    limit_reached: true,
+                }) => "Search Limits Reached",
                 _ => "Search All Files",
             };
 
@@ -1053,6 +1057,13 @@ impl Render for ProjectSearchView {
                 SearchState::Idle => Some(self.landing_text_minor(cx).into_any_element()),
                 _ if model.search_state.no_results_so_far() => Some(
                     Label::new("No results found in this project for the provided query")
+                        .size(LabelSize::Small)
+                        .into_any_element(),
+                ),
+                SearchState::Completed(SearchCompletion::Results {
+                    limit_reached: true,
+                }) => Some(
+                    Label::new("Matches can be missing. Try a simpler query")
                         .size(LabelSize::Small)
                         .into_any_element(),
                 ),
@@ -1335,11 +1346,12 @@ impl ProjectSearchView {
             return;
         }
         self.pending_replace_next = false;
-        if let Some(last_search_query_text) = &self.entity.read(cx).last_search_query_text
-            && self.query_editor.read(cx).text(cx) != *last_search_query_text
-        {
-            // search query has changed, restart search and bail
-            self.search(SearchMode::Manual, cx);
+        let Some(results_are_current) = self.results_are_current(cx) else {
+            return;
+        };
+        if !results_are_current {
+            self.prompt_to_save_if_dirty_then_search(window, cx)
+                .detach_and_log_err(cx);
             return;
         }
         if self.entity.read(cx).match_ranges.is_empty() {
@@ -1369,15 +1381,24 @@ impl ProjectSearchView {
             self.pending_replace_all = self.entity.read(cx).phase == SearchPhase::Confirmed;
             return;
         }
-        let query_text = self.query_editor.read(cx).text(cx);
-        let query_is_stale =
-            self.entity.read(cx).last_search_query_text.as_deref() != Some(query_text.as_str());
-        if query_is_stale {
-            self.search(SearchMode::Manual, cx);
-            self.pending_replace_all = self.entity.read(cx).pending_search.is_some();
+        self.pending_replace_all = false;
+        let Some(results_are_current) = self.results_are_current(cx) else {
+            return;
+        };
+        if !results_are_current {
+            let previous_search_id = self.entity.read(cx).search_id;
+            let search = self.prompt_to_save_if_dirty_then_search(window, cx);
+            cx.spawn_in(window, async move |this, cx| {
+                search.await?;
+                this.update_in(cx, |this, window, cx| {
+                    if this.entity.read(cx).search_id != previous_search_id {
+                        this.replace_all(&ReplaceAll, window, cx);
+                    }
+                })
+            })
+            .detach_and_log_err(cx);
             return;
         }
-        self.pending_replace_all = false;
         if self.active_match_index.is_none() {
             return;
         }
@@ -1407,6 +1428,29 @@ impl ProjectSearchView {
         self.entity.update(cx, |model, _cx| {
             model.match_ranges = match_ranges;
         });
+    }
+
+    /// Whether the results belong to the query and filters on screen, or `None` if those can't
+    /// be searched for.
+    fn results_are_current(&mut self, cx: &mut Context<Self>) -> Option<bool> {
+        let open_buffers = self.open_buffers_for_search(cx);
+        let query = self.build_search_query(cx, open_buffers)?;
+        let is_current = self
+            .entity
+            .read(cx)
+            .active_query
+            .as_ref()
+            .is_some_and(|active_query| {
+                active_query.as_str() == query.as_str()
+                    && active_query.is_regex() == query.is_regex()
+                    && active_query.whole_word() == query.whole_word()
+                    && active_query.case_sensitive() == query.case_sensitive()
+                    && active_query.include_ignored() == query.include_ignored()
+                    && active_query.is_opened_only() == query.is_opened_only()
+                    && active_query.files_to_include() == query.files_to_include()
+                    && active_query.files_to_exclude() == query.files_to_exclude()
+            });
+        Some(is_current)
     }
 
     fn toggle_all_search_results(
@@ -6713,6 +6757,305 @@ pub mod tests {
             buffer_b.read_with(cx, |buffer, _| buffer.text()),
             file_b_after
         );
+    }
+
+    #[gpui::test]
+    async fn test_replace_all_skips_excluded_folder_at_any_depth(cx: &mut TestAppContext) {
+        init_test(cx);
+        let SearchBarTest {
+            project,
+            search_view,
+            cx,
+            ..
+        } = &mut setup_search_bar_test(
+            json!({
+                "generated": { "top.js": "old" },
+                "packages": {
+                    "app": {
+                        "index.js": "old",
+                        "generated": { "library": { "nested.js": "old" } },
+                    },
+                },
+            }),
+            cx,
+        )
+        .await;
+
+        set_search_inputs(search_view, "old", "new", "generated", cx);
+        search_view.update(cx, |view, cx| view.search(SearchMode::Manual, cx));
+        cx.run_until_parked();
+        dispatch_replace_all(search_view, cx);
+        save_search_results(project, search_view, cx).await;
+
+        assert_eq!(
+            read_files(
+                project,
+                &[
+                    path!("/dir/generated/top.js"),
+                    path!("/dir/packages/app/index.js"),
+                    path!("/dir/packages/app/generated/library/nested.js"),
+                ],
+                cx,
+            )
+            .await,
+            ["old", "new", "old"]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_replace_all_leaves_text_that_changed_on_disk_after_the_search(
+        cx: &mut TestAppContext,
+    ) {
+        for regex in [false, true] {
+            init_test(cx);
+            let SearchBarTest {
+                project,
+                window,
+                search_view,
+                cx,
+                ..
+            } = &mut setup_search_bar_test(
+                json!({
+                    "typed.txt": "first\ncall(old);\nlast\n",
+                    "deleted.txt": "first\nkeep old end\nlast\n",
+                    "rewritten.txt": "first\ncall(old);\nlast\n",
+                    "unchanged.txt": "first\ncall(old);\nlast\n",
+                }),
+                cx,
+            )
+            .await;
+
+            set_search_inputs(search_view, "old", "new", "", cx);
+            search_view.update(cx, |view, cx| {
+                view.search_options.set(SearchOptions::REGEX, regex);
+                view.search(SearchMode::Manual, cx);
+            });
+            cx.run_until_parked();
+
+            let fs = project.read_with(cx, |project, _| project.fs().clone());
+            fs.write(
+                path!("/dir/deleted.txt").as_ref(),
+                b"first\nkeep end\nlast\n",
+            )
+            .await
+            .unwrap();
+            fs.write(
+                path!("/dir/rewritten.txt").as_ref(),
+                b"first\ncall(fixed);\nlast\n",
+            )
+            .await
+            .unwrap();
+            let typed_buffer = project
+                .update(cx, |project, cx| {
+                    project.open_local_buffer(path!("/dir/typed.txt"), cx)
+                })
+                .await
+                .unwrap();
+            typed_buffer.update(cx, |buffer, cx| {
+                buffer.edit(
+                    [(BufferPoint::new(1, 5)..BufferPoint::new(1, 8), "typed")],
+                    None,
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+
+            dispatch_replace_all(search_view, cx);
+            save_search_results(project, search_view, cx).await;
+
+            assert_eq!(
+                read_files(
+                    project,
+                    &[
+                        path!("/dir/typed.txt"),
+                        path!("/dir/deleted.txt"),
+                        path!("/dir/rewritten.txt"),
+                        path!("/dir/unchanged.txt"),
+                    ],
+                    cx,
+                )
+                .await,
+                [
+                    "first\ncall(typed);\nlast\n",
+                    "first\nkeep end\nlast\n",
+                    "first\ncall(fixed);\nlast\n",
+                    "first\ncall(new);\nlast\n",
+                ],
+                "regex: {regex}"
+            );
+            assert_eq!(
+                window
+                    .read_with(cx, |window, cx| {
+                        window.workspace().read(cx).notification_ids().len()
+                    })
+                    .unwrap(),
+                1,
+                "the user is told that matches were skipped"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_replace_all_uses_the_filters_on_screen(cx: &mut TestAppContext) {
+        init_test(cx);
+        let SearchBarTest {
+            project,
+            search_view,
+            cx,
+            ..
+        } = &mut setup_search_bar_test(
+            json!({ "source.txt": "old", "vendor": { "library.txt": "old" } }),
+            cx,
+        )
+        .await;
+        let files = [path!("/dir/source.txt"), path!("/dir/vendor/library.txt")];
+
+        set_search_inputs(search_view, "old", "new", "", cx);
+        search_view.update(cx, |view, cx| view.search(SearchMode::Manual, cx));
+        cx.run_until_parked();
+
+        set_search_inputs(search_view, "old", "new", "{vendor", cx);
+        dispatch_replace_all(search_view, cx);
+        save_search_results(project, search_view, cx).await;
+        assert_eq!(
+            read_files(project, &files, cx).await,
+            ["old", "old"],
+            "an exclude filter that can't be parsed must not be ignored"
+        );
+
+        set_search_inputs(search_view, "old", "new", "vendor", cx);
+        dispatch_replace_all(search_view, cx);
+        save_search_results(project, search_view, cx).await;
+        assert_eq!(read_files(project, &files, cx).await, ["new", "old"]);
+    }
+
+    #[gpui::test]
+    async fn test_replace_all_with_a_new_query_asks_about_unsaved_results(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.autosave = Some(settings::AutosaveSetting::Off);
+                });
+            });
+        });
+        let SearchBarTest {
+            project,
+            search_view,
+            cx,
+            ..
+        } = &mut setup_search_bar_test(json!({ "one.txt": "one\n", "two.txt": "two\n" }), cx).await;
+
+        set_search_inputs(search_view, "one", "changed", "", cx);
+        search_view.update(cx, |view, cx| view.search(SearchMode::Manual, cx));
+        cx.run_until_parked();
+        dispatch_replace_all(search_view, cx);
+        search_view.read_with(cx, |view, cx| assert!(view.is_dirty(cx)));
+
+        set_search_inputs(search_view, "two", "replaced", "", cx);
+        dispatch_replace_all(search_view, cx);
+        assert!(
+            cx.has_pending_prompt(),
+            "the unsaved replacements would leave the results without a question"
+        );
+        cx.simulate_prompt_answer("Save");
+        cx.run_until_parked();
+        save_search_results(project, search_view, cx).await;
+
+        assert_eq!(
+            read_files(project, &[path!("/dir/one.txt"), path!("/dir/two.txt")], cx).await,
+            ["changed\n", "replaced\n"]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_search_that_gives_up_says_that_results_are_incomplete(cx: &mut TestAppContext) {
+        init_test(cx);
+        let SearchBarTest {
+            search_view, cx, ..
+        } = &mut setup_search_bar_test(json!({ "one.txt": "a".repeat(64) }), cx).await;
+
+        set_search_inputs(search_view, "(?:a|a)+(?=b)c", "", "", cx);
+        search_view.update(cx, |view, cx| {
+            view.search_options.insert(SearchOptions::REGEX);
+            view.search(SearchMode::Manual, cx);
+        });
+        cx.run_until_parked();
+
+        let state = search_view.read_with(cx, |view, cx| view.entity.read(cx).search_state);
+        assert_eq!(
+            state,
+            SearchState::Completed(SearchCompletion::Results {
+                limit_reached: true
+            })
+        );
+    }
+
+    fn set_search_inputs(
+        search_view: &Entity<ProjectSearchView>,
+        query: &str,
+        replacement: &str,
+        excluded_files: &str,
+        cx: &mut VisualTestContext,
+    ) {
+        search_view.update_in(cx, |view, window, cx| {
+            view.replace_enabled = true;
+            view.filters_enabled = true;
+            for (editor, text) in [
+                (&view.query_editor, query),
+                (&view.replacement_editor, replacement),
+                (&view.excluded_files_editor, excluded_files),
+            ] {
+                editor.update(cx, |editor, cx| editor.set_text(text, window, cx));
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn dispatch_replace_all(search_view: &Entity<ProjectSearchView>, cx: &mut VisualTestContext) {
+        search_view.update_in(cx, |view, window, cx| {
+            window.focus(&view.replacement_editor.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(ReplaceAll);
+        cx.run_until_parked();
+    }
+
+    async fn save_search_results(
+        project: &Entity<Project>,
+        search_view: &Entity<ProjectSearchView>,
+        cx: &mut VisualTestContext,
+    ) {
+        search_view
+            .update_in(cx, |view, window, cx| {
+                view.save(
+                    SaveOptions {
+                        format: false,
+                        force_format: false,
+                        autosave: false,
+                    },
+                    project.clone(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    async fn read_files(
+        project: &Entity<Project>,
+        paths: &[&str],
+        cx: &mut VisualTestContext,
+    ) -> Vec<String> {
+        let fs = project.read_with(cx, |project, _| project.fs().clone());
+        let mut contents = Vec::new();
+        for path in paths {
+            contents.push(fs.load(path.as_ref()).await.unwrap());
+        }
+        contents
     }
 
     #[gpui::test]
