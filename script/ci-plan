@@ -693,24 +693,25 @@ def failed_packages(junit_file: Path) -> set[str]:
     }
 
 
-def shard_passes(shard: dict[str, str], report_directory: Path) -> set[str]:
+def shard_passes(shard: dict[str, str], index: int, reports: Path) -> set[str]:
     packages = set(shard["packages"].split())
-    exit_code_file = report_directory / "exit-code"
-    if not exit_code_file.exists():
+    # The action that downloads the reports makes a folder for each only if there are several.
+    exit_code_file = next(reports.rglob(f"exit-code-{index}"), None)
+    if exit_code_file is None:
         return set()
     exit_code = int(exit_code_file.read_text(encoding="utf-8"))
     if exit_code == 0:
         return packages
     if exit_code != NEXTEST_TESTS_FAILED:
         return set()
-    failed = failed_packages(report_directory / "junit.xml")
+    failed = failed_packages(exit_code_file.with_name(f"junit-{index}.xml"))
     return packages - failed if failed else set()
 
 
 def passed_keys(plan_content: dict, reports: Path, job_results: dict[str, dict]) -> set[str]:
     failed: set[str] = set()
     for index, shard in enumerate(plan_content["shards"]):
-        failed |= set(shard["packages"].split()) - shard_passes(shard, reports / f"junit-{index}")
+        failed |= set(shard["packages"].split()) - shard_passes(shard, index, reports)
     keys = {key for name, key in plan_content["tests"].items() if name not in failed}
     keys |= {
         key

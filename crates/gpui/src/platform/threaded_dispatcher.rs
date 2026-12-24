@@ -78,6 +78,7 @@ struct TimerQueue {
 struct TimerQueueState {
     heap: BinaryHeap<TimerEntry>,
     next_seq: u64,
+    held: bool,
 }
 
 struct TimerEntry {
@@ -152,6 +153,7 @@ impl ThreadedDispatcher {
             state: Mutex::new(TimerQueueState {
                 heap: BinaryHeap::new(),
                 next_seq: 0,
+                held: false,
             }),
             condvar: Condvar::new(),
         });
@@ -163,6 +165,10 @@ impl ThreadedDispatcher {
                 .spawn(move || {
                     let mut state = timers.state.lock();
                     loop {
+                        if state.held {
+                            timers.condvar.wait(&mut state);
+                            continue;
+                        }
                         let Some(entry) = state.heap.peek() else {
                             timers.condvar.wait(&mut state);
                             continue;
@@ -382,6 +388,15 @@ impl ThreadedDispatcher {
         canceled
     }
 
+    /// Keeps timers from firing from now on, also those that become due.
+    ///
+    /// How many timers become due during a workload depends on how fast it
+    /// runs, so one that counts instructions would do different work each time.
+    #[cfg(any(test, feature = "bench-support"))]
+    pub(crate) fn hold_timers(&self) {
+        self.timers.state.lock().held = true;
+    }
+
     /// Describes the dispatcher's idle-tracking state, for diagnosing
     /// workloads that fail to reach quiescence.
     pub fn debug_state(&self) -> String {
@@ -404,10 +419,11 @@ impl ThreadedDispatcher {
 
     fn has_due_timer(&self) -> bool {
         let state = self.timers.state.lock();
-        state
-            .heap
-            .peek()
-            .is_some_and(|entry| entry.due <= Instant::now())
+        !state.held
+            && state
+                .heap
+                .peek()
+                .is_some_and(|entry| entry.due <= Instant::now())
     }
 
     fn main_queue_has_work(&self) -> bool {
@@ -518,6 +534,29 @@ mod tests {
         dispatcher.cancel_pending_timers();
         dispatcher.run_until_idle();
         assert!(dispatcher.is_idle());
+    }
+
+    #[test]
+    fn held_timers_do_not_fire_or_count_as_pending_work() {
+        let dispatcher = Arc::new(ThreadedDispatcher::new());
+        let background = BackgroundExecutor::new(dispatcher.clone());
+        let fired = Arc::new(AtomicBool::new(false));
+        dispatcher.hold_timers();
+        background
+            .spawn({
+                let fired = fired.clone();
+                let timer = background.timer(Duration::from_millis(1));
+                async move {
+                    timer.await;
+                    fired.store(true, Ordering::SeqCst);
+                }
+            })
+            .detach();
+
+        thread::sleep(Duration::from_millis(20));
+        dispatcher.run_until_idle();
+        assert!(dispatcher.is_idle());
+        assert!(!fired.load(Ordering::SeqCst));
     }
 
     #[test]

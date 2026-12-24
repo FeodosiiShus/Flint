@@ -30,6 +30,13 @@ impl OpenAgents {
         this
     }
 
+    /// A conversation in which nothing happens by itself.
+    pub fn with_still_conversation(steps: usize) -> Self {
+        let mut this = Self::with_conversation(steps);
+        this.app.settle_and_hold_timers();
+        this
+    }
+
     /// Two sessions with an agent among `count` stored ones.
     pub fn with_stored_sessions(count: usize) -> Self {
         let mut this = Self::with_steps(1);
@@ -39,6 +46,7 @@ impl OpenAgents {
         this.app.settle();
         this.add_session();
         this.add_session();
+        this.app.settle_and_hold_timers();
         this
     }
 
@@ -48,7 +56,7 @@ impl OpenAgents {
         this.app
             .update(|cx| this.scenario.start_turn(cx))
             .expect("the window is open");
-        this.app.settle();
+        this.app.settle_and_hold_timers();
         this
     }
 
