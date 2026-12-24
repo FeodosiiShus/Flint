@@ -4255,7 +4255,16 @@ mod tests {
 
     #[test]
     fn project_tab_metrics_scale_all_dimensions_linearly() {
-        for scale in [0.5_f32, 10.0 / 14.0, 1.0, 21.0 / 14.0, 2.0, 32.0 / 14.0] {
+        for scale in [
+            0.001_f32,
+            0.5,
+            10.0 / 14.0,
+            1.0,
+            21.0 / 14.0,
+            2.0,
+            32.0 / 14.0,
+            50.0 / 14.0,
+        ] {
             let metrics = ProjectTabMetrics::scaled(scale);
             assert_eq!(metrics.close_slot, PROJECT_TAB_CLOSE_SLOT * scale);
             assert_eq!(metrics.tab_padding_x, PROJECT_TAB_PADDING_X * scale);

@@ -4528,6 +4528,9 @@ mod extra_tests {
             "opencode run",
             "copilot --version",
             "aider --model gpt-4o",
+            "claude\t--resume",
+            "codex  exec",
+            "env NAME=1 gemini",
         ];
 
         for command in cases {
@@ -4573,6 +4576,10 @@ mod extra_tests {
             "unknown-agent",
             "claude-code",
             "open-code",
+            "wrapper-claude",
+            ".claude",
+            "claude2",
+            "!codex",
         ];
 
         for command in cases {
