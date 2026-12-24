@@ -7,6 +7,15 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # zed-font-kit passes CoreGraphics and CoreText types to and from gpui_macos, so these move
+    # only together with it. Ubuntu checks stay green when they do not.
+    ignore:
+      - dependency-name: cocoa
+        versions: [">=0.27"]
+      - dependency-name: core-graphics
+        versions: [">=0.25"]
+      - dependency-name: core-text
+        versions: [">=22"]
     # For 0.x crates Dependabot follows Cargo: 0.1 -> 0.2 is a major update.
     groups:
       # Pull request checks run only on Ubuntu, so these need a manual "Build macOS" run.
