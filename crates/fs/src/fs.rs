@@ -9,7 +9,7 @@ use slotmap::{KeyData, SlotMap};
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::time::Instant;
-use util::maybe;
+use util::{ResultExt as _, maybe};
 
 use anyhow::{Context as _, Result};
 use futures::stream::iter;
@@ -4105,21 +4105,77 @@ async fn location_on_disk(fs: &dyn Fs, path: &Path) -> PathBuf {
     }
 }
 
+/// A free name next to `path`, for something that takes its place or makes room for it.
+fn unused_sibling(fs: &dyn Fs, path: &Path) -> Result<PathBuf> {
+    let name = path.file_name().context("cannot replace the root")?;
+    (0..)
+        .map(|index| path.with_file_name(format!(".{}.replaced-{index}", name.to_string_lossy())))
+        .find(|candidate| !fs.path_exists(candidate))
+        .context("there is no unused name")
+}
+
+async fn remove_any(fs: &dyn Fs, path: &Path) -> Result<()> {
+    let is_folder = fs.read_link(path).await.is_err() && fs.is_dir(path).await;
+    let options = RemoveOptions {
+        recursive: true,
+        ignore_if_not_exists: true,
+    };
+    if is_folder {
+        fs.remove_dir(path, options).await
+    } else {
+        fs.remove_file(path, options).await
+    }
+}
+
+/// Copies a file, or a folder with everything in it. With `overwrite` the copy replaces what is
+/// at `target`, which stays as it was if anything goes wrong.
 pub async fn copy_recursive<'a>(
     fs: &'a dyn Fs,
     source: &'a Path,
     target: &'a Path,
     options: CopyOptions,
 ) -> Result<()> {
-    // Overwriting starts by removing the target, which would take the source with it.
-    if options.overwrite {
-        let source_location = location_on_disk(fs, source).await;
-        let target_location = location_on_disk(fs, target).await;
-        anyhow::ensure!(
-            !source_location.starts_with(target_location),
-            "cannot replace {target:?} with {source:?}, which is the same or inside it"
-        );
+    let replaces = options.overwrite && fs.path_exists(target);
+    if !replaces {
+        return copy_items(fs, source, target, options).await;
     }
+
+    // The source is followed if it is a link, so what counts is where it leads.
+    let source_location = fs.canonicalize(source).await?;
+    let target_location = location_on_disk(fs, target).await;
+    anyhow::ensure!(
+        !source_location.starts_with(target_location),
+        "cannot replace {target:?} with {source:?}, which is the same or inside it"
+    );
+
+    // A file that is written through a link replaces the content and keeps the link.
+    if fs.is_file(source).await && fs.read_link(target).await.is_ok() && fs.is_file(target).await {
+        return fs.copy_file(source, target, options).await;
+    }
+
+    let copy = unused_sibling(fs, target)?;
+    if let Err(error) = copy_items(fs, source, &copy, CopyOptions::default()).await {
+        remove_any(fs, &copy).await.log_err();
+        return Err(error);
+    }
+    let previous = unused_sibling(fs, target)?;
+    if let Err(error) = fs.rename(target, &previous, RenameOptions::default()).await {
+        remove_any(fs, &copy).await.log_err();
+        return Err(error);
+    }
+    if let Err(error) = fs.rename(&copy, target, RenameOptions::default()).await {
+        fs.rename(&previous, target, RenameOptions::default())
+            .await
+            .with_context(|| format!("the replaced item is now at {previous:?}"))?;
+        remove_any(fs, &copy).await.log_err();
+        return Err(error);
+    }
+    remove_any(fs, &previous)
+        .await
+        .with_context(|| format!("replaced {target:?}, but could not remove {previous:?}"))
+}
+
+async fn copy_items(fs: &dyn Fs, source: &Path, target: &Path, options: CopyOptions) -> Result<()> {
     // Links inside the source are copied as links: following them would duplicate their
     // targets, fail on dangling ones and recurse forever on cycles.
     let mut items = Vec::new();
@@ -4133,40 +4189,21 @@ pub async fn copy_recursive<'a>(
         } else {
             target.join(item_relative_path)
         };
-        if kind == ItemKind::Symlink {
-            if fs.read_link(&target_item).await.is_ok()
-                || fs.metadata(&target_item).await?.is_some()
-            {
-                if options.ignore_if_exists {
-                    continue;
-                }
-                anyhow::ensure!(options.overwrite, "{target_item:?} already exists");
-                fs.remove_file(&target_item, Default::default()).await?;
+        if kind == ItemKind::File {
+            fs.copy_file(&item, &target_item, options).await?;
+            continue;
+        }
+        if fs.path_exists(&target_item) {
+            if options.ignore_if_exists {
+                continue;
             }
+            anyhow::bail!("{target_item:?} already exists");
+        }
+        if kind == ItemKind::Symlink {
             fs.create_symlink(&target_item, fs.read_link(&item).await?)
                 .await?;
-        } else if kind == ItemKind::Directory {
-            if !options.overwrite && fs.metadata(&target_item).await.is_ok_and(|m| m.is_some()) {
-                if options.ignore_if_exists {
-                    continue;
-                } else {
-                    anyhow::bail!("{target_item:?} already exists");
-                }
-            }
-            if options.overwrite {
-                let _ = fs
-                    .remove_dir(
-                        &target_item,
-                        RemoveOptions {
-                            recursive: true,
-                            ignore_if_not_exists: true,
-                        },
-                    )
-                    .await;
-            }
-            fs.create_dir(&target_item).await?;
         } else {
-            fs.copy_file(&item, &target_item, options).await?;
+            fs.create_dir(&target_item).await?;
         }
     }
     Ok(())
