@@ -788,6 +788,11 @@ impl CommitTable {
             .map_or(0, |displayed| displayed.graph.row_count())
     }
 
+    #[cfg(test)]
+    pub(crate) fn displayed_commit_count(&self) -> usize {
+        self.row_count()
+    }
+
     fn sha_at_row(&self, row: usize) -> Option<Oid> {
         self.displayed.as_ref()?.graph.sha_at_row(row)
     }

@@ -15384,6 +15384,125 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
         assert!(error.to_string().contains("must not start with a dash"));
     }
 
+    /// Runs git through a script that adds a line to the returned file for every process.
+    #[cfg(unix)]
+    fn open_repository_counting_processes(
+        path: &Path,
+        cx: &TestAppContext,
+    ) -> (RealGitRepository, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let log = path.join(".git/processes");
+        let script = path.join(".git/counting-git");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let repository =
+            RealGitRepository::new(&path.join(".git"), None, Some(script), cx.executor()).unwrap();
+        (repository, log)
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_diff_bases_of_many_files_are_read_with_a_few_processes(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let path = repo_dir.path();
+        git_init_repo(path);
+        write_bytes(path, ".gitattributes", b"*.crlf text eol=crlf\n");
+        write_bytes(path, "windows.crlf", b"one\ntwo\n");
+        write_bytes(path, "sp ace \u{e9}.txt", b"space\n");
+        write_bytes(path, "new\nline.txt", b"newline\n");
+        write_bytes(path, "binary.dat", b"a\0b\n\nmissing\n");
+        write_bytes(path, "empty.txt", b"");
+        write_bytes(path, "no newline.txt", b"no newline");
+        fs::create_dir(path.join("folder")).unwrap();
+        write_bytes(path, "folder/inside.txt", b"inside\n");
+        for index in 0..30 {
+            write_bytes(
+                path,
+                &format!("{index}.txt"),
+                format!("committed {index}\n").as_bytes(),
+            );
+        }
+        git_command(path, ["add", "-A"]);
+        git_command(path, ["commit", "-m", "base"]);
+        for index in 0..30 {
+            write_bytes(
+                path,
+                &format!("{index}.txt"),
+                format!("staged {index}\n").as_bytes(),
+            );
+        }
+        write_bytes(path, "added.txt", b"added\n");
+        git_command(path, ["add", "-A"]);
+        write_bytes(path, "untracked.txt", b"untracked\n");
+
+        let mut expected = Vec::new();
+        for (file, committed, staged) in [
+            (
+                "windows.crlf",
+                Some("one\r\ntwo\r\n"),
+                Some("one\r\ntwo\r\n"),
+            ),
+            ("sp ace \u{e9}.txt", Some("space\n"), Some("space\n")),
+            ("new\nline.txt", Some("newline\n"), Some("newline\n")),
+            (
+                "binary.dat",
+                Some("a\0b\n\nmissing\n"),
+                Some("a\0b\n\nmissing\n"),
+            ),
+            ("empty.txt", Some(""), Some("")),
+            ("no newline.txt", Some("no newline"), Some("no newline")),
+            ("folder/inside.txt", Some("inside\n"), Some("inside\n")),
+            ("folder", None, None),
+            ("added.txt", None, Some("added\n")),
+            ("untracked.txt", None, None),
+        ] {
+            expected.push((format!("HEAD:{file}"), committed.map(str::to_string)));
+            expected.push((format!(":{file}"), staged.map(str::to_string)));
+        }
+        for index in 0..30 {
+            expected.push((
+                format!("HEAD:{index}.txt"),
+                Some(format!("committed {index}\n")),
+            ));
+            expected.push((format!(":{index}.txt"), Some(format!("staged {index}\n"))));
+        }
+
+        let (repository, log) = open_repository_counting_processes(path, cx);
+        let loaded = repository
+            .load_revisions_filtered(
+                expected
+                    .iter()
+                    .map(|(revision, _)| revision.clone())
+                    .collect(),
+            )
+            .await
+            .unwrap();
+        let processes = fs::read_to_string(log).unwrap();
+
+        for ((revision, expected), loaded) in expected.iter().zip(loaded) {
+            assert_eq!(
+                loaded.map(|contents| String::from_utf8(contents).unwrap()),
+                *expected,
+                "{revision}"
+            );
+        }
+        assert!(
+            processes.lines().count() <= 6,
+            "git was started {} times:\n{processes}",
+            processes.lines().count()
+        );
+    }
+
     #[gpui::test]
     async fn test_load_revisions_filtered_applies_the_eol_filter_that_load_revisions_skips(
         cx: &mut TestAppContext,
