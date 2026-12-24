@@ -2609,3 +2609,82 @@ async fn panel_select_first_when_list_empty_keeps_no_selection(cx: &mut TestAppC
     perform_step(&panel, Step::First, cx);
     assert_eq!(panel.read_with(cx, |panel, _| panel.selection), None);
 }
+
+#[gpui::test]
+async fn cut_and_paste_in_the_same_directory_keeps_the_file(cx: &mut TestAppContext) {
+    let (panel, fs, cx) = open_panel_with_tree(simple_tree(), cx).await;
+    select_entry(&panel, "b/c.txt", cx);
+    panel.update_in(cx, |panel, window, cx| panel.cut(&Cut, window, cx));
+    panel.update_in(cx, |panel, window, cx| panel.paste(&Paste, window, cx));
+    cx.executor().run_until_parked();
+
+    assert!(fs.is_file(Path::new(path!("/root/b/c.txt"))).await);
+    assert!(!fs.is_file(Path::new(path!("/root/b/c copy.txt"))).await);
+}
+
+#[gpui::test]
+async fn pasting_two_same_named_files_keeps_both(cx: &mut TestAppContext) {
+    let (panel, fs, cx) = open_panel_with_tree(
+        json!({
+            "a": { "notes.txt": "from a" },
+            "b": { "notes.txt": "from b" },
+            "c": {},
+        }),
+        cx,
+    )
+    .await;
+    for directory in ["a", "b"] {
+        let entry_id = selected_for(&panel, directory, cx).entry_id;
+        panel.update_in(cx, |panel, window, cx| {
+            panel.toggle_expanded(entry_id, window, cx)
+        });
+        cx.run_until_parked();
+    }
+    let first = selected_for(&panel, "a/notes.txt", cx);
+    let second = selected_for(&panel, "b/notes.txt", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.selection = Some(second);
+        panel.marked_entries = vec![first, second];
+        panel.copy(&Copy, window, cx);
+        panel.marked_entries.clear();
+    });
+    select_entry(&panel, "c", cx);
+    panel.update_in(cx, |panel, window, cx| panel.paste(&Paste, window, cx));
+    cx.executor().run_until_parked();
+
+    let mut contents = Vec::new();
+    for name in [path!("/root/c/notes.txt"), path!("/root/c/notes copy.txt")] {
+        contents.push(fs.load(Path::new(name)).await.ok());
+    }
+    contents.sort();
+    assert_eq!(
+        contents,
+        [Some("from a".to_string()), Some("from b".to_string())]
+    );
+}
+
+#[gpui::test]
+async fn deleting_a_folder_warns_about_unsaved_files_inside_it(cx: &mut TestAppContext) {
+    let (panel, _fs, cx) = open_panel_with_tree(simple_tree(), cx).await;
+    let project = panel.read_with(cx, |panel, _| panel.project.clone());
+    let worktree_id = selected_for(&panel, "b", cx).worktree_id;
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_buffer((worktree_id, rel_path("b/c.txt")), cx)
+        })
+        .await
+        .expect("open the buffer");
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "unsaved")], None, cx));
+    cx.run_until_parked();
+
+    select_entry(&panel, "b", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.delete(&Delete { skip_prompt: false }, window, cx)
+    });
+    let (message, _) = cx.pending_prompt().expect("delete prompt");
+    assert_eq!(
+        message,
+        "Are you sure you want to permanently delete `b`?\n\n\
+         It has unsaved changes, which will be lost."
+    );
+}

@@ -439,6 +439,18 @@ impl UndoMessage {
     }
 }
 
+fn dirty_buffers_within(project: &Project, paths: &[&ProjectPath], cx: &App) -> usize {
+    project
+        .dirty_buffers(cx)
+        .filter(|dirty_path| {
+            paths.iter().any(|path| {
+                dirty_path.worktree_id == path.worktree_id
+                    && dirty_path.path.starts_with(&path.path)
+            })
+        })
+        .count()
+}
+
 fn project_path_display(
     project: &Project,
     project_path: &ProjectPath,
@@ -932,7 +944,10 @@ impl Inner {
         })?;
 
         let Some((pane, item)) = open_item else {
-            return self.trash_prompt(&[name], 0, cx).await;
+            let dirty_buffers = self.workspace.update(cx, |workspace, cx| {
+                dirty_buffers_within(workspace.project().read(cx), &[project_path], cx)
+            })?;
+            return self.trash_prompt(&[name], dirty_buffers, cx).await;
         };
 
         let mut async_window_cx = self
@@ -968,10 +983,7 @@ impl Inner {
         let (names, dirty_buffers) = self.workspace.update(cx, |workspace, cx| {
             let project = workspace.project().read(cx);
             let path_style = project.path_style(cx);
-            let dirty_buffers = project
-                .dirty_buffers(cx)
-                .filter(|dirty_path| trash_paths.contains(&dirty_path))
-                .count();
+            let dirty_buffers = dirty_buffers_within(project, &trash_paths, cx);
             let names = trash_paths
                 .iter()
                 .map(|project_path| project_path_display(project, project_path, path_style, cx))
