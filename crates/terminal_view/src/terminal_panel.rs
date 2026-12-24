@@ -3337,12 +3337,7 @@ mod tests {
         let recorded = launched.lock().unwrap().clone();
         assert_eq!(
             recorded,
-            vec![
-                folder.clone(),
-                folder.clone(),
-                folder.clone(),
-                other_folder.clone()
-            ]
+            vec![folder.clone(), folder.clone(), folder, other_folder]
         );
         window_handle
             .read_with(cx, |multi_workspace, cx| {
