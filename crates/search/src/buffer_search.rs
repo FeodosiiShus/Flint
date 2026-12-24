@@ -16,7 +16,6 @@ use collections::HashMap;
 use editor::{
     DiffStyleControls, Editor, EditorSettings, MultiBufferOffset, SplittableEditor,
     actions::{Backtab, FoldAll, Tab, ToggleFoldAll, ToggleSoftWrap, UnfoldAll},
-    scroll::Autoscroll,
 };
 use futures::channel::oneshot;
 use gpui::{
@@ -117,7 +116,7 @@ impl Render for BufferSearchBar {
                 .and_then(|item| item.act_as_type(TypeId::of::<Editor>(), cx))
                 .and_then(|item| item.downcast::<Editor>().ok())
                 .map(|editor: Entity<Editor>| editor.read(cx).has_any_buffer_folded(cx))
-                .unwrap_or_default();
+                .is_none();
             let (icon, tooltip_label) = if is_collapsed {
                 (IconName::ChevronUpDown, "Expand All Files")
             } else {
@@ -1161,7 +1160,6 @@ impl BufferSearchBar {
                     let len = query_buffer.len(cx);
                     query_buffer.edit([(MultiBufferOffset(0)..len, query)], None, cx);
                 });
-                query_editor.request_autoscroll(Autoscroll::fit(), cx);
             });
             self.set_search_options(options, cx);
             self.clear_matches(window, cx);
