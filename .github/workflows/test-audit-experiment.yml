@@ -1,0 +1,66 @@
+name: Test audit experiment
+on:
+  push:
+    branches: [claude/test-base-audit]
+permissions:
+  contents: read
+concurrency:
+  group: test-audit-experiment
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  experiment:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - name: fakes
+            run: |
+              git show origin/main:crates/fs/src/fs.rs | python3 -c '
+              import sys
+              text = sys.stdin.read()
+              link = "            .unwrap();\n        state.emit_event([(path, Some(PathEventKind::Created))]);\n\n        Ok(())"
+              moved = "                    unreachable!()\n                }\n            })\n            .unwrap();"
+              assert text.count(link) == 1 and text.count(moved) == 1
+              text = text.replace(link, link.replace(".unwrap()", "?", 1)).replace(moved, moved.replace("\n            .unwrap()", "?", 1))
+              open("crates/fs/src/fs.rs", "w").write(text)'
+              git checkout origin/main -- crates/fs/src/fake_git_repo.rs
+              cargo nextest run --locked --profile ci -p fs --tests \
+                -E 'test(contract) | test(copying_a_file_onto_itself) | test(copy_recursive_keeps) | test(copy_recursive_replaces)' > before.log 2>&1 || true
+              grep -aE -A3 "[0-9]+ differences$|panicked|^error|  (PASS|FAIL) " before.log | sed "s/^/BEFORE /" || true
+              git checkout "$GITHUB_SHA" -- crates/fs
+              script/weak-tests search --in-place --minutes 25
+          - name: reading
+            run: |
+              cp script/experiment/reading.py "$RUNNER_TEMP/reading.py"
+              for revision in origin/main "$GITHUB_SHA"; do
+                git checkout --quiet "$revision"
+                python3 "$RUNNER_TEMP/reading.py" "${revision:0:11}"
+              done
+          - name: git
+            run: script/weak-tests git --in-place --minutes 30
+          - name: agents_window
+            run: script/weak-tests agents_window --in-place --minutes 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-tests
+          test-environment: "true"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+      - name: Run
+        run: |
+          git config --global user.name "Flint CI"
+          git config --global user.email "flint-ci@users.noreply.github.com"
+          ${{ matrix.run }}
