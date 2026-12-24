@@ -3718,6 +3718,7 @@ mod tests {
         const REPORT_FOCUS: &[u8] = b"\x1b[?1004h";
         const STOP_REPORTING_FOCUS: &[u8] = b"\x1b[?1004l";
         const FOCUS_IN: &[u8] = b"\x1b[I";
+        const FOCUS_OUT: &[u8] = b"\x1b[O";
 
         let (project, _workspace, window_handle) = init_test_with_window(cx).await;
         let (pane, terminal, _terminal_view) =
@@ -3734,16 +3735,23 @@ mod tests {
         for (while_shown, while_hidden, expects_report) in [
             (REPORT_FOCUS, STOP_REPORTING_FOCUS, false),
             (STOP_REPORTING_FOCUS, REPORT_FOCUS, true),
+            (REPORT_FOCUS, REPORT_FOCUS, true),
         ] {
             show_tab(0, &mut cx);
             terminal.update(&mut cx, |terminal, cx| {
                 terminal.write_raw_output(while_shown, cx)
             });
             cx.run_until_parked();
+            terminal.update(&mut cx, |terminal, _| terminal.take_pty_write_log());
             show_tab(1, &mut cx);
+            let written = terminal.update(&mut cx, |terminal, _| terminal.take_pty_write_log());
+            assert_eq!(
+                written.iter().any(|bytes| bytes == FOCUS_OUT),
+                while_shown == REPORT_FOCUS,
+                "written to the program: {written:?}"
+            );
             terminal.update(&mut cx, |terminal, cx| {
-                terminal.write_raw_output(while_hidden, cx);
-                terminal.take_pty_write_log();
+                terminal.write_raw_output(while_hidden, cx)
             });
             cx.run_until_parked();
 
@@ -3844,6 +3852,16 @@ mod tests {
         cx.executor().allow_parking();
         let (_, workspace) = init_test(cx).await;
         let project = Project::test(project::RealFs::new(None, cx.executor()), [], cx).await;
+        let messages = Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let messages = messages.clone();
+            cx.subscribe(&project, move |_, event, _| {
+                if let project::Event::Toast { message, .. } = event {
+                    messages.borrow_mut().push(message.clone());
+                }
+            })
+        })
+        .detach();
 
         let tree = util::test::TempTree::new(serde_json::json!({ "worktrees": { "feature": {} } }));
         let parent = tree.path().canonicalize().unwrap().join("worktrees");
@@ -3855,6 +3873,7 @@ mod tests {
             .await
             .unwrap();
         assert_opens_in(&terminal, &folder, cx).await;
+        assert!(messages.borrow().is_empty());
         std::fs::remove_dir(&folder).unwrap();
 
         let restored = project
@@ -3864,6 +3883,9 @@ mod tests {
             .await
             .unwrap();
         assert_opens_in(&restored, &parent, cx).await;
+        let message = messages.borrow().last().cloned().expect("the user is told");
+        assert!(message.contains(folder.to_str().unwrap()), "{message}");
+        assert!(message.contains(parent.to_str().unwrap()), "{message}");
 
         let window = cx.add_window(|window, cx| {
             TerminalView::new(
