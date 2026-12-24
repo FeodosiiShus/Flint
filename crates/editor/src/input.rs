@@ -781,20 +781,20 @@ impl Editor {
             return;
         }
 
-        let buffer = self.buffer.read(cx);
-        let snapshot = buffer.snapshot(cx);
+        let display_snapshot = self.display_snapshot(cx);
+        let snapshot = self.buffer.read(cx).snapshot(cx);
 
         let mut edits = Vec::new();
         let mut rows = Vec::new();
 
         for (rows_inserted, selection) in self
             .selections
-            .all_adjusted(&self.display_snapshot(cx))
+            .all_adjusted(&display_snapshot)
             .into_iter()
             .enumerate()
         {
-            let cursor = selection.head();
-            let row = cursor.row;
+            // A line with a fold spans several buffer rows.
+            let row = display_snapshot.prev_line_boundary(selection.head()).0.row;
 
             let start_of_line = snapshot.clip_point(Point::new(row, 0), Bias::Left);
 
@@ -854,9 +854,10 @@ impl Editor {
         let mut rows: Vec<Option<u32>> = Vec::new();
         let mut rows_inserted = 0;
 
-        for selection in self.selections.all_adjusted(&self.display_snapshot(cx)) {
-            let cursor = selection.head();
-            let row = cursor.row;
+        let display_snapshot = self.display_snapshot(cx);
+        for selection in self.selections.all_adjusted(&display_snapshot) {
+            // A line with a fold spans several buffer rows.
+            let row = display_snapshot.next_line_boundary(selection.head()).0.row;
 
             let point = Point::new(row, 0);
             let Some((buffer_handle, buffer_point)) =

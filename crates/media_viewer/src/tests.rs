@@ -1191,3 +1191,20 @@ async fn failed_backend_is_replaced_by_its_fallback(cx: &mut TestAppContext) {
     cx.simulate_click(play_bounds.center(), Modifiers::none());
     assert_eq!(fallback_state.borrow().plays, 1);
 }
+
+#[gpui::test]
+async fn single_image_file_tab_is_named_after_the_file(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "photo.png": "" })).await;
+    fs.insert_file("/root/photo.png", TEST_PNG.to_vec()).await;
+    let project = Project::test(fs.clone(), [Path::new("/root/photo.png")], cx).await;
+    let worktree_id = first_worktree_id(&project, cx);
+    let (workspace, cx) =
+        cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+
+    let handle = open_path(&workspace, worktree_id, "", false, cx).await;
+
+    let title = cx.read(|cx| handle.tab_content_text(0, cx));
+    assert_eq!(title.to_string(), "photo.png");
+}

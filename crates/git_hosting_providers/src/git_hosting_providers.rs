@@ -1,15 +1,16 @@
 mod providers;
 mod settings;
 
+use std::str::FromStr;
 use std::sync::Arc;
 
 use anyhow::Context as _;
 use anyhow::Result;
 use git::GitHostingProviderRegistry;
+use git::RemoteUrl;
 use git::repository::GitRepository;
 use gpui::App;
 use url::Url;
-use util::maybe;
 
 pub use crate::providers::*;
 pub use crate::settings::*;
@@ -59,18 +60,25 @@ pub async fn register_additional_providers(
 }
 
 pub fn get_host_from_git_remote_url(remote_url: &str) -> Result<String> {
-    maybe!({
-        if let Some(remote_url) = remote_url.strip_prefix("git@")
-            && let Some((host, _)) = remote_url.trim_start_matches("git@").split_once(':')
-        {
-            return Some(host.to_string());
-        }
+    RemoteUrl::from_str(remote_url)
+        .ok()
+        .and_then(|remote_url| remote_url.host_str().map(|host| host.to_string()))
+        .context("URL has no host")
+}
 
-        Url::parse(remote_url)
-            .ok()
-            .and_then(|remote_url| remote_url.host_str().map(|host| host.to_string()))
-    })
-    .context("URL has no host")
+/// The address of the web pages of the instance that serves `remote_url`. The port of an SSH
+/// remote is not the port of the web pages.
+pub(crate) fn self_hosted_base_url(remote_url: &str) -> Result<Url> {
+    let host = get_host_from_git_remote_url(remote_url)?;
+    let mut base_url = Url::parse(&format!("https://{host}"))?;
+    let web_port = RemoteUrl::from_str(remote_url)
+        .ok()
+        .filter(|remote_url| matches!(remote_url.scheme(), "http" | "https"))
+        .and_then(|remote_url| remote_url.port());
+    if base_url.set_port(web_port).is_err() {
+        anyhow::bail!("{remote_url} cannot have a port");
+    }
+    Ok(base_url)
 }
 
 #[cfg(test)]

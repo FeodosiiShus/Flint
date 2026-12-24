@@ -5596,6 +5596,23 @@ impl Editor {
                             .collect::<String>();
 
                         if !line_text_after_indent.is_empty() {
+                            // Removing a comment marker is only safe when the text moves into
+                            // another comment; otherwise it turns the comment into code.
+                            let joins_into_comment = {
+                                let text_before_join = snapshot
+                                    .text_for_range(
+                                        Point::new(row.0, snapshot.indent_size_for_line(row).len)
+                                            ..end_of_line,
+                                    )
+                                    .collect::<String>();
+                                language_scope
+                                    .line_comment_prefixes()
+                                    .iter()
+                                    .any(|prefix| text_before_join.starts_with(prefix.trim_end()))
+                                    || snapshot.language_scope_at(end_of_line).is_some_and(
+                                        |scope| scope.override_name() == Some("comment"),
+                                    )
+                            };
                             let block_prefixes = language_scope
                                 .block_comment()
                                 .into_iter()
@@ -5609,6 +5626,7 @@ impl Editor {
                             let comment_prefixes = language_scope
                                 .line_comment_prefixes()
                                 .iter()
+                                .filter(|_| joins_into_comment)
                                 .map(|p| p.as_ref())
                                 .chain(block_prefixes)
                                 .map(|prefix| (prefix, false));
@@ -7142,7 +7160,7 @@ impl Editor {
         let buffer = self.buffer.read(cx).snapshot(cx);
 
         let mut new_selections = Vec::new();
-        let mut edits = Vec::new();
+        let mut ranges = Vec::<Range<Point>>::new();
 
         for selection in self.selections.all_adjusted(&self.display_snapshot(cx)) {
             let selection_is_empty = selection.is_empty();
@@ -7157,8 +7175,14 @@ impl Editor {
                 )
             };
 
-            let old_text = buffer.text_for_range(start..end).collect::<String>();
-            let new_text = callback(&old_text);
+            let range = buffer.offset_to_point(start)..buffer.offset_to_point(end);
+            match ranges.last_mut() {
+                // Several cursors in one word name the same text, which is transformed once.
+                Some(previous) if range.start < previous.end => {
+                    previous.end = previous.end.max(range.end);
+                }
+                _ => ranges.push(range),
+            }
 
             new_selections.push(Selection {
                 start: buffer.anchor_before(start),
@@ -7167,11 +7191,16 @@ impl Editor {
                 id: selection.id,
                 reversed: selection.reversed,
             });
-
-            if new_text != old_text {
-                edits.push((start..end, new_text));
-            }
         }
+
+        let edits = ranges
+            .into_iter()
+            .filter_map(|range| {
+                let old_text = buffer.text_for_range(range.clone()).collect::<String>();
+                let new_text = callback(&old_text);
+                (new_text != old_text).then_some((range, new_text))
+            })
+            .collect::<Vec<_>>();
 
         if edits.is_empty() {
             return;
@@ -7274,7 +7303,7 @@ impl Editor {
                     // When duplicating upward, we need to insert before the current line.
                     // If we're on the last line and it doesn't end with a newline,
                     // we need to add a newline before the duplicated content.
-                    let needs_leading_newline = rows.end.0 >= buffer.max_point().row
+                    let needs_leading_newline = rows.end.0 > buffer.max_point().row
                         && buffer.max_point().column > 0
                         && !text.ends_with('\n');
 

@@ -478,6 +478,7 @@ pub fn replace_top_level_array_value_in_json_text(
 
     if new_value.is_none() && key_path.is_empty() {
         let mut remove_range = text_range;
+        let mut replacement = String::new();
         if index == 0 {
             while cursor.goto_next_sibling()
                 && (cursor.node().is_extra() || cursor.node().is_missing())
@@ -511,10 +512,26 @@ pub fn replace_top_level_array_value_in_json_text(
                 && (cursor.node().is_extra() || cursor.node().is_missing())
             {}
             if cursor.node().kind() == "," {
-                remove_range.start = cursor.node().range().start_byte;
+                let comma_range = cursor.node().byte_range();
+                // Comments between the comma and the removed element stay, as they may
+                // describe the element before it.
+                let comments = text[comma_range.end..remove_range.start].trim_end();
+                remove_range.start = comma_range.start;
+                if !comments.is_empty() {
+                    replacement = comments.to_string();
+                    // A comma or bracket left on a line comment's line would become part of it.
+                    let rest = &text[remove_range.end..];
+                    if rest.trim_start().starts_with(',') {
+                        remove_range.end += rest.len() - rest.trim_start().len() + 1;
+                    }
+                    let rest = text[remove_range.end..].trim_start_matches([' ', '\t']);
+                    if !rest.starts_with(['\n', '\r']) {
+                        replacement.push('\n');
+                    }
+                }
             }
         }
-        (remove_range, String::new())
+        (remove_range, replacement)
     } else {
         if let Some(array_replacement) = handle_possible_array_value(
             &cursor.node(),
@@ -2776,6 +2793,28 @@ mod tests {
             find_value_range_in_json_text(r#"{"a": 1}"#, &["a", "b"]),
             None
         );
+    }
+
+    #[test]
+    fn array_remove_later_element_keeps_surrounding_comments() {
+        #[track_caller]
+        fn check_remove_second(input: &str, expected: &str) {
+            let (range, replacement) =
+                replace_top_level_array_value_in_json_text(input, &[] as &[&str], None, None, 1, 2);
+            let mut result = input.to_string();
+            result.replace_range(range, &replacement);
+            pretty_assertions::assert_eq!(expected, result);
+        }
+
+        check_remove_second(
+            "[\n  {\"a\": 1}, // about a\n  {\"b\": 2}\n]",
+            "[\n  {\"a\": 1} // about a\n]",
+        );
+        check_remove_second(
+            "[\n  {\"a\": 1}, // about a\n  {\"b\": 2},\n]",
+            "[\n  {\"a\": 1} // about a\n]",
+        );
+        check_remove_second("[1, // about one\n 2]", "[1 // about one\n]");
     }
 
     #[test]

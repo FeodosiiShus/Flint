@@ -938,3 +938,73 @@ async fn test_section_navigation_jumps_between_sections(cx: &mut TestAppContext)
         "PageDown jumps to the next section like IntelliJ's macOS keymap"
     );
 }
+
+#[gpui::test]
+async fn test_secondary_confirm_on_text_match_opens_it_in_a_split(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            path!("/dir"),
+            json!({ "open.md": "", "notes.md": "find the qzneedle here\n" }),
+        )
+        .await;
+    let project = Project::test(app_state.fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let (workspace, cx) = build_workspace(project.clone(), cx);
+    let worktree_id = project.update(cx, |project, cx| {
+        project.worktrees(cx).next().unwrap().read(cx).id()
+    });
+    workspace
+        .update_in(cx, |workspace, window, cx| {
+            let path = ProjectPath {
+                worktree_id,
+                path: rel_path("open.md").into(),
+            };
+            workspace.open_path(path, None, true, window, cx)
+        })
+        .await
+        .unwrap();
+
+    let picker = open_search_everywhere(Some(Tab::Text), &workspace, cx);
+    type_query(cx, "qzneedle");
+    assert_eq!(selected_entry(&picker, cx), "notes.md:1");
+
+    cx.dispatch_action(menu::SecondaryConfirm);
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.panes().len(), 2);
+    });
+}
+
+#[gpui::test]
+async fn test_single_file_worktree_preview_points_at_the_file(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree(path!("/dir"), json!({ "a.txt": "" })).await;
+    fs.insert_tree(path!("/external"), json!({ "notes.txt": "" }))
+        .await;
+    let project = Project::test(
+        app_state.fs.clone(),
+        [
+            path!("/dir").as_ref(),
+            path!("/external/notes.txt").as_ref(),
+        ],
+        cx,
+    )
+    .await;
+    let (workspace, cx) = build_workspace(project, cx);
+
+    let picker = open_search_everywhere(Some(Tab::Files), &workspace, cx);
+    type_query(cx, "notes");
+    picker.update(cx, |picker, cx| {
+        let delegate = &picker.delegate;
+        let path_match = delegate.results.files.first().expect("a file match");
+        assert_eq!(
+            delegate.abs_path_for_file_match(path_match, cx),
+            Some(std::path::PathBuf::from(path!("/external/notes.txt")))
+        );
+    });
+}

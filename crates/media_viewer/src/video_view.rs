@@ -17,7 +17,7 @@ use workspace::{
 };
 
 use crate::{
-    MediaViewerEvent, tab_title,
+    MediaViewerEvent, file_tab_title,
     video_item::VideoItem,
     video_player::{PlaybackStatus, VideoBackend, VideoFrame, create_video_backend},
 };
@@ -464,7 +464,8 @@ impl Item for VideoView {
     type Event = MediaViewerEvent;
 
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {
-        tab_title(Some(self.item.read(cx).path()), detail, cx)
+        let item = self.item.read(cx);
+        file_tab_title(item.path(), item.abs_path(cx), detail, cx)
     }
 
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {

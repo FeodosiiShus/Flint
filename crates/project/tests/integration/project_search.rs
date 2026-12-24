@@ -1,8 +1,14 @@
-use std::{path::Path, sync::Arc};
+use std::{ops::Range, path::Path, sync::Arc};
 
 use crate::init_test;
 use fs::FakeFs;
-use project::{Project, ProjectEntryId, project_search::PathInclusionMatcher, search::SearchQuery};
+use gpui::{Entity, TestAppContext};
+use language::OffsetRangeExt as _;
+use project::{
+    Project, ProjectEntryId,
+    project_search::PathInclusionMatcher,
+    search::{SearchQuery, SearchResult},
+};
 use serde_json::json;
 use settings::Settings;
 use util::{
@@ -111,4 +117,153 @@ async fn test_path_inclusion_matcher(cx: &mut gpui::TestAppContext) {
         &worktree_snapshot,
         &worktree_settings
     ));
+}
+
+async fn matched_ranges(
+    project: &Entity<Project>,
+    query: SearchQuery,
+    cx: &mut TestAppContext,
+) -> Vec<(String, Vec<Range<usize>>)> {
+    let results = project.update(cx, |project, cx| project.search(query, cx));
+    let mut matches = Vec::new();
+    while let Ok(result) = results.rx.recv().await {
+        match result {
+            SearchResult::Buffer { buffer, ranges } => matches.push((buffer, ranges)),
+            SearchResult::LimitReached | SearchResult::WaitingForScan | SearchResult::Searching => {
+            }
+        }
+    }
+    let mut matches = matches
+        .into_iter()
+        .filter(|(_, ranges)| !ranges.is_empty())
+        .map(|(buffer, ranges)| {
+            buffer.read_with(cx, |buffer, cx| {
+                let path = buffer
+                    .file()
+                    .map(|file| file.full_path(cx).to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let ranges = ranges
+                    .iter()
+                    .map(|range| range.to_offset(buffer))
+                    .collect::<Vec<_>>();
+                (path, ranges)
+            })
+        })
+        .collect::<Vec<_>>();
+    matches.sort_by(|(a, _), (b, _)| a.cmp(b));
+    matches
+}
+
+#[gpui::test]
+async fn test_open_files_search_with_full_path_filters(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/first"), json!({ "a.rs": "needle" }))
+        .await;
+    fs.insert_tree(path!("/second"), json!({ "b.rs": "needle" }))
+        .await;
+    let project = Project::test(
+        fs,
+        [path!("/first").as_ref(), path!("/second").as_ref()],
+        cx,
+    )
+    .await;
+    let mut buffers = Vec::new();
+    for path in [path!("/first/a.rs"), path!("/second/b.rs")] {
+        buffers.push(
+            project
+                .update(cx, |project, cx| project.open_local_buffer(path, cx))
+                .await
+                .unwrap(),
+        );
+    }
+
+    let query = SearchQuery::text(
+        "needle",
+        false,
+        true,
+        false,
+        PathMatcher::new(["first"], PathStyle::Unix).unwrap(),
+        PathMatcher::default(),
+        true,
+        Some(buffers),
+    )
+    .unwrap();
+    assert_eq!(
+        matched_ranges(&project, query, cx).await,
+        vec![("first/a.rs".to_string(), vec![0..6])]
+    );
+}
+
+#[gpui::test]
+async fn test_search_unsaved_new_file_respects_path_filters(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dir"), json!({ "a.rs": "needle" }))
+        .await;
+    let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+    let new_file = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/dir/new.txt"), cx)
+        })
+        .await
+        .unwrap();
+    new_file.update(cx, |buffer, cx| buffer.edit([(0..0, "needle")], None, cx));
+
+    let query = SearchQuery::text(
+        "needle",
+        false,
+        true,
+        false,
+        PathMatcher::new(["*.rs"], PathStyle::Unix).unwrap(),
+        PathMatcher::default(),
+        false,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        matched_ranges(&project, query, cx).await,
+        vec![("dir/a.rs".to_string(), vec![0..6])]
+    );
+}
+
+#[gpui::test]
+async fn test_search_ignored_dir_with_root_name_in_include(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/first"),
+        json!({
+            ".gitignore": "generated\n",
+            "generated": { "a.rs": "needle" },
+        }),
+    )
+    .await;
+    fs.insert_tree(path!("/second"), json!({ "b.rs": "needle" }))
+        .await;
+    let project = Project::test(
+        fs,
+        [path!("/first").as_ref(), path!("/second").as_ref()],
+        cx,
+    )
+    .await;
+
+    let query = SearchQuery::text(
+        "needle",
+        false,
+        true,
+        true,
+        PathMatcher::new(["first/generated/**"], PathStyle::Unix).unwrap(),
+        PathMatcher::default(),
+        true,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        matched_ranges(&project, query, cx).await,
+        vec![("first/generated/a.rs".to_string(), vec![0..6])]
+    );
 }

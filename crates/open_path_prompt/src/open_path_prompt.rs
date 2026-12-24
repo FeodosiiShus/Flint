@@ -361,11 +361,12 @@ impl PickerDelegate for OpenPathDelegate {
                                     let mut new_id = None;
                                     entries.retain(|entry| {
                                         new_id = new_id.max(Some(entry.path.id));
-                                        if entry.path.string == suffix {
-                                            exists = true;
-                                            is_dir = entry.is_dir;
+                                        if entry.path.string != suffix {
+                                            return true;
                                         }
-                                        !exists || is_dir
+                                        exists = true;
+                                        is_dir = entry.is_dir;
+                                        is_dir
                                     });
 
                                     let new_id = new_id.map(|id| id + 1).unwrap_or(0);

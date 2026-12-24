@@ -476,6 +476,33 @@ async fn create_dir_undo(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+async fn create_nested_file_undo_removes_created_dirs(cx: &mut gpui::TestAppContext) {
+    let mut cx = TestContext::new(cx).await;
+
+    cx.create_file("files/nested/c.txt").await;
+    cx.assert_fs_state_is(&[
+        "a.txt",
+        "b.txt",
+        "files/",
+        "files/nested/",
+        "files/nested/c.txt",
+    ]);
+
+    cx.undo().await;
+    cx.answer("Trash");
+    cx.assert_fs_state_is(&["a.txt", "b.txt"]);
+
+    cx.redo().await;
+    cx.assert_fs_state_is(&[
+        "a.txt",
+        "b.txt",
+        "files/",
+        "files/nested/",
+        "files/nested/c.txt",
+    ]);
+}
+
+#[gpui::test]
 async fn cut_paste_undo(cx: &mut gpui::TestAppContext) {
     let mut cx = TestContext::new(cx).await;
 

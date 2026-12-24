@@ -63,7 +63,7 @@ impl GitHostingProvider for Tangled {
             return None;
         }
 
-        let mut path_segments = url.path_segments()?;
+        let mut path_segments = url.repository_segments()?.into_iter();
         // The owner is either a handle (e.g., `user.tngl.sh`, sometimes
         // prefixed with `@` in web URLs) or an AT Protocol DID (e.g.,
         // `did:plc:abc123`).

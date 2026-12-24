@@ -70,7 +70,7 @@ impl Item for ImageView {
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {
         let image = self.image.read(cx);
         let project_path = image.project_path(cx);
-        crate::tab_title(Some(&project_path), detail, cx)
+        crate::file_tab_title(&project_path, image.abs_path(cx), detail, cx)
     }
 
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString> {

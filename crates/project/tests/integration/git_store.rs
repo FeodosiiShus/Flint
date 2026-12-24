@@ -203,6 +203,66 @@ mod conflict_set_tests {
         );
     }
 
+    fn conflict_sides(text: &str) -> Vec<(String, String)> {
+        let buffer = Buffer::new(
+            ReplicaId::LOCAL,
+            BufferId::new(1).unwrap(),
+            text.to_string(),
+        );
+        let snapshot = buffer.snapshot();
+        ConflictSet::parse(&snapshot)
+            .conflicts
+            .iter()
+            .map(|conflict| {
+                (
+                    snapshot.text_for_range(conflict.ours.clone()).collect(),
+                    snapshot.text_for_range(conflict.theirs.clone()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_heading_underline_is_not_a_conflict_separator() {
+        let text = "\
+<<<<<<< HEAD
+Our title
+===========
+=======
+Their title
+============
+>>>>>>> branch
+";
+
+        assert_eq!(
+            conflict_sides(text),
+            [(
+                "Our title\n===========\n".to_string(),
+                "Their title\n============\n".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn test_unfinished_conflict_does_not_leak_into_the_next_one() {
+        let text = "\
+<<<<<<< HEAD
+one
+=======
+two
+<<<<<<< HEAD
+three
+=======
+four
+>>>>>>> branch
+";
+
+        assert_eq!(
+            conflict_sides(text),
+            [("three\n".to_string(), "four\n".to_string())]
+        );
+    }
+
     #[test]
     fn test_conflicts_in_range() {
         // Create a buffer with conflict markers

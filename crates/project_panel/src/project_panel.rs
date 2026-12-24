@@ -2345,10 +2345,20 @@ impl ProjectPanel {
 
             edited_entry_id = NEW_ENTRY_ID;
             new_project_path = (worktree_id, new_path).into();
+            let created_dirs = crate::undo::missing_parent_dirs(
+                worktree.read(cx),
+                worktree_id,
+                new_project_path.path.as_ref(),
+            );
             edit_task = self.project.update(cx, |project, cx| {
                 project.create_entry(new_project_path.clone(), is_dir, cx)
             });
-            changes = vec![Change::Created(new_project_path)];
+            changes = created_dirs
+                .into_iter()
+                .rev()
+                .map(Change::DirCreated)
+                .chain(std::iter::once(Change::Created(new_project_path)))
+                .collect();
         } else {
             let new_path = match entry.path.parent() {
                 Some(parent) => parent.join(&filename).into(),
@@ -3143,8 +3153,13 @@ impl ProjectPanel {
                 .iter()
                 .filter_map(|selection| {
                     let project_path = project.path_for_entry(selection.entry_id, cx)?;
-                    dirty_buffers +=
-                        project.dirty_buffers(cx).any(|path| path == project_path) as usize;
+                    dirty_buffers += project
+                        .dirty_buffers(cx)
+                        .filter(|path| {
+                            path.worktree_id == project_path.worktree_id
+                                && path.path.starts_with(&project_path.path)
+                        })
+                        .count();
 
                     Some((
                         selection.entry_id,
@@ -3829,6 +3844,7 @@ impl ProjectPanel {
         &self,
         source: &SelectedEntry,
         (worktree, target_entry): (Entity<Worktree>, &Entry),
+        claimed_paths: &HashSet<Arc<RelPath>>,
         cx: &App,
     ) -> Option<(Arc<RelPath>, Option<Range<usize>>)> {
         let mut new_path = target_entry.path.to_rel_path_buf();
@@ -3860,7 +3876,9 @@ impl ProjectPanel {
         let mut ix = 0;
         {
             let worktree = worktree.read(cx);
-            while worktree.entry_for_path(&new_path).is_some() {
+            while worktree.entry_for_path(&new_path).is_some()
+                || claimed_paths.contains(new_path.as_rel_path())
+            {
                 new_path.pop();
 
                 let mut new_file_name = file_name_without_extension.to_string();
@@ -3887,6 +3905,26 @@ impl ProjectPanel {
             }
         }
         Some((new_path.as_rel_path().into(), disambiguation_range))
+    }
+
+    fn is_entry_in_paste_directory(
+        &self,
+        source: &SelectedEntry,
+        (worktree, target_entry): (Entity<Worktree>, &Entry),
+        cx: &App,
+    ) -> bool {
+        let target_directory = if target_entry.is_file() || target_entry.id == source.entry_id {
+            target_entry.path.parent()
+        } else {
+            Some(target_entry.path.as_ref())
+        };
+        self.project
+            .read(cx)
+            .path_for_entry(source.entry_id, cx)
+            .is_some_and(|source_path| {
+                source_path.worktree_id == worktree.read(cx).id()
+                    && source_path.path.parent() == target_directory
+            })
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
@@ -3923,11 +3961,27 @@ impl ProjectPanel {
             }
 
             let mut paste_tasks = Vec::new();
+            let mut claimed_paths = HashSet::default();
             let mut disambiguation_range = None;
             let clip_is_cut = clipboard_entries.is_cut();
             for clipboard_entry in clipboard_entries.items() {
-                let (new_path, new_disambiguation_range) =
-                    self.create_paste_path(clipboard_entry, self.selected_sub_entry(cx)?, cx)?;
+                // Moving an entry into the directory it is already in would otherwise rename it.
+                if clip_is_cut
+                    && self.is_entry_in_paste_directory(
+                        clipboard_entry,
+                        self.selected_sub_entry(cx)?,
+                        cx,
+                    )
+                {
+                    continue;
+                }
+                let (new_path, new_disambiguation_range) = self.create_paste_path(
+                    clipboard_entry,
+                    self.selected_sub_entry(cx)?,
+                    &claimed_paths,
+                    cx,
+                )?;
+                claimed_paths.insert(new_path.clone());
                 let clip_entry_id = clipboard_entry.entry_id;
                 let destination: ProjectPath = (worktree_id, new_path).into();
                 let task = if clipboard_entries.is_cut() {
@@ -4024,7 +4078,7 @@ impl ProjectPanel {
             })
             .detach_and_log_err(cx);
 
-            if clip_is_cut {
+            if clip_is_cut && item_count > 0 {
                 // Convert the clipboard cut entry to a copy entry after the first paste.
                 self.clipboard = self.clipboard.take().map(ClipboardEntry::into_copy_entry);
             }
@@ -5239,13 +5293,16 @@ impl ProjectPanel {
                     .clone();
 
                 let mut copy_tasks = Vec::new();
+                let mut claimed_paths = HashSet::default();
                 let mut disambiguation_range = None;
                 for selection in &entries {
                     let (new_path, new_disambiguation_range) = self.create_paste_path(
                         selection,
                         (target_worktree.clone(), &target_entry),
+                        &claimed_paths,
                         cx,
                     )?;
+                    claimed_paths.insert(new_path.clone());
 
                     let task = self.project.update(cx, |project, cx| {
                         project.copy_entry(selection.entry_id, (worktree_id, new_path).into(), cx)

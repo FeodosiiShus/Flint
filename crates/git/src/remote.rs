@@ -30,10 +30,51 @@ impl FromStr for RemoteUrl {
         {
             // Rewrite remote URLs like `git@github.com:user/repo.git` to `ssh://git@github.com/user/repo.git`
             let ssh_url = format!("ssh://{}", input.replacen(':', "/", 1));
-            Ok(RemoteUrl(Url::parse(&ssh_url)?))
+            Ok(RemoteUrl(with_web_host(Url::parse(&ssh_url)?)?))
         } else {
-            Ok(RemoteUrl(Url::parse(input)?))
+            Ok(RemoteUrl(with_web_host(Url::parse(input)?)?))
         }
+    }
+}
+
+/// The hosts that serve SSH on the HTTPS port, and the hosts of their web pages.
+const SSH_HOST_ALIASES: [(&str, &str); 3] = [
+    ("ssh.github.com", "github.com"),
+    ("altssh.gitlab.com", "gitlab.com"),
+    ("altssh.bitbucket.org", "bitbucket.org"),
+];
+
+/// Host names are case-insensitive, but [`Url`] lowercases them only for the schemes it knows.
+fn with_web_host(mut url: Url) -> Result<Url, url::ParseError> {
+    if url.scheme() != "ssh" {
+        return Ok(url);
+    }
+    let Some(host) = url.host_str() else {
+        return Ok(url);
+    };
+    let mut web_host = host.to_ascii_lowercase();
+    if let Some((_, alias)) = SSH_HOST_ALIASES
+        .iter()
+        .find(|(ssh_host, _)| *ssh_host == web_host)
+    {
+        web_host = alias.to_string();
+    }
+    if web_host != host {
+        url.set_host(Some(&web_host))?;
+    }
+    Ok(url)
+}
+
+impl RemoteUrl {
+    /// The parts of the path that name the repository, without the empty ones that a leading or
+    /// trailing slash leaves.
+    pub fn repository_segments(&self) -> Option<Vec<&str>> {
+        Some(
+            self.0
+                .path_segments()?
+                .filter(|segment| !segment.is_empty())
+                .collect(),
+        )
     }
 }
 

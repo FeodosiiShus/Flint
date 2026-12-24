@@ -219,19 +219,18 @@ impl TaskTemplate {
         let id = TaskId(format!("{id_base}_{task_hash}_{variables_hash}"));
 
         let env = {
-            // Start with the project environment as the base.
+            // Start with the project environment as the base. Its values are data from the
+            // user's shell rather than templates, so they are taken as they are.
             let mut env = cx.project_env.clone();
 
-            // Extend that environment with what's defined in the TaskTemplate
-            env.extend(self.env.clone());
-
-            // Then we replace all task variables that could be set in environment variables
-            let mut env = substitute_all_template_variables_in_map(
-                &env,
+            // Extend that environment with what's defined in the TaskTemplate, replacing
+            // the task variables used there
+            env.extend(substitute_all_template_variables_in_map(
+                &self.env,
                 &task_variables,
                 &variable_names,
                 &mut substituted_variables,
-            )?;
+            )?);
 
             // Last step: set the task variables as environment variables too
             env.extend(task_variables.into_iter().map(|(k, v)| (k, v.to_owned())));
@@ -323,7 +322,12 @@ fn substitute_all_template_variables_in_str<A: AsRef<str>>(
     variable_names: &HashMap<String, VariableName>,
     substituted_variables: &mut HashSet<VariableName>,
 ) -> Option<String> {
-    let substituted_string = shellexpand::env_with_context(template_str, |var| {
+    // `shellexpand` applies the default of `${NAME:-default}` itself whenever the closure
+    // leaves `NAME` alone, but `PATH` and friends belong to the shell that runs the task.
+    // Hiding the separator keeps such expressions intact.
+    const HIDDEN_DEFAULT_SEPARATOR: &str = ":\u{0}";
+    let template_str = template_str.replace(":-", HIDDEN_DEFAULT_SEPARATOR);
+    let substituted_string = shellexpand::env_with_context(&template_str, |var| {
         // Colons denote a default value in case the variable is not set. We
         // want to preserve that default, as otherwise shellexpand will
         // substitute it for us.
@@ -339,7 +343,10 @@ fn substitute_all_template_variables_in_str<A: AsRef<str>>(
             // Unknown ZED variable - use default if available
             if !default.is_empty() {
                 // Strip the colon and return the default value
-                return Ok(Some(default[1..].to_owned()));
+                let default = &default[1..];
+                return Ok(Some(
+                    default.strip_prefix('\u{0}').unwrap_or(default).to_owned(),
+                ));
             } else {
                 bail!("Unknown variable name: {variable_name}");
             }
@@ -358,7 +365,7 @@ fn substitute_all_template_variables_in_str<A: AsRef<str>>(
     })
     .ok()?;
 
-    Some(substituted_string.into_owned())
+    Some(substituted_string.replace(HIDDEN_DEFAULT_SEPARATOR, ":-"))
 }
 
 fn substitute_all_template_variables_in_vec(
@@ -1020,6 +1027,68 @@ mod tests {
                 .resolve_task(TEST_ID_BASE, &TaskContext::default())
                 .is_none(),
             "Should fail when ZED variable has no default and doesn't exist"
+        );
+    }
+
+    #[test]
+    fn test_shell_default_syntax_is_left_to_the_shell() {
+        let task = TaskTemplate {
+            label: "serve".to_string(),
+            command: "serve --port ${PORT:-8080}".to_string(),
+            args: vec!["--root=${HOME:-/tmp}".to_string()],
+            ..TaskTemplate::default()
+        };
+
+        let resolved = task
+            .resolve_task(TEST_ID_BASE, &TaskContext::default())
+            .unwrap()
+            .resolved;
+
+        assert_eq!(
+            resolved.command.as_deref(),
+            Some("serve --port ${PORT:-8080}")
+        );
+        assert_eq!(resolved.args, vec!["--root=${HOME:-/tmp}"]);
+
+        let zed_default = TaskTemplate {
+            label: "row".to_string(),
+            command: "echo ${ZED_ROW:-1}".to_string(),
+            ..TaskTemplate::default()
+        };
+        let resolved = zed_default
+            .resolve_task(TEST_ID_BASE, &TaskContext::default())
+            .unwrap()
+            .resolved;
+        assert_eq!(resolved.command.as_deref(), Some("echo 1"));
+    }
+
+    #[test]
+    fn test_project_env_values_are_passed_through_verbatim() {
+        let context = TaskContext {
+            project_env: HashMap::from_iter([
+                ("DB_PASSWORD".to_string(), "pa$$word".to_string()),
+                (
+                    "PROMPT_TEMPLATE".to_string(),
+                    "${ZED_NOT_A_TASK_VARIABLE}".to_string(),
+                ),
+            ]),
+            ..TaskContext::default()
+        };
+        let task = TaskTemplate {
+            label: "env".to_string(),
+            command: "env".to_string(),
+            ..TaskTemplate::default()
+        };
+
+        let resolved = task
+            .resolve_task(TEST_ID_BASE, &context)
+            .expect("the user's environment should not stop a task from resolving")
+            .resolved;
+
+        assert_eq!(resolved.env["DB_PASSWORD"], "pa$$word");
+        assert_eq!(
+            resolved.env["PROMPT_TEMPLATE"],
+            "${ZED_NOT_A_TASK_VARIABLE}"
         );
     }
 

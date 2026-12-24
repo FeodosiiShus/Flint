@@ -164,6 +164,7 @@ pub(crate) fn to_esc_str(
         ("^", TerminalModifiers::Ctrl) => Some("\x1e"), //30
         ("_", TerminalModifiers::Ctrl) => Some("\x1f"), //31
         ("?", TerminalModifiers::Ctrl) => Some("\x7f"), //127
+        ("/", TerminalModifiers::Ctrl) => Some("\x1f"), //31, as xterm does
         _ => None,
     };
     if let Some(esc_str) = manual_esc_str {
@@ -199,6 +200,7 @@ pub(crate) fn to_esc_str(
             "f19" => Some(format!("\x1b[33;{}~", modifier_code)),
             "f20" => Some(format!("\x1b[34;{}~", modifier_code)),
             "insert" => Some(format!("\x1b[2;{}~", modifier_code)),
+            "delete" => Some(format!("\x1b[3;{}~", modifier_code)),
             "pageup" => Some(format!("\x1b[5;{}~", modifier_code)),
             "pagedown" => Some(format!("\x1b[6;{}~", modifier_code)),
             "end" => Some(format!("\x1b[1;{}F", modifier_code)),
@@ -400,6 +402,30 @@ mod test {
                 format!("\x1b{}", esc_code)
             );
         }
+    }
+
+    #[test]
+    fn test_modified_delete_sends_xterm_sequence() {
+        for (keystroke, sequence) in [
+            ("shift-delete", "\x1b[3;2~"),
+            ("ctrl-shift-delete", "\x1b[3;6~"),
+            ("ctrl-alt-delete", "\x1b[3;7~"),
+        ] {
+            assert_eq!(
+                to_esc_str(&Keystroke::parse(keystroke).unwrap(), Modes::NONE, false),
+                Some(sequence.into()),
+                "{keystroke}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_ctrl_slash_sends_unit_separator() {
+        let ctrl_slash = Keystroke::parse("ctrl-/").unwrap();
+        assert_eq!(
+            to_esc_str(&ctrl_slash, Modes::NONE, false),
+            Some("\x1f".into())
+        );
     }
 
     #[test]
