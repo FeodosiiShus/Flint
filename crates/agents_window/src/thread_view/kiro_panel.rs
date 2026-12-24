@@ -169,10 +169,8 @@ impl ComposerArea {
             KiroTab::Rewind => self.render_kiro_rewind(cx),
         };
         Some(
-            v_flex()
+            crate::floating_card(cx)
                 .id("kiro-panel")
-                .popup_surface(cx)
-                .w_full()
                 .min_h_0()
                 .p_2()
                 .gap_2()

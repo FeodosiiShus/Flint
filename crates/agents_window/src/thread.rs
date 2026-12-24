@@ -691,6 +691,14 @@ impl ComputedDiff {
             .first()
             .is_none_or(|edit| edit.file.old_text.is_none());
         let is_pending = edits.iter().any(|edit| edit.state == DiffState::Pending);
+        let mut hunks = edits
+            .iter()
+            .flat_map(|edit| {
+                edit.lines
+                    .chunk_by(|_, next| !matches!(next, DiffLine::Hunk(_)))
+            })
+            .collect::<Vec<_>>();
+        hunks.sort_by_key(|hunk| hunk_place(hunk));
         Self {
             file: Arc::new(FileDiff {
                 path: edits
@@ -701,10 +709,7 @@ impl ComputedDiff {
                     .then(|| texts(|file| file.old_text.as_deref().unwrap_or_default())),
                 new_text: texts(|file| &file.new_text),
             }),
-            lines: edits
-                .iter()
-                .flat_map(|edit| edit.lines.iter().cloned())
-                .collect(),
+            lines: hunks.into_iter().flatten().cloned().collect(),
             added: edits.iter().map(|edit| edit.added).sum(),
             removed: edits.iter().map(|edit| edit.removed).sum(),
             state: if is_pending {
@@ -722,6 +727,17 @@ impl ComputedDiff {
     fn has_texts(&self, old_text: Option<&str>, new_text: &str) -> bool {
         self.file.old_text.as_deref() == old_text && self.file.new_text == new_text
     }
+}
+
+fn hunk_place(hunk: &[DiffLine]) -> (bool, usize) {
+    let start = match hunk.first() {
+        Some(DiffLine::Hunk(header)) => header
+            .split_once(" +")
+            .and_then(|(_, new_range)| new_range.split([',', ' ']).next())
+            .and_then(|start| start.parse().ok()),
+        Some(DiffLine::Context(_) | DiffLine::Added(_) | DiffLine::Removed(_)) | None => None,
+    };
+    (start.is_none(), start.unwrap_or_default())
 }
 
 fn trim_newline(text: &str) -> String {
@@ -1156,6 +1172,7 @@ pub struct AgentThread {
     /// The id of the assistant message being written, so that the next
     /// message of the same turn starts an entry of its own.
     assistant_message_id: Option<String>,
+    stopped_on_restore: HashSet<SharedString>,
     /// The transcript entry and id of the user message being reported, so
     /// that the next one starts an entry of its own.
     reported_message: Option<(usize, Option<String>)>,
@@ -1337,6 +1354,7 @@ impl AgentThread {
             permissions: Vec::new(),
             elicitations: Vec::new(),
             assistant_message_id: None,
+            stopped_on_restore: HashSet::new(),
             reported_message: None,
             sent_messages: Vec::new(),
             echoed_message_id: None,
@@ -2967,8 +2985,13 @@ impl AgentThread {
         if self.tool(&id).is_none() {
             self.entries.push(ThreadEntry::Tool(new_tool(update)));
         }
+        let goes_on = self.stopped_on_restore.remove(id.as_str()) && update.fields.status.is_none();
         if let Some(tool) = self.entries.tool_mut(&id) {
             let changed_files = !tool.diffs.is_empty();
+            if goes_on && tool.failure == Some(ToolFailure::Cancelled) {
+                tool.status = ToolCallStatus::InProgress;
+                tool.failure = None;
+            }
             update_tool(tool, update);
             self.changed_files_are_stale |= changed_files || !tool.diffs.is_empty();
         }
@@ -3527,10 +3550,41 @@ fn combined_excerpts<'a>(edits: &[&'a ComputedDiff]) -> Vec<(&'a ComputedDiff, O
                     new_text: earlier.new_text.replacen(old_text, &edit.file.new_text, 1),
                 });
             }
-            None => excerpts.push((edit, None)),
+            None => {
+                let absorbing = absorb_excerpts(&mut excerpts, edit);
+                excerpts.push((edit, absorbing));
+            }
         }
     }
     excerpts
+}
+
+fn absorb_excerpts(
+    excerpts: &mut Vec<(&ComputedDiff, Option<FileDiff>)>,
+    edit: &ComputedDiff,
+) -> Option<FileDiff> {
+    let mut old_text = edit.file.old_text.clone()?;
+    let mut has_absorbed = false;
+    let mut creates = false;
+    for index in (0..excerpts.len()).rev() {
+        let Some((sent, combined)) = excerpts.get(index) else {
+            continue;
+        };
+        let earlier = combined.as_ref().unwrap_or(&sent.file);
+        if earlier.new_text.is_empty() || only_place(&old_text, &earlier.new_text).is_none() {
+            continue;
+        }
+        let undone = earlier.old_text.as_deref().unwrap_or_default();
+        old_text = old_text.replacen(&earlier.new_text, undone, 1);
+        creates |= earlier.old_text.is_none();
+        has_absorbed = true;
+        excerpts.remove(index);
+    }
+    has_absorbed.then(|| FileDiff {
+        path: edit.file.path.clone(),
+        old_text: (!(creates && old_text.is_empty())).then_some(old_text),
+        new_text: edit.file.new_text.clone(),
+    })
 }
 
 fn only_place(text: &str, part: &str) -> Option<usize> {

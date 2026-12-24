@@ -669,6 +669,7 @@ async fn the_panels_dividers_use_the_border_that_shows_on_light_themes(cx: &mut 
     let border = gpui::red();
     cx.update(|_, cx| {
         let mut theme = cx.theme().as_ref().clone();
+        theme.appearance = theme::Appearance::Light;
         theme.styles.colors.border = border;
         theme::GlobalTheme::update_theme(cx, Arc::new(theme));
     });

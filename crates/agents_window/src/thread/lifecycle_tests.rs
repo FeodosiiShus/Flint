@@ -882,6 +882,47 @@ async fn a_replayed_thought_has_unknown_duration(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_replayed_call_that_never_ended_shows_as_stopped(cx: &mut TestAppContext) {
+    let launcher = agent(|message, agent| {
+        if method(message) == Some("session/load") {
+            for id in ["quiet", "running"] {
+                agent.update(
+                    "old",
+                    json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "Run",
+                        "kind": "execute", "status": "in_progress"}),
+                );
+            }
+        }
+        false
+    });
+    let thread = start(&launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.resume_session(past_session("old"), cx)
+    });
+    cx.run_until_parked();
+    let state = |thread: &AgentThread, id: &str| {
+        let tool = thread.tool(id).unwrap();
+        (tool.status, tool.failure)
+    };
+    let stopped = (ToolCallStatus::Failed, Some(ToolFailure::Cancelled));
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(state(thread, "quiet"), stopped);
+        assert_eq!(state(thread, "running"), stopped);
+    });
+
+    launcher.agent().update(
+        "old",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "running",
+            "_meta": {"terminal_output_delta": {"data": "more"}}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(state(thread, "running"), (ToolCallStatus::InProgress, None));
+        assert_eq!(state(thread, "quiet"), stopped);
+    });
+}
+
+#[gpui::test]
 async fn an_empty_replayed_user_chunk_adds_no_message(cx: &mut TestAppContext) {
     let launcher = agent(|message, agent| {
         if method(message) == Some("session/load") {

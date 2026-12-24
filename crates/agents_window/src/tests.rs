@@ -92,19 +92,22 @@ pub(crate) mod window {
             let app_state = AppState::test(cx);
             cx.set_global(db::AppDatabase::test_new());
             editor::init(cx);
-            let bindings = match settings::KeymapFile::load(
+            for keymap in [
                 include_str!("../../../assets/keymaps/default-macos.json"),
-                cx,
-            ) {
-                settings::KeymapFileLoadResult::Success { key_bindings }
-                | settings::KeymapFileLoadResult::SomeFailedToLoad { key_bindings, .. } => {
-                    key_bindings
-                }
-                settings::KeymapFileLoadResult::JsonParseFailure { error } => {
-                    panic!("the default keymap does not parse: {error}")
-                }
-            };
-            cx.bind_keys(bindings);
+                include_str!("../../../assets/keymaps/macos/jetbrains.json"),
+                include_str!("../../../assets/keymaps/specific-overrides-macos.json"),
+            ] {
+                let bindings = match settings::KeymapFile::load(keymap, cx) {
+                    settings::KeymapFileLoadResult::Success { key_bindings }
+                    | settings::KeymapFileLoadResult::SomeFailedToLoad { key_bindings, .. } => {
+                        key_bindings
+                    }
+                    settings::KeymapFileLoadResult::JsonParseFailure { error } => {
+                        panic!("the keymap does not parse: {error}")
+                    }
+                };
+                cx.bind_keys(bindings);
+            }
             app_state
         })
     }

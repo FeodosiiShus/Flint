@@ -12,7 +12,7 @@ use file_icons::FileIcons;
 use fs::Fs;
 use futures::StreamExt as _;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     ListAlignment, ListOffset, ListState, Pixels, ScrollHandle, SharedString, Stateful,
     Subscription, Task, UniformListScrollHandle, Window, list, px, uniform_list,
 };
@@ -642,7 +642,6 @@ impl Inspector {
     }
 
     fn render_tab_strip(&self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors();
         let changes_tab = tab_pill("inspector-changes-tab", self.active_file.is_none(), cx)
             .debug_selector(|| "inspector-changes-tab".into())
             .child(
@@ -702,7 +701,7 @@ impl Inspector {
             .py_1p5()
             .gap_1()
             .border_b_1()
-            .border_color(colors.border)
+            .border_color(divider_color(cx))
             .child(
                 h_flex()
                     .id("inspector-tabs")
@@ -860,7 +859,6 @@ impl Inspector {
     }
 
     fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors();
         let (added, removed) = self.total_line_counts();
         let counts_ready = self.counts_ready();
         let header = h_flex()
@@ -872,7 +870,7 @@ impl Inspector {
             .py_2()
             .gap_2()
             .border_b_1()
-            .border_color(colors.border)
+            .border_color(divider_color(cx))
             .child(
                 Icon::new(IconName::FileDiff)
                     .size(IconSize::Small)
@@ -933,7 +931,6 @@ impl Inspector {
     }
 
     fn render_file(&self, tab: &FileTab, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors();
         let copy_path = tab.path.clone();
         let flint_path = tab.path.clone();
         let header = h_flex()
@@ -945,7 +942,7 @@ impl Inspector {
             .py_2()
             .gap_2()
             .border_b_1()
-            .border_color(colors.border)
+            .border_color(divider_color(cx))
             .child(file_icon(&tab.path, cx))
             .child(
                 Label::new(relative_path(&tab.path, &self.directory))
@@ -1028,7 +1025,6 @@ impl Inspector {
                 rows
             }
         };
-        let colors = cx.theme().colors();
         let filter = search_field(&self.filter_editor, None, window, cx).mt_1p5();
 
         v_flex()
@@ -1039,7 +1035,7 @@ impl Inspector {
             .flex_none()
             .overflow_hidden()
             .border_l_1()
-            .border_color(colors.border)
+            .border_color(divider_color(cx))
             .child(
                 div()
                     .flex_none()
@@ -1357,6 +1353,15 @@ fn file_editor(editor: &Entity<Editor>, cx: &App) -> EditorElement {
             ..Default::default()
         },
     )
+}
+
+fn divider_color(cx: &App) -> Hsla {
+    let colors = cx.theme().colors();
+    if cx.theme().appearance().is_light() {
+        colors.border
+    } else {
+        colors.border_variant
+    }
 }
 
 fn tab_pill(id: impl Into<ElementId>, is_active: bool, cx: &App) -> Stateful<Div> {

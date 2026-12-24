@@ -769,7 +769,19 @@ async fn the_way_back_to_the_end_shows_while_rows_below_are_unmeasured(cx: &mut 
     let timeline = assert_bounds(cx, "thread-timeline");
     scroll_wheel(cx, timeline.center(), 0., 300.);
     draw(cx);
-    assert!(has_bounds(cx, "thread-jump-to-latest"));
+    let button = assert_bounds(cx, "thread-jump-to-latest");
+    let covers_the_text = cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window.painted_quads().iter().any(|quad| {
+            (quad.bounds.size.width.0 - button.size.width.as_f32() * scale).abs() < 1.
+                && (quad.bounds.origin.y.0 - button.top().as_f32() * scale).abs() < 1.
+                && quad
+                    .background
+                    .as_solid()
+                    .is_some_and(|color| color.is_opaque())
+        })
+    });
+    assert!(covers_the_text, "the transcript does not show through");
 }
 
 #[gpui::test]

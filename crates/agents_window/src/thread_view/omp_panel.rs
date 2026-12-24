@@ -280,10 +280,8 @@ impl ComposerArea {
             OmpTab::Extensions => self.render_extensions(cx),
         };
         Some(
-            v_flex()
+            crate::floating_card(cx)
                 .id("omp-panel")
-                .popup_surface(cx)
-                .w_full()
                 .min_h_0()
                 .p_2()
                 .gap_2()
@@ -468,7 +466,7 @@ impl ComposerArea {
                     div()
                         .w(rems(8.))
                         .flex_none()
-                        .child(Label::new(role.name).size(LabelSize::Small))
+                        .child(Label::new(role.name))
                         .child(
                             Label::new(format!("@{}", role.id))
                                 .size(LabelSize::Small)
@@ -722,7 +720,7 @@ impl ComposerArea {
                     h_flex()
                         .gap_2()
                         .child(toggle)
-                        .child(Label::new(name).size(LabelSize::Small))
+                        .child(Label::new(name))
                         .child(
                             Label::new(source)
                                 .size(LabelSize::Small)
@@ -814,7 +812,7 @@ impl ComposerArea {
                         h_flex()
                             .gap_2()
                             .child(toggle)
-                            .child(Label::new(name).size(LabelSize::Small))
+                            .child(Label::new(name))
                             .child(
                                 Label::new(format!("{}", items.len()))
                                     .size(LabelSize::Small)

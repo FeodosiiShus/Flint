@@ -14,7 +14,7 @@ use ui::{IslandMetrics, PanelEdge, SurfaceMotion, SurfacePresence, prelude::*};
 use workspace::AppState;
 
 use crate::{
-    StopTurn, ToggleReview, composer_card,
+    StopTurn, ToggleReview, floating_card,
     inspector::{self, Inspector, InspectorEvent},
     open_in_editor,
     thread::{AgentThread, ThreadEntry, ThreadStatus},
@@ -152,7 +152,6 @@ pub struct ThreadView {
     review_presence: SurfacePresence,
     room: Rc<Cell<Pixels>>,
     conversation_covered: bool,
-    focus_before_cover: Option<FocusHandle>,
     focus_handle: FocusHandle,
     /// Takes the focus from the composer when the transcript is clicked, so that keys scroll it.
     transcript_focus: FocusHandle,
@@ -238,7 +237,6 @@ impl ThreadView {
             review_presence: SurfacePresence::new(),
             room: Rc::default(),
             conversation_covered: false,
-            focus_before_cover: None,
             focus_handle: cx.focus_handle(),
             transcript_focus: cx.focus_handle(),
             #[cfg(test)]
@@ -281,16 +279,14 @@ impl ThreadView {
     pub fn toggle_review(&mut self, _: &ToggleReview, window: &mut Window, cx: &mut Context<Self>) {
         if self.review_open {
             self.review_open = false;
-            self.conversation_covered = false;
-            let previous = self.focus_before_cover.take();
+            let was_covered = std::mem::take(&mut self.conversation_covered);
             // The panel takes what it has focused with it.
-            if self
-                .inspector
-                .as_ref()
-                .is_some_and(|inspector| inspector.focus_handle(cx).contains_focused(window, cx))
+            if was_covered
+                || self.inspector.as_ref().is_some_and(|inspector| {
+                    inspector.focus_handle(cx).contains_focused(window, cx)
+                })
             {
-                let previous = previous.unwrap_or_else(|| self.composer.focus_handle(cx));
-                window.focus(&previous, cx);
+                self.focus_uncovered_composer(window, cx);
             }
             cx.notify();
         } else {
@@ -412,23 +408,23 @@ impl ThreadView {
     }
 
     fn cover_conversation(&mut self, covered: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.conversation_covered = covered;
-        let Some(inspector) = &self.inspector else {
-            return;
-        };
-        let panel_focus = inspector.focus_handle(cx);
-        if covered {
-            if self.transcript_focus.contains_focused(window, cx)
-                || self.composer.focus_handle(cx).is_focused(window)
-            {
-                self.focus_before_cover = window.focused(cx);
-                window.focus(&panel_focus, cx);
+        let was_covered = std::mem::replace(&mut self.conversation_covered, covered);
+        if !covered {
+            if was_covered {
+                self.focus_uncovered_composer(window, cx);
             }
-        } else if let Some(previous) = self.focus_before_cover.take()
-            && panel_focus.contains_focused(window, cx)
-        {
-            window.focus(&previous, cx);
+            return;
         }
+        if let Some(inspector) = &self.inspector
+            && (!was_covered || self.composer.focus_handle(cx).is_focused(window))
+        {
+            window.focus(&inspector.focus_handle(cx), cx);
+        }
+    }
+
+    fn focus_uncovered_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.composer.focus_handle(cx), cx);
+        window.defer(cx, |window, _| window.refresh());
     }
 
     fn measure_room(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -486,14 +482,17 @@ impl Render for ThreadView {
             inspector::panel_width(window.viewport_size().width),
             column_gap,
         );
-        let review_open = self.review_panel().is_some();
-        let covered = review_open && placement == PanelPlacement::OverConversation;
+        let covers = placement == PanelPlacement::OverConversation;
+        let thread = self.thread.read(cx);
+        let awaits_answer = !thread.permissions.is_empty() || !thread.elicitations.is_empty();
+        let review_open = self.review_panel().is_some() && !(covers && awaits_answer);
+        let covered = review_open && covers;
         self.cover_conversation(covered, window, cx);
         let panel_width = match placement {
             PanelPlacement::Beside(width) => width,
             PanelPlacement::OverConversation => room,
         };
-        if let Some(inspector) = self.review_panel().cloned() {
+        if let Some(inspector) = self.review_panel().filter(|_| review_open).cloned() {
             inspector.update(cx, |inspector, cx| {
                 inspector.place(panel_width, covered, cx)
             });
@@ -659,7 +658,7 @@ impl Conversation {
 
     fn render_jump_to_latest(&self, cx: &App) -> AnyElement {
         let view = self.view.clone();
-        composer_card(cx)
+        floating_card(cx)
             .debug_selector(|| "thread-jump-to-latest".into())
             .w_auto()
             .rounded(px(JUMP_TO_LATEST_HEIGHT / 2.))

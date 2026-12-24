@@ -414,10 +414,16 @@ impl Timeline {
                     .get(session_id)
                     .filter(|_| self.is_expanded(&card, false))
                 {
-                    if let Some(task) = &child.task {
-                        let key = (card.clone(), CardPart::Task);
-                        let source = changed(&key, task).then(|| SharedString::from(task.clone()));
-                        texts.push((key, source));
+                    for (part, text) in [
+                        (CardPart::Task, &child.task),
+                        (CardPart::Reply, &child.answer),
+                    ] {
+                        if let Some(text) = text {
+                            let key = (card.clone(), part);
+                            let source =
+                                changed(&key, text).then(|| SharedString::from(text.clone()));
+                            texts.push((key, source));
+                        }
                     }
                     for (place, entry) in child.entries.iter().enumerate() {
                         let (part, text) = match entry {
@@ -457,6 +463,13 @@ impl Timeline {
     }
 
     pub(super) fn card_text(&self, card: EntryKey, part: CardPart, cx: &App) -> Option<AnyElement> {
+        let report_copy_id = match &card {
+            EntryKey::ChildSession(id) if part == CardPart::Reply => Some(format!("report-{id}")),
+            EntryKey::ChildSession(_)
+            | EntryKey::Tool(_)
+            | EntryKey::Thought { .. }
+            | EntryKey::Subagent { .. } => None,
+        };
         let markdown = self.card_texts.get(&(card, part))?;
         let (style, is_copyable) = match part {
             CardPart::Plan | CardPart::Reply | CardPart::Message(_) => (&self.markdown_style, true),
@@ -474,7 +487,7 @@ impl Timeline {
         let copied = markdown.downgrade();
         Some(
             copyable(
-                format!("card-text-{}", markdown.entity_id()),
+                report_copy_id.unwrap_or_else(|| format!("card-text-{}", markdown.entity_id())),
                 text,
                 move |cx| {
                     copied
@@ -775,17 +788,19 @@ impl Timeline {
                 .gap_2()
                 .py_1()
                 .child(
-                    Icon::new(if *is_error {
-                        IconName::XCircle
-                    } else {
-                        IconName::Info
-                    })
-                    .size(IconSize::Small)
-                    .color(if *is_error {
-                        Color::Error
-                    } else {
-                        Color::Muted
-                    }),
+                    div().flex_none().mt_0p5().child(
+                        Icon::new(if *is_error {
+                            IconName::XCircle
+                        } else {
+                            IconName::Info
+                        })
+                        .size(IconSize::Small)
+                        .color(if *is_error {
+                            Color::Error
+                        } else {
+                            Color::Muted
+                        }),
+                    ),
                 )
                 .child(
                     div()
@@ -1223,9 +1238,11 @@ impl Timeline {
                     .gap_2()
                     .py_2()
                     .child(
-                        Icon::new(IconName::Info)
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
+                        div().flex_none().mt_0p5().child(
+                            Icon::new(IconName::Info)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        ),
                     )
                     .child(
                         div().flex_1().min_w_0().child(
@@ -1412,9 +1429,11 @@ fn render_failure(reason: SharedString, cx: &App) -> AnyElement {
                 .items_start()
                 .gap_2()
                 .child(
-                    Icon::new(IconName::XCircle)
-                        .size(IconSize::Small)
-                        .color(Color::Error),
+                    div().flex_none().mt_0p5().child(
+                        Icon::new(IconName::XCircle)
+                            .size(IconSize::Small)
+                            .color(Color::Error),
+                    ),
                 )
                 .child(
                     div()

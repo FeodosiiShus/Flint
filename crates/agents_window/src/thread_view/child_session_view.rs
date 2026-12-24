@@ -9,7 +9,6 @@ use gpui::{AnyElement, Context, SharedString, Window};
 use ui::{Tooltip, prelude::*};
 
 use super::{
-    code_blocks::{MAX_SHOWN_LINES, PreparedOutput, render_output},
     format::format_duration,
     named,
     timeline::{CardPart, EntryKey, Timeline, activity_line, tool_detail},
@@ -295,6 +294,7 @@ impl Timeline {
         let task_selector = format!("thread-child-task-{index}-{}", child.id);
         let task_text_selector = format!("thread-child-task-text-{index}-{}", child.id);
         let report_selector = format!("thread-child-report-{index}-{}", child.id);
+        let report_text_selector = format!("thread-child-report-text-{index}-{}", child.id);
         let error_selector = format!("thread-child-transcript-error-{index}-{}", child.id);
         v_flex()
             .w_full()
@@ -326,24 +326,29 @@ impl Timeline {
                 },
             )
             .children(rows)
-            .when_some(child.answer.clone(), |this, answer| {
-                this.child(
-                    v_flex()
-                        .gap_1()
-                        .min_w_0()
-                        .debug_selector(move || report_selector)
-                        .child(
-                            Label::new("Report")
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder),
-                        )
-                        .child(render_output(
-                            format!("report-{}", child.id),
-                            &PreparedOutput::new(answer.into(), MAX_SHOWN_LINES),
-                            cx,
-                        )),
-                )
-            })
+            .when_some(
+                self.card_text(card.clone(), CardPart::Reply, cx),
+                |this, answer| {
+                    this.child(
+                        v_flex()
+                            .gap_1()
+                            .min_w_0()
+                            .debug_selector(move || report_selector)
+                            .child(
+                                Label::new("Report")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(move || report_text_selector)
+                                    .w_full()
+                                    .min_w_0()
+                                    .child(answer),
+                            ),
+                    )
+                },
+            )
             .when_some(child.error.clone(), |this, error| {
                 this.child(
                     div().debug_selector(move || error_selector).child(

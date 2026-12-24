@@ -6,7 +6,10 @@
 //! runs. An agent may ask for a permission without a turn, as Claude Code's
 //! background tasks do, so none of them stands in for another.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use agent_client_protocol_schema::v1::{self as schema, AGENT_METHOD_NAMES, ContentBlock};
 use gpui::{Context, SharedString, Task};
@@ -546,6 +549,7 @@ impl AgentThread {
     /// Marks what still runs as cancelled: nothing will report its end. A
     /// tool the agent does report on afterwards shows what it says.
     pub(super) fn cancel_open_tools(&mut self) {
+        self.stopped_on_restore.clear();
         self.entries.update_each(|entry| {
             if let ThreadEntry::Tool(tool) = entry {
                 tool.cancel_if_open()
@@ -553,6 +557,28 @@ impl AgentThread {
                 false
             }
         });
+        self.changed_files_are_stale = true;
+    }
+
+    fn stop_unfinished_tools(&mut self) {
+        let mut stopped = HashSet::new();
+        self.entries.update_each(|entry| {
+            let ThreadEntry::Tool(tool) = entry else {
+                return false;
+            };
+            let is_asked_for = self
+                .permissions
+                .iter()
+                .any(|permission| permission.tool_call_id == tool.id);
+            if is_asked_for || !tool.cancel_if_open() {
+                return false;
+            }
+            stopped.insert(tool.id.clone());
+            true
+        });
+        self.stopped_on_restore = stopped;
+        let children = self.children.cancel_open_tools();
+        self.note_child_updates(children);
         self.changed_files_are_stale = true;
     }
 
@@ -877,6 +903,7 @@ impl AgentThread {
             self.name_after_first_message(cx);
             let children = self.children.forget_times();
             self.note_child_updates(children);
+            self.stop_unfinished_tools();
         }
         self.end_thoughts_for(replayed);
         match &end {

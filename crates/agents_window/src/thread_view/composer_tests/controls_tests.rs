@@ -2041,6 +2041,92 @@ async fn headings_in_a_subagents_task_are_as_small_as_its_text(cx: &mut TestAppC
 }
 
 #[gpui::test]
+async fn a_child_sessions_reply_is_markdown(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "title": "Greeter", "state": {"background": [], "state": "running"}}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "session_message", "messageId": "m1",
+            "senderSessionId": "child-1", "recipientSessionId": "session-1",
+            "content": [{"type": "text", "text": "[hello](https://example.com/hello)"}]}),
+    );
+    cx.run_until_parked();
+    click_at(cx, "thread-child-header-0-child-1");
+    click_first_line(cx, "thread-child-report-text-0-child-1");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://example.com/hello")
+    );
+}
+
+#[gpui::test]
+async fn an_approval_takes_the_room_of_a_covering_panel(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(600.), px(700.)));
+    draw(cx);
+    cx.simulate_keystrokes("cmd-shift-r");
+    draw(cx);
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-island"));
+
+    launcher.agent().ask(
+        "ask-1",
+        "session/request_permission",
+        json!({"sessionId": "session-1",
+            "toolCall": {"toolCallId": "danger", "title": "rm -rf target",
+                "kind": "execute", "status": "pending"},
+            "options": permission_options()}),
+    );
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    assert_bounds(cx, "thread-island");
+    assert!(!has_bounds(cx, "agents-inspector"));
+    cx.simulate_keystrokes("cmd-y");
+    cx.run_until_parked();
+    assert_eq!(chosen(&launcher), [json!("yes")]);
+    draw(cx);
+    draw(cx);
+    assert_bounds(cx, "agents-inspector");
+    assert!(!has_bounds(cx, "thread-island"), "the panel is back");
+    view.update_in(cx, |view, _, _| assert!(view.review_open));
+}
+
+#[gpui::test]
+async fn closing_a_covering_panel_opened_from_outside_gives_the_composer_the_focus(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    cx.simulate_resize(gpui::size(px(600.), px(700.)));
+    draw(cx);
+    view.update_in(cx, |view, window, cx| {
+        window.focus(&view.focus_handle, cx);
+        view.show_panel(window, cx);
+    });
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-island"));
+    click_at(cx, "inspector-close");
+    draw(cx);
+    view.update_in(cx, |view, window, cx| {
+        assert!(view.composer().focus_handle(cx).is_focused(window));
+    });
+}
+
+#[gpui::test]
 async fn a_child_sessions_task_is_markdown(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = idle_agent();

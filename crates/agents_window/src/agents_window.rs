@@ -4482,6 +4482,16 @@ pub(crate) fn field(cx: &App) -> Div {
         .gap_1p5()
 }
 
+pub(crate) fn floating_card(cx: &App) -> Div {
+    let fill = cx
+        .theme()
+        .colors()
+        .editor_background
+        .alpha(1.)
+        .blend(ui::flat_card_fill(cx));
+    composer_card(cx).bg(fill)
+}
+
 pub(crate) fn composer_card(cx: &App) -> Div {
     ui::flat_card(ui::GLASS_RADIUS_LARGE, cx).v_flex().w_full()
 }

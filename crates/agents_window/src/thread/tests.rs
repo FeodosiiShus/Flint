@@ -2095,6 +2095,41 @@ async fn a_line_edited_twice_is_counted_once(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+async fn a_larger_edit_takes_in_the_one_it_changes(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start(&launcher, None, None, cx);
+    cx.run_until_parked();
+    let edits = [
+        ("edit-1", "first\n", "first\nsecond\n"),
+        ("edit-2", "x\n", "x\ny\n"),
+        (
+            "edit-3",
+            "head\nfirst\nsecond\ntail\n",
+            "head\nfirst\nthird\ntail\n",
+        ),
+    ];
+    for (tool, old_text, new_text) in edits {
+        launcher.agent().update(
+            "session-1",
+            diff_update(
+                tool,
+                "completed",
+                "/code/app/a.ts",
+                Some(old_text),
+                new_text,
+            ),
+        );
+        cx.run_until_parked();
+    }
+    thread.read_with(cx, |thread, _| {
+        let [diff] = thread.changed_diffs() else {
+            panic!("one file changed");
+        };
+        assert_eq!((diff.added, diff.removed), (2, 0));
+    });
+}
+
 fn hunk_headers(thread: &AgentThread, tool: &str) -> Vec<String> {
     tool_diff(thread, tool)
         .lines
@@ -2145,6 +2180,59 @@ async fn an_excerpt_is_numbered_by_its_place_in_the_file(cx: &mut TestAppContext
         assert_eq!(hunk_headers(thread, "gone"), ["@@"]);
         assert_eq!(hunk_headers(thread, "twice"), ["@@"]);
         assert_eq!(hunk_headers(thread, "created"), ["@@ -0,0 +1,1 @@"]);
+    });
+}
+
+#[gpui::test]
+async fn the_hunks_of_a_file_stand_in_the_order_of_their_places(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let text = (1..=60)
+        .map(|number| match number {
+            5 | 27 | 50 => format!("LINE {number}\n"),
+            _ => format!("line {number}\n"),
+        })
+        .collect::<String>();
+    let fs = fs::FakeFs::new(cx.executor());
+    fs.insert_tree("/code/app", json!({"long.txt": text})).await;
+    thread.update(cx, |thread, _| thread.fs = Some(fs));
+    for (tool, old_text, new_text) in [
+        ("gone", "lost\n", "found\n"),
+        ("fifth", "line 5\n", "LINE 5\n"),
+        ("fiftieth", "line 50\n", "LINE 50\n"),
+        ("middle", "line 27\n", "LINE 27\n"),
+    ] {
+        launcher.agent().update(
+            "session-1",
+            diff_update(
+                tool,
+                "completed",
+                "/code/app/long.txt",
+                Some(old_text),
+                new_text,
+            ),
+        );
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let headers = thread.changed_diffs()[0]
+            .lines
+            .iter()
+            .filter_map(|line| match line {
+                DiffLine::Hunk(header) => Some(header.as_str()),
+                DiffLine::Context(_) | DiffLine::Added(_) | DiffLine::Removed(_) => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            headers,
+            [
+                "@@ -5,1 +5,1 @@",
+                "@@ -27,1 +27,1 @@",
+                "@@ -50,1 +50,1 @@",
+                "@@",
+            ]
+        );
     });
 }
 
