@@ -61,13 +61,10 @@ UNCHECKED_SUFFIXES = (".md",)
 
 DYLINT_PACKAGE = "title_bar"
 PERFORMANCE_PACKAGE = "performance_checks"
+PERFORMANCE_SCRIPT = "script/ci-performance"
 APP_PACKAGES = ("zed", "cli")
-BENCHMARKS = REPOSITORY_ROOT / "crates" / PERFORMANCE_PACKAGE / "benches" / "foreground.rs"
-BENCHMARK_GROUP = re.compile(
-    r"library_benchmark_group!\(\s*name = (\w+),\s*benchmarks = \[([^\]]*)\]"
-)
 TEST_SUPPORT_PACKAGES = ("fs", "project", "worktree")
-JOBS = ("format", "check-app", "clippy", "dylint", "memory", "performance")
+JOBS = ("format", "check-app", "clippy", "dylint", "performance")
 
 TEST_TARGET_DIRECTORIES = ("tests/", "benches/", "examples/")
 TEST_ATTRIBUTE = "#[cfg(test)]"
@@ -237,7 +234,7 @@ class Snapshot:
                     pending.append((dependency, dependency.partition(" ")[0]))
         return members, external
 
-    def inputs(self, name: str, with_tests: bool) -> dict[str, object]:
+    def inputs(self, name: str, with_tests: bool) -> dict:
         members, external = self.reachable(name, with_tests)
         return {
             "global": self.global_digest,
@@ -256,6 +253,23 @@ class Snapshot:
     def test_key(self, name: str) -> str:
         return digest(["test", name, self.inputs(name, with_tests=True)])
 
+    def measured_code(self, measured_by: "Snapshot") -> str | None:
+        """The code that the performance check measures, and the scenarios, the build settings and
+        the script that it is measured with."""
+        if PERFORMANCE_PACKAGE not in self.packages:
+            return None
+        inputs = self.inputs(PERFORMANCE_PACKAGE, with_tests=True)
+        if PERFORMANCE_PACKAGE in measured_by.packages:
+            scenarios = measured_by.package_digest(PERFORMANCE_PACKAGE, with_tests=True)
+            inputs["packages"][PERFORMANCE_PACKAGE] = scenarios
+        return digest(
+            [
+                {name: value for name, value in inputs.items() if name != "global"},
+                measured_by.global_digest,
+                measured_by.source_digests.get(PERFORMANCE_SCRIPT),
+            ]
+        )
+
     def job_key(self, job: str) -> str | None:
         """None when the workspace has nothing for the job to check."""
         match job:
@@ -270,10 +284,10 @@ class Snapshot:
                 if DYLINT_PACKAGE not in self.packages:
                     return None
                 inputs = [self.inputs(DYLINT_PACKAGE, with_tests=False), self.lint_files]
-            case "memory" | "performance":
-                if PERFORMANCE_PACKAGE not in self.packages:
+            case "performance":
+                inputs = self.measured_code(self)
+                if inputs is None:
                     return None
-                inputs = self.inputs(PERFORMANCE_PACKAGE, with_tests=True)
             case _:
                 raise ValueError(f"unknown job {job}")
         return digest([job, inputs])
@@ -622,18 +636,6 @@ def macos_filter_packages(snapshot: Snapshot) -> set[str]:
     return names
 
 
-def benchmark_scenarios() -> list[str]:
-    scenarios = [
-        f"{group}::{function.strip()}"
-        for group, functions in BENCHMARK_GROUP.findall(BENCHMARKS.read_text(encoding="utf-8"))
-        for function in functions.split(",")
-        if function.strip()
-    ]
-    if not scenarios:
-        sys.exit(f"error: found no library_benchmark_group! in {BENCHMARKS}")
-    return scenarios
-
-
 def list_macos_packages(base_revision: str | None) -> None:
     head = take_snapshot(REPOSITORY_ROOT)
     affected = pending_checks(head, snapshot_of(base_revision), frozenset()).tests
@@ -678,10 +680,9 @@ def plan(
         encoding="utf-8",
     )
     for job in JOBS:
-        if job != "performance":
-            print(f"{job}={json.dumps(job in pending.jobs)}")
-    scenarios = benchmark_scenarios() if "performance" in pending.jobs else []
-    print(f"performance={json.dumps(scenarios, separators=(',', ':'))}")
+        print(f"{job}={json.dumps(job in pending.jobs)}")
+    print(f"measured-code={head.measured_code(head) or ''}")
+    print(f"measured-base-code={base and base.measured_code(head) or ''}")
     print(f"shards={json.dumps(matrix, separators=(',', ':'))}")
 
 

@@ -289,6 +289,59 @@ class PassedKeysTest(PlanTest):
         self.assertEqual(set(everything.tests), set(MEMBERS))
 
 
+class MeasuredCodeTest(PlanTest):
+    def setUp(self):
+        super().setUp()
+        self.write(
+            "crates/performance_checks/Cargo.toml",
+            manifest(
+                "performance_checks", dependencies='[dependencies]\npanel = { path = "../panel" }\n'
+            ),
+        )
+        self.write("crates/performance_checks/src/performance_checks.rs", "")
+        self.append(
+            "Cargo.lock",
+            '\n[[package]]\nname = "performance_checks"\nversion = "0.1.0"\n'
+            'dependencies = ["panel"]\n',
+        )
+        self.write("script/ci-performance", "one")
+        self.base = self.snapshot()
+
+    def codes(self):
+        head = self.snapshot()
+        return head.measured_code(head), self.base.measured_code(head)
+
+    def test_a_merged_pull_request_was_already_measured(self):
+        self.append("crates/engine/src/gears.rs")
+        code, base_code = self.codes()
+        self.assertNotEqual(code, base_code)
+        merged = self.snapshot()
+        self.append("crates/panel/src/panel.rs")
+        self.assertEqual(merged.measured_code(self.snapshot()), code)
+
+    def test_code_that_is_not_measured_changes_nothing(self):
+        self.append("crates/zed/src/zed.rs")
+        self.append("crates/engine/src/engine_tests.rs")
+        code, base_code = self.codes()
+        self.assertEqual(code, base_code)
+
+    def test_another_way_to_measure_needs_new_numbers_of_the_base(self):
+        before = self.base.measured_code(self.base)
+        for path in (
+            "script/ci-performance",
+            ".github/workflows/checks.yml",
+            "crates/performance_checks/src/performance_checks.rs",
+        ):
+            self.append(path)
+            code, base_code = self.codes()
+            self.assertEqual(code, base_code)
+            self.assertNotEqual(code, before)
+            before = code
+            self.assertIn(
+                "performance", ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).jobs
+            )
+
+
 JUNIT = """<testsuites>
 <testsuite name="engine"><testcase classname="engine" name="a" time="1"/></testsuite>
 <testsuite name="panel::it"><testcase classname="panel::it" name="b" time="1">{panel}</testcase></testsuite>
@@ -370,9 +423,9 @@ class RepositoryTest(unittest.TestCase):
         planned = {name for shard in plan["shards"] for name in shard["packages"].split()}
         self.assertEqual(planned, set(plan["tests"]))
         self.assertIn("zed", planned)
-        scenarios = json.loads(outputs["performance"])
-        self.assertIn("file::open_file", scenarios)
-        self.assertEqual(scenarios, ci_plan.benchmark_scenarios())
+        self.assertEqual(json.loads(outputs["performance"]), True)
+        self.assertTrue(outputs["measured-code"])
+        self.assertEqual(outputs["measured-base-code"], "")
 
 
 if __name__ == "__main__":
