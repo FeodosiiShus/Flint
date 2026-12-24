@@ -1357,6 +1357,13 @@ async fn stash_all_with_a_message_takes_everything_and_pop_brings_it_back(cx: &m
         .wait_for_status(&root, &[" M a.txt", "?? untracked.txt"])
         .await;
     assert_eq!(read(&root, "a.txt"), "changed\n");
+    // Pop restores the files before it drops the entry.
+    harness
+        .wait_for("the popped stash to be dropped", |_| {
+            let entry = git_output(&root, &["rev-parse", "--verify", "--quiet", "refs/stash"]);
+            entry.status.code() == Some(1)
+        })
+        .await;
     assert_eq!(stashes(&root), Vec::<String>::new());
 }
 
