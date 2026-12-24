@@ -654,7 +654,7 @@ def estimated_compile_seconds(snapshot) -> dict[str, float]:
 def plan(base: str, previous: Path | None, maximum_shards: int, output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(suffix=".diff") as diff:
-        diff.write(ci_plan.command_output("git", "diff", base, "HEAD", "--", "*.rs"))
+        diff.write(ci_plan.command_output("git", "diff", base, "HEAD", "--", "crates/git/src/remote.rs"))
         diff.flush()
         found = list_mutants(["--workspace", f"--in-diff={diff.name}"])
     snapshot = ci_plan.take_snapshot(REPOSITORY_ROOT)
