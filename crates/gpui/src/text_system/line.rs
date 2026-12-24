@@ -544,6 +544,9 @@ fn paint_line(
         align_width,
         wrap_boundaries,
     );
+    if is_out_of_view(line_bounds, line_height, window) {
+        return Ok(());
+    }
     window.paint_layer(line_bounds, |window| {
         let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
         let baseline_offset = point(px(0.), padding_top + layout.ascent);
@@ -807,6 +810,9 @@ fn paint_line_background(
         align_width,
         wrap_boundaries,
     );
+    if is_out_of_view(line_bounds, line_height, window) {
+        return Ok(());
+    }
     window.paint_layer(line_bounds, |window| {
         let mut decoration_runs = decoration_runs.iter();
         let mut wraps = wrap_boundaries.iter().peekable();
@@ -936,6 +942,14 @@ fn paint_line_background(
 
         Ok(())
     })
+}
+
+/// Whether nothing of a line with these bounds can be seen. Glyphs and underlines may reach over
+/// the edges of their row, so a line counts as seen from one row away.
+fn is_out_of_view(line_bounds: Bounds<Pixels>, line_height: Pixels, window: &Window) -> bool {
+    let visible = window.content_mask().bounds;
+    line_bounds.bottom() + line_height <= visible.top()
+        || line_bounds.top() - line_height >= visible.bottom()
 }
 
 fn line_paint_bounds(
@@ -1418,6 +1432,59 @@ mod tests {
                     ]
                 );
                 assert_underline_primitives_eq(&window.next_frame.scene.underlines, &original);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn test_only_lines_in_view_are_painted(cx: &mut TestAppContext) {
+        test_underline_handler_at_scales(cx, |window, cx| {
+            let line = underline_test_line(
+                "abcd",
+                &[DecorationRun {
+                    len: 4,
+                    color: black(),
+                    background_color: Some(black()),
+                    underline: Some(UnderlineStyle {
+                        thickness: px(1.),
+                        color: Some(black()),
+                        wavy: false,
+                    }),
+                    strikethrough: None,
+                }],
+                false,
+                window,
+            );
+            let line_height = px(20.);
+            let visible = window.content_mask().bounds;
+            for (y, is_painted) in [
+                (visible.top() - line_height * 3., false),
+                (visible.top() - line_height / 2., true),
+                (visible.top(), true),
+                (visible.bottom() - line_height / 2., true),
+                (visible.bottom() + line_height * 2., false),
+            ] {
+                let origin = point(px(40.), y);
+                let mut strokes = 0;
+                line.paint_with_underline_handler(
+                    origin,
+                    line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                    |_, _, _, _, _| strokes += 1,
+                )
+                .unwrap();
+                assert_eq!(strokes > 0, is_painted, "underline at {y:?}");
+                window.next_frame.scene.clear();
+                line.paint_background(origin, line_height, TextAlign::Left, None, window, cx)
+                    .unwrap();
+                assert_eq!(
+                    !window.next_frame.scene.quads.is_empty(),
+                    is_painted,
+                    "background at {y:?}"
+                );
             }
         });
     }
