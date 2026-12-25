@@ -120,6 +120,30 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_watch_config_file_ignores_an_empty_file_while_it_is_written(
+        cx: &mut TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.background_executor.clone());
+        let path = Path::new("/config/settings.json");
+        fs.insert_tree("/config", json!({ "settings.json": "A" }))
+            .await;
+        let (mut rx, _task) =
+            watch_config_file(&cx.background_executor, fs.clone(), path.to_path_buf());
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv().ok().as_deref(), Some("A"));
+
+        fs.insert_file(path, Vec::new()).await;
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert!(rx.try_recv().is_err());
+
+        fs.insert_file(path, b"B".to_vec()).await;
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv().ok().as_deref(), Some("B"));
+    }
+
+    #[gpui::test]
     async fn test_watch_config_file_ignores_the_gap_while_a_file_is_replaced(
         cx: &mut TestAppContext,
     ) {
@@ -134,6 +158,7 @@ mod tests {
 
         // Some editors delete the file and then write it again.
         fs.remove_file(path, Default::default()).await.unwrap();
+        cx.executor().advance_clock(Duration::from_millis(200));
         cx.run_until_parked();
         fs.insert_file(path, b"B".to_vec()).await;
         cx.executor().advance_clock(Duration::from_secs(1));
@@ -221,9 +246,9 @@ pub fn test_settings() -> &'static str {
     &CACHED
 }
 
-/// How long a config file may be missing before it counts as deleted. Some programs save a file by
-/// deleting it and writing it again, and that shouldn't reset the config for a moment.
-const DELETED_CONFIG_FILE_DELAY: Duration = Duration::from_millis(200);
+/// How long a config file may be missing or empty before it counts as deleted. Some programs save a
+/// file by deleting or truncating it first, and that shouldn't reset the config for a moment.
+const DELETED_CONFIG_FILE_DELAY: Duration = Duration::from_millis(500);
 
 /// Sends the contents of a config file now and after every change. A deleted file is sent as empty.
 pub fn watch_config_file(
@@ -249,10 +274,16 @@ pub fn watch_config_file(
                 break;
             }
 
-            if is_missing(&path).await {
+            let mut loaded = fs.load(&path).await;
+            let is_replaced = match &loaded {
+                Ok(contents) => contents.trim().is_empty(),
+                Err(_) => is_missing(&path).await,
+            };
+            if is_replaced {
                 timer_executor.timer(DELETED_CONFIG_FILE_DELAY).await;
+                loaded = fs.load(&path).await;
             }
-            let contents = match fs.load(&path).await {
+            let contents = match loaded {
                 Ok(contents) => contents,
                 Err(_) if is_missing(&path).await => String::new(),
                 Err(error) => {
