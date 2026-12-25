@@ -730,6 +730,7 @@ fn inclusion_entry(path: &str, kind: EntryKind, is_ignored: bool) -> Entry {
         size: 0,
         char_bag: Default::default(),
         is_fifo: false,
+        read_error: None,
     }
 }
 
