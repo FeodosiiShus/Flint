@@ -801,6 +801,50 @@ impl BufferDiffSnapshot {
         hunk_patch.compose(buffer.edits_since::<Point>(original_snapshot.version()))
     }
 
+    /// Returns the edits that replace the given hunks with the base text.
+    ///
+    /// The hunks may be older than the buffer: text that was changed since the diff was computed
+    /// and that touches a hunk is replaced together with it, as if it were part of the hunk.
+    pub fn edits_to_restore(
+        &self,
+        hunks: impl IntoIterator<Item = Range<Anchor>>,
+        buffer: &text::BufferSnapshot,
+    ) -> Vec<(Range<usize>, String)> {
+        let patch = self.patch_for_buffer_range(Point::zero()..=buffer.max_point(), buffer);
+        let base_text = self.base_text();
+        let mut regions = hunks
+            .into_iter()
+            .map(|hunk| {
+                let range = hunk.to_point(buffer);
+                let start = patch.edit_for_old_position(range.start);
+                let end = patch.edit_for_old_position(range.end);
+                (start.old.start..end.old.end, start.new.start..end.new.end)
+            })
+            .collect::<Vec<_>>();
+        regions.sort_by_key(|(range, _)| (range.start, range.end));
+
+        // Several outdated hunks can belong to the same change by now.
+        regions.dedup_by(|(range, base_range), (last_range, last_base_range)| {
+            let touches = range.start <= last_range.end;
+            if touches {
+                last_range.end = last_range.end.max(range.end);
+                last_base_range.end = last_base_range.end.max(base_range.end);
+            }
+            touches
+        });
+
+        regions
+            .into_iter()
+            .filter_map(|(range, base_range)| {
+                let base_range = base_range.start.min(base_text.max_point())
+                    ..base_range.end.min(base_text.max_point());
+                let base_text = base_text.text_for_range(base_range).collect::<String>();
+                let buffer_text = buffer.text_for_range(range.clone()).collect::<String>();
+                (base_text != buffer_text).then(|| (range.to_offset(buffer), base_text))
+            })
+            .collect()
+    }
+
     pub fn buffer_point_to_base_text_range(
         &self,
         point: Point,
