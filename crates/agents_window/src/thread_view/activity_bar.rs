@@ -605,6 +605,15 @@ impl ComposerArea {
         }
     }
 
+    /// Keeps the text of an open box in its message, as the box goes with this view.
+    pub(crate) fn suspend_queued_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some((editor, _)) = self.queued_edit.take() {
+            let text = editor.read(cx).text(cx);
+            self.thread
+                .update(cx, |thread, cx| thread.suspend_queued_edit(&text, cx));
+        }
+    }
+
     fn cancel_queued_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.queued_edit = None;
         self.finish_queued_edit(None, window, cx);

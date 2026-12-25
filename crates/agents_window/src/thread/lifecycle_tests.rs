@@ -628,6 +628,46 @@ async fn a_lost_session_that_cannot_be_loaded_fails_with_a_retry(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn a_message_whose_session_cannot_be_loaded_again_counts_as_unsent(cx: &mut TestAppContext) {
+    let prompted = Mutex::new(0);
+    let launcher = agent(move |message, agent| match method(message) {
+        Some("session/prompt") => {
+            let mut prompted = prompted.lock();
+            *prompted += 1;
+            if *prompted == 1 {
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "done"}}),
+                );
+                agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+            } else {
+                lose_session(message, agent);
+            }
+            true
+        }
+        Some("session/load") => {
+            agent.fail(&message["id"], "the file is gone");
+            true
+        }
+        _ => false,
+    });
+    let thread = start(&launcher, cx);
+    send(&thread, "one", cx);
+    send(&thread, "two", cx);
+    thread.read_with(cx, |thread, _| {
+        assert!(
+            matches!(&thread.status, ThreadStatus::Failed(_)),
+            "{:?}",
+            thread.status
+        );
+        let unsent = thread.untaken_messages();
+        let texts: Vec<_> = unsent.iter().map(|message| message.text.as_ref()).collect();
+        assert_eq!(texts, ["two"]);
+    });
+}
+
+#[gpui::test]
 async fn messages_typed_while_a_new_conversation_starts_reach_it_in_order(cx: &mut TestAppContext) {
     let held = Arc::new(Mutex::new(None));
     let launcher = agent({
@@ -1653,6 +1693,28 @@ async fn a_message_typed_after_stop_waits_for_the_turn_to_end(cx: &mut TestAppCo
             .collect::<Vec<_>>(),
         ["one", "two"]
     );
+}
+
+#[gpui::test]
+async fn a_message_typed_after_stop_goes_before_the_ones_that_waited(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "one", cx);
+    send(&thread, "queued", cx);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    send(&thread, "two", cx);
+    let sent = || {
+        prompts(&launcher)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+    };
+    answer_prompt(&launcher, 0, "cancelled");
+    cx.run_until_parked();
+    assert_eq!(sent(), ["one", "two"]);
+    answer_prompt(&launcher, 1, "end_turn");
+    cx.run_until_parked();
+    assert_eq!(sent(), ["one", "two", "queued"]);
 }
 
 fn report(launcher: &FakeLauncher, update: Value) {

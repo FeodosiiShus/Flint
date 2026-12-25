@@ -660,7 +660,10 @@ impl AgentThread {
                     turn.resent = true;
                 }
             }
-            LoadingEnd::Failed(reason) => self.fail(reason.to_string(), cx),
+            LoadingEnd::Failed(reason) => {
+                self.cut_off_at = self.last_user_entry();
+                self.fail(reason.to_string(), cx);
+            }
             LoadingEnd::Stopped => {}
         }
     }
