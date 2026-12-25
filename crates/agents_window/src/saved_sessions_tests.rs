@@ -2229,7 +2229,8 @@ async fn a_model_command_for_the_active_model_is_remembered(cx: &mut TestAppCont
 async fn a_model_command_the_agent_does_not_know_picks_nothing(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
     let launcher = agent(Harness::ClaudeCode, |message, agent| {
-        if message["params"]["prompt"][0]["text"] == "/model unheard-of" {
+        let text = message["params"]["prompt"][0]["text"].as_str();
+        if text.is_some_and(|text| text.starts_with("/model ")) {
             agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
             return true;
         }
@@ -2253,14 +2254,74 @@ async fn a_model_command_the_agent_does_not_know_picks_nothing(cx: &mut TestAppC
             "configOptions": config_options_with_model("sonnet")}),
     );
     window.cx.run_until_parked();
+    let thread = session_thread(&window, id);
+    for command in ["/model unheard-of", "/model onnet"] {
+        focus_composer(&mut window);
+        window.type_text(command);
+        window.press("enter");
+        window.cx.run_until_parked();
+        thread.read_with(&window.cx, |thread, _| {
+            assert_eq!(thread.chosen_model().as_deref(), Some("haiku"), "{command}");
+        });
+    }
+}
+
+#[gpui::test]
+async fn only_the_model_a_command_asked_for_is_remembered(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |message, agent| {
+        match method(message) {
+            Some("session/set_config_option") => agent.respond(
+                &message["id"],
+                json!({"configOptions": config_options_with_model("sonnet")}),
+            ),
+            Some("session/prompt") if message["params"]["prompt"][0]["text"] == "/model opus" => {}
+            _ => return false,
+        }
+        true
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.cx.run_until_parked();
+    let switch_to = |model: &str, window: &mut TestWindow| {
+        launcher.agent().update(
+            "session-1",
+            json!({"sessionUpdate": "config_option_update",
+                "configOptions": config_options_with_model(model)}),
+        );
+        window.cx.run_until_parked();
+    };
+    let thread = session_thread(&window, id);
     focus_composer(&mut window);
-    window.type_text("/model unheard-of");
+    window.type_text("/model opus");
     window.press("enter");
     window.cx.run_until_parked();
-    let thread = session_thread(&window, id);
+
+    switch_to("sonnet", &mut window);
     thread.read_with(&window.cx, |thread, _| {
-        assert_eq!(thread.chosen_model().as_deref(), Some("haiku"));
+        assert_ne!(
+            thread.chosen_model().as_deref(),
+            Some("sonnet"),
+            "the agent switched to it by itself"
+        );
     });
+    thread.update(&mut window.cx, |thread, cx| {
+        thread.set_option("effort", "high".into(), cx)
+    });
+    window.cx.run_until_parked();
+    switch_to("opus", &mut window);
+    thread.read_with(&window.cx, |thread, _| {
+        assert_eq!(thread.chosen_model().as_deref(), Some("opus"));
+    });
+    assert_eq!(
+        window.stored(&crate::model_key(Harness::ClaudeCode)),
+        Some("opus".to_string())
+    );
 }
 
 #[gpui::test]
