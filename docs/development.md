@@ -106,12 +106,12 @@ Some of them open real windows, take the focus and switch to full screen. Outsid
 
 Pull requests open, edit and scroll large files and large diffs, and stream, edit, type, scroll and switch sessions in the Agents window, using the scenarios in [`crates/performance_checks`](../crates/performance_checks). The checks fail when:
 
-- the interface thread needs over 10% more processor instructions for one of them than on the base branch ("Performance", one job for each scenario);
-- opening and closing an editor or an agent session again and again keeps more and more memory ("Memory").
+- the interface thread needs over 10% more processor instructions for one of them than on the base branch;
+- opening and closing an editor or an agent session again and again keeps more and more memory.
 
-Both versions of a scenario run on the same machine, because the number of instructions also depends on the processor.
+Both checks are steps of the job "Memory and performance". The numbers of the base branch usually come from the pull request that was merged last. They are measured again when there are none for the same code, scenarios, build settings, libraries and processor features. Both versions run the scenarios of the pull request, unless those don't compile on the base branch; then a warning says so.
 
-Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of each scenario are in the summary of its job. When a change is slower on purpose, say why in the pull request.
+Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of each scenario are in the summary of the job, and every scenario that got slower has its own error. When a change is slower on purpose, say why in the pull request.
 
 Valgrind doesn't run on Apple Silicon, so on a Mac only the memory check works:
 

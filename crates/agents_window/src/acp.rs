@@ -18,9 +18,9 @@ use agent_client_protocol_schema::v1::{
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures::{
-    AsyncBufReadExt as _, AsyncRead, AsyncWriteExt as _, StreamExt as _,
+    AsyncBufReadExt as _, AsyncRead, AsyncWriteExt as _, FutureExt as _, StreamExt as _,
     channel::{mpsc, oneshot},
-    future::Either,
+    future::{BoxFuture, Either},
     io::BufReader,
     stream::BoxStream,
 };
@@ -28,6 +28,8 @@ use gpui::{App, BackgroundExecutor, Task};
 use parking_lot::Mutex;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+
+use crate::thread::kiro::commands::{CliOutput, ProcessKiroCli};
 use util::ResultExt as _;
 
 /// The code of the error for something the agent does not have, such as a deleted session.
@@ -626,6 +628,18 @@ pub trait AgentLauncher: Send + Sync {
         executor: &BackgroundExecutor,
     ) -> Result<AgentTransport>;
 
+    /// Runs a command of the agent's program to its end. Tests offer none
+    /// unless they need one.
+    fn run(
+        &self,
+        command: &AgentCommand,
+        _directory: &Path,
+        _limit: Duration,
+        _executor: &BackgroundExecutor,
+    ) -> BoxFuture<'static, Result<CliOutput>> {
+        futures::future::ready(Err(anyhow!("cannot run {}", command.program.display()))).boxed()
+    }
+
     /// The home folder whose harness settings the agents read, so tests
     /// never see the settings of whoever runs them.
     fn home_directory(&self) -> PathBuf;
@@ -686,6 +700,17 @@ impl ProcessLauncher {
 }
 
 impl AgentLauncher for ProcessLauncher {
+    fn run(
+        &self,
+        command: &AgentCommand,
+        directory: &Path,
+        limit: Duration,
+        executor: &BackgroundExecutor,
+    ) -> BoxFuture<'static, Result<CliOutput>> {
+        ProcessKiroCli::new(command, directory, executor.clone())
+            .run_within(&command.arguments, limit)
+    }
+
     fn home_directory(&self) -> PathBuf {
         util::paths::home_dir().clone()
     }
