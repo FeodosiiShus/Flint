@@ -1450,6 +1450,112 @@ async fn files_that_stop_being_ignored_appear_in_the_tree(cx: &mut TestAppContex
     }
 }
 
+/// Each file is replaced in a batch of events of its own, so that the tree can't be built again
+/// because of another one.
+#[gpui::test]
+async fn files_that_become_something_else_are_shown_as_such(cx: &mut TestAppContext) {
+    let (panel, fs, cx) = open_panel_with_tree(
+        json!({
+            ".git": {},
+            ".gitignore": "",
+            "folded": { "inner": { "x.txt": "" } },
+            "ignored.log": "",
+            "to_folder": "",
+            "to_link.txt": "",
+            "to_upper.txt": "",
+            "target.txt": "",
+        }),
+        cx,
+    )
+    .await;
+    cx.update(|_, cx| {
+        let settings = *ProjectPanelSettings::get_global(cx);
+        ProjectPanelSettings::override_global(
+            ProjectPanelSettings {
+                auto_fold_dirs: true,
+                ..settings
+            },
+            cx,
+        );
+    });
+    panel.update_in(cx, |panel, window, cx| {
+        panel.update_visible_entries(None, false, false, window, cx);
+    });
+    cx.run_until_parked();
+    let shown = |path: &str, cx: &mut VisualTestContext| {
+        panel.read_with(cx, |panel, _| {
+            panel.state.visible_entries[0]
+                .entries
+                .iter()
+                .find(|entry| entry.path.as_unix_str() == path)
+                .map(|entry| entry.entry.clone())
+        })
+    };
+    assert!(shown("folded/inner", cx).is_some());
+
+    fs.pause_events();
+    fs.remove_file(path!("/root/to_link.txt").as_ref(), Default::default())
+        .await
+        .unwrap();
+    fs.insert_symlink(
+        path!("/root/to_link.txt"),
+        PathBuf::from(path!("/root/target.txt")),
+    )
+    .await;
+    fs.unpause_events_and_flush();
+    cx.run_until_parked();
+    let link = shown("to_link.txt", cx).unwrap();
+    assert_eq!(
+        link.canonical_path.as_deref(),
+        Some(Path::new(path!("/root/target.txt")))
+    );
+
+    fs.pause_events();
+    fs.remove_file(path!("/root/to_folder").as_ref(), Default::default())
+        .await
+        .unwrap();
+    fs.create_dir(path!("/root/to_folder").as_ref())
+        .await
+        .unwrap();
+    fs.unpause_events_and_flush();
+    cx.run_until_parked();
+    assert!(shown("to_folder", cx).unwrap().is_dir());
+
+    fs.rename(
+        path!("/root/to_upper.txt").as_ref(),
+        path!("/root/TO_UPPER.txt").as_ref(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    cx.run_until_parked();
+    assert!(shown("to_upper.txt", cx).is_none());
+    assert!(shown("TO_UPPER.txt", cx).is_some());
+
+    assert!(!shown("ignored.log", cx).unwrap().is_ignored);
+    fs.insert_file(path!("/root/.gitignore"), "*.log".into())
+        .await;
+    cx.run_until_parked();
+    assert!(shown("ignored.log", cx).unwrap().is_ignored);
+
+    fs.pause_events();
+    fs.remove_dir(
+        path!("/root/folded/inner").as_ref(),
+        project::RemoveOptions {
+            recursive: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    fs.insert_file(path!("/root/folded/inner"), Vec::new())
+        .await;
+    fs.unpause_events_and_flush();
+    cx.run_until_parked();
+    assert!(shown("folded/inner", cx).is_none());
+    assert!(shown("folded", cx).unwrap().is_dir());
+}
+
 fn selected_path(panel: &Entity<ProjectPanel>, cx: &mut VisualTestContext) -> Option<String> {
     panel.read_with(cx, |panel, cx| {
         let (_, entry) = panel.selected_entry(cx)?;
