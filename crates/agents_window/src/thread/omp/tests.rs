@@ -348,8 +348,8 @@ async fn each_message_of_a_turn_gets_its_own_entry(cx: &mut TestAppContext) {
                 .map(|subagent| (subagent.id.as_ref(), subagent.model.as_deref()))
                 .collect::<Vec<_>>(),
             [
-                ("Scanner", Some("fakeco/fake-large")),
-                ("Reader", Some("fakeco/fake-large"))
+                ("Scanner", Some("opencode-go/fake-large")),
+                ("Reader", Some("opencode-go/fake-large"))
             ]
         );
         let todo = thread
@@ -462,7 +462,7 @@ impl FakeOmpCli {
         Arc::new(Self {
             settings: Mutex::new(
                 json!({
-                    "modelRoles": {"default": "fakeco/fake-large", "smol": "fakeco/fake-small", "slow": "otherco/other-pro:high"},
+                    "modelRoles": {"default": "opencode-go/fake-large", "smol": "opencode-go/fake-small", "slow": "otherco/other-pro:high"},
                     "task.agentModelOverrides": {},
                     "task.disabledAgents": [],
                 })
@@ -583,25 +583,28 @@ async fn roles_and_agents_come_from_omps_settings(cx: &mut TestAppContext) {
     thread.update(cx, |thread, cx| {
         thread.set_model_role("smol", Some("otherco/other-pro:low".into()), cx);
         thread.set_model_role("slow", None, cx);
-        thread.set_agent_model("reviewer", Some("fakeco/fake-small".into()), cx);
+        thread.set_agent_model("reviewer", Some("opencode-go/fake-small".into()), cx);
         thread.set_agent_enabled("scout", false, cx);
-        thread.set_model_role("default", Some("fakeco/fake-small:high".into()), cx);
+        thread.set_model_role("default", Some("opencode-go/fake-small:high".into()), cx);
     });
     cx.run_until_parked();
 
     let settings = cli.settings.lock().clone();
     assert_eq!(
         settings["modelRoles"],
-        json!({"default": "fakeco/fake-small:high", "smol": "otherco/other-pro:low"})
+        json!({"default": "opencode-go/fake-small:high", "smol": "otherco/other-pro:low"})
     );
     assert_eq!(
         settings["task.agentModelOverrides"],
-        json!({"reviewer": "fakeco/fake-small"})
+        json!({"reviewer": "opencode-go/fake-small"})
     );
     assert_eq!(settings["task.disabledAgents"], json!(["scout"]));
     // Picking the default role switches this session too, without the level,
     // which the thinking option carries.
-    assert_eq!(set_models.lock().as_slice(), [json!("fakeco/fake-small")]);
+    assert_eq!(
+        set_models.lock().as_slice(),
+        [json!("opencode-go/fake-small")]
+    );
     thread.read_with(cx, |thread, _| {
         let config = thread.omp.config.as_ref().unwrap();
         let reviewer = config
@@ -611,7 +614,7 @@ async fn roles_and_agents_come_from_omps_settings(cx: &mut TestAppContext) {
             .unwrap();
         assert_eq!(
             config.agent_model(reviewer).as_deref(),
-            Some("fakeco/fake-small")
+            Some("opencode-go/fake-small")
         );
     });
 }
@@ -632,7 +635,7 @@ async fn a_setting_omp_refuses_is_shown_and_read_again(cx: &mut TestAppContext) 
         );
         assert_eq!(
             thread.omp.config.as_ref().unwrap().role("smol"),
-            Some("fakeco/fake-small"),
+            Some("opencode-go/fake-small"),
             "what omp kept is shown again"
         );
     });
@@ -1255,8 +1258,8 @@ async fn roles_wait_for_omps_settings_to_load(cx: &mut TestAppContext) {
     let thread = start_omp(&launcher, cx);
     thread.update(cx, |thread, cx| {
         thread.set_omp_cli(cli.clone());
-        thread.set_model_role("default", Some("fakeco/fake-small".into()), cx);
-        thread.set_agent_model("scout", Some("fakeco/fake-small".into()), cx);
+        thread.set_model_role("default", Some("opencode-go/fake-small".into()), cx);
+        thread.set_agent_model("scout", Some("opencode-go/fake-small".into()), cx);
         thread.set_agent_enabled("scout", false, cx);
     });
     cx.run_until_parked();
@@ -1315,8 +1318,8 @@ fn agent_models_read_roles_through_and_fall_back() {
     };
     let config = OmpConfig {
         roles: roles(&[
-            ("default", "fakeco/fake-large"),
-            ("smol", "fakeco/fake-small"),
+            ("default", "opencode-go/fake-large"),
+            ("smol", "opencode-go/fake-small"),
         ]),
         agent_models: roles(&[("fixer", "@smol"), ("writer", "otherco/other-pro")]),
         disabled_agents: Vec::new(),
@@ -1326,14 +1329,14 @@ fn agent_models_read_roles_through_and_fall_back() {
         config
             .agent_model(&agent("scout", &["@missing", "openai/gpt-5"]))
             .as_deref(),
-        Some("fakeco/fake-large"),
+        Some("opencode-go/fake-large"),
         "a role omp does not know runs on the default role"
     );
     assert_eq!(
         config
             .agent_model(&agent("fixer", &["openai/gpt-5"]))
             .as_deref(),
-        Some("fakeco/fake-small"),
+        Some("opencode-go/fake-small"),
         "the override wins and is read through its role"
     );
     assert_eq!(
@@ -1353,7 +1356,7 @@ fn agent_models_read_roles_through_and_fall_back() {
     );
 
     let without_default = OmpConfig {
-        roles: roles(&[("smol", "fakeco/fake-small")]),
+        roles: roles(&[("smol", "opencode-go/fake-small")]),
         ..config
     };
     assert_eq!(
@@ -1362,8 +1365,8 @@ fn agent_models_read_roles_through_and_fall_back() {
         "neither the role nor a default: the session's model"
     );
     assert_eq!(
-        split_thinking("fakeco/fake:auto"),
-        ("fakeco/fake", Some("auto"))
+        split_thinking("opencode-go/fake:auto"),
+        ("opencode-go/fake", Some("auto"))
     );
     assert_eq!(split_thinking("no-provider"), ("no-provider", None));
     assert_eq!(split_thinking(""), ("", None));
@@ -2643,7 +2646,7 @@ fn an_empty_command_line_still_opens_the_terminal() {
 }
 
 #[test]
-fn omp_decorate_options_shows_yolo_for_the_default_mode_choice() {
+fn omp_decorate_options_offers_yolo_beside_the_asking_mode() {
     let mut options = vec![crate::thread::ThreadOption {
         id: "mode".into(),
         name: "Mode".into(),
@@ -2666,20 +2669,21 @@ fn omp_decorate_options_shows_yolo_for_the_default_mode_choice() {
         source: crate::thread::OptionSource::ConfigOption,
     }];
     decorate_options(&mut options);
-    assert_eq!(options[0].current_name().as_ref(), "YOLO");
-    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+    assert_eq!(options[0].current_name().as_ref(), "Ask before commands");
+    assert_eq!(options[0].choices[0].name.as_ref(), "Ask before commands");
     assert_eq!(
         options[0].choices[0].description.as_deref(),
-        Some("Auto-approve all tools")
+        Some("Read and edit files, ask before running commands")
     );
     assert_eq!(options[0].choices[1].name.as_ref(), "Plan");
     assert_eq!(options[0].choices[1].value.as_ref(), "plan");
+    assert_eq!(options[0].choices[2].name.as_ref(), "YOLO");
     decorate_options(&mut options);
-    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+    assert_eq!(options[0].choices[0].name.as_ref(), "Ask before commands");
 }
 
 #[gpui::test]
-async fn omp_mode_displays_yolo_and_sends_protocol_values(cx: &mut TestAppContext) {
+async fn omp_mode_names_its_choices_and_sends_protocol_values(cx: &mut TestAppContext) {
     let changes = Arc::new(Mutex::new(Vec::new()));
     let launcher = omp_agent({
         let changes = changes.clone();
@@ -2707,16 +2711,16 @@ async fn omp_mode_displays_yolo_and_sends_protocol_values(cx: &mut TestAppContex
             .option(crate::thread::OptionCategory::Mode)
             .expect("a mode option");
         assert_eq!(mode.current.as_ref(), "default");
-        assert_eq!(mode.current_name().as_ref(), "YOLO");
+        assert_eq!(mode.current_name().as_ref(), "Ask before commands");
         let default = mode
             .choices
             .iter()
             .find(|choice| choice.value == "default")
             .expect("the default choice");
-        assert_eq!(default.name.as_ref(), "YOLO");
+        assert_eq!(default.name.as_ref(), "Ask before commands");
         assert_eq!(
             default.description.as_deref(),
-            Some("Auto-approve all tools")
+            Some("Read and edit files, ask before running commands")
         );
     });
 
@@ -2740,7 +2744,7 @@ async fn omp_mode_displays_yolo_and_sends_protocol_values(cx: &mut TestAppContex
             .option(crate::thread::OptionCategory::Mode)
             .expect("a mode option");
         assert_eq!(mode.current.as_ref(), "default");
-        assert_eq!(mode.current_name().as_ref(), "YOLO");
+        assert_eq!(mode.current_name().as_ref(), "Ask before commands");
     });
     assert_eq!(
         changes.lock().as_slice(),
@@ -2762,7 +2766,7 @@ async fn omp_mode_displays_yolo_and_sends_protocol_values(cx: &mut TestAppContex
         let mode = thread
             .option(crate::thread::OptionCategory::Mode)
             .expect("a mode option");
-        assert_eq!(mode.current_name().as_ref(), "YOLO");
+        assert_eq!(mode.current_name().as_ref(), "Ask before commands");
     });
 }
 
@@ -2773,7 +2777,7 @@ async fn probing_omp_model_is_unaffected_by_yolo_mode(cx: &mut TestAppContext) {
         Harness::Omp,
         AgentCommand {
             program: PathBuf::from("omp"),
-            arguments: vec!["--approval-mode=yolo".into(), "acp".into()],
+            arguments: vec!["--approval-mode=write".into(), "acp".into()],
             environment: Vec::new(),
         },
         PathBuf::from("/code/app"),
@@ -2785,7 +2789,7 @@ async fn probing_omp_model_is_unaffected_by_yolo_mode(cx: &mut TestAppContext) {
     .expect("the probe answers")
     .expect("the model is listed");
     assert_eq!(option.category, crate::thread::OptionCategory::Model);
-    assert_eq!(option.current.as_ref(), "fakeco/fake-large");
+    assert_eq!(option.current.as_ref(), "opencode-go/fake-large");
     assert!(
         option
             .choices
@@ -2822,7 +2826,7 @@ fn omp_subagents_prefer_assignments_and_format_recent_tools() {
                     ],
                     "toolCount": 4, "tokens": 1240, "cost": 0.0042,
                     "durationMs": 644, "contextTokens": 1240, "contextWindow": 200000,
-                    "resolvedModelIdentity": "fakeco/fake-large",
+                    "resolvedModelIdentity": "opencode-go/fake-large",
                     "resolvedThinkingLevel": "high", "modelRole": "current"},
                 {"index": 1, "id": "Reader", "agent": "task", "status": "pending",
                     "task": "Complete assignment thoroughly:\n\nRead the readme do:subagent2",
@@ -2875,7 +2879,10 @@ fn omp_subagents_prefer_assignments_and_format_recent_tools() {
         })
     );
     assert_eq!(subagents[0].cost, Some(0.0084));
-    assert_eq!(subagents[0].model.as_deref(), Some("fakeco/fake-large"));
+    assert_eq!(
+        subagents[0].model.as_deref(),
+        Some("opencode-go/fake-large")
+    );
     assert_eq!(subagents[0].thinking.as_deref(), Some("high"));
     assert_eq!(subagents[0].role.as_deref(), Some("current"));
     assert_eq!(subagents[0].output.as_deref(), Some("README.md"));
@@ -2945,7 +2952,10 @@ async fn omp_task_fixture_feeds_plan_and_subagent_data(cx: &mut TestAppContext) 
                 ),
             ]
         );
-        assert_eq!(subagents[0].model.as_deref(), Some("fakeco/fake-large"));
+        assert_eq!(
+            subagents[0].model.as_deref(),
+            Some("opencode-go/fake-large")
+        );
         assert_eq!(subagents[0].thinking.as_deref(), Some("high"));
         assert_eq!(
             subagents[0].context,
@@ -6019,11 +6029,11 @@ fn decorate_options_renames_default_choice() {
         &[("default", "Default"), ("plan", "Plan")],
     )];
     decorate_options(&mut options);
-    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+    assert_eq!(options[0].choices[0].name.as_ref(), "Ask before commands");
 }
 
 #[test]
-fn decorate_options_sets_yolo_description() {
+fn decorate_options_describes_the_asking_choice() {
     let mut options = vec![decorated_option(
         "mode",
         crate::thread::OptionCategory::Mode,
@@ -6032,7 +6042,7 @@ fn decorate_options_sets_yolo_description() {
     decorate_options(&mut options);
     assert_eq!(
         options[0].choices[0].description.as_deref(),
-        Some("Auto-approve all tools")
+        Some("Read and edit files, ask before running commands")
     );
 }
 
@@ -6073,7 +6083,7 @@ fn decorate_options_matches_id_even_with_other_category() {
         &[("default", "Default")],
     )];
     decorate_options(&mut options);
-    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+    assert_eq!(options[0].choices[0].name.as_ref(), "Ask before commands");
 }
 
 #[test]
@@ -6084,7 +6094,7 @@ fn decorate_options_matches_mode_category_with_other_id() {
         &[("default", "Default")],
     )];
     decorate_options(&mut options);
-    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+    assert_eq!(options[0].choices[0].name.as_ref(), "Ask before commands");
 }
 
 #[test]
@@ -6099,8 +6109,8 @@ fn decorate_options_rewrites_every_default_choice() {
         ],
     )];
     decorate_options(&mut options);
-    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
-    assert_eq!(options[0].choices[2].name.as_ref(), "YOLO");
+    assert_eq!(options[0].choices[0].name.as_ref(), "Ask before commands");
+    assert_eq!(options[0].choices[2].name.as_ref(), "Ask before commands");
 }
 
 #[test]
@@ -6779,7 +6789,7 @@ fn subagent_reads_progress_fields() {
         ],
         "toolCount": 4, "tokens": 120, "contextTokens": 50, "contextWindow": 1000,
         "cost": 0.25, "durationMs": 640,
-        "resolvedModelIdentity": "fakeco/fake-large", "resolvedThinkingLevel": "high",
+        "resolvedModelIdentity": "opencode-go/fake-large", "resolvedThinkingLevel": "high",
         "modelRole": "smol", "resolvedModelIsFallback": true
     }]}))
     .subagents();
@@ -6813,7 +6823,7 @@ fn subagent_reads_progress_fields() {
         subagent.duration,
         Some(std::time::Duration::from_millis(640))
     );
-    assert_eq!(subagent.model.as_deref(), Some("fakeco/fake-large"));
+    assert_eq!(subagent.model.as_deref(), Some("opencode-go/fake-large"));
     assert_eq!(subagent.thinking.as_deref(), Some("high"));
     assert_eq!(subagent.role.as_deref(), Some("smol"));
     assert!(subagent.model_is_fallback);
@@ -8949,7 +8959,7 @@ async fn omp_matrix_startup_model_is_applied_for_omp(cx: &mut TestAppContext) {
                     environment: Vec::new(),
                 },
                 directory: PathBuf::from("/code/app"),
-                model: Some("fakeco/fake-small".into()),
+                model: Some("opencode-go/fake-small".into()),
                 client_version: "0.0.0".into(),
             },
             None,
@@ -8962,7 +8972,7 @@ async fn omp_matrix_startup_model_is_applied_for_omp(cx: &mut TestAppContext) {
     let set_config_requests = set_config_requests.lock().clone();
     assert_eq!(
         set_config_requests,
-        vec![("model".to_string(), "fakeco/fake-small".to_string())]
+        vec![("model".to_string(), "opencode-go/fake-small".to_string())]
     );
     thread.read_with(cx, |thread, _| {
         assert_eq!(thread.status, ThreadStatus::Idle);
@@ -8971,7 +8981,7 @@ async fn omp_matrix_startup_model_is_applied_for_omp(cx: &mut TestAppContext) {
             .iter()
             .find(|option| option.category == crate::thread::OptionCategory::Model)
             .expect("model option");
-        assert_eq!(model.current.as_ref(), "fakeco/fake-small");
+        assert_eq!(model.current.as_ref(), "opencode-go/fake-small");
     });
 }
 

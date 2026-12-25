@@ -170,6 +170,10 @@ impl ThreadSafeConnection {
         Connection::open_memory(Some(uri))
     }
 
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+
     pub fn write<T: 'static + Send + Sync>(
         &self,
         callback: impl 'static + Send + FnOnce(&Connection) -> T,
@@ -188,6 +192,8 @@ impl ThreadSafeConnection {
         write_channel(Box::new(move || {
             let connection = thread_safe_connection.deref();
             let result = connection.with_write(|connection| callback(connection));
+            // Closed before the result arrives, so that whoever gets an error can move the file.
+            drop(thread_safe_connection);
             sender.send(result).ok();
         }));
         receiver.map(|response| response.expect("Write queue unexpectedly closed"))

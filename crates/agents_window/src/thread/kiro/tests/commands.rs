@@ -1079,6 +1079,7 @@ async fn clear_starts_kiros_next_session_on_the_same_model_and_effort(cx: &mut T
             "modeId": "reviewer",
             "modelId": "claude-sonnet-4.5",
             "effortLevel": "high",
+            "policyPreset": ["approve-for-me", "edit-workspace", "read-only-shell"],
         }})
     );
 }
@@ -2116,7 +2117,7 @@ async fn the_terminals_simple_commands_answer_in_the_transcript(cx: &mut TestApp
         ("Usage: /tools [trust-all]".to_string(), true)
     );
     send(&thread, "/tools trust-all", cx);
-    assert!(thread.read_with(cx, |thread, _| thread.kiro().unwrap().trust_all_tools));
+    assert!(thread.read_with(cx, |thread, _| thread.approves_all_tools()));
     assert!(
         last_notice(&thread, cx)
             .0

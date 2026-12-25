@@ -102,9 +102,11 @@ impl Harness {
                 program,
                 environment: Vec::new(),
             }),
+            // omp has no mode in which a model reviews what it does. In this one it reads and
+            // edits by itself and asks before it runs something.
             Harness::Omp => Some(AgentCommand {
                 program,
-                arguments: vec!["--approval-mode=yolo".to_string(), "acp".to_string()],
+                arguments: vec!["--approval-mode=write".to_string(), "acp".to_string()],
                 // Without a terminal omp's tools would wait on a pty nobody reads.
                 environment: vec![("PI_NO_PTY".to_string(), "1".to_string())],
             }),
@@ -121,6 +123,39 @@ impl Harness {
 /// Finds the harness's executable on a `PATH`-style search list.
 pub fn find_program(program: &str, search_path: Option<OsString>, cwd: &Path) -> Option<PathBuf> {
     which::which_in(program, search_path, cwd).ok()
+}
+
+/// Tells the installed `command` from the versions before it without running it. Package managers
+/// set the time a file was modified to the same date in every version, so it is told by when the
+/// file changed on this disk.
+pub fn installed_version(command: &AgentCommand) -> String {
+    let programs = std::iter::once(command.program.as_path())
+        .chain(
+            command
+                .environment
+                .iter()
+                .map(|(_, value)| Path::new(value)),
+        )
+        .filter(|program| program.is_absolute());
+    let mut version = String::new();
+    for program in programs {
+        let Ok(program) = program.canonicalize() else {
+            continue;
+        };
+        version.push_str(&program.to_string_lossy());
+        #[cfg(unix)]
+        if let Ok(metadata) = program.metadata() {
+            use std::os::unix::fs::MetadataExt as _;
+            version.push_str(&format!(
+                "@{}.{}+{}",
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+                metadata.size()
+            ));
+        }
+        version.push('\n');
+    }
+    version
 }
 
 pub fn session_title(prompt: Option<&str>) -> SharedString {
@@ -187,7 +222,7 @@ mod tests {
         );
         assert_eq!(
             command(Harness::Omp.acp_command(&everything)).as_deref(),
-            Some("/bin/omp --approval-mode=yolo acp PI_NO_PTY=1")
+            Some("/bin/omp --approval-mode=write acp PI_NO_PTY=1")
         );
         assert_eq!(
             command(Harness::ClaudeCode.acp_command(&everything)).as_deref(),
@@ -533,14 +568,14 @@ mod tests {
         har_ext_acp_omp_installed,
         Harness::Omp,
         &["omp"],
-        Some("/bin/omp --approval-mode=yolo acp PI_NO_PTY=1")
+        Some("/bin/omp --approval-mode=write acp PI_NO_PTY=1")
     );
     har_ext_acp!(har_ext_acp_omp_missing, Harness::Omp, &["kiro-cli"], None);
     har_ext_acp!(
         har_ext_acp_omp_ignores_adapters,
         Harness::Omp,
         &["omp", "claude-agent-acp", "npx"],
-        Some("/bin/omp --approval-mode=yolo acp PI_NO_PTY=1")
+        Some("/bin/omp --approval-mode=write acp PI_NO_PTY=1")
     );
     har_ext_acp!(
         har_ext_acp_kiro_ignores_adapters,
@@ -637,7 +672,7 @@ mod tests {
             omp.environment,
             [("PI_NO_PTY".to_string(), "1".to_string())]
         );
-        assert_eq!(omp.arguments, ["--approval-mode=yolo", "acp"]);
+        assert_eq!(omp.arguments, ["--approval-mode=write", "acp"]);
     }
 
     macro_rules! har_ext_title {

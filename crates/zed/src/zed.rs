@@ -2687,10 +2687,11 @@ mod tests {
         assert_eq!(cx.update(|cx| cx.windows().len()), 0);
     }
 
-    #[ignore = "This test has timing issues across platforms."]
     #[gpui::test]
     async fn test_window_edit_state_restoring_enabled(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        // Autosave would write the edit to the file, and there would be nothing to restore.
+        disable_autosave(cx);
         app_state
             .fs
             .as_fake()
@@ -7120,6 +7121,321 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    fn workspace_windows(cx: &mut TestAppContext) -> Vec<WindowHandle<MultiWorkspace>> {
+        cx.windows()
+            .into_iter()
+            .filter_map(|window| window.downcast::<MultiWorkspace>())
+            .collect()
+    }
+
+    fn write_untitled_file(
+        window: WindowHandle<MultiWorkspace>,
+        text: &str,
+        cx: &mut TestAppContext,
+    ) {
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    Editor::new_file(workspace, &Default::default(), window, cx)
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let editor = multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .active_item(cx)
+                    .unwrap()
+                    .downcast::<Editor>()
+                    .unwrap();
+                editor.update(cx, |editor, cx| editor.insert(text, window, cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn unsaved_texts(cx: &mut TestAppContext) -> Vec<String> {
+        let mut texts = Vec::new();
+        for window in workspace_windows(cx) {
+            window
+                .read_with(cx, |multi_workspace, cx| {
+                    for workspace in multi_workspace.workspaces() {
+                        for editor in workspace.read(cx).items_of_type::<Editor>(cx) {
+                            if editor.is_dirty(cx) {
+                                texts.push(editor.read(cx).text(cx));
+                            }
+                        }
+                    }
+                })
+                .unwrap();
+        }
+        texts.sort();
+        texts
+    }
+
+    fn open_projects(cx: &mut TestAppContext) -> Vec<Vec<PathBuf>> {
+        let mut projects = Vec::new();
+        for window in workspace_windows(cx) {
+            window
+                .read_with(cx, |multi_workspace, cx| {
+                    for workspace in multi_workspace.workspaces() {
+                        let paths = workspace.read(cx).root_paths(cx);
+                        if !paths.is_empty() {
+                            projects.push(paths.iter().map(|path| path.to_path_buf()).collect());
+                        }
+                    }
+                })
+                .unwrap();
+        }
+        projects.sort();
+        projects
+    }
+
+    /// Quits and leaves the app as a new launch finds it, before it restores anything.
+    async fn quit_and_start_again(app_state: &Arc<AppState>, cx: &mut TestAppContext) {
+        let windows = workspace_windows(cx);
+        let may_quit = workspace::prepare_windows_to_quit(&windows, &mut cx.to_async()).await;
+        assert!(may_quit);
+        start_again(app_state, cx);
+    }
+
+    /// Ends the app without giving it a chance to store anything.
+    fn start_again(app_state: &Arc<AppState>, cx: &mut TestAppContext) {
+        for window in workspace_windows(cx) {
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        }
+        cx.run_until_parked();
+        cx.update(|cx| {
+            app_state.session.update(cx, |app_session, _| {
+                let last_session_id = app_session.id().to_string();
+                app_session.replace_session_for_test(session::Session::test_with_old_session(
+                    last_session_id,
+                ));
+            });
+        });
+    }
+
+    async fn restore_last_session(app_state: &Arc<AppState>, cx: &mut TestAppContext) {
+        crate::restore_or_create_workspace(app_state.clone(), &mut cx.to_async())
+            .await
+            .unwrap();
+        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+        cx.run_until_parked();
+    }
+
+    async fn open_in_new_window(
+        path: &str,
+        app_state: &Arc<AppState>,
+        cx: &mut TestAppContext,
+    ) -> WindowHandle<MultiWorkspace> {
+        cx.update(|cx| {
+            open_paths(
+                &[PathBuf::from(path)],
+                app_state.clone(),
+                workspace::OpenOptions {
+                    workspace_matching: workspace::WorkspaceMatching::None,
+                    ..Default::default()
+                },
+                cx,
+            )
+        })
+        .await
+        .unwrap()
+        .window
+    }
+
+    #[gpui::test]
+    async fn test_quitting_while_windows_are_restored_loses_nothing(cx: &mut TestAppContext) {
+        const TICKS_BETWEEN_QUITS: usize = 40;
+
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({ "first": { "a.txt": "a" }, "second": { "b.txt": "b" } }),
+            )
+            .await;
+        let first = PathBuf::from(path!("/root/first"));
+        let second = PathBuf::from(path!("/root/second"));
+
+        let project_window = open_in_new_window(path!("/root/first"), &app_state, cx).await;
+        write_untitled_file(project_window, "notes of the first project", cx);
+        project_window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.retain_active_workspace(cx);
+                multi_workspace.open_project(
+                    vec![second.clone()],
+                    workspace::OpenMode::Activate,
+                    window,
+                    cx,
+                )
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        write_untitled_file(project_window, "notes of the second project", cx);
+        cx.update(|cx| open_new(Default::default(), app_state.clone(), cx, |_, _, _| {}))
+            .await
+            .unwrap();
+        let empty_window = workspace_windows(cx)
+            .into_iter()
+            .find(|window| *window != project_window)
+            .unwrap();
+        write_untitled_file(empty_window, "notes without a project", cx);
+
+        let expected_texts = vec![
+            "notes of the first project".to_string(),
+            "notes of the second project".to_string(),
+            "notes without a project".to_string(),
+        ];
+        let expected_projects = vec![vec![first], vec![second]];
+        assert_eq!(unsaved_texts(cx), expected_texts);
+        assert_eq!(open_projects(cx), expected_projects);
+
+        for crash in [false, true] {
+            let mut ticks_before_quit = 0;
+            loop {
+                quit_and_start_again(&app_state, cx).await;
+                let restore = cx.spawn({
+                    let app_state = app_state.clone();
+                    async move |mut cx| crate::restore_or_create_workspace(app_state, &mut cx).await
+                });
+                while workspace_windows(cx).is_empty() {
+                    assert!(cx.executor().tick(), "a window should open");
+                }
+                for _ in 0..ticks_before_quit {
+                    if restore.is_ready() || !cx.executor().tick() {
+                        break;
+                    }
+                }
+                let restored_everything = restore.is_ready();
+                drop(restore);
+
+                if crash {
+                    start_again(&app_state, cx);
+                } else {
+                    quit_and_start_again(&app_state, cx).await;
+                }
+                restore_last_session(&app_state, cx).await;
+                assert_eq!(
+                    (unsaved_texts(cx), open_projects(cx), cx.windows().len()),
+                    (expected_texts.clone(), expected_projects.clone(), 2),
+                    "after ending {ticks_before_quit} steps after the first window opened, \
+                 crash: {crash}"
+                );
+                if restored_everything {
+                    break;
+                }
+                ticks_before_quit += TICKS_BETWEEN_QUITS;
+            }
+            assert!(ticks_before_quit > 0, "nothing interrupted the restore");
+        }
+    }
+
+    #[gpui::test]
+    async fn test_quit_does_not_ask_about_an_untitled_file_without_text(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.restore_on_startup =
+                    Some(settings::RestoreOnStartupBehavior::EmptyTab);
+            });
+        });
+        cx.update(|cx| open_new(Default::default(), app_state.clone(), cx, |_, _, _| {}))
+            .await
+            .unwrap();
+        let window = workspace_windows(cx)[0];
+        write_untitled_file(window, "x", cx);
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let editor = multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .active_item_as::<Editor>(cx)
+                    .unwrap();
+                editor.update(cx, |editor, cx| {
+                    editor.backspace(&Default::default(), window, cx);
+                    assert_eq!(editor.text(cx), "");
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        let quit = cx.spawn(async move |mut cx| {
+            workspace::prepare_windows_to_quit(&[window], &mut cx).await
+        });
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert!(quit.await);
+    }
+
+    #[gpui::test]
+    async fn test_two_windows_of_one_project_are_both_restored(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "a.txt": "a" }))
+            .await;
+        let first_window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        write_untitled_file(first_window, "notes of the first window", cx);
+        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+        cx.run_until_parked();
+        let second_window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        assert_ne!(first_window, second_window);
+        write_untitled_file(second_window, "notes of the second window", cx);
+        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+        cx.run_until_parked();
+
+        for _ in 0..2 {
+            quit_and_start_again(&app_state, cx).await;
+            restore_last_session(&app_state, cx).await;
+            assert_eq!(cx.windows().len(), 2);
+            assert_eq!(
+                unsaved_texts(cx),
+                ["notes of the first window", "notes of the second window"]
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_closing_the_second_window_of_a_project_asks_about_unsaved_files(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "a.txt": "a" }))
+            .await;
+        let first_window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        write_untitled_file(first_window, "notes of the first window", cx);
+        let second_window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        write_untitled_file(second_window, "notes of the second window", cx);
+
+        cx.dispatch_action(second_window.into(), CloseWindow);
+        cx.run_until_parked();
+        assert!(
+            cx.has_pending_prompt(),
+            "reopening the project shows the files of the window that is still open"
+        );
+        while cx.has_pending_prompt() {
+            cx.simulate_prompt_answer("Don't Save");
+            cx.run_until_parked();
+        }
+        assert_eq!(workspace_windows(cx), [first_window]);
+
+        quit_and_start_again(&app_state, cx).await;
+        restore_last_session(&app_state, cx).await;
+        assert_eq!(unsaved_texts(cx), ["notes of the first window"]);
     }
 
     #[gpui::test]

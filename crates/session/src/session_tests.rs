@@ -12,6 +12,16 @@ async fn open_test_db(name: &'static str) -> KeyValueStore {
     KeyValueStore::from_app_db(&app_database)
 }
 
+async fn start_session(id: &str, db: &KeyValueStore, cx: &mut TestAppContext) {
+    let connection = db::sqlez::thread_safe_connection::ThreadSafeConnection::clone(db);
+    cx.update(|cx| cx.set_global(db::AppDatabase(connection)));
+    let session = Session::new(id.to_string(), db.clone()).await;
+    let app_session = cx.new(|cx| AppSession::new(session, cx));
+    app_session
+        .update(cx, |app_session, cx| app_session.start(cx))
+        .await;
+}
+
 #[test]
 fn test_session_id_is_valid_uuid() {
     let session = Session::test();
@@ -90,28 +100,26 @@ async fn session_new_reads_previous_session_id(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn session_new_writes_current_session_id(cx: &mut TestAppContext) {
+async fn starting_a_session_stores_its_id(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let db = open_test_db("session_new_writes_current").await;
-    let db_clone = db.clone();
-    let _session = Session::new("written-id".to_string(), db).await;
+    start_session("written-id", &db, cx).await;
     assert_eq!(
-        db_clone.read_kvp(SESSION_ID_KEY).unwrap(),
+        db.read_kvp(SESSION_ID_KEY).unwrap(),
         Some("written-id".to_string())
     );
 }
 
 #[gpui::test]
-async fn session_new_overwrites_previous_session_id_in_store(cx: &mut TestAppContext) {
+async fn starting_a_session_replaces_the_stored_id(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let db = open_test_db("session_new_overwrites_previous").await;
     db.write_kvp(SESSION_ID_KEY.to_string(), "old-id".to_string())
         .await
         .unwrap();
-    let db_clone = db.clone();
-    let _session = Session::new("new-id".to_string(), db).await;
+    start_session("new-id", &db, cx).await;
     assert_eq!(
-        db_clone.read_kvp(SESSION_ID_KEY).unwrap(),
+        db.read_kvp(SESSION_ID_KEY).unwrap(),
         Some("new-id".to_string())
     );
 }
@@ -120,7 +128,7 @@ async fn session_new_overwrites_previous_session_id_in_store(cx: &mut TestAppCon
 async fn session_new_second_instance_records_first_id(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let first_db = open_test_db("session_new_second_instance_a").await;
-    let _first = Session::new("first-id".to_string(), first_db.clone()).await;
+    start_session("first-id", &first_db, cx).await;
     let second = Session::new("second-id".to_string(), first_db).await;
     assert_eq!(second.old_session_id.as_deref(), Some("first-id"));
 }
@@ -368,5 +376,21 @@ async fn window_stack_contains_windows_hidden_behind_another(cx: &mut TestAppCon
             agents.window_id().as_u64(),
             editor.window_id().as_u64()
         ])
+    );
+}
+
+#[gpui::test]
+async fn a_second_copy_that_exits_does_not_replace_the_running_session(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let db = open_test_db("second_copy_keeps_running_session").await;
+    db.write_kvp(SESSION_ID_KEY.to_string(), "running".to_string())
+        .await
+        .unwrap();
+    let second_copy = Session::new("second-copy".to_string(), db.clone()).await;
+    drop(second_copy);
+    assert_eq!(
+        db.read_kvp(SESSION_ID_KEY).unwrap().as_deref(),
+        Some("running"),
+        "the next launch restores the windows of the session with this ID"
     );
 }
