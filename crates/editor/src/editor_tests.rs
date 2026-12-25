@@ -29253,7 +29253,9 @@ async fn test_on_type_formatting_preserves_cursor_position(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-async fn test_on_type_formatting_is_dropped_when_the_text_changed_meanwhile(cx: &mut TestAppContext) {
+async fn test_on_type_formatting_is_dropped_when_the_text_changed_meanwhile(
+    cx: &mut TestAppContext,
+) {
     init_test(cx, |_| {});
 
     let mut cx = EditorLspTestContext::new_rust(
