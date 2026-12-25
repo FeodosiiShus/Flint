@@ -181,6 +181,39 @@ fn a_turn_without_usage_shows_only_its_time() {
 }
 
 #[test]
+fn a_long_turn_shows_its_time_as_the_clock_did() {
+    let took = |duration: Duration| {
+        turn_summary(&TurnStats {
+            duration,
+            cost: Some(0.05),
+            ..TurnStats::default()
+        })
+    };
+    assert_eq!(
+        took(Duration::from_millis(1_843_200)),
+        "30m 43s · $0.05 this turn"
+    );
+    assert_eq!(took(Duration::from_secs(60)), "1m 0s · $0.05 this turn");
+    assert_eq!(
+        took(Duration::from_millis(59_940)),
+        "59.9s · $0.05 this turn"
+    );
+}
+
+#[test]
+fn an_answer_that_took_minutes_says_so() {
+    let speed = MessageSpeed {
+        tokens: 18_430.,
+        generating: Duration::from_secs(1_843),
+        is_exact: true,
+    };
+    assert_eq!(
+        message_speed_label(speed).as_deref(),
+        Some("10.0 tok/s · 30m 43s")
+    );
+}
+
+#[test]
 fn a_turn_with_a_zero_cost_shows_no_cost() {
     assert_eq!(
         turn_summary(&TurnStats {

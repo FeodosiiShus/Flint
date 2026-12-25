@@ -152,6 +152,22 @@ mod tests {
             file("/code/app/src/main.rs", Some(7), None)
         );
         assert_eq!(
+            target("main.rs:12-20"),
+            file("/code/app/main.rs", Some(12), None)
+        );
+        assert_eq!(
+            target("src/main.rs:12-20"),
+            file("/code/app/src/main.rs", Some(12), None)
+        );
+        assert_eq!(
+            target("file:///etc/hosts:3-4"),
+            file("/etc/hosts", Some(3), None)
+        );
+        assert_eq!(
+            target("2026-12-25.md"),
+            file("/code/app/2026-12-25.md", None, None)
+        );
+        assert_eq!(
             target("../lib/a%20b.rs"),
             file("/code/lib/a b.rs", None, None)
         );

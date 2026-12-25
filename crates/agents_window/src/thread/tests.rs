@@ -3701,6 +3701,169 @@ fn tool_update(value: Value) -> schema::ToolCallUpdate {
     serde_json::from_value(value).unwrap()
 }
 
+#[gpui::test]
+async fn streamed_output_reads_as_a_terminal_leaves_it(cx: &mut TestAppContext) {
+    let launcher = scripted_agent(
+        json!({"protocolVersion": 1}),
+        json!({"sessionId": "session-1"}),
+        |message, agent| {
+            if method(message) == Some("session/prompt") {
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "tool_call", "toolCallId": "cmd", "title": "Run",
+                        "kind": "execute", "status": "in_progress"}),
+                );
+                for delta in ["\u{1b}[3", "1mred\u{1b}[0m\n10%\r20%\n"] {
+                    agent.update(
+                        "session-1",
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "cmd",
+                            "_meta": {"terminal_output_delta": {"data": delta, "terminal_id": "cmd"}}}),
+                    );
+                }
+                agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+            }
+        },
+    );
+    let thread = start_harness(Harness::Codex, &launcher, Some("run"), None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.tool("cmd").and_then(|tool| tool.output.as_deref()),
+            Some("red\n20%\n")
+        );
+    });
+}
+
+#[test]
+fn tool_output_reads_the_same_however_it_is_split() {
+    let cases = [
+        (
+            "progress bar",
+            "[1/3]\r[2/3]\r[3/3] done\nnext",
+            "[3/3] done\nnext",
+        ),
+        (
+            "bar that ends each frame with a return",
+            "10%\r20%\r",
+            "20%",
+        ),
+        (
+            "erased line",
+            "installing\r\u{1b}[Kadded 3 packages\nold\u{1b}[2K\u{1b}[1Gnew",
+            "added 3 packages\nnew",
+        ),
+        ("stray return", "file.cpp\r|\nnext", "|ile.cpp\nnext"),
+        ("trailing backspace", "[....]\u{8}\nnext", "[....]\nnext"),
+        (
+            "bar that moves within its line",
+            "[   ] 1/2\u{1b}[8D=\u{1b}[4C2\u{1b}[2G==",
+            "[== ] 2/2",
+        ),
+        (
+            "right-aligned status",
+            "test\u{1b}[8Gok\u{1b}[2Cend",
+            "test   ok  end",
+        ),
+        ("spinner cleared at the end", "⠋ working\r\u{1b}[K", ""),
+        (
+            "spinner that backs up",
+            "10%\u{8}\u{8}\u{8}20%\u{8}\u{8}\u{8}30%",
+            "30%",
+        ),
+        ("wide letters redrawn", "żółw\rkot\n", "kotw\n"),
+        ("CRLF", "one\r\ntwo\r\n", "one\ntwo\n"),
+        (
+            "title, link and mode sequences",
+            "a\u{1b}]0;title\u{7}b\u{1b}]8;;http://x\u{1b}\\c\u{1b}[?25l\u{1b}(Bd",
+            "abcd",
+        ),
+        ("title with a return inside", "a\u{1b}]0;x\ry\u{7}b", "ab"),
+        ("unterminated title", "ok\u{1b}]0;title\nafter", "ok\nafter"),
+        ("interrupted escape", "a\u{1b}[1;\u{1b}[32mb\u{1b}[0m", "ab"),
+        (
+            "redraw inside a cut-off escape",
+            "50%\u{1b}[1\r\u{1b}]0;zsh\u{7}\u{1b}[K100%\n",
+            "100%\n",
+        ),
+        (
+            "cursor movement between rows",
+            "a: 10%\n\u{1b}[1A\u{1b}[2Ka: 90%\n",
+            "a: 10%\na: 90%\n",
+        ),
+        (
+            "letters in the 8-bit control range",
+            "0 Bo\u{9e}ena\n1 \u{1b}[1mAnna\u{1b}[0m c\u{9c}ur\n",
+            "0 Bo\u{9e}ena\n1 Anna c\u{9c}ur\n",
+        ),
+        ("tabs and plain text", "a\tb\n  c\n", "a\tb\n  c\n"),
+    ];
+    let shown = |tool: &ToolEntry| tool.output.as_deref().unwrap_or_default().to_string();
+    let streamed = |deltas: &[&str]| {
+        let mut tool = new_tool(&tool_update(json!({"toolCallId": "cmd"})));
+        for delta in deltas {
+            tool.append_streamed_output(delta);
+        }
+        shown(&tool)
+    };
+    for (name, printed, expected) in cases {
+        let mut whole = new_tool(&tool_update(json!({"toolCallId": "cmd"})));
+        whole.replace_streamed_output(printed);
+        assert_eq!(shown(&whole), expected, "{name}, sent as a whole");
+        let characters = printed
+            .split_inclusive(|_: char| true)
+            .collect::<Vec<&str>>();
+        assert_eq!(streamed(&characters), expected, "{name}, one by one");
+        for (cut, _) in printed.char_indices() {
+            let (first, rest) = printed.split_at(cut);
+            assert_eq!(streamed(&[first, rest]), expected, "{name}, cut at {cut}");
+        }
+    }
+}
+
+#[test]
+fn output_that_goes_on_after_a_whole_one_keeps_its_place() {
+    let mut tool = new_tool(&tool_update(json!({"toolCallId": "cmd"})));
+    tool.replace_streamed_output("one\n50%\u{1b}[3");
+    assert_eq!(tool.output.as_deref(), Some("one\n50%"));
+    tool.append_streamed_output("2m\r100%\u{1b}[0m\n");
+    assert_eq!(tool.output.as_deref(), Some("one\n100%\n"));
+}
+
+#[test]
+fn a_tools_picture_is_kept_once() {
+    let picture = "iVBORw0KGgoA".repeat(20);
+    let block = json!({"type": "content",
+        "content": {"type": "image", "data": &picture, "mimeType": "image/png"}});
+    let raw_text = |tool: &ToolEntry| {
+        tool.raw_output
+            .as_ref()
+            .expect("the rest of the raw output stays")
+            .to_string()
+    };
+    let call = tool_from_call(
+        tool_call(json!({
+            "toolCallId": "shot", "title": "Take a screenshot", "status": "completed",
+            "content": [&block],
+            "rawOutput": [{"type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": &picture}}],
+        })),
+        None,
+    );
+    assert!(!raw_text(&call).contains(&picture));
+    assert!(raw_text(&call).contains("image/png"));
+
+    let mut generated = new_tool(&tool_update(json!({"toolCallId": "image"})));
+    update_tool(
+        &mut generated,
+        &tool_update(
+            json!({"toolCallId": "image", "status": "completed", "content": [&block],
+            "rawOutput": {"status": "completed", "result": &picture}}),
+        ),
+    );
+    assert!(!raw_text(&generated).contains(&picture));
+    assert!(raw_text(&generated).contains("completed"));
+}
+
 #[test]
 fn a_tool_first_heard_of_in_an_update_starts_pending() {
     let tool = new_tool(&tool_update(json!({"toolCallId": "t1"})));
