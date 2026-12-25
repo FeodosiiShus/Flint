@@ -1,7 +1,10 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use collections::HashSet;
-use gpui::{App, AsyncWindowContext, Context, Entity, SharedString, Task, WeakEntity, Window};
+use collections::{HashMap, HashSet};
+use gpui::{
+    App, AsyncWindowContext, Context, Entity, EntityId, Global, SharedString, Task, WeakEntity,
+    Window,
+};
 use settings::Settings as _;
 use util::ResultExt as _;
 
@@ -80,6 +83,30 @@ impl WorkspaceError for AutosaveError {
     fn severity(&self) -> ErrorSeverity {
         ErrorSeverity::Error
     }
+}
+
+/// How long an autosave may take, beyond its delay, before the file is shown as unsaved.
+const LONGEST_HIDDEN_AUTOSAVE: Duration = Duration::from_secs(2);
+
+/// The items that will be saved after the autosave delay, or are being saved by it.
+#[derive(Default)]
+struct ScheduledAutosaves {
+    items: HashMap<EntityId, (usize, Task<()>)>,
+    last: usize,
+}
+
+impl Global for ScheduledAutosaves {}
+
+/// Whether the item is shown as unsaved. With the timed autosave the mark would come and go with
+/// every pause in typing, so an item that is about to be saved doesn't get it. This is only about
+/// what is shown: anything that protects unsaved edits has to use [`ItemHandle::is_dirty`].
+pub fn shows_as_unsaved(item: &dyn ItemHandle, cx: &App) -> bool {
+    let is_scheduled = cx
+        .try_global::<ScheduledAutosaves>()
+        .is_some_and(|scheduled| scheduled.items.contains_key(&item.item_id()));
+    let saves_itself =
+        is_scheduled && !item.has_deleted_file(cx) && (item.can_autosave(cx) || item.is_saving(cx));
+    item.is_dirty(cx) && !saves_itself
 }
 
 impl Workspace {
@@ -164,6 +191,66 @@ impl Workspace {
             return Task::ready(());
         }
         Self::report_failed_autosaves(saves, window, cx)
+    }
+
+    /// Remembers that `item` is saved without the user's help after `delay`, so that it isn't shown
+    /// as unsaved meanwhile. Returns what [`Self::autosave_finished`] needs.
+    pub(crate) fn autosave_scheduled(
+        &mut self,
+        item: &dyn ItemHandle,
+        delay: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let scheduled_autosaves = cx.default_global::<ScheduledAutosaves>();
+        scheduled_autosaves.last += 1;
+        let scheduled = scheduled_autosaves.last;
+        let weak_item = item.downgrade_item();
+        let deadline = cx.spawn_in(window, async move |workspace, cx| {
+            cx.background_executor()
+                .timer(delay + LONGEST_HIDDEN_AUTOSAVE)
+                .await;
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    if let Some(item) = weak_item.upgrade() {
+                        workspace.autosave_finished(item.as_ref(), scheduled, window, cx);
+                    }
+                })
+                .ok();
+        });
+        cx.default_global::<ScheduledAutosaves>()
+            .items
+            .insert(item.item_id(), (scheduled, deadline));
+        self.update_item_dirty_state(item, window, cx);
+        scheduled
+    }
+
+    /// Shows the real state of `item` again, unless it was edited since and is saved later.
+    pub(crate) fn autosave_finished(
+        &mut self,
+        item: &dyn ItemHandle,
+        scheduled: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = &mut cx.default_global::<ScheduledAutosaves>().items;
+        if items
+            .get(&item.item_id())
+            .is_none_or(|(current, _)| *current != scheduled)
+        {
+            return;
+        }
+        let finished = items.remove(&item.item_id());
+        self.update_item_dirty_state(item, window, cx);
+        if let Some(pane) = self
+            .panes_by_item
+            .get(&item.item_id())
+            .and_then(|pane| pane.upgrade())
+        {
+            pane.update(cx, |_, cx| cx.notify());
+        }
+        // This can run in the deadline's own task, which must not be dropped before its end.
+        cx.defer(move |_| drop(finished));
     }
 
     pub(crate) fn autosave_item_reporting_failure(
