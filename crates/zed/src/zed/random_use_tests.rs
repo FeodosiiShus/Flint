@@ -1602,11 +1602,15 @@ fn use_at_random(seed: u64, other_programs: OtherPrograms) -> Result<Tally, Stri
 }
 
 fn use_with_seeds(count: u64, other_programs: OtherPrograms) {
+    let (seeds, _) = gpui::calculate_seeds(count, &[]);
+    use_with(seeds, other_programs);
+}
+
+fn use_with(seeds: impl IntoIterator<Item = u64>, other_programs: OtherPrograms) {
     let started = Instant::now();
     let mut tally = Tally::default();
     let mut failures = Vec::new();
     let mut finished = 0;
-    let (seeds, _) = gpui::calculate_seeds(count, &[]);
     for seed in seeds {
         match use_at_random(seed, other_programs) {
             Ok(seed_tally) => tally.add(seed_tally),
