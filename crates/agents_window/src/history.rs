@@ -254,6 +254,11 @@ impl HistoryView {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn reported_problem(&self) -> Option<SharedString> {
+        self.problem.clone()
+    }
+
     /// The sessions in the list with their index in it.
     fn sessions(&self) -> impl Iterator<Item = (usize, ThreadId)> {
         self.items
