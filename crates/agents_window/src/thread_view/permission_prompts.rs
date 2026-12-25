@@ -124,24 +124,47 @@ impl PermissionPrompts {
 
     /// Gives the first answer of `kind` that a pending request offers; false when none does.
     pub(super) fn answer_first(&self, kind: PermissionOptionKind, cx: &mut Context<Self>) -> bool {
+        let first = self.thread.read(cx).permissions.first().map(|permission| {
+            permission
+                .options
+                .iter()
+                .find(|option| option.kind == kind)
+                .map(|option| (permission.request_id.clone(), option.option_id.clone()))
+        });
+        if let Some(answer) = first {
+            let Some((request_id, option_id)) = answer else {
+                return false;
+            };
+            let scope = self.consent_scope;
+            self.thread.update(cx, |thread, cx| {
+                thread.answer_permission_in_scope(&request_id, option_id, scope, cx)
+            });
+            return true;
+        }
         let answer = self
             .thread
             .read(cx)
-            .permissions
+            .elicitations
             .iter()
-            .find_map(|permission| {
-                let option = permission
-                    .options
-                    .iter()
-                    .find(|option| option.kind == kind)?;
-                Some((permission.request_id.clone(), option.option_id.clone()))
+            .find_map(|elicitation| {
+                let (field, option) = elicitation.approval_option(kind)?;
+                Some((
+                    elicitation.request_id.clone(),
+                    field.key.clone(),
+                    option.value.clone(),
+                ))
             });
-        let Some((request_id, option_id)) = answer else {
+        let Some((request_id, key, value)) = answer else {
             return false;
         };
-        let scope = self.consent_scope;
         self.thread.update(cx, |thread, cx| {
-            thread.answer_permission_in_scope(&request_id, option_id, scope, cx)
+            let mut content = serde_json::Map::new();
+            content.insert(key, serde_json::Value::String(value));
+            thread.answer_elicitation(
+                &request_id,
+                crate::thread::elicitation::ElicitationResponse::Accept(content),
+                cx,
+            );
         });
         true
     }
@@ -189,8 +212,18 @@ impl PermissionPrompts {
                 .iter()
                 .position(|option| option.kind == kind)
         };
-        let primary = position_of(PermissionOptionKind::AllowOnce)
-            .or_else(|| position_of(PermissionOptionKind::AllowAlways));
+        let refusals_first = permission.options.first().is_some_and(|option| {
+            !matches!(
+                option.kind,
+                PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways
+            )
+        });
+        let primary = if refusals_first {
+            None
+        } else {
+            position_of(PermissionOptionKind::AllowOnce)
+                .or_else(|| position_of(PermissionOptionKind::AllowAlways))
+        };
         let mut accepting = Vec::new();
         let mut refusing = Vec::new();
         for (option_index, option) in permission.options.iter().enumerate() {
@@ -244,23 +277,34 @@ impl PermissionPrompts {
             let button = named(id, button).max_w_full();
             if is_refusing {
                 let is_first_refusal = refusing.is_empty();
-                refusing.push(button.when(is_first_refusal, |button| button.ml_3()));
+                let button = if refusals_first {
+                    button
+                } else {
+                    button.when(is_first_refusal, |button| button.ml_3())
+                };
+                refusing.push(button);
             } else if is_primary {
                 accepting.insert(0, button);
             } else {
-                accepting.push(button);
+                let begins_after_refusals = refusals_first && accepting.is_empty();
+                accepting.push(button.when(begins_after_refusals, |button| button.ml_3()));
             }
         }
-        v_flex()
+        let v_flex = v_flex()
             .w_full()
             .min_w_0()
             .p_2p5()
             .gap_2()
             .border_t_1()
             .border_color(cx.theme().colors().border_variant.opacity(0.6))
-            .children(Self::render_consent(this, index, permission, cx))
-            .child(request_actions().children(accepting).children(refusing))
-            .into_any_element()
+            .children(Self::render_consent(this, index, permission, cx));
+        let actions = request_actions();
+        if refusals_first {
+            v_flex.child(actions.children(refusing).children(accepting))
+        } else {
+            v_flex.child(actions.children(accepting).children(refusing))
+        }
+        .into_any_element()
     }
 
     /// What a Kiro permission covers, and how far its "always" answers reach: this session, this

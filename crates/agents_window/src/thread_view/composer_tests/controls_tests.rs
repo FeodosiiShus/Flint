@@ -2789,7 +2789,7 @@ async fn digits_answer_the_question_while_the_message_field_is_empty(cx: &mut Te
         let mut rows = cx
             .debug_bounds_with_prefix("elicitation-number-")
             .into_iter()
-            .map(|(selector, _)| selector.to_string())
+            .map(|(selector, _)| selector)
             .collect::<Vec<_>>();
         rows.sort();
         rows

@@ -2083,14 +2083,14 @@ impl AgentsWindow {
 
     fn start_model_label(&self, harness: Harness, catalog: Option<&ThreadOption>) -> SharedString {
         let Some(catalog) = catalog else {
-            if let Some(remembered) = self.remembered_models.get(&harness) {
-                return SharedString::clone(
-                    self.remembered_model_labels
-                        .get(&harness)
-                        .unwrap_or(remembered),
-                );
-            }
-            return DEFAULT_MODEL_LABEL.into();
+            let Some(remembered) = self.start_model(harness, None) else {
+                return DEFAULT_MODEL_LABEL.into();
+            };
+            return SharedString::clone(
+                self.remembered_model_labels
+                    .get(&harness)
+                    .unwrap_or(remembered),
+            );
         };
         let value = self
             .start_model(harness, Some(catalog))
@@ -2108,9 +2108,10 @@ impl AgentsWindow {
         harness: Harness,
         catalog: Option<&ThreadOption>,
     ) -> Option<&SharedString> {
-        self.remembered_models
-            .get(&harness)
-            .filter(|model| catalog.is_none_or(|catalog| lists_model(catalog, model)))
+        self.remembered_models.get(&harness).filter(|model| {
+            (harness != Harness::Omp || thread::omp::is_offered_model(model))
+                && catalog.is_none_or(|catalog| lists_model(catalog, model))
+        })
     }
 
     fn is_loading_models(&self, harness: Harness) -> bool {
@@ -2570,7 +2571,9 @@ impl AgentsWindow {
         if previous.is_none() || !is_opened {
             return;
         }
-        if let Some(model) = model {
+        if let Some(model) =
+            model.filter(|model| harness != Harness::Omp || thread::omp::is_offered_model(model))
+        {
             self.remember_model(harness, model, cx);
         }
     }

@@ -41,6 +41,7 @@ pub mod elicitation;
 pub mod keywords;
 pub mod kiro;
 pub mod mentions;
+pub(crate) mod message_answer;
 pub mod message_queue;
 pub mod omp;
 pub mod sessions;
@@ -1408,6 +1409,8 @@ pub struct AgentThread {
     /// omp's subscription reports for every account it can use; the footer
     /// picks the ones of the model's provider.
     pub quota_reports: Option<Value>,
+    pub quota_reports_stale: bool,
+    pub quota_reports_time: Option<chrono::DateTime<chrono::Utc>>,
     /// The limits an agent with the `quota` capability reports. `None` until it
     /// answered.
     pub agent_quota: Option<AgentQuota>,
@@ -1657,6 +1660,8 @@ impl AgentThread {
             cost: None,
             last_turn: None,
             quota_reports: None,
+            quota_reports_stale: false,
+            quota_reports_time: None,
             agent_quota: None,
             agent_quota_told_at: None,
             agent_quota_time: None,
@@ -2007,13 +2012,14 @@ impl AgentThread {
             }
             return;
         }
+        let refused = self.refuse_message_request(&text, cx);
         if self.harness == Harness::Omp {
             self.capture_omp_loop_prompt(&text);
         }
         let message = self.message_with_images(text);
         // A message says that the user goes on, after a Stop too. It goes first then, whether or
         // not the turn has ended by now.
-        let goes_first = self.queue.waits_for_the_user() && self.is_stopping();
+        let goes_first = refused || (self.queue.waits_for_the_user() && self.is_stopping());
         self.queue.resume();
         if self.can_start_turn() {
             self.start_turn(message, cx);
@@ -2541,6 +2547,8 @@ impl AgentThread {
                 Ok(response) => {
                     this.update(cx, |this, cx| {
                         this.quota_reports = response.get("reports").cloned();
+                        this.quota_reports_time = Some(chrono::Utc::now());
+                        this.quota_reports_stale = false;
                         cx.notify();
                     })
                     .ok();
@@ -2554,6 +2562,12 @@ impl AgentThread {
                         this.update(cx, |this, _| {
                             this.quota_unsupported = true;
                             this._quota_timer = Task::ready(());
+                        })
+                        .ok();
+                    } else {
+                        this.update(cx, |this, cx| {
+                            this.quota_reports_stale = true;
+                            cx.notify();
                         })
                         .ok();
                     }

@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, WeakEntity};
+use gpui::{AnyElement, Focusable as _, WeakEntity};
 use picker::Picker;
 use ui::{
     ButtonLike, CloseButton, CloseButtonSize, ContextMenu, GLASS_RADIUS_MEDIUM, PopoverMenu,
@@ -13,7 +13,7 @@ use ui::{
 };
 
 use super::{
-    composer::ComposerArea,
+    composer::{ComposerArea, ComposerDraft},
     model_picker::{ModelButtonLabel, ModelPickerDelegate, model_button_label},
     named,
 };
@@ -69,11 +69,8 @@ impl ComposerArea {
             cx.notify();
             return;
         }
-        let needs_config = self.thread.read(cx).omp.config.is_none();
-        if needs_config {
-            self.thread
-                .update(cx, |thread, cx| thread.refresh_omp_config(cx));
-        }
+        self.thread
+            .update(cx, |thread, cx| thread.refresh_omp_config(cx));
         cx.notify();
     }
 
@@ -109,7 +106,10 @@ impl ComposerArea {
                 this.omp_tab = Some(OmpTab::Tree);
             }
             if let Some(text) = composer_text {
-                this.prefill_composer(&text, window, cx);
+                let mut draft = this.draft(cx);
+                draft.append(ComposerDraft::new(text, Vec::new()));
+                this.restore_draft(draft, window, cx);
+                window.focus(&this.composer.focus_handle(cx), cx);
             }
             if open_tree {
                 cx.notify();
