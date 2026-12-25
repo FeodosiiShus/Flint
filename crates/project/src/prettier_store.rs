@@ -23,7 +23,7 @@ use language::{
 use lsp::{LanguageServer, LanguageServerId, LanguageServerName};
 use node_runtime::NodeRuntime;
 use paths::default_prettier_dir;
-use prettier::Prettier;
+use prettier::{LostPrettier, Prettier};
 use settings::Settings;
 use smol::stream::StreamExt;
 use util::{ResultExt, TryFutureExt, rel_path::RelPath};
@@ -104,6 +104,38 @@ impl PrettierStore {
             }
         })
         .detach();
+    }
+
+    /// Returns the instance of the prettier in this directory, or the default one for `None`.
+    fn instance_mut(&mut self, prettier_dir: Option<&Path>) -> Option<&mut PrettierInstance> {
+        match prettier_dir {
+            Some(prettier_dir) => self.prettier_instances.get_mut(prettier_dir),
+            None => match &mut self.default_prettier.prettier {
+                PrettierInstallation::NotInstalled { .. } => None,
+                PrettierInstallation::Installed(instance) => Some(instance),
+            },
+        }
+    }
+
+    /// Forgets a prettier whose process is gone, so that the next request starts a new one.
+    fn discard_prettier(
+        &mut self,
+        prettier_dir: Option<&Path>,
+        lost_prettier: &Arc<Prettier>,
+        cx: &mut Context<Self>,
+    ) {
+        // Of several requests that the same process left unanswered, only the first discards it.
+        if let Some(instance) = self.instance_mut(prettier_dir)
+            && let Some(Ok(current)) = instance.prettier.as_ref().and_then(|task| task.peek())
+            && Arc::ptr_eq(current, lost_prettier)
+        {
+            instance.prettier = None;
+            if let Some(server) = lost_prettier.server() {
+                cx.emit(PrettierStoreEvent::LanguageServerRemoved(
+                    server.server_id(),
+                ));
+            }
+        }
     }
 
     fn prettier_instance_for_buffer(
@@ -715,6 +747,23 @@ pub(super) async fn format_with_prettier(
     range_utf16: Option<Range<OffsetUtf16>>,
     cx: &mut AsyncApp,
 ) -> Option<Result<language::Diff>> {
+    let result =
+        format_with_running_prettier(prettier_store, buffer, range_utf16.clone(), cx).await;
+    match &result {
+        Some(Err(error)) if error.downcast_ref() == Some(&LostPrettier::Exited) => {
+            log::warn!("Starting prettier again: {error:#}");
+            format_with_running_prettier(prettier_store, buffer, range_utf16, cx).await
+        }
+        _ => result,
+    }
+}
+
+async fn format_with_running_prettier(
+    prettier_store: &WeakEntity<PrettierStore>,
+    buffer: &Entity<Buffer>,
+    range_utf16: Option<Range<OffsetUtf16>>,
+    cx: &mut AsyncApp,
+) -> Option<Result<language::Diff>> {
     let prettier_instance = prettier_store
         .update(cx, |prettier_store, cx| {
             prettier_store.prettier_instance_for_buffer(buffer, cx)
@@ -760,20 +809,28 @@ pub(super) async fn format_with_prettier(
                 .await
                 .with_context(|| format!("{} failed to format buffer", prettier_description));
 
+            let lost = format_result
+                .as_ref()
+                .is_err_and(|error| error.is::<LostPrettier>());
+            prettier_store
+                .update(cx, |prettier_store, cx| {
+                    if lost {
+                        prettier_store.discard_prettier(prettier_path.as_deref(), &prettier, cx);
+                    } else if format_result.is_ok()
+                        && let Some(instance) =
+                            prettier_store.instance_mut(prettier_path.as_deref())
+                    {
+                        instance.attempt = 0;
+                    }
+                })
+                .log_err();
+
             Some(format_result)
         }
         Err(error) => {
             prettier_store
                 .update(cx, |project, _| {
-                    let instance_to_update = match prettier_path {
-                        Some(prettier_path) => project.prettier_instances.get_mut(&prettier_path),
-                        None => match &mut project.default_prettier.prettier {
-                            PrettierInstallation::NotInstalled { .. } => None,
-                            PrettierInstallation::Installed(instance) => Some(instance),
-                        },
-                    };
-
-                    if let Some(instance) = instance_to_update {
+                    if let Some(instance) = project.instance_mut(prettier_path.as_deref()) {
                         instance.attempt += 1;
                         instance.prettier = None;
                     }
@@ -901,6 +958,9 @@ impl PrettierInstance {
     }
 }
 
+/// Installs the newest prettier and plugins, and returns the plugins that can be used.
+///
+/// When that fails, for example without a network, whatever an earlier start installed is used.
 async fn install_prettier_packages(
     fs: &dyn Fs,
     plugins_to_install: HashSet<Arc<str>>,
@@ -982,9 +1042,6 @@ async fn should_write_prettier_server_file(fs: &dyn Fs) -> bool {
     let prettier_wrapper_path = default_prettier_dir().join(prettier::PRETTIER_SERVER_FILE);
     if !fs.is_file(&prettier_wrapper_path).await {
         return true;
-/// Installs the newest prettier and plugins, and returns the plugins that can be used.
-///
-/// When that fails, for example without a network, whatever an earlier start installed is used.
     }
     let Ok(prettier_server_file_contents) = fs.load(&prettier_wrapper_path).await else {
         return true;

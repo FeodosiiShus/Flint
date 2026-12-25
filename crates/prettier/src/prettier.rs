@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 use util::{
+    ConnectionResult,
     paths::{PathMatcher, PathStyle},
     rel_path::RelPath,
 };
@@ -39,6 +40,24 @@ pub struct TestPrettier {
     prettier_dir: PathBuf,
     default: bool,
 }
+
+/// Why no answer came back from the Prettier process, which has to be replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LostPrettier {
+    Exited,
+    TimedOut,
+}
+
+impl std::fmt::Display for LostPrettier {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Exited => "the prettier process exited",
+            Self::TimedOut => "the prettier process did not answer in time",
+        })
+    }
+}
+
+impl std::error::Error for LostPrettier {}
 
 pub const FAIL_THRESHOLD: usize = 4;
 pub const PRETTIER_SERVER_FILE: &str = "prettier_server.js";
@@ -534,8 +553,21 @@ impl Prettier {
                 let response = local
                     .server
                     .request::<Format>(params, request_timeout)
-                    .await
-                    .into_response()?;
+                    .await;
+                let response = match response {
+                    ConnectionResult::Result(Ok(response)) => response,
+                    ConnectionResult::Result(Err(error)) => {
+                        let answered = error.is::<lsp::ResponseError>()
+                            || error.root_cause().is::<serde_json::Error>();
+                        return Err(if answered {
+                            error
+                        } else {
+                            error.context(LostPrettier::Exited)
+                        });
+                    }
+                    ConnectionResult::ConnectionReset => return Err(LostPrettier::Exited.into()),
+                    ConnectionResult::Timeout => return Err(LostPrettier::TimedOut.into()),
+                };
                 let diff_task = buffer.update(cx, |buffer, cx| buffer.diff(response.text, cx));
                 Ok(diff_task.await)
             }
