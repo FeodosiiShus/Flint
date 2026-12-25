@@ -2003,7 +2003,8 @@ impl Buffer {
 
         self.parse_status.0.send(ParseStatus::Parsing).unwrap();
         let sync_parse_timeout = if self.is_new_line_waiting_for_indentation() {
-            self.sync_parse_timeout.max(Some(NEW_LINE_PARSE_TIMEOUT))
+            self.sync_parse_timeout
+                .map(|timeout| timeout.max(NEW_LINE_PARSE_TIMEOUT))
         } else {
             self.sync_parse_timeout
         };

@@ -3390,8 +3390,12 @@ impl Workspace {
         cx.spawn_in(window, async move |workspace, cx| {
             let abs_path = workspace.update(cx, |workspace, cx| {
                 let relative_to = workspace
-                    .most_recent_active_path(cx)
-                    .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+                    .active_item(cx)
+                    .and_then(|item| item.suggested_folder(cx))
+                    .or_else(|| {
+                        let path = workspace.most_recent_active_path(cx)?;
+                        Some(path.parent()?.to_path_buf())
+                    })
                     .or_else(|| {
                         let project = workspace.project.read(cx);
                         project.visible_worktrees(cx).find_map(|worktree| {

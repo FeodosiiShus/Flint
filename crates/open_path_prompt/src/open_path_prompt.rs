@@ -160,6 +160,33 @@ impl OpenPathDelegate {
         }
     }
 
+    /// Asks the disk about the path that would be created. Its name can be missing from the
+    /// folder's listing and still belong to an item there, spelled with other capital letters.
+    fn existing_item(&self, dir: &String, name: &str, cx: &App) -> Task<Option<fs::Metadata>> {
+        let creates_path = matches!(
+            self.directory_state,
+            DirectoryState::Create { .. } | DirectoryState::None { create: true }
+        );
+        if !creates_path || name.is_empty() || !self.lister.is_local(cx) {
+            return Task::ready(None);
+        }
+        let fs = match &self.lister {
+            DirectoryLister::Project(project) => project.read(cx).fs().clone(),
+            DirectoryLister::Local(_, fs) => fs.clone(),
+        };
+        let Some(path) = self
+            .path_style
+            .join_path_preserving_components(
+                Path::new(self.lister.resolve_tilde(dir, cx).as_ref()),
+                name,
+            )
+            .log_err()
+        else {
+            return Task::ready(None);
+        };
+        cx.background_spawn(async move { fs.metadata(&path).await.log_err().flatten() })
+    }
+
     fn current_dir(&self) -> &'static str {
         match self.path_style {
             PathStyle::Unix => "./",
@@ -321,6 +348,7 @@ impl PickerDelegate for OpenPathDelegate {
             }
             DirectoryState::None { .. } => Some(lister.list_directory(dir.clone(), cx)),
         };
+        let existing_item = self.existing_item(&dir, &suffix, cx);
         self.cancel_flag.store(true, atomic::Ordering::Release);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel_flag = self.cancel_flag.clone();
@@ -331,6 +359,7 @@ impl PickerDelegate for OpenPathDelegate {
         cx.spawn_in(window, async move |this, cx| {
             if let Some(query) = query {
                 let paths = query.await;
+                let existing_item = existing_item.await;
                 if cancel_flag.load(atomic::Ordering::Acquire) {
                     return;
                 }
@@ -368,6 +397,11 @@ impl PickerDelegate for OpenPathDelegate {
                                         is_dir = entry.is_dir;
                                         is_dir
                                     });
+
+                                    if !exists && let Some(item) = existing_item {
+                                        exists = true;
+                                        is_dir = item.is_dir;
+                                    }
 
                                     let new_id = new_id.map(|id| id + 1).unwrap_or(0);
                                     let user_input = if suffix.is_empty() {
