@@ -485,8 +485,7 @@ impl PreparedOutput {
             let skipped = if start == 0 {
                 0
             } else {
-                text[..start]
-                    .as_bytes()
+                text.as_bytes()[..start]
                     .iter()
                     .filter(|byte| **byte == b'\n')
                     .count()
