@@ -2059,6 +2059,11 @@ impl Buffer {
                     registry.version() != new_syntax_map.language_registry_version()
                 })
         };
+        // Layers of the previous language would stay next to the ones of the current language.
+        if self.language.is_some() && grammar_changed() {
+            self.reparse(cx, false);
+            return;
+        }
         let parse_again = self.version.changed_since(&reparse.parsed_version)
             || language_registry_changed()
             || grammar_changed();
@@ -4017,11 +4022,6 @@ impl BufferSnapshot {
             );
             matches.advance();
         }
-
-        let mut error_ranges = Vec::<Range<Point>>::new();
-        let mut matches = self
-            .syntax
-            .matches(range, &self.text, |grammar| grammar.error_query.as_ref());
         self.syntax.for_each_long_node_match(
             range.clone(),
             &self.text,
@@ -4032,6 +4032,11 @@ impl BufferSnapshot {
                 }
             },
         );
+
+        let mut error_ranges = Vec::<Range<Point>>::new();
+        let mut matches = self
+            .syntax
+            .matches(range, &self.text, |grammar| grammar.error_query.as_ref());
         while let Some(mat) = matches.peek() {
             let node = mat.captures[0].node;
             let start = Point::from_ts_point(node.start_position());
