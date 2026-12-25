@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use db::kvp::KeyValueStore;
 use gpui::{
     Action, AnyView, ClickEvent, DragMoveEvent, EntityId, FocusHandle, KeyDownEvent, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Subscription, Task, WeakFocusHandle,
+    MouseMoveEvent, MouseUpEvent, StyleRefinement, Subscription, Task, WeakFocusHandle,
 };
 use settings::Settings as _;
 use ui::{IconButtonShape, Tooltip, prelude::*};
@@ -81,6 +81,12 @@ impl PreviewLayout {
             Self::PreviewOnly => IconName::LayoutPreviewOnly,
         }
     }
+}
+
+/// The preview redraws when it is notified, not with every frame of the editor beside it: laying out
+/// a long document takes many times longer than drawing the editor.
+fn cached_preview(view: AnyView) -> impl IntoElement {
+    view.cached(StyleRefinement::default().size_full())
 }
 
 pub struct EditorPreview {
@@ -244,7 +250,7 @@ impl Editor {
             PreviewLayout::PreviewOnly => div()
                 .size_full()
                 .track_focus(&self.focus_handle)
-                .child(preview_view)
+                .child(cached_preview(preview_view))
                 .into_any_element(),
             PreviewLayout::EditorAndPreview => {
                 self.render_preview_split(preview_view, vertical_split, split_proportion, cx)
@@ -645,7 +651,7 @@ impl Editor {
             .child(divider)
             .child(
                 split_pane("text-editor-with-preview-preview", 1. - split_proportion)
-                    .child(preview_view),
+                    .child(cached_preview(preview_view)),
             )
             .into_any_element()
     }
