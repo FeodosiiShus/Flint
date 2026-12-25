@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use gpui::{AppContext as _, TestAppContext};
+use gpui::TestAppContext;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
