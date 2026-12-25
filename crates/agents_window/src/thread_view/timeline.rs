@@ -511,6 +511,39 @@ impl Timeline {
         texts
     }
 
+    /// The Markdown in a row that is still being parsed.
+    fn unparsed_texts_of(&self, row: usize, cx: &App) -> Vec<Entity<Markdown>> {
+        let of_card = |is_shown: &dyn Fn(&EntryKey) -> bool| {
+            self.card_texts
+                .iter()
+                .filter(|((card, _), _)| is_shown(card))
+                .map(|(_, markdown)| markdown.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut texts = match self.thread.read(cx).shown_entries().get(row) {
+            Some(ThreadEntry::Assistant { markdown, .. }) => vec![markdown.clone()],
+            Some(ThreadEntry::Thought { .. }) => self
+                .entry_key(row)
+                .and_then(|key| self.thoughts.get(&key).cloned())
+                .into_iter()
+                .collect(),
+            Some(ThreadEntry::Tool(tool)) => of_card(&|card| match card {
+                EntryKey::Tool(id) | EntryKey::Subagent { tool: id, .. } => *id == tool.id,
+                EntryKey::Thought { .. } | EntryKey::ChildSession(_) => false,
+            }),
+            Some(ThreadEntry::Subagent(session)) => of_card(&|card| match card {
+                EntryKey::ChildSession(id) => id == session,
+                EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::Subagent { .. } => false,
+            }),
+            Some(
+                ThreadEntry::User { .. } | ThreadEntry::Notice { .. } | ThreadEntry::TurnEnd(_),
+            )
+            | None => Vec::new(),
+        };
+        texts.retain(|markdown| markdown.read(cx).is_parsing());
+        texts
+    }
+
     fn agent_markdown(
         &self,
         markdown: &Entity<Markdown>,
@@ -728,6 +761,9 @@ impl Timeline {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        for markdown in self.unparsed_texts_of(index, cx) {
+            markdown.update(cx, |markdown, cx| markdown.parse_before_first_draw(cx));
+        }
         let thread = self.thread.clone();
         let thread = thread.read(cx);
         let row = match thread.shown_entries().get(index) {
