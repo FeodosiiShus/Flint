@@ -7377,6 +7377,178 @@ mod tests {
         assert!(quit.await);
     }
 
+    /// Opens `/root/a.txt`, types in front of its text and quits without saving.
+    async fn quit_with_an_edited_file(app_state: &Arc<AppState>, cx: &mut TestAppContext) {
+        disable_autosave(cx);
+        let fake_fs = app_state.fs.as_fake();
+        fake_fs
+            .insert_tree(path!("/root"), json!({ "a.txt": "old" }))
+            .await;
+        let window = open_in_new_window(path!("/root"), app_state, cx).await;
+        let open_file = window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    workspace.open_abs_path(
+                        PathBuf::from(path!("/root/a.txt")),
+                        OpenOptions::default(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap();
+        let editor = open_file.await.unwrap().downcast::<Editor>().unwrap();
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert("edited ", window, cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(unsaved_texts(cx), ["edited old"]);
+        drop(editor);
+        quit_and_start_again(app_state, cx).await;
+    }
+
+    async fn check_that_unsaved_text_survives_restarts(
+        app_state: &Arc<AppState>,
+        cx: &mut TestAppContext,
+    ) {
+        for launch in 1..=3 {
+            restore_last_session(app_state, cx).await;
+            assert_eq!(unsaved_texts(cx), ["edited old"], "launch {launch}");
+            quit_and_start_again(app_state, cx).await;
+        }
+    }
+
+    fn notification_count(cx: &mut TestAppContext) -> usize {
+        workspace_windows(cx)
+            .into_iter()
+            .map(|window| {
+                window
+                    .read_with(cx, |multi_workspace, cx| {
+                        let workspace = multi_workspace.workspace().read(cx);
+                        workspace.notification_ids().len()
+                    })
+                    .unwrap()
+            })
+            .sum()
+    }
+
+    #[gpui::test]
+    async fn test_unsaved_text_survives_a_file_that_turned_binary(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        quit_with_an_edited_file(&app_state, cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/a.txt"), vec![0, 159, 146, 150, 0, 1, 2, 0])
+            .await;
+
+        restore_last_session(&app_state, cx).await;
+        assert_eq!(unsaved_texts(cx), ["edited old"]);
+        assert_eq!(
+            notification_count(cx),
+            1,
+            "the user learns why the text is no longer in its file"
+        );
+        quit_and_start_again(&app_state, cx).await;
+        check_that_unsaved_text_survives_restarts(&app_state, cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_unsaved_text_survives_a_folder_in_place_of_its_file(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        quit_with_an_edited_file(&app_state, cx).await;
+        let fake_fs = app_state.fs.as_fake();
+        fake_fs
+            .remove_file(Path::new(path!("/root/a.txt")), Default::default())
+            .await
+            .unwrap();
+        fake_fs
+            .insert_tree(path!("/root/a.txt"), json!({ "b.txt": "" }))
+            .await;
+        check_that_unsaved_text_survives_restarts(&app_state, cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_unsaved_text_survives_a_deleted_file(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        quit_with_an_edited_file(&app_state, cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .remove_file(Path::new(path!("/root/a.txt")), Default::default())
+            .await
+            .unwrap();
+        check_that_unsaved_text_survives_restarts(&app_state, cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_unsaved_text_survives_a_missing_project_folder(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        quit_with_an_edited_file(&app_state, cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .remove_dir(
+                Path::new(path!("/root")),
+                fs::RemoveOptions {
+                    recursive: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        check_that_unsaved_text_survives_restarts(&app_state, cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_a_file_replaced_while_the_app_was_closed_conflicts(cx: &mut TestAppContext) {
+        use std::time::UNIX_EPOCH;
+
+        fn has_conflict(cx: &mut TestAppContext) -> bool {
+            let window = workspace_windows(cx)[0];
+            window
+                .read_with(cx, |multi_workspace, cx| {
+                    let workspace = multi_workspace.workspace().read(cx);
+                    workspace.active_item(cx).unwrap().has_conflict(cx)
+                })
+                .unwrap()
+        }
+
+        let app_state = init_test(cx);
+        quit_with_an_edited_file(&app_state, cx).await;
+        let path = Path::new(path!("/root/a.txt"));
+        let fake_fs = app_state.fs.as_fake();
+        let edited_version = fake_fs.metadata(path).await.unwrap().unwrap().mtime;
+        let edited_version = edited_version.timestamp_for_user();
+        let older = UNIX_EPOCH + Duration::from_secs(1);
+        let newer = edited_version + Duration::from_secs(60 * 60);
+
+        for (text, modified, conflicts, case) in [
+            ("old", edited_version, false, "nothing changed"),
+            ("old", older, false, "the same text with an older time"),
+            ("old", newer, false, "the same text with a newer time"),
+            ("new", newer, true, "another text with a newer time"),
+            ("new", older, true, "another text with an older time"),
+            (
+                "new",
+                edited_version,
+                true,
+                "another text with the same time",
+            ),
+        ] {
+            fake_fs.set_next_mtime(modified);
+            fake_fs.insert_file(path, text.as_bytes().to_vec()).await;
+            for launch in 1..=2 {
+                restore_last_session(&app_state, cx).await;
+                assert_eq!(unsaved_texts(cx), ["edited old"], "{case}");
+                assert_eq!(has_conflict(cx), conflicts, "{case}, launch {launch}");
+                quit_and_start_again(&app_state, cx).await;
+            }
+        }
+    }
+
     #[gpui::test]
     async fn test_two_windows_of_one_project_are_both_restored(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
