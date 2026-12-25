@@ -94,6 +94,8 @@ Flint installs these two as extensions when you open such a project. To prevent 
 }
 ```
 
+If the download fails, a notification shows why and has a Try Again button. Flint also tries again when you open a Java or C# file.
+
 Java needs a JDK. C# needs a .NET runtime; Flint finds one in `~/.dotnet` by itself.
 
 There is no extension marketplace. Other extensions can be installed from a folder on your disk with Install Dev Extension on the Extensions page.

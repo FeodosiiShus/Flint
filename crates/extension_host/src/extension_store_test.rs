@@ -762,7 +762,9 @@ async fn test_install_latest_extension_downloads_it_from_the_registry_and_loads_
     cx.run_until_parked();
 
     store.update(cx, |store, cx| {
-        store.install_latest_extension(Arc::from("java"), cx)
+        store
+            .install_latest_extension(Arc::from("java"), cx)
+            .detach_and_log_err(cx)
     });
     cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
     cx.run_until_parked();

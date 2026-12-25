@@ -2,19 +2,30 @@ use std::sync::{Arc, LazyLock};
 
 use collections::HashSet;
 use extension_host::{ExtensionSettings, ExtensionStore};
-use gpui::{App, Context, Entity, Global};
+use gpui::{App, AppContext as _, Context, Entity, Global, WeakEntity};
 use language::ServerActivationRule;
-use project::{Project, WorktreeId};
+use project::{Project, WorktreeId, buffer_store::BufferStoreEvent};
 use settings::Settings as _;
-use workspace::Workspace;
+use ui::{Color, IconName};
+use workspace::{
+    Workspace,
+    notifications::{NotificationId, simple_message_notification::MessageNotification},
+};
 use worktree::PathChange;
 
 /// The language support Flint installs from the extension registry once a project needs it,
 /// like IntelliJ's bundled Java and .NET support. An extension brings the grammar and the
 /// language server (jdtls, Roslyn), which then starts for the project's files.
-const PROJECT_MARKER_EXTENSIONS: &[(&str, &[&str])] = &[
-    ("csharp", &["**/*.sln", "**/*.slnx", "**/*.csproj"]),
+const PROJECT_MARKER_EXTENSIONS: &[(&str, &str, &str, &[&str])] = &[
     (
+        "csharp",
+        "C#",
+        "cs",
+        &["**/*.sln", "**/*.slnx", "**/*.csproj"],
+    ),
+    (
+        "java",
+        "Java",
         "java",
         &[
             "**/pom.xml",
@@ -28,6 +39,8 @@ const PROJECT_MARKER_EXTENSIONS: &[(&str, &[&str])] = &[
 
 struct ProjectMarkerExtension {
     extension_id: &'static str,
+    language_name: &'static str,
+    source_suffix: &'static str,
     markers: ServerActivationRule,
 }
 
@@ -36,15 +49,28 @@ struct ProjectMarkerExtension {
 #[derive(Default)]
 struct RequestedMarkerInstalls(HashSet<&'static str>);
 
+/// Requested extensions that could not be installed. Opening a file of their language, or the
+/// button of the notification, tries again.
+#[derive(Default)]
+struct FailedMarkerInstalls(HashSet<&'static str>);
+
+impl Global for FailedMarkerInstalls {}
+
+struct MarkerInstallNotification;
+
 impl Global for RequestedMarkerInstalls {}
 
 static PROJECT_MARKER_RULES: LazyLock<Vec<ProjectMarkerExtension>> = LazyLock::new(|| {
     PROJECT_MARKER_EXTENSIONS
         .iter()
-        .map(|&(extension_id, markers)| ProjectMarkerExtension {
-            extension_id,
-            markers: ServerActivationRule::new(markers, &[]),
-        })
+        .map(
+            |&(extension_id, language_name, source_suffix, markers)| ProjectMarkerExtension {
+                extension_id,
+                language_name,
+                source_suffix,
+                markers: ServerActivationRule::new(markers, &[]),
+            },
+        )
         .collect()
 });
 
@@ -58,27 +84,127 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
+fn is_missing(extension: &ProjectMarkerExtension, cx: &App) -> bool {
+    let extension_store = ExtensionStore::global(cx).read(cx);
+    ExtensionSettings::get_global(cx).should_auto_install(extension.extension_id)
+        && !extension_store
+            .installed_extensions()
+            .contains_key(extension.extension_id)
+        && !extension_store
+            .outstanding_operations()
+            .contains_key(extension.extension_id)
+}
+
 fn pending_marker_extensions(cx: &App) -> Vec<&'static ProjectMarkerExtension> {
-    let extension_store = ExtensionStore::global(cx);
-    let extension_store = extension_store.read(cx);
-    let settings = ExtensionSettings::get_global(cx);
     let requested = cx.try_global::<RequestedMarkerInstalls>();
     PROJECT_MARKER_RULES
         .iter()
         .filter(|extension| {
-            settings.should_auto_install(extension.extension_id)
-                && !extension_store
-                    .installed_extensions()
-                    .contains_key(extension.extension_id)
-                && !extension_store
-                    .outstanding_operations()
-                    .contains_key(extension.extension_id)
+            is_missing(extension, cx)
                 && !requested.is_some_and(|requested| requested.0.contains(extension.extension_id))
         })
         .collect()
 }
 
-fn install_extensions_for_marker_paths<'a>(paths: impl Iterator<Item = &'a str>, cx: &mut App) {
+/// Installs the extension and tells the user when that fails. Retries that the user didn't ask
+/// for are quiet, because the same failure was already shown.
+fn install_marker_extension(
+    extension: &'static ProjectMarkerExtension,
+    is_quiet: bool,
+    workspace: WeakEntity<Workspace>,
+    cx: &mut App,
+) {
+    let extension_id = extension.extension_id;
+    cx.default_global::<RequestedMarkerInstalls>()
+        .0
+        .insert(extension_id);
+    cx.default_global::<FailedMarkerInstalls>()
+        .0
+        .remove(extension_id);
+    let install = ExtensionStore::global(cx).update(cx, |extension_store, cx| {
+        extension_store.install_latest_extension(Arc::from(extension_id), cx)
+    });
+    cx.spawn(async move |cx| {
+        let result = install.await;
+        if let Err(error) = &result {
+            log::error!("failed to install extension {extension_id}: {error:#}");
+            cx.update(|cx| {
+                cx.default_global::<FailedMarkerInstalls>()
+                    .0
+                    .insert(extension_id)
+            });
+        }
+        workspace
+            .update(cx, |workspace, cx| {
+                let notification_id =
+                    NotificationId::composite::<MarkerInstallNotification>(extension_id);
+                match result {
+                    Ok(()) => workspace.dismiss_notification(&notification_id, cx),
+                    Err(_) if is_quiet => {}
+                    Err(error) => {
+                        show_install_error(workspace, notification_id, extension, &error, cx)
+                    }
+                }
+            })
+            .ok(); // The window may be closed by now.
+    })
+    .detach();
+}
+
+fn show_install_error(
+    workspace: &mut Workspace,
+    notification_id: NotificationId,
+    extension: &'static ProjectMarkerExtension,
+    error: &anyhow::Error,
+    cx: &mut Context<Workspace>,
+) {
+    let language_name = extension.language_name;
+    let message = format!("Couldn't install {language_name} support: {error:#}");
+    let workspace_handle = cx.weak_entity();
+    workspace.show_notification(notification_id, cx, |cx| {
+        cx.new(|cx| {
+            MessageNotification::new(message.clone(), cx)
+                .content_icon(IconName::XCircle, Color::Error)
+                .copy_text(message)
+                .show_suppress_button(false)
+                .secondary_content(format!(
+                    "Flint tries again when you open a {language_name} file."
+                ))
+                .primary_message("Try Again")
+                .primary_on_click(move |_, cx| {
+                    if is_missing(extension, cx) {
+                        install_marker_extension(extension, false, workspace_handle.clone(), cx);
+                    }
+                })
+        })
+    });
+}
+
+fn retry_failed_install_for_opened_file(
+    path: &str,
+    workspace: WeakEntity<Workspace>,
+    cx: &mut App,
+) {
+    let Some((_, suffix)) = path.rsplit_once('.') else {
+        return;
+    };
+    for extension in PROJECT_MARKER_RULES.iter() {
+        if extension.source_suffix == suffix
+            && cx
+                .try_global::<FailedMarkerInstalls>()
+                .is_some_and(|failed| failed.0.contains(extension.extension_id))
+            && is_missing(extension, cx)
+        {
+            install_marker_extension(extension, true, workspace.clone(), cx);
+        }
+    }
+}
+
+fn install_extensions_for_marker_paths<'a>(
+    paths: impl Iterator<Item = &'a str>,
+    workspace: &WeakEntity<Workspace>,
+    cx: &mut App,
+) {
     let mut pending = pending_marker_extensions(cx);
     let mut matched = Vec::new();
     for path in paths {
@@ -88,28 +214,20 @@ fn install_extensions_for_marker_paths<'a>(paths: impl Iterator<Item = &'a str>,
         pending.retain(|extension| {
             let is_match = extension.markers.matches_workspace_file(path);
             if is_match {
-                matched.push(extension.extension_id);
+                matched.push(*extension);
             }
             !is_match
         });
     }
-    if matched.is_empty() {
-        return;
+    for extension in matched {
+        install_marker_extension(extension, false, workspace.clone(), cx);
     }
-
-    cx.default_global::<RequestedMarkerInstalls>()
-        .0
-        .extend(matched.iter().copied());
-    ExtensionStore::global(cx).update(cx, |extension_store, cx| {
-        for extension_id in matched {
-            extension_store.install_latest_extension(Arc::from(extension_id), cx);
-        }
-    });
 }
 
 fn install_extensions_for_worktree(
     project: &Entity<Project>,
     worktree_id: WorktreeId,
+    workspace: &WeakEntity<Workspace>,
     cx: &mut App,
 ) {
     let Some(worktree) = project.read(cx).worktree_for_id(worktree_id, cx) else {
@@ -121,6 +239,7 @@ fn install_extensions_for_worktree(
             .entries(false, 0)
             .filter(|entry| entry.is_file())
             .map(|entry| entry.path.as_unix_str()),
+        workspace,
         cx,
     );
 }
@@ -130,9 +249,25 @@ fn watch_project_markers(project: Entity<Project>, cx: &mut Context<Workspace>) 
         return;
     }
 
-    cx.subscribe(&project, |_, project, event, cx| match event {
+    let workspace = cx.weak_entity();
+    let buffer_store = project.read(cx).buffer_store().clone();
+    cx.subscribe(&buffer_store, {
+        let workspace = workspace.clone();
+        move |_, _, event, cx| {
+            if let BufferStoreEvent::BufferAdded(buffer) = event
+                && let Some(file) = buffer.read(cx).file().cloned()
+            {
+                let path = file.path().as_unix_str();
+                retry_failed_install_for_opened_file(path, workspace.clone(), cx);
+            }
+        }
+    })
+    .detach();
+
+    let subscribed_workspace = workspace.clone();
+    cx.subscribe(&project, move |_, project, event, cx| match event {
         project::Event::WorktreeAdded(worktree_id) => {
-            install_extensions_for_worktree(&project, *worktree_id, cx);
+            install_extensions_for_worktree(&project, *worktree_id, &subscribed_workspace, cx);
         }
         project::Event::WorktreeUpdatedEntries(_, changes) => {
             install_extensions_for_marker_paths(
@@ -140,6 +275,7 @@ fn watch_project_markers(project: Entity<Project>, cx: &mut Context<Workspace>) 
                     .iter()
                     .filter(|(_, _, change)| *change != PathChange::Removed)
                     .map(|(path, _, _)| path.as_unix_str()),
+                &subscribed_workspace,
                 cx,
             );
         }
@@ -153,7 +289,7 @@ fn watch_project_markers(project: Entity<Project>, cx: &mut Context<Workspace>) 
         .map(|worktree| worktree.read(cx).id())
         .collect::<Vec<_>>();
     for worktree_id in worktree_ids {
-        install_extensions_for_worktree(&project, worktree_id, cx);
+        install_extensions_for_worktree(&project, worktree_id, &workspace, cx);
     }
 }
 

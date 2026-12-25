@@ -459,7 +459,11 @@ impl ExtensionStore {
 
     /// Downloads the newest version of the extension that this build can load from the
     /// extension registry and installs it.
-    pub fn install_latest_extension(&mut self, extension_id: Arc<str>, cx: &mut Context<Self>) {
+    pub fn install_latest_extension(
+        &mut self,
+        extension_id: Arc<str>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
         log::info!("installing extension {extension_id} latest version");
         let wasm_api_versions = wasm_host::wit::wasm_api_version_range(ReleaseChannel::global(cx));
         let url = format!(
@@ -470,7 +474,6 @@ impl ExtensionStore {
             wasm_api_versions.end(),
         );
         self.install_extension_from_url(extension_id, url, cx)
-            .detach_and_log_err(cx);
     }
 
     fn install_extension_from_url(
