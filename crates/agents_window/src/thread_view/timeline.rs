@@ -2,7 +2,7 @@
 //! a view of its own, drawn again only when the transcript or how it is shown changed.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
@@ -118,6 +118,7 @@ pub(crate) struct Timeline {
     disclosed: HashMap<EntryKey, bool>,
     /// The finished thoughts that are or were open, as Markdown.
     pub(super) thoughts: HashMap<EntryKey, Entity<Markdown>>,
+    thought_previews: RefCell<HashMap<EntryKey, Option<SharedString>>>,
     card_texts: HashMap<CardKey, Entity<Markdown>>,
     pub(super) permission_prompts: Entity<PermissionPrompts>,
     pub(super) tools: ToolCache,
@@ -181,6 +182,7 @@ impl Timeline {
             thoughts_started: HashMap::default(),
             disclosed: HashMap::default(),
             thoughts: HashMap::default(),
+            thought_previews: RefCell::default(),
             card_texts: HashMap::default(),
             permission_prompts,
             tools: ToolCache::default(),
@@ -390,6 +392,9 @@ impl Timeline {
         };
         self.disclosed.retain(|key, _| is_present(key));
         self.thoughts.retain(|key, _| is_present(key));
+        self.thought_previews
+            .get_mut()
+            .retain(|key, _| is_present(key));
         self.card_texts.retain(|(card, _), _| is_present(card));
         self.tools
             .retain(|tool| is_present(&EntryKey::Tool(tool.clone())));
@@ -971,7 +976,15 @@ impl Timeline {
                 .color(Color::Muted)
                 .into_any_element()
         };
-        let preview = duration.and_then(|_| thought_preview(text));
+        let preview = duration.and_then(|_| match &key {
+            Some(key) => self
+                .thought_previews
+                .borrow_mut()
+                .entry(key.clone())
+                .or_insert_with(|| thought_preview(text))
+                .clone(),
+            None => thought_preview(text),
+        });
         let body = expanded.then(|| {
             let parsed = key
                 .as_ref()

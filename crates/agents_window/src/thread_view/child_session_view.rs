@@ -228,12 +228,18 @@ pub(super) fn listed_subagents(
     clocks: &SubagentClocks,
     now: Instant,
 ) -> Vec<ListedSubagent> {
+    let rows = thread.rows_with_subagents();
+    if rows.is_empty() {
+        return Vec::new();
+    }
     let entries = thread.shown_entries();
     let is_message = |entry: &ThreadEntry| matches!(entry, ThreadEntry::User { .. });
     let last_message = entries.iter().rposition(is_message);
-    let first_running = entries
-        .iter()
-        .position(|entry| holds_running_subagent(thread, entry));
+    let first_running = rows.iter().copied().find(|row| {
+        entries
+            .get(*row)
+            .is_some_and(|entry| holds_running_subagent(thread, entry))
+    });
     let start = match first_running.zip(last_message) {
         Some((running, message)) if running < message => entries
             .get(..running)
@@ -242,7 +248,11 @@ pub(super) fn listed_subagents(
     }
     .unwrap_or(0);
     let mut listed = Vec::new();
-    for entry in entries.iter().skip(start) {
+    for entry in rows
+        .into_iter()
+        .filter(|row| *row >= start)
+        .filter_map(|row| entries.get(row))
+    {
         match entry {
             ThreadEntry::Tool(tool) => {
                 for subagent in tool.reading(ToolEntry::subagents).iter() {

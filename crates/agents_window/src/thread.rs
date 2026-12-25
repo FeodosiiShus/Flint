@@ -114,6 +114,29 @@ pub enum ThreadEntry {
     Subagent(SharedString),
 }
 
+impl ThreadEntry {
+    pub(crate) fn holds_subagents(&self) -> bool {
+        match self {
+            ThreadEntry::Tool(tool) => !tool.reading(ToolEntry::subagents).is_empty(),
+            ThreadEntry::Subagent(_) => true,
+            ThreadEntry::User { .. }
+            | ThreadEntry::Assistant { .. }
+            | ThreadEntry::Thought { .. }
+            | ThreadEntry::Notice { .. }
+            | ThreadEntry::TurnEnd(_) => false,
+        }
+    }
+
+    pub(crate) fn is_finished_command(&self) -> bool {
+        matches!(
+            self,
+            ThreadEntry::Tool(tool)
+                if tool.kind == ToolKind::Execute
+                    && matches!(tool.status, ToolCallStatus::Completed | ToolCallStatus::Failed)
+        )
+    }
+}
+
 /// What one turn took, as the agent reports it when the turn ends.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TurnStats {
@@ -3021,6 +3044,18 @@ impl AgentThread {
     /// The entries on screen.
     pub(crate) fn shown_entries(&self) -> &[ThreadEntry] {
         self.stored_tail.as_deref().unwrap_or(&self.entries)
+    }
+
+    pub(crate) fn rows_with_subagents(&self) -> Vec<usize> {
+        match &self.stored_tail {
+            Some(tail) => tail
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.holds_subagents())
+                .map(|(row, _)| row)
+                .collect(),
+            None => self.entries.rows_with_subagents(),
+        }
     }
 
     /// The end of the conversation to keep, unless it is not all there yet.

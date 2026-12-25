@@ -796,6 +796,7 @@ pub struct AgentsWindow {
     focus_handle: FocusHandle,
     sidebar: Entity<AgentsSidebar>,
     content: Entity<AgentsContent>,
+    title_row: Entity<AgentsTitleRow>,
     /// The width the user dragged the sidebar to, or `None` for the default.
     sidebar_width: Option<Pixels>,
     sidebar_hidden: bool,
@@ -979,6 +980,7 @@ impl AgentsWindow {
         let store = ThreadStore::global(cx);
         let agents_window = cx.entity();
         let content = cx.new(|cx| AgentsContent::new(&agents_window, cx));
+        let title_row = cx.new(|cx| AgentsTitleRow::new(&agents_window, cx));
         // A harness installed while the window was open is picked up when the
         // user comes back to it.
         let subscriptions = vec![
@@ -1042,6 +1044,7 @@ impl AgentsWindow {
             focus_handle: cx.focus_handle(),
             sidebar,
             content,
+            title_row,
             sidebar_width: remembered_sidebar.width,
             sidebar_hidden: remembered_sidebar.hidden,
             sidebar_presence: SurfacePresence::new(),
@@ -4611,8 +4614,18 @@ impl AgentsWindow {
                         this.spawn_session(id, prompt.clone(), title.clone(), window, cx);
                         return;
                     }
+                    ThreadEvent::EntryUpdated(row) => {
+                        let ran_a_command = thread
+                            .read(cx)
+                            .shown_entries()
+                            .get(*row)
+                            .is_some_and(thread::ThreadEntry::is_finished_command);
+                        if ran_a_command {
+                            this.read_branch(id, BRANCH_MAX_AGE, cx);
+                        }
+                        return;
+                    }
                     ThreadEvent::NewEntry
-                    | ThreadEvent::EntryUpdated(_)
                     | ThreadEvent::EntriesRemoved(_)
                     | ThreadEvent::EntriesReset
                     | ThreadEvent::QueueChanged => return,
@@ -4711,7 +4724,6 @@ impl AgentsWindow {
                 move |this, thread, cx| {
                     if let Some(id) = this.session_of(&thread) {
                         this.sync_changed_session(id, cx);
-                        this.read_branch(id, BRANCH_MAX_AGE, cx);
                     }
                     let previous = changed_files;
                     changed_files = thread.read(cx).changed_file_count();
@@ -4764,9 +4776,7 @@ impl AgentsWindow {
 
     fn read_branch(&mut self, id: ThreadId, min_age: Duration, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        let fs = self.app_state.fs.clone();
-        let git_binary = self.services.git_binary.clone();
-        let Some(session) = self.session_mut(id) else {
+        let Some(session) = self.session(id) else {
             return;
         };
         let was_read_lately = session
@@ -4777,6 +4787,8 @@ impl AgentsWindow {
             return;
         }
         let directory = session.directory.clone();
+        let fs = self.app_state.fs.clone();
+        let git_binary = self.services.git_binary.clone();
         let task = cx.spawn(async move |this, cx| {
             match checked_out(fs.as_ref(), &directory, git_binary.as_deref()).await {
                 Ok(Some(checked_out)) => {
@@ -4789,10 +4801,12 @@ impl AgentsWindow {
                 }
             }
         });
-        session.branch_read = Some(BranchRead {
-            started: now,
-            _task: task,
-        });
+        if let Some(session) = self.session_mut(id) {
+            session.branch_read = Some(BranchRead {
+                started: now,
+                _task: task,
+            });
+        }
     }
 
     fn set_branch(&mut self, id: ThreadId, branch: Option<SharedString>, cx: &mut Context<Self>) {
@@ -6201,6 +6215,39 @@ impl Render for AgentsContent {
     }
 }
 
+struct AgentsTitleRow {
+    agents_window: WeakEntity<AgentsWindow>,
+    _redraw_with_window: Subscription,
+    #[cfg(test)]
+    render_count: usize,
+}
+
+impl AgentsTitleRow {
+    fn new(agents_window: &Entity<AgentsWindow>, cx: &mut Context<Self>) -> Self {
+        Self {
+            agents_window: agents_window.downgrade(),
+            _redraw_with_window: cx.observe(agents_window, |_, _, cx| cx.notify()),
+            #[cfg(test)]
+            render_count: 0,
+        }
+    }
+}
+
+impl Render for AgentsTitleRow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.render_count += 1;
+        }
+        match self.agents_window.upgrade() {
+            Some(agents_window) => agents_window.update(cx, |this, cx| {
+                this.render_title_row(window, cx).into_any_element()
+            }),
+            None => Empty.into_any_element(),
+        }
+    }
+}
+
 impl Render for AgentsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui_font = theme_settings::setup_ui_font(window, cx);
@@ -6222,7 +6269,12 @@ impl Render for AgentsWindow {
         let drag_area = self
             .render_titlebar_drag_area(window, cx)
             .into_any_element();
-        let title_row = self.render_title_row(window, cx).into_any_element();
+        let title_row = AnyView::from(self.title_row.clone()).cached(
+            StyleRefinement::default()
+                .flex_none()
+                .w_full()
+                .h(platform_title_bar::title_bar_extent(window, cx)),
+        );
         let colors = cx.theme().colors();
         let mut key_context = KeyContext::new_with_defaults();
         key_context.add("AgentsWindow");

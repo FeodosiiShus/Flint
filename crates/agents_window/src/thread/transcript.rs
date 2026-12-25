@@ -6,6 +6,7 @@
 //! [`AgentThread::publish`] tells of all of them at once.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeSet, HashMap},
     ops::{Deref, Range},
     sync::Arc,
@@ -39,10 +40,17 @@ pub struct MeasuredMessage {
 }
 
 #[derive(Default)]
+struct SubagentRows {
+    known: BTreeSet<usize>,
+    unread: BTreeSet<usize>,
+}
+
+#[derive(Default)]
 pub struct Transcript {
     entries: Vec<ThreadEntry>,
     tools: HashMap<SharedString, usize>,
     subagents: HashMap<SharedString, usize>,
+    subagent_rows: RefCell<SubagentRows>,
     user_images: HashMap<usize, Vec<Arc<Image>>>,
     message_speeds: HashMap<usize, MeasuredMessage>,
     responses: u64,
@@ -175,6 +183,23 @@ impl Transcript {
         self.message_speeds = speeds;
     }
 
+    pub fn rows_with_subagents(&self) -> Vec<usize> {
+        let mut rows = self.subagent_rows.borrow_mut();
+        let SubagentRows { known, unread } = &mut *rows;
+        for row in std::mem::take(unread) {
+            if self
+                .entries
+                .get(row)
+                .is_some_and(ThreadEntry::holds_subagents)
+            {
+                known.insert(row);
+            } else {
+                known.remove(&row);
+            }
+        }
+        known.iter().copied().collect()
+    }
+
     fn index(&mut self, index: usize, entry: &ThreadEntry) {
         let (indices, id) = match entry {
             ThreadEntry::Tool(tool) => (&mut self.tools, &tool.id),
@@ -186,11 +211,13 @@ impl Transcript {
             | ThreadEntry::TurnEnd(_) => return,
         };
         indices.entry(id.clone()).or_insert(index);
+        self.subagent_rows.get_mut().unread.insert(index);
     }
 
     fn index_all(&mut self) {
         self.tools.clear();
         self.subagents.clear();
+        self.subagent_rows.take();
         let entries = std::mem::take(&mut self.entries);
         for (index, entry) in entries.iter().enumerate() {
             self.index(index, entry);
@@ -251,6 +278,9 @@ impl Transcript {
     }
 
     fn note_update(&mut self, index: usize) {
+        if matches!(self.entries.get(index), Some(ThreadEntry::Tool(_))) {
+            self.subagent_rows.get_mut().unread.insert(index);
+        }
         // The listeners still have to read an entry they do not know yet.
         if index < self.published {
             self.updated.insert(index);
@@ -347,6 +377,9 @@ fn without_entry<Value>(beside: HashMap<usize, Value>, removed: usize) -> HashMa
 
 #[cfg(test)]
 mod tests {
+    use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
+    use serde_json::json;
+
     use super::*;
 
     fn notice(text: &str) -> ThreadEntry {
@@ -354,6 +387,48 @@ mod tests {
             text: text.to_string().into(),
             is_error: false,
         }
+    }
+
+    fn tool(id: &'static str) -> ThreadEntry {
+        ThreadEntry::Tool(ToolEntry {
+            id: id.into(),
+            title: "Task".into(),
+            kind: ToolKind::Other,
+            status: ToolCallStatus::InProgress,
+            paths: Vec::new(),
+            diffs: Vec::new(),
+            output: None,
+            raw_output: None,
+            raw_input: None,
+            tool_name: Some("task".into()),
+            failure: None,
+            readings: Default::default(),
+        })
+    }
+
+    #[test]
+    fn the_rows_with_subagents_follow_every_change() {
+        let mut transcript = Transcript::default();
+        transcript.extend([
+            notice("a"),
+            tool("task"),
+            ThreadEntry::Subagent("child".into()),
+            tool("other"),
+        ]);
+        assert_eq!(transcript.rows_with_subagents(), [2]);
+
+        transcript.tool_mut("task").unwrap().raw_output = Some(json!({"details": {
+            "progress": [{"id": "Scout", "index": 0, "agent": "task", "status": "running"}]}}));
+        assert_eq!(transcript.rows_with_subagents(), [1, 2]);
+
+        transcript.remove(0);
+        assert_eq!(transcript.rows_with_subagents(), [0, 1]);
+
+        transcript.tool_mut("task").unwrap().raw_output = None;
+        assert_eq!(transcript.rows_with_subagents(), [1]);
+
+        transcript.take();
+        assert!(transcript.rows_with_subagents().is_empty());
     }
 
     fn described(transcript: &mut Transcript) -> Vec<String> {

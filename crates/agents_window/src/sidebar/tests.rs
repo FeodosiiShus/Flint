@@ -1082,8 +1082,8 @@ async fn a_scrolled_project_keeps_its_header_in_view(cx: &mut TestAppContext) {
     assert_eq!(window.rows(), ["app"], "the sticky header folds too");
 }
 
-/// How often the sidebar, the content, the transcript and the composer were drawn.
-fn render_counts(window: &TestWindow) -> [usize; 4] {
+/// How often the sidebar, the content, the transcript, the composer and the title row were drawn.
+fn render_counts(window: &TestWindow) -> [usize; 5] {
     window.view.read_with(&window.cx, |this, cx| {
         let session = this.active_session().expect("a session is shown");
         let view = session.view.read(cx);
@@ -1092,6 +1092,7 @@ fn render_counts(window: &TestWindow) -> [usize; 4] {
             this.content.read(cx).render_count,
             view.timeline.read(cx).renders,
             view.composer_area.read(cx).renders,
+            this.title_row.read(cx).render_count,
         ]
     })
 }
@@ -1152,6 +1153,49 @@ async fn a_session_out_of_sight_draws_only_its_row(cx: &mut TestAppContext) {
         let_time_pass(&mut window, 1);
     }
     assert_eq!(render_counts(&window), before);
+}
+
+#[gpui::test]
+async fn the_title_row_is_drawn_again_only_when_it_changes(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    keep_caret_still(&mut window);
+    window.cx.update(|_, cx| cx.set_reduce_motion(true));
+    window.add("/code/app", "is shown");
+    let agent = window.launcher.agents.lock()[0].clone();
+    let write = |text: &str| {
+        agent.update(
+            "s",
+            json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text}}),
+        )
+    };
+    write("start\n");
+    let_time_pass(&mut window, 5);
+
+    let [_, _, transcript, composer, title] = render_counts(&window);
+    for _ in 0..5 {
+        write("line\n");
+        window.cx.run_until_parked();
+        window.cx.simulate_input("a");
+        window.cx.run_until_parked();
+    }
+    let [_, _, transcript_after, composer_after, title_after] = render_counts(&window);
+    assert!(transcript_after >= transcript + 5);
+    assert!(composer_after >= composer + 5);
+    assert_eq!(title_after, title);
+
+    let review = window.expect_bounds("toggle-review");
+    agent.update(
+        "s",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "edit", "title": "Edit",
+            "kind": "edit", "status": "completed",
+            "content": [{"type": "diff", "path": "/code/app/a.rs",
+                "oldText": "a", "newText": "b"}]}),
+    );
+    window.cx.run_until_parked();
+    let [_, _, _, _, title_changed] = render_counts(&window);
+    assert!(title_changed > title);
+    assert!(window.expect_bounds("toggle-review").size.width > review.size.width);
 }
 
 #[gpui::test]
