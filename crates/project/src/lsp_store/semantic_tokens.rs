@@ -21,7 +21,7 @@ use text::{Anchor, Bias, OffsetUtf16, PointUtf16, Unclipped};
 use util::ResultExt as _;
 
 use crate::{
-    LanguageServerToQuery, LspStore, LspStoreEvent,
+    LspStore, LspStoreEvent,
     lsp_command::{
         LspCommand, SemanticTokensDelta, SemanticTokensEdit, SemanticTokensFull,
         SemanticTokensResponse,
@@ -117,10 +117,15 @@ impl LspStore {
             semantic_tokens_data.generation += 1;
         }
         for refreshed_server in &pending_refreshes {
-            semantic_tokens_data
+            // The old tokens stay on screen until the server has sent the new ones, but
+            // they can't be the base of a delta any more.
+            if let Some(tokens) = semantic_tokens_data
                 .raw_tokens
                 .servers
-                .remove(refreshed_server);
+                .get_mut(refreshed_server)
+            {
+                Arc::make_mut(tokens).result_id = None;
+            }
             semantic_tokens_data
                 .fetched_servers
                 .remove(refreshed_server);
@@ -177,14 +182,15 @@ impl LspStore {
             self.fetch_semantic_tokens_for_buffer(&buffer, for_server, cx)
         };
 
+        let queried_snapshot = buffer.read(cx).text_snapshot();
         let task_buffer = buffer.clone();
         let task_version_queried_for = version_queried_for.clone();
         let task = cx
             .spawn(async move |lsp_store, cx| {
                 let buffer = task_buffer;
                 let version_queried_for = task_version_queried_for;
-                let res = if let Some(new_tokens) = new_tokens.await {
-                    let (raw_tokens, buffer_snapshot) = lsp_store
+                let raw_tokens = if let Some(new_tokens) = new_tokens.await {
+                    let raw_tokens = lsp_store
                         .update(cx, |lsp_store, cx| {
                             let lsp_data = lsp_store.latest_lsp_data(&buffer, cx);
                             let semantic_tokens_data =
@@ -198,9 +204,12 @@ impl LspStore {
                                         SemanticTokensResponse::Full { data, result_id } => {
                                             semantic_tokens_data.raw_tokens.servers.insert(
                                                 server_id,
-                                                Arc::new(ServerSemanticTokens::from_full(
-                                                    data, result_id,
-                                                )),
+                                                Arc::new(
+                                                    ServerSemanticTokens::from_full(
+                                                        data, result_id,
+                                                    )
+                                                    .with_snapshot(queried_snapshot.clone()),
+                                                ),
                                             );
                                         }
                                         SemanticTokensResponse::Delta { edits, result_id } => {
@@ -211,26 +220,19 @@ impl LspStore {
                                             {
                                                 let tokens = Arc::make_mut(tokens);
                                                 tokens.result_id = result_id;
+                                                tokens.snapshot = Some(queried_snapshot.clone());
                                                 tokens.apply(&edits);
                                             }
                                         }
                                     }
                                 }
                             }
-                            let buffer_snapshot =
-                                buffer.read_with(cx, |buffer, _| buffer.snapshot());
-                            (semantic_tokens_data.raw_tokens.clone(), buffer_snapshot)
+                            semantic_tokens_data.raw_tokens.clone()
                         })
                         .map_err(Arc::new)?;
-                    Some(
-                        cx.background_spawn(raw_to_buffer_semantic_tokens(
-                            raw_tokens,
-                            buffer_snapshot.text.clone(),
-                        ))
-                        .await,
-                    )
+                    Some(raw_tokens)
                 } else {
-                    let remaining_tokens = lsp_store.update(cx, |lsp_store, cx| {
+                    lsp_store.update(cx, |lsp_store, cx| {
                         let mut remaining_tokens = None;
                         if let Some(current_lsp_data) =
                             lsp_store.current_lsp_data(buffer.read(cx).remote_id())
@@ -238,39 +240,36 @@ impl LspStore {
                             && let Some(semantic_tokens) = current_lsp_data.semantic_tokens.as_mut()
                             && semantic_tokens.generation == query_generation
                         {
-                            if rebuild_from_cache_only {
-                                let buffer_snapshot =
-                                    buffer.read_with(cx, |buffer, _| buffer.snapshot());
-                                remaining_tokens =
-                                    Some((semantic_tokens.raw_tokens.clone(), buffer_snapshot));
-                            } else if for_server.is_none()
-                                || semantic_tokens.raw_tokens.servers.is_empty()
+                            // A targeted fetch that sent no requests (e.g. the server
+                            // lost the capability or does not serve this buffer) must
+                            // not drop the other servers' cached tokens.
+                            if !rebuild_from_cache_only && let Some(for_server) = for_server {
+                                semantic_tokens.raw_tokens.servers.remove(&for_server);
+                            }
+                            if rebuild_from_cache_only
+                                || (for_server.is_some()
+                                    && !semantic_tokens.raw_tokens.servers.is_empty())
                             {
-                                semantic_tokens.evict_all();
+                                remaining_tokens = Some(semantic_tokens.raw_tokens.clone());
                             } else {
-                                // A targeted fetch that sent no requests (e.g. the server
-                                // lost the capability or does not serve this buffer) must
-                                // not drop the other servers' cached tokens.
-                                let buffer_snapshot =
-                                    buffer.read_with(cx, |buffer, _| buffer.snapshot());
-                                remaining_tokens =
-                                    Some((semantic_tokens.raw_tokens.clone(), buffer_snapshot));
+                                semantic_tokens.evict_all();
                             }
                         }
                         remaining_tokens
-                    })?;
-                    match remaining_tokens {
-                        Some((raw_tokens, buffer_snapshot)) => Some(
-                            cx.background_spawn(raw_to_buffer_semantic_tokens(
-                                raw_tokens,
-                                buffer_snapshot.text.clone(),
-                            ))
-                            .await,
-                        ),
-                        None => None,
-                    }
+                    })?
                 };
-                Ok(BufferSemanticTokens { tokens: res })
+                let Some(raw_tokens) = raw_tokens else {
+                    return Ok(BufferSemanticTokens::default());
+                };
+                let version = raw_tokens.oldest_version();
+                let snapshot = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+                let tokens = cx
+                    .background_spawn(raw_to_buffer_semantic_tokens(raw_tokens, snapshot))
+                    .await;
+                Ok(BufferSemanticTokens {
+                    tokens: Some(tokens),
+                    version,
+                })
             })
             .shared();
 
@@ -358,16 +357,16 @@ impl LspStore {
                                 .language_server_ids_for_request(buffer, &delta_request, cx)
                                 .contains(&server_id)
                             {
-                                self.request_lsp(
+                                self.request_lsp_retrying_denied(
                                     buffer.clone(),
-                                    LanguageServerToQuery::Other(server_id),
+                                    server_id,
                                     delta_request,
                                     cx,
                                 )
                             } else {
-                                self.request_lsp(
+                                self.request_lsp_retrying_denied(
                                     buffer.clone(),
-                                    LanguageServerToQuery::Other(server_id),
+                                    server_id,
                                     SemanticTokensFull {
                                         for_server: Some(server_id),
                                     },
@@ -375,9 +374,9 @@ impl LspStore {
                                 )
                             }
                         }
-                        None => self.request_lsp(
+                        None => self.request_lsp_retrying_denied(
                             buffer.clone(),
-                            LanguageServerToQuery::Other(server_id),
+                            server_id,
                             SemanticTokensFull {
                                 for_server: Some(server_id),
                             },
@@ -634,6 +633,8 @@ pub type SemanticTokensTask =
 #[derive(Debug, Default, Clone)]
 pub struct BufferSemanticTokens {
     pub tokens: Option<HashMap<LanguageServerId, Arc<[BufferSemanticToken]>>>,
+    /// The version of the buffer that the oldest of the tokens were computed for.
+    pub version: Option<Global>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -753,10 +754,12 @@ impl SemanticTokenStylizer {
 
 async fn raw_to_buffer_semantic_tokens(
     raw_tokens: RawSemanticTokens,
-    buffer_snapshot: text::BufferSnapshot,
+    current_snapshot: text::BufferSnapshot,
 ) -> HashMap<LanguageServerId, Arc<[BufferSemanticToken]>> {
     let mut res = HashMap::default();
     for (&server_id, server_tokens) in &raw_tokens.servers {
+        // The positions are only right in the text that the server saw.
+        let buffer_snapshot = server_tokens.snapshot.as_ref().unwrap_or(&current_snapshot);
         let mut last = 0;
         // We don't do `collect` here due to the filter map not pre-allocating
         // we'd rather over allocate here than not since we have to re-allocate into an arc slice anyways
@@ -850,8 +853,24 @@ pub(super) struct RawSemanticTokens {
     pub servers: HashMap<lsp::LanguageServerId, Arc<ServerSemanticTokens>>,
 }
 
+impl RawSemanticTokens {
+    fn oldest_version(&self) -> Option<Global> {
+        self.servers
+            .values()
+            .filter_map(|tokens| Some(tokens.snapshot.as_ref()?.version()))
+            .reduce(|oldest, version| {
+                if oldest.changed_since(version) {
+                    version
+                } else {
+                    oldest
+                }
+            })
+            .cloned()
+    }
+}
+
 /// All the semantic tokens for a buffer, from a single language server.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ServerSemanticTokens {
     /// Each value is:
     /// data[5*i] - deltaLine: token line number, relative to the start of the previous token
@@ -864,6 +883,19 @@ pub struct ServerSemanticTokens {
     data: Vec<u32>,
 
     pub(crate) result_id: Option<SharedString>,
+
+    /// The text that the server computed the tokens for.
+    snapshot: Option<text::BufferSnapshot>,
+}
+
+impl std::fmt::Debug for ServerSemanticTokens {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ServerSemanticTokens")
+            .field("data", &self.data)
+            .field("result_id", &self.result_id)
+            .finish_non_exhaustive()
+    }
 }
 
 pub struct SemanticTokensIter<'a> {
@@ -892,7 +924,16 @@ pub struct SemanticToken {
 
 impl ServerSemanticTokens {
     pub fn from_full(data: Vec<u32>, result_id: Option<SharedString>) -> Self {
-        ServerSemanticTokens { data, result_id }
+        ServerSemanticTokens {
+            data,
+            result_id,
+            snapshot: None,
+        }
+    }
+
+    fn with_snapshot(mut self, snapshot: text::BufferSnapshot) -> Self {
+        self.snapshot = Some(snapshot);
+        self
     }
 
     pub(crate) fn apply(&mut self, edits: &[SemanticTokensEdit]) {

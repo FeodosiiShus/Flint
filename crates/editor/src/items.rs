@@ -46,6 +46,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use text::{BufferId, BufferSnapshot, OffsetRangeExt, Selection, ToPoint as _};
 use ui::{IconDecorationKind, prelude::*};
@@ -71,6 +72,10 @@ use workspace::{
     notifications::NotificationId,
     searchable::SearchOptions,
 };
+
+/// How long opening a file may wait for its syntax tree. Without it the first frame has no syntax
+/// highlighting. Most files are parsed by then; a larger one is highlighted when it is ready.
+const FIRST_FRAME_PARSE_TIMEOUT: Duration = Duration::from_millis(5);
 
 pub const MAX_TAB_TITLE_LEN: usize = 24;
 
@@ -1580,6 +1585,9 @@ impl ProjectItem for Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        buffer.update(cx, |buffer, cx| {
+            buffer.wait_for_parsing(FIRST_FRAME_PARSE_TIMEOUT, cx)
+        });
         let mut editor = Self::for_buffer(buffer.clone(), Some(project), window, cx);
         let multibuffer_snapshot = editor.buffer().read(cx).snapshot(cx);
 

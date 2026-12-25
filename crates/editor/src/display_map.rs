@@ -203,7 +203,15 @@ pub trait ToDisplayPoint {
 type TextHighlights = Arc<HashMap<HighlightKey, Arc<(HighlightStyle, Vec<Range<Anchor>>)>>>;
 type SemanticTokensHighlights =
     Arc<HashMap<BufferId, (Arc<[SemanticTokenHighlight]>, Arc<HighlightStyleInterner>)>>;
+type SemanticTokenTypedLetters = Arc<HashMap<BufferId, TypedLetters>>;
 type InlayHighlights = TreeMap<HighlightKey, TreeMap<InlayId, (HighlightStyle, InlayHighlight)>>;
+
+/// Letters that were typed next to a word after its semantic token was computed.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct TypedLetters {
+    pub after_words: Vec<Range<Anchor>>,
+    pub before_words: Vec<Range<Anchor>>,
+}
 
 #[derive(Debug)]
 pub struct CompanionExcerptPatch {
@@ -238,6 +246,7 @@ pub struct DisplayMap {
     inlay_highlights: InlayHighlights,
     /// The semantic tokens from the language server.
     pub semantic_token_highlights: SemanticTokensHighlights,
+    semantic_token_typed_letters: SemanticTokenTypedLetters,
     /// A container for explicitly foldable ranges, which supersede indentation based fold range suggestions.
     crease_map: CreaseMap,
     pub(crate) fold_placeholder: FoldPlaceholder,
@@ -413,6 +422,7 @@ impl DisplayMap {
             text_highlights: Default::default(),
             inlay_highlights: Default::default(),
             semantic_token_highlights: Default::default(),
+            semantic_token_typed_letters: Default::default(),
             clip_at_line_ends: false,
             masked: false,
             companion: None,
@@ -663,6 +673,7 @@ impl DisplayMap {
             text_highlights: self.text_highlights.clone(),
             inlay_highlights: self.inlay_highlights.clone(),
             semantic_token_highlights: self.semantic_token_highlights.clone(),
+            semantic_token_typed_letters: self.semantic_token_typed_letters.clone(),
             clip_at_line_ends: self.clip_at_line_ends,
             masked: self.masked,
             use_lsp_folding_ranges: !self.lsp_folding_crease_ids.is_empty(),
@@ -687,6 +698,7 @@ impl DisplayMap {
             text_highlights: self.text_highlights.clone(),
             inlay_highlights: self.inlay_highlights.clone(),
             semantic_token_highlights: self.semantic_token_highlights.clone(),
+            semantic_token_typed_letters: self.semantic_token_typed_letters.clone(),
             clip_at_line_ends: self.clip_at_line_ends,
             masked: self.masked,
             use_lsp_folding_ranges: !self.lsp_folding_crease_ids.is_empty(),
@@ -1391,6 +1403,23 @@ impl DisplayMap {
 
     pub fn invalidate_semantic_highlights(&mut self, buffer_id: BufferId) {
         Arc::make_mut(&mut self.semantic_token_highlights).remove(&buffer_id);
+        self.set_letters_typed_at_semantic_tokens(buffer_id, TypedLetters::default());
+    }
+
+    pub(crate) fn set_letters_typed_at_semantic_tokens(
+        &mut self,
+        buffer_id: BufferId,
+        letters: TypedLetters,
+    ) {
+        if self
+            .semantic_token_typed_letters
+            .get(&buffer_id)
+            .is_none_or(|current| *current == TypedLetters::default())
+            && letters == TypedLetters::default()
+        {
+            return;
+        }
+        Arc::make_mut(&mut self.semantic_token_typed_letters).insert(buffer_id, letters);
     }
 }
 
@@ -1399,6 +1428,7 @@ pub(crate) struct Highlights<'a> {
     pub text_highlights: Option<&'a TextHighlights>,
     pub inlay_highlights: Option<&'a InlayHighlights>,
     pub semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
+    pub semantic_token_typed_letters: Option<&'a SemanticTokenTypedLetters>,
     pub styles: HighlightStyles,
 }
 
@@ -1647,6 +1677,7 @@ pub struct DisplaySnapshot {
     text_highlights: TextHighlights,
     inlay_highlights: InlayHighlights,
     semantic_token_highlights: SemanticTokensHighlights,
+    semantic_token_typed_letters: SemanticTokenTypedLetters,
     clip_at_line_ends: bool,
     masked: bool,
     diagnostics_max_severity: DiagnosticSeverity,
@@ -1980,6 +2011,7 @@ impl DisplaySnapshot {
                 text_highlights: Some(&self.text_highlights),
                 inlay_highlights: Some(&self.inlay_highlights),
                 semantic_token_highlights: Some(&self.semantic_token_highlights),
+                semantic_token_typed_letters: Some(&self.semantic_token_typed_letters),
                 styles: highlight_styles,
             },
         )
@@ -2100,6 +2132,7 @@ impl DisplaySnapshot {
             },
             None,
             Some(&self.semantic_token_highlights),
+            Some(&self.semantic_token_typed_letters),
             multibuffer,
         );
 

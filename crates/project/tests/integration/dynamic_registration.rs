@@ -2380,15 +2380,25 @@ async fn test_semantic_tokens_refresh_invalidates_only_the_refreshed_server(
     let buffer_id = buffer.read_with(cx, |buffer, _| buffer.remote_id());
     let server_a = servers_a.next().await.unwrap();
     let server_b = servers_b.next().await.unwrap();
-    for server in [&server_a, &server_b] {
-        server.set_request_handler::<lsp::request::SemanticTokensFullRequest, _, _>(
-            move |_, _| async move {
+    let requests_a = Arc::new(atomic::AtomicUsize::new(0));
+    let requests_b = Arc::new(atomic::AtomicUsize::new(0));
+    for (server, requests) in [(&server_a, &requests_a), (&server_b, &requests_b)] {
+        let requests = requests.clone();
+        server.set_request_handler::<lsp::request::SemanticTokensFullRequest, _, _>(move |_, _| {
+            requests.fetch_add(1, atomic::Ordering::Release);
+            async move {
                 Ok(Some(lsp::SemanticTokensResult::Tokens(
                     lsp::SemanticTokens::default(),
                 )))
-            },
-        );
+            }
+        });
     }
+    let request_counts = || {
+        (
+            requests_a.load(atomic::Ordering::Acquire),
+            requests_b.load(atomic::Ordering::Acquire),
+        )
+    };
     let server_a_id = server_a.server.server_id();
     let server_b_id = server_b.server.server_id();
     cx.executor().run_until_parked();
@@ -2423,23 +2433,24 @@ async fn test_semantic_tokens_refresh_invalidates_only_the_refreshed_server(
         });
         assert_eq!(
             cached_token_servers(cx),
-            vec![server_b_id],
-            "expected refresh {repetition} to invalidate only the refreshed server's tokens",
+            vec![server_a_id, server_b_id],
+            "expected the old tokens to stay until the server has answered refresh {repetition}",
         );
         let concurrent_task = lsp_store.update(cx, |lsp_store, cx| {
             lsp_store.semantic_tokens(buffer.clone(), cx)
         });
-        assert_eq!(
-            cached_token_servers(cx),
-            vec![server_b_id],
-            "expected a concurrent query {repetition} to not invalidate the data again",
-        );
         refresh_task.await.unwrap();
         concurrent_task.await.unwrap();
         assert_eq!(
             cached_token_servers(cx),
             vec![server_a_id, server_b_id],
-            "expected the refreshed server's tokens to be re-fetched after refresh {repetition}",
+            "expected tokens from both servers after refresh {repetition}",
+        );
+        assert_eq!(
+            request_counts(),
+            (repetition + 2, 1),
+            "expected refresh {repetition} and the concurrent query to ask only the refreshed \
+             server, and only once",
         );
     }
 }

@@ -1,10 +1,15 @@
-use collections::BTreeMap;
+use collections::{BTreeMap, HashMap};
 use gpui::HighlightStyle;
 use language::{Chunk, LanguageAwareStyling};
-use multi_buffer::{MultiBufferChunks, MultiBufferOffset, MultiBufferSnapshot};
+use multi_buffer::{
+    Anchor, AnchorRangeExt as _, MultiBufferChunks, MultiBufferOffset, MultiBufferSnapshot,
+};
 use std::{cmp, ops::Range};
 
-use crate::display_map::{HighlightKey, SemanticTokensHighlights, TextHighlights};
+use crate::display_map::{
+    HighlightKey, SemanticTokenHighlight, SemanticTokenTypedLetters, SemanticTokensHighlights,
+    TextHighlights, TypedLetters,
+};
 
 pub struct CustomHighlightsChunks<'a> {
     buffer_chunks: MultiBufferChunks<'a>,
@@ -16,6 +21,7 @@ pub struct CustomHighlightsChunks<'a> {
     active_highlights: BTreeMap<HighlightKey, HighlightStyle>,
     text_highlights: Option<&'a TextHighlights>,
     semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
+    semantic_token_typed_letters: Option<&'a SemanticTokenTypedLetters>,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -32,6 +38,7 @@ impl<'a> CustomHighlightsChunks<'a> {
         language_aware: LanguageAwareStyling,
         text_highlights: Option<&'a TextHighlights>,
         semantic_token_highlights: Option<&'a SemanticTokensHighlights>,
+        semantic_token_typed_letters: Option<&'a SemanticTokenTypedLetters>,
         multibuffer_snapshot: &'a MultiBufferSnapshot,
     ) -> Self {
         let mut highlight_endpoints = Vec::new();
@@ -39,6 +46,7 @@ impl<'a> CustomHighlightsChunks<'a> {
             &range,
             text_highlights,
             semantic_token_highlights,
+            semantic_token_typed_letters,
             multibuffer_snapshot,
             &mut highlight_endpoints,
         );
@@ -51,6 +59,7 @@ impl<'a> CustomHighlightsChunks<'a> {
             active_highlights: Default::default(),
             multibuffer_snapshot,
             semantic_token_highlights,
+            semantic_token_typed_letters,
         }
     }
 
@@ -60,6 +69,7 @@ impl<'a> CustomHighlightsChunks<'a> {
             &new_range,
             self.text_highlights,
             self.semantic_token_highlights,
+            self.semantic_token_typed_letters,
             self.multibuffer_snapshot,
             &mut self.highlight_endpoints,
         );
@@ -74,6 +84,7 @@ fn create_highlight_endpoints(
     range: &Range<MultiBufferOffset>,
     text_highlights: Option<&TextHighlights>,
     semantic_token_highlights: Option<&SemanticTokensHighlights>,
+    semantic_token_typed_letters: Option<&SemanticTokenTypedLetters>,
     buffer: &MultiBufferSnapshot,
     highlight_endpoints: &mut Vec<HighlightEndpoint>,
 ) {
@@ -173,6 +184,11 @@ fn create_highlight_endpoints(
                 },
             );
             semantic_highlights_scratch.sort_by(|a, b| a.1.range.end.cmp(&b.1.range.end, buffer));
+            let typed_letters = semantic_token_typed_letters
+                .and_then(|typed_letters| typed_letters.get(&buffer_id))
+                .map(|typed_letters| OffsetsOfTypedLetters::new(typed_letters, range, buffer))
+                .unwrap_or_default();
+            let mut tokens = Vec::with_capacity(ranges_.len());
             let mut iter = semantic_highlights_scratch.iter();
             buffer.summaries_for_anchors_cb(
                 semantic_highlights_scratch
@@ -180,24 +196,81 @@ fn create_highlight_endpoints(
                     .map(|(_, token)| &token.range.end),
                 |end: MultiBufferOffset| {
                     let (start, token) = iter.next().unwrap();
-                    if *start == end {
-                        return;
+                    if *start != end {
+                        tokens.push((*start..end, *token));
                     }
-                    highlight_endpoints.push(HighlightEndpoint {
-                        offset: *start,
-                        tag: HighlightKey::SemanticToken(token.precedence),
-                        style: Some(interner[token.style]),
-                    });
-                    highlight_endpoints.push(HighlightEndpoint {
-                        offset: end,
-                        tag: HighlightKey::SemanticToken(token.precedence),
-                        style: None,
-                    });
                 },
             );
+            typed_letters.join_to_words(&mut tokens);
+            for (range, token) in tokens {
+                highlight_endpoints.push(HighlightEndpoint {
+                    offset: range.start,
+                    tag: HighlightKey::SemanticToken(token.precedence),
+                    style: Some(interner[token.style]),
+                });
+                highlight_endpoints.push(HighlightEndpoint {
+                    offset: range.end,
+                    tag: HighlightKey::SemanticToken(token.precedence),
+                    style: None,
+                });
+            }
         }
     }
     highlight_endpoints.sort_by(|a, b| a.cmp(b).reverse());
+}
+
+#[derive(Default)]
+struct OffsetsOfTypedLetters {
+    after_words: HashMap<MultiBufferOffset, MultiBufferOffset>,
+    before_words: HashMap<MultiBufferOffset, MultiBufferOffset>,
+}
+
+impl OffsetsOfTypedLetters {
+    fn new(
+        typed_letters: &TypedLetters,
+        range: &Range<MultiBufferOffset>,
+        buffer: &MultiBufferSnapshot,
+    ) -> Self {
+        let offsets = |ranges: &[Range<Anchor>]| {
+            ranges
+                .iter()
+                .map(|letters| letters.to_offset(buffer))
+                .filter(|letters| {
+                    !letters.is_empty() && letters.start <= range.end && letters.end >= range.start
+                })
+                .collect::<Vec<_>>()
+        };
+        Self {
+            after_words: offsets(&typed_letters.after_words)
+                .into_iter()
+                .map(|letters| (letters.start, letters.end))
+                .collect(),
+            before_words: offsets(&typed_letters.before_words)
+                .into_iter()
+                .map(|letters| (letters.end, letters.start))
+                .collect(),
+        }
+    }
+
+    /// Letters between two words belong to the first one.
+    fn join_to_words(mut self, tokens: &mut [(Range<MultiBufferOffset>, &SemanticTokenHighlight)]) {
+        if self.after_words.is_empty() && self.before_words.is_empty() {
+            return;
+        }
+        for (token, _) in tokens.iter_mut() {
+            if let Some(end) = self.after_words.get(&token.end) {
+                if self.before_words.get(end) == Some(&token.end) {
+                    self.before_words.remove(end);
+                }
+                token.end = *end;
+            }
+        }
+        for (token, _) in tokens {
+            if let Some(start) = self.before_words.get(&token.start) {
+                token.start = *start;
+            }
+        }
+    }
 }
 
 impl<'a> Iterator for CustomHighlightsChunks<'a> {
@@ -363,6 +436,7 @@ mod tests {
                 tree_sitter: false,
                 diagnostics: false,
             },
+            None,
             None,
             None,
             &buffer_snapshot,

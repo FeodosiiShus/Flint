@@ -8,7 +8,7 @@ use gpui::{
 use itertools::Itertools;
 use language::CodeLabel;
 use language::{Buffer, LanguageName, LanguageRegistry};
-use lsp::{CompletionItemKind, CompletionItemTag};
+use lsp::{CompletionItemKind, CompletionItemTag, LanguageServerId};
 use markdown::{CopyButtonVisibility, Markdown, MarkdownElement};
 use multi_buffer::Anchor;
 use ordered_float::OrderedFloat;
@@ -38,7 +38,7 @@ use crate::{
     split_words, styled_runs_for_code_label,
 };
 use crate::{CodeActionSource, EditorSettings};
-use collections::{HashSet, VecDeque};
+use collections::{HashMap, HashSet, VecDeque};
 use settings::{CompletionDetailAlignment, CompletionMenuItemKind, Settings, SnippetSortOrder};
 
 pub const MENU_GAP: Pixels = px(4.);
@@ -1292,6 +1292,7 @@ impl CompletionsMenu {
                 .child(
                     multiline_docs
                         .id("multiline_docs")
+                        .debug_selector(|| "completion_documentation".into())
                         .px(MENU_ASIDE_X_PADDING / 2.)
                         .max_w(max_size.width)
                         .max_h(max_size.height)
@@ -1607,6 +1608,55 @@ impl CompletionsMenu {
         });
 
         matches
+    }
+
+    /// Shows the documentation that was resolved for the same completion in `previous_menu`, until
+    /// it is resolved again. A completion that can't be told apart from another one gets none.
+    pub fn preserve_documentation(&mut self, previous_menu: &CompletionsMenu) {
+        // The displayed label isn't part of it, because resolving can extend that.
+        type Key = (LanguageServerId, String, String, Option<String>);
+        fn key(completion: &Completion) -> Option<Key> {
+            let lsp_completion = completion.source.lsp_completion(false)?;
+            Some((
+                completion.source.server_id()?,
+                completion.new_text.clone(),
+                lsp_completion.label.clone(),
+                lsp_completion.sort_text.clone(),
+            ))
+        }
+        fn unique_by_key(completions: &[Completion]) -> HashMap<Key, usize> {
+            let mut unique = HashMap::default();
+            for (index, completion) in completions.iter().enumerate() {
+                if let Some(key) = key(completion) {
+                    unique
+                        .entry(key)
+                        .and_modify(|index| *index = None)
+                        .or_insert(Some(index));
+                }
+            }
+            unique
+                .into_iter()
+                .filter_map(|(key, index)| Some((key, index?)))
+                .collect()
+        }
+
+        let previous_completions = previous_menu.completions.borrow();
+        if previous_completions
+            .iter()
+            .all(|completion| completion.documentation.is_none())
+        {
+            return;
+        }
+        let previous = unique_by_key(&previous_completions);
+        let mut completions = self.completions.borrow_mut();
+        for (key, index) in unique_by_key(&completions) {
+            if completions[index].documentation.is_none()
+                && let Some(previous_index) = previous.get(&key)
+            {
+                completions[index].documentation =
+                    previous_completions[*previous_index].documentation.clone();
+            }
+        }
     }
 
     pub fn preserve_markdown_cache(&mut self, prev_menu: CompletionsMenu) {

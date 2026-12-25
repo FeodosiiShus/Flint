@@ -316,14 +316,13 @@ impl LspStore {
                 Ok(Some(result))
             })
         } else {
-            let symbols_task = self.request_filtered_lsp_locally(
+            let symbols_task = self.request_decorations_locally(
                 buffer,
-                None::<usize>,
                 GetDocumentSymbols,
                 for_servers.as_ref(),
                 cx,
             );
-            cx.background_spawn(async move { Ok(Some(symbols_task.await.into_iter().collect())) })
+            cx.background_spawn(async move { Ok(Some(symbols_task.await?.into_iter().collect())) })
         }
     }
 }
