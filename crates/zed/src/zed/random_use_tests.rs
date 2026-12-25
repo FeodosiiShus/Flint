@@ -102,7 +102,8 @@ enum Step {
 #[derive(Clone, Copy, Debug)]
 struct Move {
     step: Step,
-    /// The answer to a question that is open, or the file to open when no tab is.
+    /// The answer to a question that is open, the file to open when no tab is, or the open file
+    /// that another program changes.
     choice: usize,
     ticks: Option<usize>,
 }
@@ -1002,6 +1003,25 @@ impl<'a> Usage<'a> {
             }
         }
         let mut step = step;
+        if let Step::AgentAppends(file)
+        | Step::AgentReplaces(file)
+        | Step::AgentDeletes(file)
+        | Step::AgentRenames(file, _) = &mut step
+            && !choice.is_multiple_of(4)
+        {
+            // Changes to a file that nobody looks at are hardly ever interesting.
+            let open_files = self
+                .tabs()
+                .iter()
+                .filter_map(|tab| {
+                    let path = tab.path.as_ref()?;
+                    (0..PROJECTS.len() * FILES.len()).find(|file| file_path(*file) == *path)
+                })
+                .collect::<Vec<_>>();
+            if !open_files.is_empty() {
+                *file = open_files[choice % open_files.len()];
+            }
+        }
         if !is_other_program {
             self.window();
             let needs_tab = !matches!(
