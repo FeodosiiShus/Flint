@@ -29,7 +29,7 @@ use worktree::{Entry, ProjectEntryId, Snapshot, Worktree, WorktreeSettings};
 use crate::{
     ProjectItem, ProjectPath,
     buffer_store::BufferStore,
-    search::{MatchPositionHint, SearchQuery, SearchResult},
+    search::{DetectBuffers, MatchPositionHint, SearchQuery, SearchResult},
     worktree_store::WorktreeStore,
 };
 
@@ -94,11 +94,10 @@ enum FindSearchCandidates {
         /// - Only open buffers
         /// - Scan ignored files
         /// Put another way: filter out files that can't match (without looking at file contents)
-        input_paths_rx: Receiver<InputPath>,
+        ///
         /// After that, if the buffer is not yet loaded, we'll figure out if it contains at least one match
         /// based on disk contents of a buffer. This step is not performed for buffers we already have in memory.
-        confirm_contents_will_match_tx: Sender<MatchingEntry>,
-        confirm_contents_will_match_rx: Receiver<MatchingEntry>,
+        input_paths_rx: Receiver<InputPath>,
     },
     OpenBuffersOnly,
 }
@@ -222,8 +221,6 @@ impl Search {
                     } => {
                         let (get_buffer_for_full_scan_tx, get_buffer_for_full_scan_rx) =
                             unbounded();
-                        let (confirm_contents_will_match_tx, confirm_contents_will_match_rx) =
-                            bounded(64);
                         let (sorted_search_results_tx, sorted_search_results_rx) = unbounded();
 
                         let (input_paths_tx, input_paths_rx) = unbounded();
@@ -251,15 +248,7 @@ impl Search {
                             ))
                             .boxed_local(),
                         ];
-                        (
-                            FindSearchCandidates::Local {
-                                fs,
-                                confirm_contents_will_match_tx,
-                                confirm_contents_will_match_rx,
-                                input_paths_rx,
-                            },
-                            tasks,
-                        )
+                        (FindSearchCandidates::Local { fs, input_paths_rx }, tasks)
                     }
                 };
 
@@ -651,44 +640,23 @@ struct Worker {
 
 impl Worker {
     async fn run(self) {
-        let (
-            input_paths_rx,
-            confirm_contents_will_match_rx,
-            mut confirm_contents_will_match_tx,
-            fs,
-        ) = match self.candidates {
-            FindSearchCandidates::Local {
-                fs,
-                input_paths_rx,
-                confirm_contents_will_match_rx,
-                confirm_contents_will_match_tx,
-            } => (
-                input_paths_rx,
-                confirm_contents_will_match_rx,
-                confirm_contents_will_match_tx,
-                Some(fs),
-            ),
-            FindSearchCandidates::OpenBuffersOnly => {
-                (unbounded().1, unbounded().1, unbounded().0, None)
-            }
+        let (input_paths_rx, fs) = match self.candidates {
+            FindSearchCandidates::Local { fs, input_paths_rx } => (input_paths_rx, Some(fs)),
+            FindSearchCandidates::OpenBuffersOnly => (unbounded().1, None),
         };
         // WorkerA: grabs a request for "find all matches in file/a" <- takes 5 minutes
         // right after: WorkerB: grabs a request for "find all matches in file/b" <- takes 5 seconds
         let mut find_all_matches = pin!(self.find_all_matches_rx.fuse());
-        let mut find_first_match = pin!(confirm_contents_will_match_rx.fuse());
         let mut scan_path = pin!(input_paths_rx.fuse());
+        let mut file_start = Vec::new();
+        let mut detect_buffers = DetectBuffers::default();
 
         loop {
             let handler = RequestHandler {
                 query: &self.query,
                 open_entries: &self.open_buffers,
                 fs: fs.as_deref(),
-                confirm_contents_will_match_tx: &confirm_contents_will_match_tx,
             };
-            // Whenever we notice that some step of a pipeline is closed, we don't want to close subsequent
-            // steps straight away. Another worker might be about to produce a value that will
-            // be pushed there, thus we'll replace current worker's pipe with a dummy one.
-            // That way, we'll only ever close a next-stage channel when ALL workers do so.
             select_biased! {
                 find_all_matches = find_all_matches.next() => {
                     let Some(matches) = find_all_matches else {
@@ -696,20 +664,13 @@ impl Worker {
                     };
                     handler.handle_find_all_matches(matches).await;
                 },
-                find_first_match = find_first_match.next() => {
-                    if let Some(buffer_with_at_least_one_match) = find_first_match {
-                        handler.handle_find_first_match(buffer_with_at_least_one_match).await;
-                    }
-                },
                 scan_path = scan_path.next() => {
                     if let Some(path_to_scan) = scan_path {
-                        handler.handle_scan_path(path_to_scan).await;
-                    } else {
-                        // If we're the last worker to notice that this is not producing values, close the upstream.
-                        confirm_contents_will_match_tx = bounded(1).0;
+                        handler
+                            .handle_scan_path(path_to_scan, &mut file_start, &mut detect_buffers)
+                            .await;
                     }
-
-                 }
+                }
                  complete => {
                      break
                 },
@@ -723,7 +684,6 @@ struct RequestHandler<'worker> {
     query: &'worker SearchQuery,
     fs: Option<&'worker dyn Fs>,
     open_entries: &'worker HashSet<ProjectEntryId>,
-    confirm_contents_will_match_tx: &'worker Sender<MatchingEntry>,
 }
 
 impl RequestHandler<'_> {
@@ -757,7 +717,12 @@ impl RequestHandler<'_> {
         _ = report_matches.send((buffer, ranges)).await;
     }
 
-    async fn handle_find_first_match(&self, mut entry: MatchingEntry) {
+    async fn handle_find_first_match(
+        &self,
+        mut entry: MatchingEntry,
+        file_start: &mut Vec<u8>,
+        detect_buffers: &mut DetectBuffers,
+    ) {
         async move {
             let abs_path = entry.worktree_root.join(entry.path.path.as_std_path());
             let fs = self
@@ -767,8 +732,12 @@ impl RequestHandler<'_> {
                 return anyhow::Ok(());
             };
 
-            let mut file_start = Vec::with_capacity(8 * 1024);
-            (&mut *file).take(8 * 1024).read_to_end(&mut file_start)?;
+            const FILE_START_BYTES: usize = 8 * 1024;
+            file_start.clear();
+            file_start.reserve_exact(FILE_START_BYTES);
+            (&mut *file)
+                .take(FILE_START_BYTES as u64)
+                .read_to_end(file_start)?;
             let (bom_encoding, byte_content) =
                 decode_byte_header(&file_start[..file_start.len().min(FILE_ANALYSIS_BYTES)]);
             if byte_content == ByteContent::Binary {
@@ -778,13 +747,16 @@ impl RequestHandler<'_> {
 
             let is_plain_utf8 = bom_encoding.is_none()
                 && byte_content == ByteContent::Unknown
-                && is_utf8_prefix(&file_start);
+                && is_utf8_prefix(file_start);
             let encoding = bom_encoding.or(byte_content.encoding());
 
             let first_match = if is_plain_utf8 {
                 match self
                     .query
-                    .detect(&mut Cursor::new(file_start).chain(&mut *file))
+                    .detect_with_buffers(
+                        &mut Cursor::new(file_start.as_slice()).chain(&mut *file),
+                        detect_buffers,
+                    )
                     .await
                 {
                     Ok(line_hint) => line_hint,
@@ -793,12 +765,14 @@ impl RequestHandler<'_> {
                             .downcast_ref::<std::io::Error>()
                             .is_some_and(|error| error.kind() == ErrorKind::InvalidData) =>
                     {
-                        self.detect_in_decoded_file(&mut *file, encoding).await?
+                        self.detect_in_decoded_file(&mut *file, encoding, detect_buffers)
+                            .await?
                     }
                     Err(error) => return Err(error),
                 }
             } else {
-                self.detect_in_decoded_file(&mut *file, encoding).await?
+                self.detect_in_decoded_file(&mut *file, encoding, detect_buffers)
+                    .await?
             };
 
             if first_match.is_some() {
@@ -818,6 +792,7 @@ impl RequestHandler<'_> {
         &self,
         file: &mut (dyn ReadSeek + Send),
         encoding: Option<&'static Encoding>,
+        detect_buffers: &mut DetectBuffers,
     ) -> anyhow::Result<Option<MatchPositionHint>> {
         file.rewind()?;
         let encoding = match encoding {
@@ -829,11 +804,16 @@ impl RequestHandler<'_> {
             }
         };
         self.query
-            .detect(&mut DecodingReader::new(file, encoding))
+            .detect_with_buffers(&mut DecodingReader::new(file, encoding), detect_buffers)
             .await
     }
 
-    async fn handle_scan_path(&self, req: InputPath) {
+    async fn handle_scan_path(
+        &self,
+        req: InputPath,
+        file_start: &mut Vec<u8>,
+        detect_buffers: &mut DetectBuffers,
+    ) {
         _ = maybe!(async move {
             let InputPath {
                 entry,
@@ -871,16 +851,19 @@ impl RequestHandler<'_> {
                     ))
                     .await?;
             } else {
-                self.confirm_contents_will_match_tx
-                    .send(MatchingEntry {
-                        should_scan_tx: should_scan_tx,
+                self.handle_find_first_match(
+                    MatchingEntry {
+                        should_scan_tx,
                         worktree_root: snapshot.abs_path().clone(),
                         path: ProjectPath {
                             worktree_id: snapshot.id(),
                             path: entry.path.clone(),
                         },
-                    })
-                    .await?;
+                    },
+                    file_start,
+                    detect_buffers,
+                )
+                .await;
             }
 
             anyhow::Ok(())

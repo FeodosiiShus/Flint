@@ -389,6 +389,16 @@ impl SearchQuery {
         &self,
         reader: &mut (dyn Read + Send),
     ) -> Result<Option<MatchPositionHint>> {
+        self.detect_with_buffers(reader, &mut DetectBuffers::default())
+            .await
+    }
+
+    /// Like [`Self::detect`], but without allocating and clearing memory again for every file.
+    pub(crate) async fn detect_with_buffers(
+        &self,
+        reader: &mut (dyn Read + Send),
+        buffers: &mut DetectBuffers,
+    ) -> Result<Option<MatchPositionHint>> {
         let query_str = self.as_str();
         if query_str.is_empty() {
             return Ok(None);
@@ -396,7 +406,7 @@ impl SearchQuery {
 
         match self {
             Self::Text { search, .. } if !query_str.contains('\n') => {
-                detect_single_line(search, reader).await
+                detect_single_line(search, reader, buffers).await
             }
             Self::Text { search, .. } => {
                 let mut text = read_to_string(reader).await?;
@@ -839,15 +849,39 @@ fn expand_group_reference<'a>(
         .find_map(|len| Some((group_text(&reference[..len])?, len + "$".len())))
 }
 
+const DETECT_BLOCK_BYTES: usize = 64 * 1024;
+
+#[derive(Default)]
+pub(crate) struct DetectBuffers {
+    block: Vec<u8>,
+    window: Vec<u8>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many blocks of [`DETECT_BLOCK_BYTES`] were allocated and cleared.
+    pub(crate) static CLEARED_BLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 async fn detect_single_line(
     search: &AhoCorasick,
     reader: &mut (dyn Read + Send),
+    buffers: &mut DetectBuffers,
 ) -> Result<Option<MatchPositionHint>> {
-    const BLOCK_BYTES: usize = 64 * 1024;
+    const BLOCK_BYTES: usize = DETECT_BLOCK_BYTES;
     let batch_size = search.max_pattern_len().max(BLOCK_BYTES);
     let carry_len = search.max_pattern_len().saturating_sub(1).max(3);
-    let mut block = vec![0; BLOCK_BYTES];
-    let mut window = TextSearchWindow::default();
+    let DetectBuffers {
+        block,
+        window: window_bytes,
+    } = buffers;
+    #[cfg(test)]
+    if block.is_empty() {
+        CLEARED_BLOCKS.with(|count| count.set(count.get() + 1));
+    }
+    block.resize(BLOCK_BYTES, 0);
+    window_bytes.clear();
+    let mut window = TextSearchWindow::new(window_bytes);
     loop {
         let batch_end = window.batch_start
             + if window.first_match.is_some() {
@@ -887,16 +921,25 @@ async fn detect_single_line(
     }
 }
 
-#[derive(Default)]
-struct TextSearchWindow {
-    bytes: Vec<u8>,
+struct TextSearchWindow<'a> {
+    bytes: &'a mut Vec<u8>,
     batch_start: usize,
     validated_len: usize,
     lines_before_window: usize,
     first_match: Option<MatchPositionHint>,
 }
 
-impl TextSearchWindow {
+impl<'a> TextSearchWindow<'a> {
+    fn new(bytes: &'a mut Vec<u8>) -> Self {
+        Self {
+            bytes,
+            batch_start: 0,
+            validated_len: 0,
+            lines_before_window: 0,
+            first_match: None,
+        }
+    }
+
     fn extend(&mut self, bytes: &[u8], max_capacity: usize) -> Result<()> {
         if self.bytes.len() + bytes.len() > self.bytes.capacity() {
             let capacity = self
@@ -915,7 +958,7 @@ impl TextSearchWindow {
         let start = if self.first_match.is_some() {
             self.batch_start
         } else {
-            let found = search.find(&self.bytes)?;
+            let found = search.find(self.bytes.as_slice())?;
             let line = self.lines_before_window + count_newlines(&self.bytes[..found.start()]);
             self.first_match = Some(MatchPositionHint::Line(
                 u32::try_from(line).unwrap_or(u32::MAX),
@@ -974,7 +1017,14 @@ async fn read_to_string(reader: &mut (dyn Read + Send)) -> Result<String> {
 }
 
 fn count_newlines(bytes: &[u8]) -> usize {
-    bytes.iter().filter(|&&byte| byte == b'\n').count()
+    // A block whose count fits into one byte is counted many bytes at a time.
+    bytes
+        .chunks(u8::MAX as usize)
+        .map(|block| {
+            let count: u8 = block.iter().map(|&byte| u8::from(byte == b'\n')).sum();
+            usize::from(count)
+        })
+        .sum()
 }
 
 fn invalid_data() -> anyhow::Error {
