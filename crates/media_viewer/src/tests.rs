@@ -985,7 +985,7 @@ const BLUE: [u8; 4] = [0, 0, 255, 255];
 fn displayed_image(view: &Entity<ImageView>, cx: &mut VisualTestContext) -> Arc<RenderImage> {
     draw_window(cx);
     draw_window(cx);
-    view.update_in(cx, |view, window, cx| view.displayed_image(window, cx))
+    view.read_with(cx, |view, _| view.displayed_image())
         .expect("the tab shows an image")
 }
 
