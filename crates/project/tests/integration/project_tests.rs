@@ -21733,6 +21733,45 @@ async fn test_a_file_rewritten_in_another_encoding_is_read_in_it(cx: &mut gpui::
 }
 
 #[gpui::test]
+async fn test_a_file_rewritten_in_another_encoding_does_not_replace_unsaved_edits(
+    cx: &mut gpui::TestAppContext,
+) {
+    init_test(cx);
+
+    let (fs, project, buffer) = open_file_with_bytes("старый\n".as_bytes(), cx).await;
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "мой ")], None, cx));
+    let rewritten =
+        file_content::encode_text("новый текст\n".to_owned(), encoding_rs::WINDOWS_1251, false)
+            .unwrap();
+    fs.insert_file(path!("/dir/file.txt"), rewritten.clone())
+        .await;
+    cx.run_until_parked();
+    buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.text(), "мой старый\n");
+        assert_eq!(buffer.encoding(), encoding_rs::UTF_8);
+        assert!(buffer.has_conflict());
+    });
+    assert_eq!(
+        fs.load_bytes(path!("/dir/file.txt").as_ref())
+            .await
+            .unwrap(),
+        rewritten
+    );
+
+    let buffers = [buffer.clone()].into_iter().collect();
+    project
+        .update(cx, |project, cx| project.reload_buffers(buffers, true, cx))
+        .await
+        .unwrap();
+    buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.text(), "новый текст\n");
+        assert_eq!(buffer.encoding(), encoding_rs::WINDOWS_1251);
+        assert!(!buffer.is_dirty());
+        assert!(!buffer.has_conflict());
+    });
+}
+
+#[gpui::test]
 async fn test_undoing_a_change_of_another_program_leaves_unsaved_edits(
     cx: &mut gpui::TestAppContext,
 ) {
