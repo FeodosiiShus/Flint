@@ -134,13 +134,19 @@ enum FooterRank {
     Quota,
     Cost,
     Rate,
+    Worktree,
+    // Known later than the others, so these give way to all of them.
     Plan,
     Credits,
     Provider,
-    Worktree,
 }
 
 const USAGE_PROBLEM_SELECTOR: &str = "footer-usage-problem";
+/// An invisible part as wide as limits get. It keeps their place until they are
+/// known, so that in a narrow window they neither push others out nor let them
+/// in.
+const USAGE_PENDING_SELECTOR: &str = "footer-usage-pending";
+const USAGE_PENDING_TEXT: &str = "5h 100% (4h 59m) · 7d 100% (6d 23h)";
 
 struct FooterPart {
     rank: FooterRank,
@@ -245,6 +251,7 @@ impl ComposerArea {
                     this.update_suggestions(cx);
                 }
                 this.streaming_refresh = None;
+                this.choose_usage_source(cx);
                 cx.notify();
             }),
             cx.subscribe(&thread, |this, _, event, cx| this.follow_thread(event, cx)),
@@ -304,6 +311,7 @@ impl ComposerArea {
             _subscriptions: subscriptions,
         };
         this.sync_elicitation_cards(window, cx);
+        this.choose_usage_source(cx);
         if !this.thread.read(cx).status.is_running() {
             this.settle_plan(cx);
         }
@@ -972,8 +980,20 @@ impl ComposerArea {
             .into_any_element()
     }
 
-    /// The subscription numbers for the model the session runs: omp's own
-    /// report for the model's provider, or the harness's sign-in otherwise.
+    /// Has the numbers read with the harness's own sign-in when its agent does
+    /// not tell them.
+    fn choose_usage_source(&self, cx: &mut Context<Self>) {
+        let thread = self.thread.read(cx);
+        if thread.features.quota == Some(false) {
+            let harness = thread.harness;
+            self.usage
+                .update(cx, |usage, cx| usage.read_from_sign_in(harness, cx));
+        }
+    }
+
+    /// The subscription numbers for the model the session runs: the agent's own
+    /// report, for omp the one of the model's provider, or the harness's
+    /// sign-in otherwise.
     fn quota(&self, cx: &App) -> Option<UsageReport> {
         let thread = self.thread.read(cx);
         if thread.harness == Harness::Omp {
@@ -984,6 +1004,15 @@ impl ComposerArea {
                 model_id,
                 Utc::now(),
             );
+        }
+        if thread.features.quota == Some(true) {
+            // The plan is known earlier, but it stands before the numbers and
+            // would show on its own first.
+            let pools = &thread.agent_quota.as_ref()?.pools;
+            return Some(UsageReport {
+                plan: thread.agent_plan.clone(),
+                ..usage::agent_usage(pools)
+            });
         }
         match self.usage.read(cx).state(thread.harness) {
             UsageState::Ready(report) | UsageState::Stale { report, .. } => Some(report.clone()),
@@ -1012,6 +1041,7 @@ impl ComposerArea {
             ThreadStatus::Starting => format!("Starting {}…", thread.harness.name()).into(),
             ThreadStatus::Idle if thread.last_turn_failed() => "Last turn failed".into(),
             ThreadStatus::Idle => "Ready".into(),
+            ThreadStatus::Working { .. } if thread.is_stopping() => "Stopping…".into(),
             ThreadStatus::Working { since } => {
                 format!("Working {}", format_duration(since.elapsed())).into()
             }
@@ -1022,7 +1052,12 @@ impl ComposerArea {
         };
         let now = Utc::now();
         let mut parts = Vec::new();
-        let usage_problem = if thread.harness != Harness::Omp
+        let agent_quota = thread
+            .agent_quota
+            .as_ref()
+            .filter(|_| thread.features.quota == Some(true));
+        let usage_problem = if thread.features.quota != Some(true)
+            && thread.harness != Harness::Omp
             && let UsageState::Unavailable(reason) = self.usage.read(cx).state(thread.harness)
         {
             Some(reason.clone())
@@ -1062,6 +1097,15 @@ impl ComposerArea {
                     quota_color(window.used_percent),
                 );
             }
+            if agent_quota.is_some() && quota.windows.is_empty() && quota.credits.is_none() {
+                leading(
+                    FooterRank::Quota,
+                    "footer-no-usage",
+                    None,
+                    "No usage data".into(),
+                    Color::Muted,
+                );
+            }
             if let Some(credits) = quota.credits {
                 leading(
                     FooterRank::Credits,
@@ -1071,12 +1115,29 @@ impl ComposerArea {
                     Color::Muted,
                 );
             }
+            if agent_quota.is_some_and(|quota| quota.is_stale) {
+                leading(
+                    FooterRank::Quota,
+                    "footer-usage-stale",
+                    None,
+                    usage::stale_text(thread.agent_quota_time, chrono::Local::now()).into(),
+                    Color::Muted,
+                );
+            }
         } else if usage_problem.is_some() {
             leading(
                 FooterRank::Quota,
                 USAGE_PROBLEM_SELECTOR,
                 None,
                 "Usage unavailable".into(),
+                Color::Muted,
+            );
+        } else if thread.harness != Harness::Omp {
+            leading(
+                FooterRank::Quota,
+                USAGE_PENDING_SELECTOR,
+                None,
+                USAGE_PENDING_TEXT.into(),
                 Color::Muted,
             );
         }
@@ -1173,7 +1234,12 @@ impl ComposerArea {
                 format_credits(credits).into(),
             );
         }
-        trailing(FooterRank::Status, "footer-status", None, status);
+        let status_selector = if thread.is_stopping() {
+            "footer-stopping"
+        } else {
+            "footer-status"
+        };
+        trailing(FooterRank::Status, status_selector, None, status);
         parts
     }
 
@@ -1184,7 +1250,7 @@ impl ComposerArea {
             let room = column - rems(1.).to_pixels(rem_size);
             let separator = FOOTER_SEPARATOR_GAPS.to_pixels(rem_size)
                 + text_width("·".into(), AgentText::Caption, window, cx);
-            let widths = parts
+            let mut widths = parts
                 .iter()
                 .map(|part| {
                     let icon = part
@@ -1199,6 +1265,24 @@ impl ComposerArea {
                     icon + separator + text
                 })
                 .collect::<Vec<_>>();
+            if self.thread.read(cx).harness != Harness::Omp {
+                let quota = |(index, part): (usize, &FooterPart)| {
+                    (part.rank == FooterRank::Quota).then_some(index)
+                };
+                let quota = parts
+                    .iter()
+                    .enumerate()
+                    .filter_map(quota)
+                    .collect::<Vec<_>>();
+                let used = quota
+                    .iter()
+                    .fold(px(0.), |used, index| used + widths[*index]);
+                let reserved = separator
+                    + text_width(USAGE_PENDING_TEXT.into(), AgentText::Caption, window, cx);
+                if let Some(first) = quota.first() {
+                    widths[*first] += (reserved - used).max(px(0.));
+                }
+            }
             let mut order = parts.iter().zip(widths).enumerate().collect::<Vec<_>>();
             order.sort_by_key(|(_, (part, _))| part.rank);
             let mut used = px(0.);
@@ -1598,7 +1682,10 @@ fn quota_color(used_percent: f32) -> Color {
 }
 
 fn dotted_row(parts: Vec<FooterPart>) -> Div {
-    let count = parts.len();
+    let count = parts
+        .iter()
+        .filter(|part| part.selector != USAGE_PENDING_SELECTOR)
+        .count();
     h_flex()
         .min_w_0()
         .gap_1()
@@ -1618,6 +1705,7 @@ fn dotted_row(parts: Vec<FooterPart>) -> Div {
                         h_flex()
                             .debug_selector(move || selector.into())
                             .gap_1()
+                            .when(selector == USAGE_PENDING_SELECTOR, |item| item.invisible())
                             .map(|item| {
                                 if part.rank == FooterRank::Branch {
                                     item.min_w_0()

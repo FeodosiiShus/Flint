@@ -4736,3 +4736,349 @@ async fn a_failed_model_change_keeps_a_newer_choice(cx: &mut TestAppContext) {
         ));
     });
 }
+
+fn quota_agent(
+    on_request: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static,
+) -> Arc<FakeLauncher> {
+    scripted_agent(
+        json!({"protocolVersion": 1, "agentCapabilities": {"quota": {}}}),
+        json!({"sessionId": "session-1"}),
+        on_request,
+    )
+}
+
+fn footer_limits(thread: &AgentThread) -> Option<Vec<(String, f32)>> {
+    let report = crate::usage::agent_usage(&thread.agent_quota.as_ref()?.pools);
+    Some(
+        report
+            .windows
+            .iter()
+            .map(|window| (window.label.to_string(), window.used_percent))
+            .collect(),
+    )
+}
+
+#[gpui::test]
+async fn an_agent_that_tells_its_limits_is_asked_for_them(cx: &mut TestAppContext) {
+    let launcher = quota_agent(|message, agent| {
+        if method(message) == Some("quota/status") {
+            agent.respond(&message["id"], json!({"pools": []}));
+        }
+    });
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "quota/status").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.features.quota, Some(true));
+        assert_eq!(footer_limits(thread), Some(Vec::new()));
+    });
+
+    launcher
+        .agent()
+        .send(json!({"jsonrpc": "2.0", "method": "quota/status_update",
+        "params": {"pools": crate::usage::tests::claude_pools()}}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            footer_limits(thread),
+            Some(vec![("5h".to_string(), 2.), ("Weekly".to_string(), 69.)])
+        );
+    });
+}
+
+#[gpui::test]
+async fn limits_an_agent_cannot_tell_keep_the_last_numbers(cx: &mut TestAppContext) {
+    let launcher = quota_agent(|message, agent| match method(message) {
+        Some("quota/status") => agent.fail(&message["id"], "no account"),
+        Some("session/prompt") => agent.respond(&message["id"], json!({"stopReason": "end_turn"})),
+        _ => {}
+    });
+    let thread = start_harness(Harness::Codex, &launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(footer_limits(thread), Some(Vec::new()));
+    });
+    launcher
+        .agent()
+        .send(json!({"jsonrpc": "2.0", "method": "quota/status_update",
+        "params": {"pools": crate::usage::tests::claude_pools()}}));
+    thread.update(cx, |thread, cx| thread.send("go".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "quota/status").len(), 2);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(footer_limits(thread).map(|limits| limits.len()), Some(2));
+        assert!(
+            !thread.agent_quota.as_ref().unwrap().is_stale,
+            "one failure does not make the numbers old"
+        );
+    });
+
+    cx.executor().advance_clock(QUOTA_REFRESH_INTERVAL);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.agent_quota.as_ref().unwrap().is_stale);
+    });
+    for _ in 0..2 {
+        cx.executor().advance_clock(QUOTA_REFRESH_INTERVAL);
+        cx.run_until_parked();
+    }
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(footer_limits(thread).map(|limits| limits.len()), Some(2));
+        assert!(thread.agent_quota.as_ref().unwrap().is_stale);
+    });
+}
+
+#[gpui::test]
+async fn the_plan_follows_the_sign_in_of_the_agent(cx: &mut TestAppContext) {
+    let launcher = quota_agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let sign_in = |identity: Value, cx: &mut TestAppContext| {
+        launcher
+            .agent()
+            .send(json!({"jsonrpc": "2.0", "method": "_auth/status_update",
+            "params": {"authStatus": identity}}));
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| thread.agent_plan.clone())
+    };
+    let max = json!({"kind": "account", "label": "Claude Max", "account": {"plan": "max"}});
+    assert_eq!(sign_in(max, cx).as_deref(), Some("Max"));
+    let signed_out = json!({"kind": "none", "label": "Not logged in"});
+    assert_eq!(sign_in(signed_out, cx), None);
+}
+
+#[gpui::test]
+async fn limits_that_did_not_change_draw_nothing_again(cx: &mut TestAppContext) {
+    let launcher = quota_agent(|message, agent| {
+        if method(message) == Some("quota/status") {
+            agent.respond(
+                &message["id"],
+                json!({"pools": crate::usage::tests::claude_pools()}),
+            );
+        }
+    });
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let notified = Rc::new(std::cell::Cell::new(0));
+    let _observation = cx.update(|cx| {
+        let notified = notified.clone();
+        cx.observe(&thread, move |_, _| notified.set(notified.get() + 1))
+    });
+    let push = |pools: Value| {
+        launcher
+            .agent()
+            .send(json!({"jsonrpc": "2.0", "method": "quota/status_update",
+            "params": {"pools": pools}}))
+    };
+    push(crate::usage::tests::claude_pools());
+    cx.run_until_parked();
+    assert_eq!(notified.get(), 0);
+
+    let mut pools = crate::usage::tests::claude_pools();
+    pools[0]["meters"][0]["usedPercent"] = json!(3);
+    push(pools);
+    cx.run_until_parked();
+    assert_eq!(notified.get(), 1);
+}
+
+#[gpui::test]
+async fn an_older_agent_is_not_asked_for_its_limits(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    thread.read_with(cx, |thread, _| assert_eq!(thread.features.quota, None));
+    cx.run_until_parked();
+    assert!(requests(&launcher, "quota/status").is_empty());
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.features.quota, Some(false));
+        assert_eq!(thread.agent_quota, None);
+    });
+}
+
+#[gpui::test]
+async fn a_turn_that_hits_the_limit_says_so_in_plain_words(cx: &mut TestAppContext) {
+    let launcher = quota_agent(|message, agent| match method(message) {
+        Some("quota/status") => agent.respond(
+            &message["id"],
+            json!({"pools": crate::usage::tests::claude_pools()}),
+        ),
+        Some("session/prompt") => agent.send(json!({
+            "jsonrpc": "2.0", "id": message["id"], "error": {
+                "code": -32003, "message": "Quota exceeded", "data": {
+                    "poolId": "plan", "meterId": "five_hour",
+                    "resetsAt": "2099-12-25T05:50:00.000Z", "errorKind": "rate_limit",
+                    "rateLimit": {"status": "rejected", "rateLimitType": "five_hour"}}}})),
+        _ => {}
+    });
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("go".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let Some(ThreadEntry::Notice { text, is_error }) = thread.entries.last() else {
+            panic!("no notice: {:?}", summary(thread));
+        };
+        assert!(*is_error);
+        assert!(
+            text.starts_with("Claude Code reached its usage limit (5h). It resets on "),
+            "{text}"
+        );
+        assert!(
+            !text.contains("32003") && !text.contains("rejected"),
+            "{text}"
+        );
+    });
+}
+
+/// What omp 19.8.14 answers without an account.
+#[gpui::test]
+async fn omp_without_an_account_is_set_up_in_a_terminal(cx: &mut TestAppContext) {
+    let set_up = Arc::new(Mutex::new(false));
+    let launcher = Arc::new(FakeLauncher::new({
+        let set_up = set_up.clone();
+        move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(
+                    id,
+                    json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
+                        "authMethods": [
+                            {"id": "agent", "name": "Use existing local credentials"},
+                            {"type": "terminal", "id": "terminal", "name": "Set up omp in terminal",
+                                "description": "Launch the omp TUI to add provider keys.",
+                                "args": ["--acp-terminal-auth"]}]}),
+                ),
+                Some("session/new") if *set_up.lock() => agent.respond(id, omp_session()),
+                Some("session/new") => agent.respond(
+                    id,
+                    json!({"sessionId": "session-0", "configOptions": [
+                        {"id": "thinking", "name": "Thinking", "category": "thought_level",
+                            "type": "select", "currentValue": "off",
+                            "options": [{"value": "off", "name": "Off"}]}]}),
+                ),
+                Some("session/prompt") if *set_up.lock() => {
+                    agent.respond(id, json!({"stopReason": "end_turn"}))
+                }
+                Some("session/prompt") => agent.send(json!({
+                    "jsonrpc": "2.0", "id": id, "error": {
+                        "code": -32603, "message": "Internal error", "data": {
+                            "details": "No model selected.\n\nUse /login, set an API key \
+                                environment variable, or create \
+                                /home/dev/.omp/agent/agent.db\n\nThen use /model to select a \
+                                model."}}})),
+                _ => {}
+            }
+        }
+    }));
+    let thread = start_harness(Harness::Omp, &launcher, Some("hello"), None, cx);
+    cx.run_until_parked();
+    assert_eq!(
+        requests(&launcher, "initialize")[0]["params"]["clientCapabilities"]["auth"]["terminal"],
+        json!(true)
+    );
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.needs_sign_in(), "{:?}", thread.status);
+        assert_eq!(
+            thread
+                .features
+                .auth_methods
+                .iter()
+                .map(|sign_in| (sign_in.id.as_ref(), sign_in.terminal_command.as_deref()))
+                .collect::<Vec<_>>(),
+            [("terminal", Some("kiro-cli --acp-terminal-auth"))]
+        );
+    });
+
+    *set_up.lock() = true;
+    thread.update(cx, |thread, cx| thread.sign_in("terminal".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        launcher.agents.lock().len(),
+        2,
+        "omp finds the account when it starts"
+    );
+    assert!(requests(&launcher, "authenticate").is_empty());
+    let prompts = requests(&launcher, "session/prompt");
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["params"]["sessionId"], json!("session-1"));
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(
+            summary(thread)
+                .iter()
+                .filter(|entry| entry.as_str() == "user: hello")
+                .count(),
+            1
+        );
+    });
+}
+
+#[gpui::test]
+async fn omp_keeps_the_conversation_when_its_account_is_gone(cx: &mut TestAppContext) {
+    let has_account = Arc::new(Mutex::new(true));
+    let launcher = Arc::new(FakeLauncher::new({
+        let has_account = has_account.clone();
+        move |message, agent| {
+            let id = &message["id"];
+            let say = |kind: &str, text: &str| {
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}),
+                )
+            };
+            match method(message) {
+                Some("initialize") => agent.respond(
+                    id,
+                    json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
+                        "authMethods": [{"type": "terminal", "id": "terminal",
+                            "name": "Set up omp in terminal", "args": ["--acp-terminal-auth"]}]}),
+                ),
+                Some("session/new") => agent.respond(id, omp_session()),
+                Some("session/load") => {
+                    say("user_message_chunk", "first");
+                    say("agent_message_chunk", "one");
+                    agent.respond(id, omp_session());
+                }
+                Some("session/prompt") if *has_account.lock() => {
+                    say("agent_message_chunk", "one");
+                    agent.respond(id, json!({"stopReason": "end_turn"}));
+                }
+                Some("session/prompt") => agent.send(json!({
+                    "jsonrpc": "2.0", "id": id, "error": {
+                        "code": -32603, "message": "Internal error", "data": {
+                            "details": "No API key found for anthropic.\n\nUse /login, set an \
+                                API key environment variable, or create \
+                                /home/dev/.omp/agent/agent.db"}}})),
+                _ => {}
+            }
+        }
+    }));
+    let thread = start_harness(Harness::Omp, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+    *has_account.lock() = false;
+    thread.update(cx, |thread, cx| thread.send("second".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.needs_sign_in(), "{:?}", thread.status)
+    });
+
+    *has_account.lock() = true;
+    thread.update(cx, |thread, cx| thread.sign_in("terminal".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(launcher.agents.lock().len(), 2);
+    assert!(requests(&launcher, "session/new").is_empty());
+    let loads = requests(&launcher, "session/load");
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0]["params"]["sessionId"], json!("session-1"));
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(thread.queue.is_empty());
+        assert_eq!(
+            summary(thread)
+                .into_iter()
+                .filter(|entry| entry.starts_with("user: ") || entry.starts_with("agent: "))
+                .collect::<Vec<_>>(),
+            ["user: first", "agent: one", "user: second", "agent: one"]
+        );
+    });
+}

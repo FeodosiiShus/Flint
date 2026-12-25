@@ -2894,6 +2894,141 @@ async fn kiros_clear_waits_for_the_running_turn(cx: &mut TestAppContext) {
     });
 }
 
+fn cancels(launcher: &FakeLauncher) -> usize {
+    requests(launcher, "session/cancel").len()
+}
+
+#[gpui::test]
+async fn stop_waits_until_kiro_works_on_the_prompt(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    cx.run_until_parked();
+    assert_eq!(cancels(&launcher), 0, "Kiro would drop it");
+
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "session_info_update",
+            "_meta": {"kiro": {"turnStart": true, "kind": "turn_start"}}}),
+    );
+    cx.run_until_parked();
+    assert_eq!(cancels(&launcher), 1);
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(cancels(&launcher), 1);
+}
+
+#[gpui::test]
+async fn a_second_stop_does_not_wait_for_kiro_to_start(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    cx.run_until_parked();
+    assert_eq!(cancels(&launcher), 0);
+    for _ in 0..2 {
+        thread.update(cx, |thread, cx| thread.cancel(cx));
+        cx.run_until_parked();
+        assert_eq!(cancels(&launcher), 1);
+    }
+}
+
+#[gpui::test]
+async fn closing_a_session_does_not_wait_for_a_held_stop(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    let connection = thread.read_with(cx, |thread, _| {
+        std::rc::Rc::downgrade(thread.connection.as_ref().unwrap())
+    });
+    drop(thread);
+    // The app lets go of a dropped entity with its next update.
+    cx.update(|_| {});
+    cx.run_until_parked();
+    assert!(connection.upgrade().is_none(), "the agent ends at once");
+}
+
+#[gpui::test]
+async fn stop_does_not_wait_long_for_kiro_to_start(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(cancels(&launcher), 1);
+}
+
+#[gpui::test]
+async fn a_turn_that_ended_is_not_stopped_afterwards(cx: &mut TestAppContext) {
+    let (launcher, turn) = busy_agent();
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    cx.run_until_parked();
+    end_turn(&launcher, &turn, cx);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+    });
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(cancels(&launcher), 0);
+}
+
+#[gpui::test]
+async fn kiros_own_settings_fetch_stays_out_of_the_conversation(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    replay(&launcher.agent(), fixtures::CLOUD_CONFIG, &session_id());
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "tool_call", "toolCallId": "read", "title": "Read a file",
+            "kind": "read", "status": "completed"}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tools = thread
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::Tool(tool) => Some(tool.title.to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tools, ["Read a file"]);
+    });
+}
+
+#[gpui::test]
+async fn a_login_that_runs_out_offers_kiros_sign_in(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|message, agent| {
+        if method(message) == Some("session/prompt") {
+            fail_with(
+                agent,
+                &message["id"],
+                r#"{"code": -32000, "message": "Could not load the models.", "data": {
+                    "errorType": "ModelRegistryUnauthenticatedError",
+                    "retryErrorType": "CLIENT_ERROR"}}"#,
+            );
+        }
+    });
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.needs_sign_in(), "{:?}", thread.status);
+        assert!(
+            thread.features.auth_methods[0]
+                .terminal_command
+                .as_deref()
+                .is_some_and(|command| command.ends_with(" login"))
+        );
+    });
+}
+
 #[gpui::test]
 async fn a_kiro_that_does_not_know_a_preset_starts_without_it(cx: &mut TestAppContext) {
     for (known, name) in [

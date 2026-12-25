@@ -203,3 +203,7 @@ pub(crate) const MODELS_LOADING: &str = r##"{"jsonrpc": "2.0", "method": "sessio
 
 /// What `kiro-cli chat --list-models --format json` prints for the same models.
 pub(super) const LIST_MODELS: &str = r##"{"models":[{"model_name":"Auto","description":"Models chosen by task","model_id":"auto","context_window_tokens":200000,"rate_multiplier":1.0,"rate_unit":"Credit"},{"model_name":"Claude Sonnet 4.5","description":"The Claude Sonnet 4.5 model","model_id":"claude-sonnet-4.5","context_window_tokens":200000,"rate_multiplier":1.3,"rate_unit":"Credit"},{"model_name":"Claude Haiku 4.5","description":"The latest Claude Haiku model","model_id":"claude-haiku-4.5","context_window_tokens":200000,"rate_multiplier":0.4,"rate_unit":"Credit"}],"default_model":"auto"}"##;
+
+/// The settings Kiro CLI 2.21.0 fetches for an Identity Center account, as
+/// recorded by cyril (see `docs/third-party.md`).
+pub(super) const CLOUD_CONFIG: &str = r##"[{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess_1","update":{"sessionUpdate":"tool_call","toolCallId":"cbff6417-7455-4298-85c5-e9743d184d4e","title":"Fetching your cloud config","kind":"other","status":"in_progress","_meta":{"kiro":{"toolId":"fetch_cloud_config"}}}}},{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess_1","update":{"sessionUpdate":"tool_call_update","toolCallId":"cbff6417-7455-4298-85c5-e9743d184d4e","status":"completed","rawOutput":{"kind":"notEnabled","retracted":false}}}}]"##;

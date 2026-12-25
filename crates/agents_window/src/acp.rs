@@ -53,6 +53,7 @@ fn request_timeout(method: &str) -> Option<Duration> {
         | "session/delete"
         | "session/set_title"
         | "_kiro/session/rename"
+        | "quota/status"
         | "_omp/usage" => 20,
         // Replaying or copying a long session takes a while.
         "session/load" | "session/resume" | "session/fork" => 120,
@@ -85,8 +86,9 @@ pub enum AgentEvent {
         request_id: Value,
         params: Value,
     },
-    /// A notification outside the protocol, such as Kiro's `_kiro.dev/…` and
-    /// omp's `_omp/…` ones.
+    /// A notification that is not a session update: one outside the protocol,
+    /// such as Kiro's `_kiro.dev/…` and omp's `_omp/…` ones, or one about the
+    /// account.
     Extension {
         method: String,
         params: Value,
@@ -109,6 +111,7 @@ pub enum AgentEvent {
 }
 
 const METHOD_NOT_FOUND: i64 = -32601;
+const QUOTA_EXCEEDED: i64 = -32003;
 /// ACP's code for a request that was cancelled.
 pub const REQUEST_CANCELLED: i64 = -32800;
 const CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
@@ -117,6 +120,8 @@ const CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
 pub struct RpcError {
     pub code: i64,
     pub message: String,
+    /// What the agent says about the limit it hit, with ACP's code for that.
+    pub quota_exceeded: Option<schema::QuotaExceededErrorData>,
 }
 
 impl std::fmt::Display for RpcError {
@@ -312,6 +317,7 @@ impl AcpConnection {
                     let error = RpcError {
                         code: -32000,
                         message: reason.clone(),
+                        quota_exceeded: None,
                     };
                     events_sender.respond(sender, Err(error));
                 }
@@ -408,16 +414,22 @@ impl AcpConnection {
 
     /// `client_meta` is what the agent reads from the client's capabilities
     /// beyond the protocol, such as the features Kiro's own terminal enables.
+    /// `terminal_sign_in` asks for the sign-ins that run in a terminal.
     pub async fn initialize(
         &self,
         client_version: String,
         client_meta: Option<serde_json::Map<String, Value>>,
+        terminal_sign_in: bool,
     ) -> Result<schema::InitializeResponse> {
         let mut meta = client_meta.unwrap_or_default();
         meta.insert("terminal_output_delta".to_string(), Value::Bool(true));
         let request =
             schema::InitializeRequest::new(agent_client_protocol_schema::ProtocolVersion::V1)
-                .client_capabilities(client_capabilities().meta(Some(meta)))
+                .client_capabilities(
+                    client_capabilities()
+                        .auth(schema::AuthCapabilities::new().terminal(terminal_sign_in))
+                        .meta(Some(meta)),
+                )
                 .client_info(schema::Implementation::new("flint", client_version).title("Flint"));
         self.request(AGENT_METHOD_NAMES.initialize, request).await
     }
@@ -506,7 +518,9 @@ fn handle_message(
                         request_id: request_id.clone(),
                     });
                 }
-            } else if method.starts_with('_') || method == CLIENT_METHOD_NAMES.elicitation_complete
+            } else if method.starts_with('_')
+                || method == CLIENT_METHOD_NAMES.elicitation_complete
+                || method == CLIENT_METHOD_NAMES.quota_status_update
             {
                 events.send(AgentEvent::Extension {
                     method: method.to_string(),
@@ -526,16 +540,51 @@ fn handle_message(
                 return;
             };
             let result = match message.get("error") {
-                Some(error) => Err(RpcError {
-                    code: error.get("code").and_then(Value::as_i64).unwrap_or(-32603),
-                    message: error_message(error),
-                }),
+                Some(error) => {
+                    let code = error_code(error);
+                    Err(RpcError {
+                        code,
+                        message: error_message(error),
+                        quota_exceeded: (code == QUOTA_EXCEEDED).then(|| {
+                            error
+                                .get("data")
+                                .and_then(|data| serde_json::from_value(data.clone()).ok())
+                                .unwrap_or_default()
+                        }),
+                    })
+                }
                 None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
             };
             events.respond(sender, result);
         }
         (None, None) => {}
     }
+}
+
+const AUTH_REQUIRED: i64 = -32000;
+const INTERNAL_ERROR: i64 = -32603;
+/// The one model error of Kiro's that a sign-in solves.
+const KIRO_SIGNED_OUT: &str = "ModelRegistryUnauthenticatedError";
+
+/// An error's code. Kiro reports every model error with ACP's code for a
+/// missing login, and tells them apart in `data`.
+fn error_code(error: &Value) -> i64 {
+    let code = error
+        .get("code")
+        .and_then(Value::as_i64)
+        .unwrap_or(INTERNAL_ERROR);
+    let is_model_error = error
+        .pointer("/data/retryErrorType")
+        .is_some_and(Value::is_string);
+    if code == AUTH_REQUIRED && is_model_error && !is_kiro_signed_out(error) {
+        INTERNAL_ERROR
+    } else {
+        code
+    }
+}
+
+fn is_kiro_signed_out(error: &Value) -> bool {
+    error.pointer("/data/errorType").and_then(Value::as_str) == Some(KIRO_SIGNED_OUT)
 }
 
 /// An error's message, with the details agents such as Kiro put in `data`
@@ -553,9 +602,14 @@ fn error_message(error: &Value) -> String {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|details| !details.is_empty() && *details != message);
-    match details {
+    let message = match details {
         Some(details) => format!("{message}: {details}"),
         None => message.to_string(),
+    };
+    if is_kiro_signed_out(error) {
+        format!("Authentication required: {message}")
+    } else {
+        message
     }
 }
 

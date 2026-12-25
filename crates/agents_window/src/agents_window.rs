@@ -1325,7 +1325,15 @@ impl AgentsWindow {
             .iter()
             .map(|session| {
                 let composer_area = session.view.read(cx).composer_area.read(cx);
-                (session.id, composer_area.draft(cx).text)
+                let draft = composer_area.draft(cx).text;
+                // Closed in the middle of a sign-in, the message would be gone.
+                let waiting = session.thread.read(cx).message_awaiting_sign_in();
+                let draft = match waiting {
+                    Some(message) if draft.trim().is_empty() => message.text.to_string(),
+                    Some(message) => format!("{}\n\n{draft}", message.text),
+                    None => draft,
+                };
+                (session.id, draft)
             })
             .collect::<Vec<_>>();
         let mut collapsed_projects = self

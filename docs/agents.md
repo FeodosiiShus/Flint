@@ -20,6 +20,8 @@ Flint finds these programs on the `PATH` of your login shell:
 
 Agents use the login of their own CLI. If you aren't signed in, the session shows a sign-in card.
 
+If omp has no account yet, the card appears after your first message. "Set up omp in terminal" opens a terminal and copies the command: paste it, sign in to a provider in omp, then choose "I've signed in". Flint starts omp again and sends your message. If you close Flint before that, the text of the message is back in the message field next time; images are not kept.
+
 If Flint says that Claude Code or Codex was not found although it is installed, check that `npx` or the adapter is on your `PATH` too.
 
 If the adapter is not on your `PATH`, `npx` runs it the first time. Flint then installs the adapter for itself in the background, about 400 MB for each agent, and starts it directly from then on, also when the npm registry cannot be reached. Flint looks for a newer adapter once a day and uses it from the next start on.
@@ -70,6 +72,14 @@ The drop-down under the message field shows the mode that is really on. In Kiro 
 To change the mode, use the drop-down, or `⇧Tab`. Modes without any questions, such as Bypass permissions, Full access or YOLO, stay in the list, but you have to choose them yourself for each session, even if they are the default in the agent's own settings. Claude Code offers Bypass permissions only where its settings allow it. A mode such as `plan` that the agent's settings turn on is left alone. A session you open again keeps its mode.
 
 When an agent asks, its question appears as a card in the conversation, and the session gets a warning sign in the sidebar until you answer. In omp, the agents that a task starts don't ask on their own: allowing the task allows what they do.
+
+## Usage limits
+
+The line under the message field shows how much of your subscription is used and when each limit resets. Current versions of the Claude Code and Codex adapters report this themselves. If they have no numbers yet, it says "No usage data", and "Not up to date, from 14:05" means that they are more than a few minutes old and when they came.
+
+With an older adapter, Flint reads the numbers with the agent's own login. For Claude Code, macOS may then ask you to allow access to the Keychain. To avoid that, update the adapter with the command from [What to install](#what-to-install).
+
+When Claude Code or Codex stops because a limit is used up, the conversation says which limit it was and when it resets, in your time zone, if the agent reports it. Messages that wait in the queue stay there until you go on.
 
 ## Write messages
 
