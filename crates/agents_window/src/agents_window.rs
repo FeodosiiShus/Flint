@@ -135,6 +135,9 @@ const START_PAGE_BOTTOM_SPACE: Pixels = px(74.);
 const SESSION_TITLE_MAX_WIDTH: Pixels = px(560.);
 /// How long the user rests on a session they step to before its agent starts.
 const STEP_LOAD_DELAY: Duration = Duration::from_millis(300);
+/// How long the conversation of a stored session may take to be read before an empty page says
+/// that it takes a while.
+const CONTENT_HOLD: Duration = Duration::from_millis(100);
 /// How often timers of working agents update.
 const CLOCK_TICK: Duration = Duration::from_secs(1);
 const DEFAULT_MODEL_LABEL: &str = "Default";
@@ -558,6 +561,14 @@ struct SessionLoad {
     _task: Task<()>,
 }
 
+/// What was on screen before a stored session, whose conversation takes a moment to be read. It
+/// stays there instead of an empty page.
+struct HeldContent {
+    /// The session that was shown, or `None` for the start page.
+    session: Option<ThreadId>,
+    _release: Task<()>,
+}
+
 #[derive(Default)]
 struct FolderCheckouts {
     is_repository: bool,
@@ -694,6 +705,7 @@ pub struct AgentsWindow {
     sessions: Vec<AgentSession>,
     active_session: Option<ThreadId>,
     session_load: Option<SessionLoad>,
+    held_content: Option<HeldContent>,
     /// The sessions the user opened, the last one first.
     recent_sessions: Vec<ThreadId>,
     /// The session the user turned to since a folder or harness was last chosen. A new session
@@ -871,6 +883,7 @@ impl AgentsWindow {
             sessions: Vec::new(),
             active_session: None,
             session_load: None,
+            held_content: None,
             recent_sessions: Vec::new(),
             new_session_follows: None,
             state_restored: false,
@@ -2047,10 +2060,35 @@ impl AgentsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let previous = self.active_session;
         self.visit_session(id, window, cx);
         if let Some(id) = id {
             self.load_session(id, window, cx);
+            self.hold_content_of(previous, cx);
         }
+    }
+
+    /// Keeps `previous` on screen while the shown session is read.
+    fn hold_content_of(&mut self, previous: Option<ThreadId>, cx: &mut Context<Self>) {
+        let is_read = self
+            .session_load
+            .as_ref()
+            .is_some_and(|load| load.problem.is_none() && !load.waits_for_harness);
+        let was_drawn = previous.is_none_or(|previous| self.session(previous).is_some());
+        if !is_read || !was_drawn {
+            return;
+        }
+        self.held_content = Some(HeldContent {
+            session: previous,
+            _release: cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(CONTENT_HOLD).await;
+                this.update(cx, |this, cx| {
+                    this.held_content = None;
+                    cx.notify();
+                })
+                .ok();
+            }),
+        });
     }
 
     fn visit_session(&mut self, id: Option<ThreadId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -2073,6 +2111,7 @@ impl AgentsWindow {
     fn show_session(&mut self, id: Option<ThreadId>, cx: &mut Context<Self>) {
         self.active_session = id;
         self.session_load = None;
+        self.held_content = None;
         self.schedule_state_save(cx);
         self.sync_sidebar(cx);
         cx.notify();
@@ -4650,7 +4689,16 @@ async fn resolve_checkout(
 impl AgentsWindow {
     /// The active session, or the page that starts one.
     fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(session) = self.active_session() {
+        let has_problem = self
+            .session_load
+            .as_ref()
+            .is_some_and(|load| load.problem.is_some());
+        let held = self.held_content.as_ref().filter(|_| !has_problem);
+        let shown = match held {
+            Some(held) => held.session.and_then(|id| self.session(id)),
+            None => self.active_session(),
+        };
+        if let Some(session) = shown {
             // Not cached: a cached view draws all views in it again with it, and this one only
             // places the transcript, the composer and the inspector, which are cached.
             return div()
@@ -4661,7 +4709,8 @@ impl AgentsWindow {
         let is_stored = self
             .active_session
             .is_some_and(|id| self.store.read(cx).entry(id).is_some());
-        if is_stored {
+        let holds_start_page = held.is_some_and(|held| held.session.is_none());
+        if is_stored && !holds_start_page {
             let page = self.render_unloaded_session(cx).into_any_element();
             return ui::island(page, cx).into_any_element();
         }
