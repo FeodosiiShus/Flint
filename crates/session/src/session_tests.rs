@@ -370,3 +370,19 @@ async fn window_stack_contains_windows_hidden_behind_another(cx: &mut TestAppCon
         ])
     );
 }
+
+#[gpui::test]
+async fn a_second_copy_that_exits_does_not_replace_the_running_session(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let db = open_test_db("second_copy_keeps_running_session").await;
+    db.write_kvp(SESSION_ID_KEY.to_string(), "running".to_string())
+        .await
+        .unwrap();
+    let second_copy = Session::new("second-copy".to_string(), db.clone()).await;
+    drop(second_copy);
+    assert_eq!(
+        db.read_kvp(SESSION_ID_KEY).unwrap().as_deref(),
+        Some("running"),
+        "the next launch restores the windows of the session with this ID"
+    );
+}

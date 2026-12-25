@@ -11974,6 +11974,74 @@ mod tests {
         assert!(task.await.unwrap());
     }
 
+    async fn quit_with_unsaved_untitled_file(cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| {
+            register_serializable_item::<TestItem>(cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let item = cx.new(|cx| {
+            TestItem::new(cx)
+                .with_dirty(true)
+                .with_serialize(|| Some(Task::ready(Ok(()))))
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+        });
+
+        let task = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.prepare_to_close(CloseIntent::Quit, window, cx)
+        });
+        cx.executor().run_until_parked();
+        let asked = cx.has_pending_prompt();
+        if asked {
+            cx.simulate_prompt_answer("Don't Save");
+        }
+        assert!(task.await.unwrap());
+        asked
+    }
+
+    #[gpui::test]
+    async fn test_quit_asks_about_files_that_the_next_launch_does_not_restore(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        for behavior in [
+            RestoreOnStartupBehavior::EmptyTab,
+            RestoreOnStartupBehavior::Launchpad,
+            RestoreOnStartupBehavior::LastWorkspace,
+        ] {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.restore_on_startup = Some(behavior);
+                });
+            });
+            assert!(
+                quit_with_unsaved_untitled_file(cx).await,
+                "with {behavior:?} an untitled file of a window without a project is gone after \
+                 quitting"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_quit_asks_about_unsaved_files_when_the_database_did_not_open(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        init_test(cx);
+        let connection =
+            db::open_db::<db::AppMigrator>(Path::new("/dev/null/flint"), db::GlobalDbScope).await;
+        assert!(!connection.persistent());
+        cx.update(|cx| cx.set_global(db::AppDatabase(connection)));
+        assert!(
+            quit_with_unsaved_untitled_file(cx).await,
+            "what is stored in a database in memory is gone after quitting"
+        );
+    }
+
     // See https://github.com/zed-industries/zed/issues/55726.
     #[gpui::test]
     async fn test_replace_window_without_worktrees_prompts(cx: &mut TestAppContext) {
