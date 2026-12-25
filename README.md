@@ -1,6 +1,3 @@
-> [!IMPORTANT]
-> Remove this line to confirm you've reviewed this PR before submitting.
-
 # Flint
 
 Flint is a code editor for Macs with Apple Silicon. It is a personal fork of [Zed](https://github.com/zed-industries/zed) that looks and works like WebStorm: the same shortcuts, Git tools and window layout, on Zed's fast native editor.
