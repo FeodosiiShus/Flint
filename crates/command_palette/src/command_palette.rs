@@ -1137,6 +1137,49 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn typing_more_selects_the_best_match_again(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let db = cx.update(|cx| persistence::CommandPaletteDB::global(cx));
+        db.clear_all().await.unwrap();
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let editor = cx.new_window_entity(|window, cx| Editor::single_line(window, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+            editor.update(cx, |editor, cx| window.focus(&editor.focus_handle(cx), cx))
+        });
+        let palette = open_palette_with_history(&workspace, &[], cx);
+
+        cx.simulate_input("editor");
+        cx.simulate_keystrokes("down down");
+        cx.run_until_parked();
+        palette.read_with(cx, |palette, _| {
+            assert_eq!(palette.delegate.selected_ix, 2);
+        });
+
+        cx.simulate_input(": se");
+        cx.run_until_parked();
+        let (selected, best) = palette.read_with(cx, |palette, _| {
+            let matches = &palette.delegate.matches;
+            assert!(matches.len() > 2, "the old row number is still a row");
+            (
+                matches[palette.delegate.selected_ix].string.clone(),
+                matches[0].string.clone(),
+            )
+        });
+        assert_eq!(selected, best);
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            db.get_command_usage(&best).unwrap().is_some(),
+            "Enter runs the best match, {best}"
+        );
+    }
+
+    #[gpui::test]
     async fn test_commands_sorted_by_recency(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
