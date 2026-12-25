@@ -2169,14 +2169,57 @@ async fn test_files_load_during_the_first_scan(cx: &mut TestAppContext) {
     )
     .await
     .unwrap();
-    let files = tree.update(cx, |tree, cx| {
-        paths
-            .iter()
-            .map(|path| tree.load_file(rel_path(path), cx))
-            .collect::<Vec<_>>()
-    });
+    // Requests that wait in the queue together are answered together, so make them one by one.
+    let mut files = Vec::new();
+    for path in &paths {
+        files.push(tree.update(cx, |tree, cx| tree.load_file(rel_path(path), cx)));
+        cx.executor().simulate_random_delay().await;
+    }
 
     for (path, file) in paths.iter().zip(files) {
+        if let Err(error) = file.await {
+            panic!("{path} did not open: {error:#}");
+        }
+    }
+}
+
+/// The settings of a project can arrive while its files are opened, and they restart the scanner.
+#[gpui::test(iterations = 20)]
+async fn test_files_load_when_the_scanner_restarts(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(
+        "/root",
+        json!({ "src": { "a.txt": "text" }, "excluded": { "b.txt": "text" } }),
+    )
+    .await;
+    let tree = Worktree::local(
+        Path::new("/root"),
+        true,
+        fs.clone(),
+        Default::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+
+    let files = ["src/a.txt", "excluded/b.txt"].map(|path| {
+        (
+            path,
+            tree.update(cx, |tree, cx| tree.load_file(rel_path(path), cx)),
+        )
+    });
+    cx.executor().simulate_random_delay().await;
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.project.worktree.file_scan_exclusions =
+                Some(SplicingVec::from(vec!["**/excluded".to_string()]));
+        });
+    });
+
+    for (path, file) in files {
         if let Err(error) = file.await {
             panic!("{path} did not open: {error:#}");
         }
