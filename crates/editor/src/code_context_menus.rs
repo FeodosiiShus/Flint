@@ -1292,6 +1292,7 @@ impl CompletionsMenu {
                 .child(
                     multiline_docs
                         .id("multiline_docs")
+                        .debug_selector(|| "completion_documentation".into())
                         .px(MENU_ASIDE_X_PADDING / 2.)
                         .max_w(max_size.width)
                         .max_h(max_size.height)

@@ -61,6 +61,8 @@ mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
+mod flicker_tests;
+#[cfg(test)]
 mod gutter_unit_tests;
 #[cfg(test)]
 mod inlay_unit_tests;

@@ -1,0 +1,992 @@
+//! Films the editor: after a key press every frame is captured until nothing changes any more,
+//! while the language server answers late. An element that shows more than two states in a row
+//! (the one before the key press and the final one) flickers.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use futures::FutureExt as _;
+use gpui::{
+    AppContext as _, Entity, Hsla, Keystroke, Rgba, TaskExt as _, TestAppContext,
+    UpdateGlobal as _, VisualTestContext, rgb,
+};
+use indoc::indoc;
+use language::{Buffer, LanguageAwareStyling, rust_lang};
+use multi_buffer::MultiBufferOffset;
+use pretty_assertions::assert_eq;
+use settings::{
+    DocumentColorsRenderMode, GlobalLspSettingsContent, SemanticTokenRule, SemanticTokenRules,
+    SettingsContent, SettingsStore,
+};
+
+use crate::{
+    Editor, HighlightKey, MoveDown, MoveUp, RowExt as _,
+    actions::{Backspace, MoveLeft, MoveRight, Newline, SelectRight, Undo},
+    display_map::DisplayRow,
+    editor_tests::init_test,
+    inlays::Inlay,
+    test::{build_editor_with_project, editor_lsp_test_context::EditorLspTestContext},
+};
+
+const STEP: Duration = Duration::from_millis(10);
+const FILM_LENGTH: Duration = Duration::from_millis(2500);
+const TOKEN_COLOR: u32 = 0xff0000;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Element {
+    /// The colors of the character at this offset of the final text.
+    Character(usize),
+    /// The hint in front of the character at this offset of the final text.
+    Inlay(usize),
+    CodeVision(u32),
+    /// A named control or popup, with its bounds as the value.
+    Named(&'static str),
+    /// A rectangle or an underline; its position and colors are part of the key.
+    Shape(String),
+}
+
+const NAMED_ELEMENTS: [&str; 2] = ["ICON-BoltFilled", "completion_documentation"];
+
+#[derive(Clone, Debug, PartialEq)]
+struct Frame {
+    text: String,
+    characters: Vec<String>,
+    inlays: BTreeMap<usize, String>,
+    others: BTreeMap<Element, String>,
+}
+
+struct Film {
+    frames: Vec<Frame>,
+}
+
+fn capture(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Frame {
+    let mut others = BTreeMap::new();
+    for name in NAMED_ELEMENTS {
+        if let Some(bounds) = cx.debug_bounds(name) {
+            others.insert(Element::Named(name), format!("{:?}", bounds.size));
+        }
+    }
+    cx.update(|window, _| {
+        for quad in window.painted_quads() {
+            if quad.background.is_transparent() && quad.border_color.is_transparent() {
+                continue;
+            }
+            others.insert(
+                Element::Shape(format!(
+                    "quad {:?} {:?} {:?} {:?}",
+                    quad.bounds, quad.background, quad.border_color, quad.border_widths
+                )),
+                "painted".into(),
+            );
+        }
+        for underline in window.painted_underlines() {
+            others.insert(
+                Element::Shape(format!(
+                    "underline {:?} {:?}",
+                    underline.bounds, underline.color
+                )),
+                "painted".into(),
+            );
+        }
+    });
+    editor.update_in(cx, |editor, window, cx| {
+        let snapshot = editor.snapshot(window, cx);
+        let style = editor.style(cx).clone();
+        let rows = DisplayRow(0)..snapshot.max_point().row().next_row();
+        for (row, line) in editor.code_vision_lines_in_rows(&snapshot, rows.clone(), cx) {
+            others.insert(Element::CodeVision(row.0), line.labels().join(" | "));
+        }
+        let mut characters = Vec::new();
+        let mut inlays = BTreeMap::<usize, String>::new();
+        for chunk in snapshot.highlighted_chunks(
+            rows,
+            LanguageAwareStyling {
+                tree_sitter: true,
+                diagnostics: true,
+            },
+            &style,
+        ) {
+            if chunk.is_inlay {
+                inlays
+                    .entry(characters.len())
+                    .or_default()
+                    .push_str(chunk.text);
+            } else {
+                let style = format!("{:?}", chunk.style.unwrap_or_default());
+                characters.extend(std::iter::repeat_n(style, chunk.text.len()));
+            }
+        }
+        Frame {
+            text: snapshot.text(),
+            characters,
+            inlays,
+            others,
+        }
+    })
+}
+
+/// The offset in `new_text` of the text at `offset` in `old_text`, if the edit kept it.
+fn offset_after_edit(old_text: &str, new_text: &str, offset: usize) -> Option<usize> {
+    let shorter = old_text.len().min(new_text.len());
+    let prefix = old_text
+        .bytes()
+        .zip(new_text.bytes())
+        .take_while(|(old, new)| old == new)
+        .count();
+    let suffix = old_text
+        .bytes()
+        .rev()
+        .zip(new_text.bytes().rev())
+        .take_while(|(old, new)| old == new)
+        .count()
+        .min(shorter - prefix);
+    if offset < prefix {
+        Some(offset)
+    } else if offset >= old_text.len() - suffix {
+        Some(offset + new_text.len() - old_text.len())
+    } else {
+        None
+    }
+}
+
+impl Film {
+    /// Runs `action` and captures the frames that follow it. Every task that finishes can be
+    /// followed by a frame on a real display, so each of them gets one here.
+    fn shoot(
+        cx: &mut EditorLspTestContext,
+        action: impl FnOnce(&mut EditorLspTestContext),
+    ) -> Self {
+        let editor = cx.editor.clone();
+        cx.executor().advance_clock(FILM_LENGTH);
+        cx.run_until_parked();
+        let mut frames = vec![capture(&editor, cx)];
+        action(cx);
+        frames.push(capture(&editor, cx));
+        let mut passed = Duration::ZERO;
+        while passed < FILM_LENGTH {
+            while cx.executor().tick() {
+                let frame = capture(&editor, cx);
+                if frames.last() != Some(&frame) {
+                    frames.push(frame);
+                }
+            }
+            cx.executor().advance_clock(STEP);
+            passed += STEP;
+        }
+        cx.run_until_parked();
+        frames.push(capture(&editor, cx));
+        Self { frames }
+    }
+
+    fn flickers(&self) -> Vec<String> {
+        let Some(last) = self.frames.last() else {
+            return Vec::new();
+        };
+        let frames = self
+            .frames
+            .iter()
+            .map(|frame| {
+                let mut elements = frame.others.clone();
+                let new_offset = |offset| offset_after_edit(&frame.text, &last.text, offset);
+                for (offset, style) in frame.characters.iter().enumerate() {
+                    let is_visible = frame
+                        .text
+                        .as_bytes()
+                        .get(offset)
+                        .is_some_and(|byte| !byte.is_ascii_whitespace());
+                    if is_visible && let Some(offset) = new_offset(offset) {
+                        elements.insert(Element::Character(offset), style.clone());
+                    }
+                }
+                for (offset, text) in &frame.inlays {
+                    if let Some(offset) = new_offset(*offset) {
+                        elements.insert(Element::Inlay(offset), text.clone());
+                    }
+                }
+                elements
+            })
+            .collect::<Vec<_>>();
+        frames
+            .iter()
+            .flat_map(|frame| frame.keys())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|element| {
+                let mut states = frames
+                    .iter()
+                    .map(|frame| frame.get(element))
+                    .collect::<Vec<_>>();
+                states.dedup();
+                (states.len() > 2).then(|| {
+                    let what = match element {
+                        Element::Character(offset) => {
+                            format!("{element:?} {:?}", last.text.get(*offset..offset + 1))
+                        }
+                        Element::Inlay(_)
+                        | Element::CodeVision(_)
+                        | Element::Named(_)
+                        | Element::Shape(_) => format!("{element:?}"),
+                    };
+                    format!("{what}: {states:?}")
+                })
+            })
+            .collect()
+    }
+
+    #[track_caller]
+    fn assert_steady(&self, what: &str) {
+        let flickers = self.flickers();
+        assert!(
+            flickers.is_empty(),
+            "{what}: {} elements flicker in {} frames:\n{}",
+            flickers.len(),
+            self.frames.len(),
+            flickers.join("\n")
+        );
+    }
+}
+
+fn press(cx: &mut EditorLspTestContext, key: &str) {
+    let keystroke = Keystroke::parse(key).expect("the key is valid");
+    let window = cx.window;
+    cx.dispatch_keystroke(window, keystroke);
+}
+
+fn act(cx: &mut EditorLspTestContext, action: impl gpui::Action) {
+    cx.update(|window, cx| window.dispatch_action(action.boxed_clone(), cx));
+}
+
+fn content_modified() -> anyhow::Error {
+    anyhow::Error::new(lsp::ResponseError::new(
+        lsp::ResponseErrorCode::ContentModified,
+        "content modified",
+    ))
+}
+
+fn configure(cx: &mut TestAppContext, change: impl Fn(&mut SettingsContent)) {
+    init_test(cx, |_| {});
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.editor.cursor_blink = Some(false);
+                settings
+                    .editor
+                    .cursor_animation
+                    .get_or_insert_default()
+                    .enabled = Some(false);
+                settings.global_lsp_settings = Some(GlobalLspSettingsContent {
+                    semantic_token_rules: Some(SemanticTokenRules {
+                        rules: vec![SemanticTokenRule {
+                            token_type: Some("function".to_string()),
+                            foreground_color: Some(rgb(TOKEN_COLOR)),
+                            ..SemanticTokenRule::default()
+                        }],
+                    }),
+                    ..GlobalLspSettingsContent::default()
+                });
+                change(settings);
+            });
+        });
+    });
+}
+
+fn semantic_tokens_capability() -> lsp::SemanticTokensServerCapabilities {
+    lsp::SemanticTokensServerCapabilities::SemanticTokensOptions(lsp::SemanticTokensOptions {
+        legend: lsp::SemanticTokensLegend {
+            token_types: vec!["function".into()],
+            token_modifiers: Vec::new(),
+        },
+        full: Some(lsp::SemanticTokensFullOptions::Bool(true)),
+        ..lsp::SemanticTokensOptions::default()
+    })
+}
+
+fn words(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut words = Vec::<std::ops::Range<usize>>::new();
+    for (offset, character) in text.char_indices() {
+        if !character.is_alphanumeric() && character != '_' {
+            continue;
+        }
+        match words.last_mut() {
+            Some(word) if word.end == offset => word.end += character.len_utf8(),
+            Some(_) | None => words.push(offset..offset + character.len_utf8()),
+        }
+    }
+    words
+}
+
+/// Every word is a function for this server.
+fn tokens_for(text: &str) -> lsp::SemanticTokensResult {
+    let mut data = Vec::new();
+    let mut previous = (0, 0);
+    for word in words(text) {
+        let before = &text[..word.start];
+        let line = before.matches('\n').count() as u32;
+        let column = (word.start - before.rfind('\n').map_or(0, |newline| newline + 1)) as u32;
+        let (previous_line, previous_column) = previous;
+        data.extend([
+            line - previous_line,
+            if line == previous_line {
+                column - previous_column
+            } else {
+                column
+            },
+            word.len() as u32,
+            0,
+            0,
+        ]);
+        previous = (line, column);
+    }
+    lsp::SemanticTokensResult::Tokens(lsp::SemanticTokens {
+        data,
+        result_id: None,
+    })
+}
+
+fn singleton_buffer(cx: &mut EditorLspTestContext) -> Entity<Buffer> {
+    cx.update_editor(|editor, _, cx| {
+        editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .expect("the editor shows one file")
+    })
+}
+
+fn answer_semantic_tokens(cx: &mut EditorLspTestContext, reject: Arc<AtomicBool>) {
+    let buffer = singleton_buffer(cx);
+    cx.set_request_handler::<lsp::request::SemanticTokensFullRequest, _, _>(move |_, _, cx| {
+        let text = buffer.read_with(&cx, |buffer, _| buffer.text());
+        let reject = reject.load(Ordering::SeqCst);
+        async move {
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            if reject {
+                return Err(content_modified());
+            }
+            Ok(Some(tokens_for(&text)))
+        }
+    });
+}
+
+fn assert_words_have_the_token_color(cx: &mut EditorLspTestContext, what: &str) {
+    let editor = cx.editor.clone();
+    let frame = capture(&editor, cx);
+    let color = format!("{:?}", Some(Hsla::from(Rgba::from(rgb(TOKEN_COLOR)))));
+    let colored = frame
+        .characters
+        .iter()
+        .enumerate()
+        .filter(|(_, style)| style.contains(&format!("color: {color}")))
+        .map(|(offset, _)| offset)
+        .collect::<Vec<_>>();
+    let expected = words(&frame.text).into_iter().flatten().collect::<Vec<_>>();
+    assert_eq!(colored, expected, "{what}: colors in {:?}", frame.text);
+}
+
+#[gpui::test]
+async fn the_film_catches_a_deliberate_flicker(cx: &mut TestAppContext) {
+    configure(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(lsp::ServerCapabilities::default(), cx).await;
+    cx.set_state("fn main() { ˇ}");
+
+    Film::shoot(&mut cx, |cx| press(cx, "a")).assert_steady("typing without a language server");
+
+    let recolor = |cx: &mut EditorLspTestContext, pause: Duration| {
+        cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let range = snapshot.anchor_after(MultiBufferOffset(3))
+                ..snapshot.anchor_before(MultiBufferOffset(7));
+            let style = gpui::HighlightStyle::color(gpui::red());
+            editor.highlight_text(HighlightKey::Editor, vec![range.clone()], style, cx);
+            cx.spawn(async move |editor, cx| {
+                cx.background_executor().timer(pause).await;
+                editor
+                    .update(cx, |editor, cx| {
+                        editor.clear_highlights(HighlightKey::Editor, cx)
+                    })
+                    .ok();
+                cx.background_executor().timer(pause).await;
+                editor
+                    .update(cx, |editor, cx| {
+                        editor.highlight_text(HighlightKey::Editor, vec![range], style, cx)
+                    })
+                    .ok();
+            })
+            .detach();
+        });
+    };
+    recolor(&mut cx, Duration::from_millis(1));
+    let film = Film::shoot(&mut cx, |cx| recolor(cx, Duration::from_millis(100)));
+    assert_eq!(film.flickers().len(), 4, "{:?}", film.flickers());
+
+    let film = Film::shoot(&mut cx, |cx| {
+        cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let position = snapshot.anchor_after(MultiBufferOffset(3));
+            let inlay = Inlay::debugger(100, position, "hint");
+            let id = inlay.id;
+            editor.splice_inlays(&[], vec![inlay], cx);
+            cx.spawn(async move |editor, cx| {
+                cx.background_executor().timer(STEP).await;
+                editor
+                    .update(cx, |editor, cx| editor.splice_inlays(&[id], Vec::new(), cx))
+                    .ok();
+            })
+            .detach();
+        });
+    });
+    assert_eq!(film.flickers().len(), 1, "{:?}", film.flickers());
+}
+
+#[gpui::test(iterations = 3)]
+async fn a_letter_typed_at_the_edge_of_a_word_keeps_the_color_of_the_word(cx: &mut TestAppContext) {
+    configure(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(
+        lsp::ServerCapabilities {
+            semantic_tokens_provider: Some(semantic_tokens_capability()),
+            ..lsp::ServerCapabilities::default()
+        },
+        cx,
+    )
+    .await;
+    answer_semantic_tokens(&mut cx, Arc::default());
+
+    cx.set_state("fn main() {\n    let value = otherˇ;\n}\n");
+    Film::shoot(&mut cx, |cx| press(cx, "s")).assert_steady("a letter after the word");
+    Film::shoot(&mut cx, |cx| {
+        press(cx, "a");
+        press(cx, "b");
+    })
+    .assert_steady("two letters at once");
+    Film::shoot(&mut cx, |cx| act(cx, Backspace)).assert_steady("backspace");
+    Film::shoot(&mut cx, |cx| act(cx, Undo)).assert_steady("undo");
+    assert_words_have_the_token_color(&mut cx, "after the undo");
+
+    cx.set_state("fn main() {\n    let value = ˇother;\n}\n");
+    Film::shoot(&mut cx, |cx| press(cx, "x")).assert_steady("a letter before the word");
+    cx.set_state("fn main() {\n    let value = otherˇ;\n}\n");
+    let film = Film::shoot(&mut cx, |cx| press(cx, "("));
+    film.assert_steady("a bracket after the word");
+    let word_end = film.frames[0]
+        .text
+        .find(';')
+        .expect("the text has a semicolon");
+    assert_eq!(
+        film.frames[1].characters.get(word_end),
+        film.frames
+            .last()
+            .and_then(|frame| frame.characters.get(word_end)),
+        "the color of the word doesn't spill over to the bracket"
+    );
+}
+
+#[gpui::test]
+async fn rejected_semantic_tokens_leave_the_colors_on_their_words(cx: &mut TestAppContext) {
+    configure(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(
+        lsp::ServerCapabilities {
+            semantic_tokens_provider: Some(semantic_tokens_capability()),
+            ..lsp::ServerCapabilities::default()
+        },
+        cx,
+    )
+    .await;
+    let reject = Arc::<AtomicBool>::default();
+    answer_semantic_tokens(&mut cx, reject.clone());
+    cx.set_state("ˇ\nfn main() {\n    let value = other;\n}\n");
+    cx.executor().advance_clock(FILM_LENGTH);
+    cx.run_until_parked();
+    assert_words_have_the_token_color(&mut cx, "before the rejection");
+
+    reject.store(true, Ordering::SeqCst);
+    Film::shoot(&mut cx, |cx| act(cx, Newline)).assert_steady("a new line");
+    assert_words_have_the_token_color(&mut cx, "after the rejection");
+
+    let server_id = cx.lsp.server.server_id();
+    Film::shoot(&mut cx, |cx| {
+        let project = cx.update_editor(|editor, _, _| editor.project().cloned());
+        project
+            .expect("the editor has a project")
+            .update(&mut cx.cx.cx, |_, cx| {
+                cx.emit(project::Event::RefreshSemanticTokens { server_id })
+            });
+    })
+    .assert_steady("a refresh that the server asked for and rejected");
+    assert_words_have_the_token_color(&mut cx, "after the rejected refresh");
+}
+
+#[gpui::test(iterations = 3)]
+async fn colored_brackets_keep_their_colors_while_typing(cx: &mut TestAppContext) {
+    configure(cx, |settings| {
+        settings.project.all_languages.defaults.colorize_brackets = Some(true);
+    });
+    let mut cx = EditorLspTestContext::new_rust(lsp::ServerCapabilities::default(), cx).await;
+    cx.set_state(indoc! {"
+        fn main() {
+            let value = call((1, 2), [3, ˇ4]);
+        }
+    "});
+    Film::shoot(&mut cx, |cx| press(cx, "5")).assert_steady("a digit");
+    Film::shoot(&mut cx, |cx| act(cx, Backspace)).assert_steady("backspace");
+    Film::shoot(&mut cx, |cx| {
+        press(cx, "5");
+        cx.update_editor(|editor, _, cx| editor.colorize_brackets(false, cx));
+    })
+    .assert_steady("scrolling while the brackets are computed");
+}
+
+fn answer_inlay_hints(cx: &mut EditorLspTestContext, reject: Arc<AtomicBool>) {
+    let buffer = singleton_buffer(cx);
+    cx.set_request_handler::<lsp::request::InlayHintRequest, _, _>(move |_, _, cx| {
+        let text = buffer.read_with(&cx, |buffer, _| buffer.text());
+        let reject = reject.load(Ordering::SeqCst);
+        async move {
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+            if reject {
+                return Err(content_modified());
+            }
+            let hints = text
+                .lines()
+                .enumerate()
+                .filter_map(|(row, line)| {
+                    let column = line.find(" =")?;
+                    Some(lsp::InlayHint {
+                        position: lsp::Position::new(row as u32, column as u32),
+                        label: lsp::InlayHintLabel::String(": i32".into()),
+                        kind: Some(lsp::InlayHintKind::TYPE),
+                        text_edits: None,
+                        tooltip: None,
+                        padding_left: None,
+                        padding_right: None,
+                        data: None,
+                    })
+                })
+                .collect();
+            Ok(Some(hints))
+        }
+    });
+}
+
+fn answer_code_lenses(cx: &mut EditorLspTestContext, reject: Arc<AtomicBool>) {
+    let buffer = singleton_buffer(cx);
+    cx.set_request_handler::<lsp::request::CodeLensRequest, _, _>(move |_, _, cx| {
+        let text = buffer.read_with(&cx, |buffer, _| buffer.text());
+        let reject = reject.load(Ordering::SeqCst);
+        async move {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            if reject {
+                return Err(content_modified());
+            }
+            let lenses = text
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| line.starts_with("fn "))
+                .map(|(row, _)| lsp::CodeLens {
+                    range: lsp::Range::new(
+                        lsp::Position::new(row as u32, 3),
+                        lsp::Position::new(row as u32, 7),
+                    ),
+                    command: Some(lsp::Command {
+                        title: "3 references".to_owned(),
+                        command: "lens_cmd".to_owned(),
+                        arguments: None,
+                    }),
+                    data: None,
+                })
+                .collect();
+            Ok(Some(lenses))
+        }
+    });
+}
+
+fn answer_document_colors(cx: &mut EditorLspTestContext, reject: Arc<AtomicBool>) {
+    let buffer = singleton_buffer(cx);
+    cx.set_request_handler::<lsp::request::DocumentColor, _, _>(move |_, _, cx| {
+        let text = buffer.read_with(&cx, |buffer, _| buffer.text());
+        let reject = reject.load(Ordering::SeqCst);
+        async move {
+            cx.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+            if reject {
+                return Err(content_modified());
+            }
+            let colors = text
+                .lines()
+                .enumerate()
+                .filter_map(|(row, line)| {
+                    let column = line.find("teal")?;
+                    Some(lsp::ColorInformation {
+                        range: lsp::Range::new(
+                            lsp::Position::new(row as u32, column as u32),
+                            lsp::Position::new(row as u32, column as u32 + 4),
+                        ),
+                        color: lsp::Color {
+                            red: 0.,
+                            green: 0.5,
+                            blue: 0.5,
+                            alpha: 1.,
+                        },
+                    })
+                })
+                .collect();
+            Ok(colors)
+        }
+    });
+}
+
+#[gpui::test]
+async fn rejected_requests_keep_hints_code_vision_and_colors(cx: &mut TestAppContext) {
+    configure(cx, |settings| {
+        settings.editor.lsp_document_colors = Some(DocumentColorsRenderMode::Inlay);
+    });
+    let mut cx = EditorLspTestContext::new_rust(
+        lsp::ServerCapabilities {
+            inlay_hint_provider: Some(lsp::OneOf::Left(true)),
+            code_lens_provider: Some(lsp::CodeLensOptions {
+                resolve_provider: None,
+            }),
+            color_provider: Some(lsp::ColorProviderCapability::Simple(true)),
+            execute_command_provider: Some(lsp::ExecuteCommandOptions {
+                commands: vec!["lens_cmd".to_string()],
+                ..lsp::ExecuteCommandOptions::default()
+            }),
+            ..lsp::ServerCapabilities::default()
+        },
+        cx,
+    )
+    .await;
+    let reject = Arc::<AtomicBool>::default();
+    answer_inlay_hints(&mut cx, reject.clone());
+    answer_code_lenses(&mut cx, reject.clone());
+    answer_document_colors(&mut cx, reject.clone());
+    let text = "fn main() {\n    let first = 1;\n    let second = teal;ˇ\n}\n";
+    cx.set_state(text);
+
+    let film = Film::shoot(&mut cx, |cx| press(cx, "a"));
+    film.assert_steady("answered requests");
+    let decorations = |frame: &Frame| {
+        let code_vision = frame
+            .others
+            .iter()
+            .filter(|(element, _)| matches!(element, Element::CodeVision(_)))
+            .map(|(_, labels)| labels.clone())
+            .collect::<Vec<_>>();
+        (frame.inlays.clone(), code_vision)
+    };
+    let shown = film.frames.last().map(decorations);
+    let (inlays, code_vision) = shown.clone().expect("the film has frames");
+    assert_eq!(inlays.len(), 3, "two hints and a color: {inlays:?}");
+    assert_eq!(code_vision, ["3 references"]);
+
+    reject.store(true, Ordering::SeqCst);
+    let film = Film::shoot(&mut cx, |cx| press(cx, "b"));
+    film.assert_steady("rejected requests");
+    assert_eq!(film.frames.last().map(decorations), shown);
+
+    reject.store(false, Ordering::SeqCst);
+    let film = Film::shoot(&mut cx, |cx| press(cx, "c"));
+    film.assert_steady("requests that are answered again");
+    assert_eq!(
+        film.frames.last().map(decorations),
+        shown,
+        "nothing is shown twice"
+    );
+}
+
+#[gpui::test]
+async fn the_code_action_icon_stays_while_actions_are_fetched_again(cx: &mut TestAppContext) {
+    configure(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(
+        lsp::ServerCapabilities {
+            code_action_provider: Some(lsp::CodeActionProviderCapability::Simple(true)),
+            ..lsp::ServerCapabilities::default()
+        },
+        cx,
+    )
+    .await;
+    let has_actions = Arc::new(AtomicBool::new(true));
+    cx.set_request_handler::<lsp::request::CodeActionRequest, _, _>({
+        let has_actions = has_actions.clone();
+        move |_, _, cx| {
+            let has_actions = has_actions.load(Ordering::SeqCst);
+            async move {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let action = lsp::CodeAction {
+                    title: "Extract into variable".into(),
+                    edit: Some(lsp::WorkspaceEdit::default()),
+                    ..lsp::CodeAction::default()
+                };
+                Ok(Some(if has_actions {
+                    vec![lsp::CodeActionOrCommand::CodeAction(action)]
+                } else {
+                    Vec::new()
+                }))
+            }
+        }
+    });
+    cx.set_state("fn main() {\n    let first = ˇ1;\n    let second = 2;\n}\n");
+
+    let film = Film::shoot(&mut cx, |cx| press(cx, "3"));
+    film.assert_steady("typing");
+    let icon = Element::Named("ICON-BoltFilled");
+    assert!(
+        film.frames[0].others.contains_key(&icon),
+        "the icon is shown"
+    );
+    Film::shoot(&mut cx, |cx| act(cx, MoveLeft)).assert_steady("moving the cursor");
+    Film::shoot(&mut cx, |cx| act(cx, Backspace)).assert_steady("deleting");
+
+    has_actions.store(false, Ordering::SeqCst);
+    let film = Film::shoot(&mut cx, |cx| act(cx, MoveRight));
+    film.assert_steady("no more actions");
+    assert!(
+        !film
+            .frames
+            .last()
+            .is_some_and(|frame| frame.others.contains_key(&icon)),
+        "the icon goes away once the server has no actions"
+    );
+
+    has_actions.store(true, Ordering::SeqCst);
+    Film::shoot(&mut cx, |cx| act(cx, MoveLeft));
+    let film = Film::shoot(&mut cx, |cx| act(cx, MoveDown));
+    assert!(
+        !film.frames[1].others.contains_key(&icon),
+        "the actions of one line are not offered on another"
+    );
+}
+
+#[gpui::test]
+async fn completion_documentation_stays_while_typing(cx: &mut TestAppContext) {
+    configure(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(
+        lsp::ServerCapabilities {
+            completion_provider: Some(lsp::CompletionOptions {
+                resolve_provider: Some(true),
+                ..lsp::CompletionOptions::default()
+            }),
+            ..lsp::ServerCapabilities::default()
+        },
+        cx,
+    )
+    .await;
+    cx.set_request_handler::<lsp::request::Completion, _, _>(|_, _, cx| async move {
+        cx.background_executor()
+            .timer(Duration::from_millis(40))
+            .await;
+        Ok(Some(lsp::CompletionResponse::List(lsp::CompletionList {
+            is_incomplete: true,
+            items: vec![lsp::CompletionItem {
+                label: "first_value".into(),
+                ..lsp::CompletionItem::default()
+            }],
+            ..lsp::CompletionList::default()
+        })))
+    });
+    cx.lsp
+        .set_request_handler::<lsp::request::ResolveCompletionItem, _, _>(|item, cx| async move {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            Ok(lsp::CompletionItem {
+                documentation: Some(lsp::Documentation::String(
+                    "The first line.\nThe second line.".into(),
+                )),
+                ..item
+            })
+        });
+    cx.set_state("fn main() { ˇ }");
+    Film::shoot(&mut cx, |cx| press(cx, "f"));
+
+    let film = Film::shoot(&mut cx, |cx| press(cx, "i"));
+    let documentation = Element::Named("completion_documentation");
+    assert!(
+        film.frames[0].others.contains_key(&documentation),
+        "the documentation is shown"
+    );
+    film.assert_steady("typing with an open menu");
+}
+
+#[gpui::test]
+async fn a_file_is_highlighted_in_its_first_frame(cx: &mut TestAppContext) {
+    configure(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(lsp::ServerCapabilities::default(), cx).await;
+    let project = cx
+        .update_editor(|editor, _, _| editor.project().cloned())
+        .expect("the editor has a project");
+    let buffer = cx.update(|_, cx| {
+        cx.new(|cx| {
+            let mut buffer = Buffer::local("fn main() { let value = \"text\"; }", cx);
+            buffer.set_sync_parse_timeout(None);
+            buffer.set_language(Some(rust_lang()), cx);
+            buffer.set_sync_parse_timeout(Some(Duration::from_secs(10)));
+            buffer
+        })
+    });
+    let first_frame = cx.update(|window, cx| {
+        assert!(
+            buffer.read(cx).parsing_idle().now_or_never().is_none(),
+            "the file is still being parsed when it is opened"
+        );
+        let editor = cx.new(|cx| {
+            <Editor as workspace::ProjectItem>::for_project_item(
+                project.clone(),
+                None,
+                buffer.clone(),
+                window,
+                cx,
+            )
+        });
+        editor.update(cx, |editor, cx| syntax_ids(editor, window, cx))
+    });
+    cx.run_until_parked();
+    let settled = cx.update(|window, cx| {
+        let editor = cx.new(|cx| {
+            build_editor_with_project(
+                project.clone(),
+                cx.new(|cx| multi_buffer::MultiBuffer::singleton(buffer.clone(), cx)),
+                window,
+                cx,
+            )
+        });
+        editor.update(cx, |editor, cx| syntax_ids(editor, window, cx))
+    });
+    assert!(settled.len() > 1, "the file has syntax: {settled:?}");
+    assert_eq!(first_frame, settled);
+}
+
+/// The syntax nodes in the first line, as the highlighter sees them.
+fn syntax_ids(
+    editor: &mut Editor,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Editor>,
+) -> Vec<String> {
+    let snapshot = editor.snapshot(window, cx);
+    let buffer = snapshot
+        .buffer_snapshot()
+        .as_singleton()
+        .expect("the editor shows one file");
+    buffer
+        .syntax_layers()
+        .map(|layer| layer.node().to_sexp())
+        .collect()
+}
+
+#[gpui::test(iterations = 5)]
+async fn everyday_keys_do_not_flicker(cx: &mut TestAppContext) {
+    configure(cx, |settings| {
+        settings.project.all_languages.defaults.colorize_brackets = Some(true);
+    });
+    let mut cx = EditorLspTestContext::new_rust(
+        lsp::ServerCapabilities {
+            semantic_tokens_provider: Some(semantic_tokens_capability()),
+            inlay_hint_provider: Some(lsp::OneOf::Left(true)),
+            code_lens_provider: Some(lsp::CodeLensOptions {
+                resolve_provider: None,
+            }),
+            document_highlight_provider: Some(lsp::OneOf::Left(true)),
+            execute_command_provider: Some(lsp::ExecuteCommandOptions {
+                commands: vec!["lens_cmd".to_string()],
+                ..lsp::ExecuteCommandOptions::default()
+            }),
+            ..lsp::ServerCapabilities::default()
+        },
+        cx,
+    )
+    .await;
+    answer_semantic_tokens(&mut cx, Arc::default());
+    answer_inlay_hints(&mut cx, Arc::default());
+    answer_code_lenses(&mut cx, Arc::default());
+    let buffer = singleton_buffer(&mut cx);
+    cx.set_request_handler::<lsp::request::DocumentHighlightRequest, _, _>(move |_, params, cx| {
+        let text = buffer.read_with(&cx, |buffer, _| buffer.text());
+        async move {
+            cx.background_executor()
+                .timer(Duration::from_millis(30))
+                .await;
+            let position = params.text_document_position_params.position;
+            let line_start = text
+                .split_inclusive('\n')
+                .take(position.line as usize)
+                .map(str::len)
+                .sum::<usize>();
+            let offset = line_start + position.character as usize;
+            let all_words = words(&text);
+            let current = all_words
+                .iter()
+                .find(|word| word.start <= offset && offset <= word.end)
+                .map(|word| &text[word.clone()]);
+            let highlights = all_words
+                .iter()
+                .filter(|word| Some(&text[(*word).clone()]) == current)
+                .map(|word| {
+                    let position = |offset: usize| {
+                        let before = &text[..offset];
+                        lsp::Position::new(
+                            before.matches('\n').count() as u32,
+                            (offset - before.rfind('\n').map_or(0, |newline| newline + 1)) as u32,
+                        )
+                    };
+                    lsp::DocumentHighlight {
+                        range: lsp::Range::new(position(word.start), position(word.end)),
+                        kind: Some(lsp::DocumentHighlightKind::READ),
+                    }
+                })
+                .collect();
+            Ok(Some(highlights))
+        }
+    });
+    cx.set_state(indoc! {"
+        fn main() {
+            let first = call((1, 2), [3, 4]);
+            let second = firsˇt;
+            print(first, second);
+        }
+
+        fn call(pair: (i32, i32), list: [i32; 2]) {
+            print(pair, list);
+        }
+    "});
+
+    Film::shoot(&mut cx, |cx| act(cx, MoveRight)).assert_steady("right");
+    Film::shoot(&mut cx, |cx| press(cx, "s")).assert_steady("a letter");
+    Film::shoot(&mut cx, |cx| act(cx, Backspace)).assert_steady("backspace");
+    Film::shoot(&mut cx, |cx| act(cx, SelectRight)).assert_steady("selecting");
+    Film::shoot(&mut cx, |cx| act(cx, MoveUp)).assert_steady("up");
+    Film::shoot(&mut cx, |cx| act(cx, MoveDown)).assert_steady("down");
+    Film::shoot(&mut cx, |cx| {
+        cx.update_editor(|editor, window, cx| {
+            let project = editor.project().cloned().expect("the editor has a project");
+            workspace::Item::save(
+                editor,
+                workspace::item::SaveOptions {
+                    format: false,
+                    force_format: false,
+                    autosave: true,
+                },
+                project,
+                window,
+                cx,
+            )
+            .detach_and_log_err(cx);
+        })
+    })
+    .assert_steady("autosave");
+    Film::shoot(&mut cx, |cx| act(cx, Newline)).assert_steady("a new line");
+    Film::shoot(&mut cx, |cx| act(cx, Undo)).assert_steady("undo");
+}
