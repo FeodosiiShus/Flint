@@ -43,6 +43,8 @@ Flint reopens the windows, projects and tabs you had open, and keeps unsaved edi
 
 If a file changed on disk while Flint was closed, your unsaved edits come back and `⌘S` asks which version to keep. If the file can't be opened any more, your edits come back in a tab named after it, and a message says why. `⌘S` then asks where to save them. If you leave them there, they return to the file as soon as Flint starts and can open it again.
 
+If a file without unsaved edits can't be opened, Flint tells you and tries again at the next start, unless you choose "Don't Try Again". A deleted file loses its tab.
+
 If the file where Flint keeps your unsaved edits is damaged, Flint starts a new one and tells you where it put the old one.
 
 ## Find usages
