@@ -162,6 +162,10 @@ async fn a_message_sent_before_the_agent_runs_reaches_it(cx: &mut TestAppContext
         cx.dispatch_keystroke(agents.into(), keystroke);
     }
     assert!(left.launcher.launched.lock().is_empty());
+    let queued = VisualTestContext::from_window(agents.into(), cx)
+        .debug_bounds("thread-queue-item-0")
+        .is_some();
+    assert!(queued, "the user sees that the message waits");
 
     cx.run_until_parked();
     let received = left.launcher.agent().received.lock().clone();
