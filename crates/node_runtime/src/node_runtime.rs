@@ -19,6 +19,7 @@ use std::{
     path::{Path, PathBuf},
     process::Output,
     sync::Arc,
+    time::{Duration, Instant},
 };
 use util::ResultExt;
 use util::archive::extract_zip;
@@ -57,7 +58,14 @@ struct NodeRuntimeState {
     last_options: Option<NodeBinaryOptions>,
     options: watch::Receiver<Option<NodeBinaryOptions>>,
     shell_env_loaded: Shared<oneshot::Receiver<()>>,
+    download_retry_delay: Duration,
+    retry_download_at: Option<Instant>,
+    install_locks: HashMap<PathBuf, Arc<Mutex<()>>>,
 }
+
+/// Several language servers ask for Node.js at once. While it can't be downloaded, they get the
+/// same answer instead of waiting for one attempt each.
+const DOWNLOAD_RETRY_DELAY: Duration = Duration::from_secs(10);
 
 impl NodeRuntime {
     pub fn new(
@@ -71,6 +79,9 @@ impl NodeRuntime {
             last_options: None,
             options,
             shell_env_loaded: shell_env_loaded.unwrap_or(oneshot::channel().1).shared(),
+            download_retry_delay: DOWNLOAD_RETRY_DELAY,
+            retry_download_at: None,
+            install_locks: HashMap::default(),
         })))
     }
 
@@ -81,6 +92,9 @@ impl NodeRuntime {
             last_options: None,
             options: watch::channel(Some(NodeBinaryOptions::default())).1,
             shell_env_loaded: oneshot::channel().1.shared(),
+            download_retry_delay: DOWNLOAD_RETRY_DELAY,
+            retry_download_at: None,
+            install_locks: HashMap::default(),
         })))
     }
 
@@ -102,8 +116,12 @@ impl NodeRuntime {
             }
         };
 
-        if state.last_options.as_ref() != Some(&options) {
+        let retry_download = state
+            .retry_download_at
+            .is_some_and(|retry_at| Instant::now() >= retry_at);
+        if state.last_options.as_ref() != Some(&options) || retry_download {
             state.instance.take();
+            state.retry_download_at = None;
         }
         if let Some(instance) = state.instance.as_ref() {
             return instance.boxed_clone();
@@ -167,16 +185,12 @@ impl NodeRuntime {
                     Box::new(instance) as Box<dyn NodeRuntimeTrait>
                 }
                 Err(err) => {
-                    // failure case is cached, since downloading + installing may be expensive. The
-                    // downside of this is that it may fail due to an intermittent network issue.
-                    //
-                    // TODO: Have `install_if_needed` indicate which failure cases are retryable
-                    // and/or have shared tracking of when internet is available.
+                    log::error!("failed to install Flint managed Node.js: {err:#}");
+                    state.retry_download_at = Some(Instant::now() + state.download_retry_delay);
                     Box::new(UnavailableNodeRuntime {
                         error_message: format!(
-                            "failure while downloading and/or installing Flint managed Node.js, \
-                            restart Flint to retry: {}",
-                            err
+                            "failure while downloading and/or installing Flint managed Node.js: \
+                            {err:#}"
                         )
                         .into(),
                     }) as Box<dyn NodeRuntimeTrait>
@@ -222,8 +236,27 @@ impl NodeRuntime {
         args: &[&str],
     ) -> Result<Output> {
         let http = self.0.lock().await.http.clone();
-        self.instance()
-            .await
+        let instance = self.instance().await;
+        // Of two installs that run in one directory at once, only the packages of the last one
+        // stay in its `package.json`, and the next install removes the others.
+        let install_lock = match directory {
+            Some(directory) if subcommand == "install" => {
+                let mut state = self.0.lock().await;
+                Some(
+                    state
+                        .install_locks
+                        .entry(directory.to_path_buf())
+                        .or_default()
+                        .clone(),
+                )
+            }
+            _ => None,
+        };
+        let _install_guard = match &install_lock {
+            Some(install_lock) => Some(install_lock.lock().await),
+            None => None,
+        };
+        instance
             .run_npm_subcommand(directory, http.proxy(), subcommand, args)
             .await
     }
@@ -635,7 +668,7 @@ impl ManagedNodeRuntime {
         let version = Self::VERSION;
         let folder_name = format!("node-{version}-{os}-{arch}");
         let node_containing_dir = paths::data_dir().join("node");
-        let node_dir = node_containing_dir.join(folder_name);
+        let node_dir = node_containing_dir.join(&folder_name);
         let node_binary = node_dir.join(Self::NODE_PATH);
         let npm_file = node_dir.join(Self::NPM_PATH);
         let node_ca_certs = env::var(NODE_CA_CERTS_ENV_VAR).unwrap_or_else(|_| String::new());
@@ -678,10 +711,12 @@ impl ManagedNodeRuntime {
         };
 
         if !valid {
-            _ = fs::remove_dir_all(&node_containing_dir).await;
-            fs::create_dir(&node_containing_dir)
+            // Unpacked elsewhere first, so that an interrupted download never looks installed.
+            let staging_dir = paths::data_dir().join("node-staging");
+            _ = fs::remove_dir_all(&staging_dir).await;
+            fs::create_dir_all(&staging_dir)
                 .await
-                .context("error creating node containing dir")?;
+                .context("error creating node staging dir")?;
 
             let archive_type = match consts::OS {
                 "macos" | "linux" => ArchiveType::TarGz,
@@ -704,6 +739,11 @@ impl ManagedNodeRuntime {
                 .get(&url, Default::default(), true)
                 .await
                 .context("error downloading Node binary tarball")?;
+            anyhow::ensure!(
+                response.status().is_success(),
+                "downloading {url} failed with status {}",
+                response.status()
+            );
             log::info!("Download of Node.js complete, extracting...");
 
             let body = response.body_mut();
@@ -711,10 +751,22 @@ impl ManagedNodeRuntime {
                 ArchiveType::TarGz => {
                     let decompressed_bytes = GzipDecoder::new(BufReader::new(response.body_mut()));
                     let archive = Archive::new(decompressed_bytes);
-                    archive.unpack(&node_containing_dir).await?;
+                    archive
+                        .unpack(&staging_dir)
+                        .await
+                        .context("error unpacking Node binary tarball")?;
                 }
-                ArchiveType::Zip => extract_zip(&node_containing_dir, body).await?,
+                ArchiveType::Zip => extract_zip(&staging_dir, body).await?,
             }
+
+            _ = fs::remove_dir_all(&node_containing_dir).await;
+            fs::create_dir_all(&node_containing_dir)
+                .await
+                .context("error creating node containing dir")?;
+            fs::rename(staging_dir.join(&folder_name), &node_dir)
+                .await
+                .context("error moving Node.js into place")?;
+            _ = fs::remove_dir_all(&staging_dir).await;
             log::info!("Extracted Node.js to {}", node_containing_dir.display())
         }
 
@@ -1340,14 +1392,22 @@ mod tests {
         env, fs,
         path::{Path, PathBuf},
         process::{ExitStatus, Output},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
     };
 
     use anyhow::{Result, bail};
-    use http_client::Url;
+    use async_compression::futures::bufread::GzipEncoder;
+    use futures::{AsyncReadExt as _, io::BufReader};
+    use http_client::{AsyncBody, FakeHttpClient, Response, Url};
     use semver::{Version, VersionReq};
 
     use super::{
-        NodeDiscoveryError, NpmInfo, VersionStrategy, build_npm_command_args, check_node_version,
+        ManagedNodeRuntime, NodeBinaryOptions, NodeDiscoveryError, NodeRuntime, NpmInfo,
+        VersionStrategy, build_npm_command_args, check_node_version,
         deserialize_npm_info_from_response, find_node_path, proxy_argument,
         select_npm_package_version, should_install_npm_package_version,
     };
@@ -1864,6 +1924,199 @@ mod tests {
             ]
         );
         Ok(())
+    }
+
+    // The data directory can be set only once in a process.
+    #[cfg(unix)]
+    fn use_temporary_data_directory() {
+        static DATA_DIRECTORY: std::sync::Once = std::sync::Once::new();
+        DATA_DIRECTORY.call_once(|| {
+            let directory = tempfile::tempdir().unwrap().keep();
+            paths::set_custom_data_dir(&directory.to_string_lossy());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_installs_into_one_directory_wait_for_each_other() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        use_temporary_data_directory();
+        let binaries = tempfile::tempdir()?;
+        let node = binaries.path().join("node");
+        let npm = binaries.path().join("npm");
+        for (path, script) in [
+            (&node, "echo v24.0.0"),
+            (&npm, "mkdir busy || exit 1; sleep 0.3; rmdir busy"),
+        ] {
+            fs::write(path, format!("#!/bin/sh\n{script}\n"))?;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        }
+        let options = NodeBinaryOptions {
+            allow_path_lookup: false,
+            allow_binary_download: false,
+            use_paths: Some((node, npm)),
+        };
+        let runtime = NodeRuntime::new(
+            FakeHttpClient::with_404_response(),
+            None,
+            watch::channel(Some(options)).1,
+        );
+
+        let packages = tempfile::tempdir()?;
+        smol::block_on(async {
+            let install = || runtime.npm_install_latest_packages(packages.path(), &["prettier"]);
+            let (first, second) = futures::join!(install(), install());
+            first.and(second)
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_failed_node_download_is_retried_and_leaves_nothing_behind() -> Result<()> {
+        use_temporary_data_directory();
+        smol::block_on(async {
+            let archive = fake_node_archive().await?;
+            let truncated = archive[..archive.len() / 2].to_vec();
+
+            let requests = Arc::new(AtomicUsize::new(0));
+            let runtime = managed_node_runtime(&requests, move |request| match request {
+                0 => bail!("no network"),
+                1 => Ok(Response::builder()
+                    .status(407)
+                    .body(AsyncBody::from("proxy authentication required"))?),
+                2 => Ok(Response::new(truncated.clone().into())),
+                _ => Ok(Response::new(archive.clone().into())),
+            });
+            runtime.0.lock().await.download_retry_delay = Duration::ZERO;
+            let mut errors = Vec::new();
+            for attempt in 1..=3 {
+                let error = runtime
+                    .binary_path()
+                    .await
+                    .expect_err("Node.js was not downloaded");
+                errors.push(error.to_string());
+                assert_eq!(
+                    requests.load(Ordering::SeqCst),
+                    attempt,
+                    "a failed download is tried again: {errors:?}"
+                );
+                assert!(
+                    !node_is_installed()?,
+                    "an unfinished download must not look like an installation"
+                );
+            }
+            assert!(errors[0].contains("no network"), "{errors:?}");
+            assert!(errors[1].contains("407"), "{errors:?}");
+            let node = runtime.binary_path().await?;
+            assert!(node.is_file(), "{node:?}");
+            assert_eq!(requests.load(Ordering::SeqCst), 4);
+
+            let requests = Arc::new(AtomicUsize::new(0));
+            let next_start = managed_node_runtime(&requests, |_| bail!("no network"));
+            assert_eq!(next_start.binary_path().await?, node);
+            assert_eq!(
+                requests.load(Ordering::SeqCst),
+                0,
+                "an installed Node.js is not downloaded again"
+            );
+
+            fs::remove_dir_all(paths::data_dir().join("node"))?;
+            let requests = Arc::new(AtomicUsize::new(0));
+            let offline = managed_node_runtime(&requests, |_| bail!("no network"));
+            for _ in 0..3 {
+                offline
+                    .binary_path()
+                    .await
+                    .expect_err("Node.js was not downloaded");
+            }
+            assert_eq!(
+                requests.load(Ordering::SeqCst),
+                1,
+                "language servers that start together share one failed attempt"
+            );
+            Ok(())
+        })
+    }
+
+    #[cfg(unix)]
+    fn managed_node_runtime(
+        requests: &Arc<AtomicUsize>,
+        respond: impl Fn(usize) -> Result<Response<AsyncBody>> + Send + Sync + 'static,
+    ) -> NodeRuntime {
+        let requests = requests.clone();
+        let http = FakeHttpClient::create(move |_| {
+            let response = respond(requests.fetch_add(1, Ordering::SeqCst));
+            async move { response }
+        });
+        let options = NodeBinaryOptions {
+            allow_path_lookup: false,
+            allow_binary_download: true,
+            use_paths: None,
+        };
+        NodeRuntime::new(http, None, watch::channel(Some(options)).1)
+    }
+
+    #[cfg(unix)]
+    fn node_is_installed() -> Result<bool> {
+        let directory = paths::data_dir().join("node");
+        if !directory.exists() {
+            return Ok(false);
+        }
+        for entry in fs::read_dir(directory)? {
+            if entry?.path().join(ManagedNodeRuntime::NODE_PATH).exists() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    #[cfg(unix)]
+    async fn fake_node_archive() -> Result<Vec<u8>> {
+        let os = match env::consts::OS {
+            "macos" => "darwin",
+            os => os,
+        };
+        let arch = match env::consts::ARCH {
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            arch => arch,
+        };
+        let folder = format!("node-{}-{os}-{arch}", ManagedNodeRuntime::VERSION);
+        // Bytes that don't compress, so that half of the archive already holds `bin/node`, as in
+        // the archive from nodejs.org.
+        let mut state = 1u32;
+        let library = std::iter::repeat_with(|| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 24) as u8
+        })
+        .take(1024 * 1024)
+        .collect::<Vec<_>>();
+
+        let mut tar = Vec::<u8>::new();
+        let mut builder = async_tar::Builder::new(&mut tar);
+        for (path, contents) in [
+            (
+                ManagedNodeRuntime::NODE_PATH,
+                b"#!/bin/sh\nexit 0\n".as_slice(),
+            ),
+            (ManagedNodeRuntime::NPM_PATH, b"".as_slice()),
+            ("lib/library", library.as_slice()),
+        ] {
+            let mut header = async_tar::Header::new_gnu();
+            header.set_size(contents.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, format!("{folder}/{path}"), contents)
+                .await?;
+        }
+        builder.into_inner().await?;
+        let mut archive = Vec::new();
+        GzipEncoder::new(BufReader::new(tar.as_slice()))
+            .read_to_end(&mut archive)
+            .await?;
+        Ok(archive)
     }
 
     fn node_output(stdout: &str) -> Output {

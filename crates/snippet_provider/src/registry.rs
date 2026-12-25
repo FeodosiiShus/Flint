@@ -1,4 +1,7 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::Result;
 use collections::HashMap;
@@ -14,7 +17,7 @@ impl Global for GlobalSnippetRegistry {}
 
 #[derive(Default)]
 pub struct SnippetRegistry {
-    snippets: RwLock<HashMap<SnippetKind, Vec<Arc<Snippet>>>>,
+    snippets: RwLock<HashMap<SnippetKind, Vec<(Arc<Path>, Arc<Snippet>)>>>,
 }
 
 impl SnippetRegistry {
@@ -43,8 +46,10 @@ impl SnippetRegistry {
         let kind = file_path
             .file_stem()
             .and_then(|stem| stem.to_str().and_then(file_stem_to_key));
-        let new_snippets =
-            crate::file_to_snippets(snippets_in_file, file_path).filter_map(Result::log_err);
+        let source: Arc<Path> = file_path.into();
+        let new_snippets = crate::file_to_snippets(snippets_in_file, file_path)
+            .filter_map(Result::log_err)
+            .map(|snippet| (source.clone(), snippet));
 
         self.snippets
             .write()
@@ -55,8 +60,21 @@ impl SnippetRegistry {
         Ok(())
     }
 
+    /// Removes the snippets that were registered from these files.
+    pub fn remove_snippets(&self, file_paths: &[PathBuf]) {
+        for snippets in self.snippets.write().values_mut() {
+            snippets.retain(|(source, _)| !file_paths.iter().any(|path| **path == **source));
+        }
+    }
+
     pub fn get_snippets(&self, kind: &SnippetKind) -> Vec<Arc<Snippet>> {
-        self.snippets.read().get(kind).cloned().unwrap_or_default()
+        self.snippets
+            .read()
+            .get(kind)
+            .into_iter()
+            .flatten()
+            .map(|(_, snippet)| snippet.clone())
+            .collect()
     }
 }
 
