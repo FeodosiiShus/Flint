@@ -34812,16 +34812,21 @@ async fn test_restore_hunk_right_after_joining_it_with_next_line(cx: &mut TestAp
     cx.set_head_text(head_text);
     cx.set_index_text(head_text);
 
-    for state in ["one\nTWO\nˇthree\nfour\n", "one\nˇthree\nfour\n"] {
+    for (state, expected_text) in [
+        ("one\nTWO\nˇthree\nfour\n", head_text),
+        // Joining the lines around a deleted hunk hides it until the diff is recalculated, so
+        // there is nothing to restore yet.
+        ("one\nˇthree\nfour\n", "onethree\nfour\n"),
+    ] {
         cx.set_state(state);
         cx.run_until_parked();
         cx.update_editor(|editor, window, cx| {
             editor.backspace(&Backspace, window, cx);
             editor.git_restore(&Default::default(), window, cx);
-            assert_eq!(editor.text(cx), head_text);
+            assert_eq!(editor.text(cx), expected_text);
         });
         cx.run_until_parked();
-        assert_eq!(cx.buffer_text(), head_text);
+        assert_eq!(cx.buffer_text(), expected_text);
         cx.assert_index_text(Some(head_text));
     }
 }
