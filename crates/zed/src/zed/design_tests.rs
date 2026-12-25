@@ -2034,7 +2034,7 @@ mod design_pixels {
         let project_island = bounds_of(project, "tool_window_left");
         let terminal_island = bounds_of(project, "tool_window_bottom");
         for (surface, position) in [
-            ("project-island", near_the_bottom(project_island)),
+            ("project-island", low_and_right(project_island)),
             ("terminal-island", low_and_right(terminal_island)),
         ] {
             assert_color(
