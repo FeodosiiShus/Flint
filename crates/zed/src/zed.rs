@@ -7674,6 +7674,18 @@ mod tests {
 
     #[gpui::test]
     async fn test_text_typed_while_a_closing_tab_is_saved_is_not_lost(cx: &mut TestAppContext) {
+        type_while_a_closing_tab_is_saved(None, cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_text_typed_while_a_tab_is_saved_and_closed_is_not_lost(cx: &mut TestAppContext) {
+        type_while_a_closing_tab_is_saved(Some(SaveIntent::Save), cx).await;
+    }
+
+    async fn type_while_a_closing_tab_is_saved(
+        save_intent: Option<SaveIntent>,
+        cx: &mut TestAppContext,
+    ) {
         let app_state = init_test(cx);
         let fake_fs = app_state.fs.as_fake();
         fake_fs
@@ -7684,7 +7696,11 @@ mod tests {
         // `TestAppContext::dispatch_action` would wait until the tab is closed.
         window
             .update(cx, |_, window, cx| {
-                window.dispatch_action(Box::new(pane::CloseActiveItem::default()), cx)
+                let close = pane::CloseActiveItem {
+                    save_intent,
+                    close_pinned: false,
+                };
+                window.dispatch_action(Box::new(close), cx)
             })
             .unwrap();
         let text_on_disk = || {
