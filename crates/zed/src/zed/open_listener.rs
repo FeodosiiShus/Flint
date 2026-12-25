@@ -2697,12 +2697,19 @@ mod tests {
         assert_eq!(open_file_names(cx), [vec!["file.txt".to_string()]]);
         assert!(!has_ended(), "the file is still open");
 
-        cx.windows()[0]
-            .update(cx, |_, window, _| window.remove_window())
+        let window = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let pane = multi_workspace.workspace().read(cx).active_pane().clone();
+                pane.update(cx, |pane, cx| {
+                    pane.close_active_item(&Default::default(), window, cx)
+                })
+            })
+            .unwrap()
+            .await
             .unwrap();
         cx.run_until_parked();
-        cx.executor().advance_clock(Duration::from_secs(2));
-        cx.run_until_parked();
+        assert_eq!(open_file_names(cx), [Vec::<String>::new()]);
         assert!(has_ended());
     }
 
