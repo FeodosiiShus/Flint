@@ -283,10 +283,10 @@ fn main() {
         .background_executor()
         .spawn(installation_id(KeyValueStore::from_app_db(&app_db)));
 
-    let session = app.background_executor().spawn({
-        let db = KeyValueStore::from_app_db(&app_db);
-        async move { Session::new(Uuid::new_v4().to_string(), &db) }
-    });
+    let session = app.background_executor().spawn(Session::new(
+        Uuid::new_v4().to_string(),
+        KeyValueStore::from_app_db(&app_db),
+    ));
 
     let git_hosting_provider_registry = Arc::new(GitHostingProviderRegistry::new());
     let git_binary_path =

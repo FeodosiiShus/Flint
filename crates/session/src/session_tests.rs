@@ -15,7 +15,7 @@ async fn open_test_db(name: &'static str) -> KeyValueStore {
 async fn start_session(id: &str, db: &KeyValueStore, cx: &mut TestAppContext) {
     let connection = db::sqlez::thread_safe_connection::ThreadSafeConnection::clone(db);
     cx.update(|cx| cx.set_global(db::AppDatabase(connection)));
-    let session = Session::new(id.to_string(), db);
+    let session = Session::new(id.to_string(), db.clone()).await;
     let app_session = cx.new(|cx| AppSession::new(session, cx));
     app_session
         .update(cx, |app_session, cx| app_session.start(cx))
@@ -75,7 +75,7 @@ fn test_with_old_session_has_no_window_ids() {
 async fn session_new_with_empty_store_has_no_old_session(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let db = open_test_db("session_new_empty_store").await;
-    let session = Session::new("new-id".to_string(), &db);
+    let session = Session::new("new-id".to_string(), db).await;
     assert_eq!(session.id(), "new-id");
     assert_eq!(session.old_session_id, None);
 }
@@ -84,7 +84,7 @@ async fn session_new_with_empty_store_has_no_old_session(cx: &mut TestAppContext
 async fn session_new_with_empty_store_has_no_window_ids(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let db = open_test_db("session_new_empty_windows").await;
-    let session = Session::new("new-id".to_string(), &db);
+    let session = Session::new("new-id".to_string(), db).await;
     assert!(session.old_window_ids.is_none());
 }
 
@@ -95,7 +95,7 @@ async fn session_new_reads_previous_session_id(cx: &mut TestAppContext) {
     db.write_kvp(SESSION_ID_KEY.to_string(), "old-id".to_string())
         .await
         .unwrap();
-    let session = Session::new("current-id".to_string(), &db);
+    let session = Session::new("current-id".to_string(), db).await;
     assert_eq!(session.old_session_id.as_deref(), Some("old-id"));
 }
 
@@ -129,7 +129,7 @@ async fn session_new_second_instance_records_first_id(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let first_db = open_test_db("session_new_second_instance_a").await;
     start_session("first-id", &first_db, cx).await;
-    let second = Session::new("second-id".to_string(), &first_db);
+    let second = Session::new("second-id".to_string(), first_db).await;
     assert_eq!(second.old_session_id.as_deref(), Some("first-id"));
 }
 
@@ -140,7 +140,7 @@ async fn session_new_parses_window_stack_json(cx: &mut TestAppContext) {
     db.write_kvp(SESSION_WINDOW_STACK_KEY.to_string(), "[1,2,3]".to_string())
         .await
         .unwrap();
-    let session = Session::new("id".to_string(), &db);
+    let session = Session::new("id".to_string(), db).await;
     let ids = session
         .old_window_ids
         .unwrap()
@@ -157,7 +157,7 @@ async fn session_new_accepts_empty_window_stack_json(cx: &mut TestAppContext) {
     db.write_kvp(SESSION_WINDOW_STACK_KEY.to_string(), "[]".to_string())
         .await
         .unwrap();
-    let session = Session::new("id".to_string(), &db);
+    let session = Session::new("id".to_string(), db).await;
     assert!(
         session
             .old_window_ids
@@ -173,7 +173,7 @@ async fn session_new_ignores_invalid_window_stack_json(cx: &mut TestAppContext) 
     db.write_kvp(SESSION_WINDOW_STACK_KEY.to_string(), "not-json".to_string())
         .await
         .unwrap();
-    let session = Session::new("id".to_string(), &db);
+    let session = Session::new("id".to_string(), db).await;
     assert!(session.old_window_ids.is_none());
 }
 
@@ -187,7 +187,7 @@ async fn session_new_ignores_window_stack_wrong_json_shape(cx: &mut TestAppConte
     )
     .await
     .unwrap();
-    let session = Session::new("id".to_string(), &db);
+    let session = Session::new("id".to_string(), db).await;
     assert!(session.old_window_ids.is_none());
 }
 
@@ -198,7 +198,7 @@ async fn session_new_ignores_negative_window_ids_json(cx: &mut TestAppContext) {
     db.write_kvp(SESSION_WINDOW_STACK_KEY.to_string(), "[-1]".to_string())
         .await
         .unwrap();
-    let session = Session::new("id".to_string(), &db);
+    let session = Session::new("id".to_string(), db).await;
     assert!(session.old_window_ids.is_none());
 }
 
@@ -210,7 +210,7 @@ async fn session_new_does_not_delete_window_stack_entry(cx: &mut TestAppContext)
         .await
         .unwrap();
     let db_clone = db.clone();
-    let _session = Session::new("id".to_string(), &db);
+    let _session = Session::new("id".to_string(), db).await;
     assert_eq!(
         db_clone.read_kvp(SESSION_WINDOW_STACK_KEY).unwrap(),
         Some("[7]".to_string())
@@ -386,7 +386,7 @@ async fn a_second_copy_that_exits_does_not_replace_the_running_session(cx: &mut 
     db.write_kvp(SESSION_ID_KEY.to_string(), "running".to_string())
         .await
         .unwrap();
-    let second_copy = Session::new("second-copy".to_string(), &db);
+    let second_copy = Session::new("second-copy".to_string(), db.clone()).await;
     drop(second_copy);
     assert_eq!(
         db.read_kvp(SESSION_ID_KEY).unwrap().as_deref(),

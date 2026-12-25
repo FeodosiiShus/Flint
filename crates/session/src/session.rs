@@ -16,7 +16,7 @@ const SESSION_WINDOW_STACK_KEY: &str = "session_window_stack";
 
 impl Session {
     /// Reads what the last session stored. Its ID stays in place until [`AppSession::start`].
-    pub fn new(session_id: String, db: &KeyValueStore) -> Self {
+    pub async fn new(session_id: String, db: KeyValueStore) -> Self {
         let old_session_id = db.read_kvp(SESSION_ID_KEY).ok().flatten();
 
         let old_window_ids = db
