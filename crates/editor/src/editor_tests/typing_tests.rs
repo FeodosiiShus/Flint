@@ -1,5 +1,6 @@
 use futures::FutureExt as _;
 use gpui::ClipboardItem;
+use pretty_assertions::{assert_eq, assert_ne};
 use rand::{Rng as _, rngs::StdRng};
 
 use super::*;
@@ -26,7 +27,7 @@ async fn test_late_completions_stay_hidden_after_the_cursor_leaves(cx: &mut Test
     init_test(cx, |_| {});
     let mut cx = EditorLspTestContext::new_rust(completion_capabilities(), cx).await;
 
-    let mut respond_after = |cx: &mut EditorLspTestContext| {
+    let respond_after = |cx: &mut EditorLspTestContext| {
         let (respond, response_allowed) = oneshot::channel::<()>();
         let response_allowed = response_allowed.shared();
         cx.set_request_handler::<lsp::request::Completion, _, _>(move |_, params, _| {
@@ -109,7 +110,7 @@ async fn test_undoing_a_completion_before_its_import_arrives(cx: &mut TestAppCon
             },
         ])))
     });
-    let mut resolve_after = |cx: &mut EditorLspTestContext| {
+    let resolve_after = |cx: &mut EditorLspTestContext| {
         let (resolve, resolve_allowed) = oneshot::channel::<()>();
         let resolve_allowed = resolve_allowed.shared();
         cx.set_request_handler::<lsp::request::ResolveCompletionItem, _, _>(
