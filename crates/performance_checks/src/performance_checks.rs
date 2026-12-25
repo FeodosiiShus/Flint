@@ -19,6 +19,7 @@ pub use agents::OpenAgents;
 const LINES_PER_FUNCTION: usize = 8;
 const LINES_PER_CHANGE: usize = 40;
 const CONTEXT_LINE_COUNT: u32 = 3;
+const MAXIMUM_FRAMES_PER_CHARACTER: usize = 10;
 
 type AppContext = BenchAppContext<'static, 'static>;
 type WindowContext = BenchWindowContext<'static, 'static>;
@@ -109,17 +110,18 @@ impl ClosedEditor {
 
 impl OpenEditor {
     pub fn with_file(line_count: usize) -> Self {
-        ClosedEditor::with_file(line_count).open().settled()
+        ClosedEditor::with_file(line_count).open().still()
     }
 
     pub fn with_diff(file_count: usize, line_count: usize) -> Self {
         ClosedEditor::with_diff(file_count, line_count)
             .open()
-            .settled()
+            .still()
     }
 
-    fn settled(mut self) -> Self {
-        self.app.settle();
+    /// An editor in which nothing happens by itself.
+    fn still(mut self) -> Self {
+        self.app.settle_and_hold_timers();
         self
     }
 
@@ -132,9 +134,21 @@ impl OpenEditor {
                     editor.handle_input(character, window, cx);
                 });
             });
-            self.app.draw_scheduled_frames();
-            self.app.run_until_idle();
+            self.draw_until_still();
         }
+    }
+
+    /// Draws one frame for all that finished in the background since the last one, so that every
+    /// frame that is really needed counts, but not how fast the background threads were.
+    fn draw_until_still(&mut self) {
+        for _ in 0..MAXIMUM_FRAMES_PER_CHARACTER {
+            let has_drawn = self.app.draw_scheduled_frames();
+            self.app.run_until_idle_without_frames();
+            if !has_drawn {
+                return;
+            }
+        }
+        panic!("the editor doesn't stop drawing after a typed character");
     }
 
     pub fn scroll(&mut self, frame_count: usize, rows_per_frame: f64) {

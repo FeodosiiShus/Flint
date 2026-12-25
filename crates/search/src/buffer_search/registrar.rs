@@ -223,7 +223,10 @@ impl<A: Action> ActionExecutor<A> for WithResultsOrExternalQuery<A> {
         #[cfg(target_os = "macos")]
         let has_external_query = search_bar.pending_external_query.is_some();
 
-        if has_external_query || search_bar.active_match_index.is_some() {
+        if has_external_query
+            || search_bar.matches_outdated
+            || search_bar.active_match_index.is_some()
+        {
             self.0(search_bar, action, window, cx);
             true
         } else {
