@@ -3,6 +3,7 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -953,6 +954,213 @@ async fn invalid_image_falls_back_to_invalid_item_view_and_text_is_unsupported(
     let items_len = cx.read(|cx| workspace.read(cx).active_pane().read(cx).items_len());
     assert_eq!(items_len, 1, "an unsupported text file does not open a tab");
     assert!(cx.opened_url().is_none());
+}
+
+fn encoded_png(color: [u8; 4]) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(8, 8, image::Rgba(color))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("a PNG is encoded");
+    bytes.into_inner()
+}
+
+fn encoded_gif(colors: &[[u8; 4]]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::codecs::gif::GifEncoder::new(&mut bytes)
+        .encode_frames(colors.iter().map(|color| {
+            image::Frame::from_parts(
+                image::RgbaImage::from_pixel(8, 8, image::Rgba(*color)),
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(10, 1),
+            )
+        }))
+        .expect("a GIF is encoded");
+    bytes
+}
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+fn displayed_image(view: &Entity<ImageView>, cx: &mut VisualTestContext) -> Arc<RenderImage> {
+    draw_window(cx);
+    draw_window(cx);
+    view.update_in(cx, |view, window, cx| view.displayed_image(window, cx))
+        .expect("the tab shows an image")
+}
+
+fn is_in_atlas(image: &RenderImage, cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| window.has_image_atlas_entry(image))
+}
+
+async fn open_image(
+    workspace: &Entity<Workspace>,
+    worktree_id: WorktreeId,
+    file_name: &'static str,
+    cx: &mut VisualTestContext,
+) -> Entity<ImageView> {
+    open_path(workspace, worktree_id, file_name, false, cx)
+        .await
+        .downcast::<ImageView>()
+        .expect("active item is an ImageView")
+}
+
+#[gpui::test]
+async fn animated_images_play(cx: &mut TestAppContext) {
+    let (workspace, _project, worktree_id, cx) = open_workspace(
+        cx,
+        json!({}),
+        &[
+            ("/root/still.png", &encoded_png(RED)),
+            ("/root/moving.gif", &encoded_gif(&[RED, BLUE])),
+        ],
+    )
+    .await;
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+
+    for (file_name, expected_redraws) in [("still.png", 0), ("moving.gif", 3)] {
+        let view = open_image(&workspace, worktree_id, file_name, cx).await;
+        displayed_image(&view, cx);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        draw_window(cx);
+
+        let redraws = Rc::new(RefCell::new(0));
+        let _subscription = cx.update(|_, cx| {
+            cx.observe(&view, {
+                let redraws = redraws.clone();
+                move |_, _| *redraws.borrow_mut() += 1
+            })
+        });
+        for _ in 0..3 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            draw_window(cx);
+        }
+        assert_eq!(*redraws.borrow(), expected_redraws, "{file_name}");
+    }
+
+    let view = workspace
+        .read_with(cx, |workspace, cx| workspace.active_item(cx))
+        .and_then(|item| item.downcast::<ImageView>())
+        .expect("the GIF is the active tab");
+    let animation = displayed_image(&view, cx);
+    assert_eq!(animation.frame_count(), 2);
+    wait_until("the second frame is painted", || {
+        draw_window(cx);
+        is_in_atlas(&animation, cx)
+    });
+
+    open_image(&workspace, worktree_id, "still.png", cx).await;
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    draw_window(cx);
+    let redraws = Rc::new(RefCell::new(0));
+    let _subscription = cx.update(|_, cx| {
+        cx.observe(&view, {
+            let redraws = redraws.clone();
+            move |_, _| *redraws.borrow_mut() += 1
+        })
+    });
+    for _ in 0..3 {
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        draw_window(cx);
+    }
+    assert_eq!(*redraws.borrow(), 0, "a hidden animation stands still");
+}
+
+#[gpui::test]
+async fn closing_the_last_tab_of_an_image_releases_its_pixels(cx: &mut TestAppContext) {
+    let (workspace, _project, worktree_id, cx) =
+        open_workspace(cx, json!({}), &[("/root/photo.png", &encoded_png(RED))]).await;
+    let view = open_image(&workspace, worktree_id, "photo.png", cx).await;
+    let image = displayed_image(&view, cx);
+    drop(view);
+    assert!(is_in_atlas(&image, cx));
+
+    let first_pane = active_pane(&workspace, cx);
+    focus_pane(&first_pane, cx);
+    dispatch_pane_action(pane::SplitRight::default(), cx);
+    let second_pane = workspace.read_with(cx, |workspace, _| {
+        workspace
+            .panes()
+            .iter()
+            .find(|pane| **pane != first_pane)
+            .expect("splitting creates a second pane")
+            .clone()
+    });
+    let second_view = second_pane
+        .read_with(cx, |pane, _| pane.active_item())
+        .and_then(|item| item.downcast::<ImageView>())
+        .expect("the split shows the image");
+    let second_image = displayed_image(&second_view, cx);
+    drop(second_view);
+
+    focus_pane(&first_pane, cx);
+    dispatch_pane_action(pane::CloseActiveItem::default(), cx);
+    assert!(
+        is_in_atlas(&second_image, cx),
+        "the other tab still shows the image"
+    );
+
+    focus_pane(&second_pane, cx);
+    dispatch_pane_action(pane::CloseActiveItem::default(), cx);
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(workspace.items(cx).next().is_none(), "both tabs are closed");
+    });
+    assert!(!is_in_atlas(&image, cx), "the texture is released");
+    assert!(!is_in_atlas(&second_image, cx), "the texture is released");
+    let decoded = [Arc::downgrade(&image), Arc::downgrade(&second_image)];
+    drop((image, second_image));
+    assert!(
+        decoded.iter().all(|image| image.upgrade().is_none()),
+        "the decoded pixels are freed"
+    );
+}
+
+#[gpui::test]
+async fn an_image_that_changes_on_disk_replaces_the_old_one(cx: &mut TestAppContext) {
+    let (workspace, project, worktree_id, cx) =
+        open_workspace(cx, json!({}), &[("/root/photo.png", &encoded_png(RED))]).await;
+    let view = open_image(&workspace, worktree_id, "photo.png", cx).await;
+    let red = displayed_image(&view, cx);
+    assert!(is_red(&red));
+
+    let fs = project.read_with(cx, |project, _| project.fs().clone());
+    fs.as_fake()
+        .insert_file("/root/photo.png", encoded_png(BLUE))
+        .await;
+    cx.run_until_parked();
+    let blue = displayed_image(&view, cx);
+    assert!(is_blue(&blue));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert!(is_in_atlas(&blue, cx));
+    assert!(!is_in_atlas(&red, cx), "the old texture is released");
+    let red_pixels = Arc::downgrade(&red);
+    drop(red);
+    assert!(
+        red_pixels.upgrade().is_none(),
+        "the pixels of the old version are freed"
+    );
+}
+
+#[gpui::test]
+async fn an_image_that_cannot_be_decoded_shows_an_error(cx: &mut TestAppContext) {
+    let png = encoded_png(RED);
+    let (workspace, project, worktree_id, cx) =
+        open_workspace(cx, json!({}), &[("/root/half.png", &png[..png.len() / 2])]).await;
+    let view = open_image(&workspace, worktree_id, "half.png", cx).await;
+    draw_window(cx);
+    draw_window(cx);
+    assert!(
+        cx.debug_bounds("image-error").is_some(),
+        "the tab says that the file can't be shown"
+    );
+
+    let fs = project.read_with(cx, |project, _| project.fs().clone());
+    fs.as_fake().insert_file("/root/half.png", png).await;
+    cx.run_until_parked();
+    assert!(is_red(&displayed_image(&view, cx)));
+    assert!(cx.debug_bounds("image-error").is_none());
 }
 
 /// VP9 and Opus: a second of red, then a second of blue.
