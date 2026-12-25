@@ -27,9 +27,9 @@ use serde_json::json;
 use settings::{AutosaveSetting, SettingsStore};
 use util::path;
 use workspace::{
-    AppState, CloseProject, CloseWindow, MultiWorkspace, NewFile, OpenMode,
-    OpenOptions, SERIALIZATION_THROTTLE_TIME, Save, SaveAll, SaveAs, SaveWithoutFormat,
-    WorkspaceMatching, open_paths,
+    AppState, CloseProject, CloseWindow, MultiWorkspace, NewFile, OpenMode, OpenOptions,
+    SERIALIZATION_THROTTLE_TIME, Save, SaveAll, SaveAs, SaveWithoutFormat, WorkspaceMatching,
+    open_paths,
     pane::{
         ActivateNextItem, CloseActiveItem, CloseAllItems, CloseOtherItems, JoinAll,
         ReopenClosedItem, SplitDown, SplitRight,
@@ -46,6 +46,10 @@ const RESTARTS_WITHOUT_LOSS: usize = 2;
 /// Text is stored for a restart at most this long after it was typed: a first throttle can already
 /// be running, and the text then waits for the next one.
 const STORED_AFTER: Duration = SERIALIZATION_THROTTLE_TIME.saturating_mul(2);
+const _: () = assert!(
+    SERIALIZATION_THROTTLE_TIME.as_millis() <= 200,
+    "a crash would lose more of what was just typed"
+);
 const TIME_TO_SHORTEN: Duration = Duration::from_secs(45);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -113,12 +117,23 @@ impl Random {
     }
 }
 
-fn random_moves(seed: u64, count: usize) -> Vec<Move> {
+#[derive(Clone, Copy, PartialEq)]
+enum OtherPrograms {
+    None,
+    ChangeFiles,
+}
+
+fn random_moves(seed: u64, count: usize, other_programs: OtherPrograms) -> Vec<Move> {
     let mut random = Random(seed);
     let files = PROJECTS.len() * FILES.len();
     (0..count)
         .map(|_| {
-            let step = match random.below(100) {
+            // The steps of other programs come last.
+            let kinds = match other_programs {
+                OtherPrograms::None => 86,
+                OtherPrograms::ChangeFiles => 100,
+            };
+            let step = match random.below(kinds) {
                 0..=9 => Step::OpenFile(random.below(files)),
                 10..=12 => Step::NewFile,
                 13..=14 => Step::ReopenClosedTab,
@@ -167,6 +182,46 @@ fn random_moves(seed: u64, count: usize) -> Vec<Move> {
         .collect()
 }
 
+/// Why a mark doesn't have to exist any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Reason {
+    RemovedByUser,
+    ReloadedByUser,
+    Discarded,
+    Overwritten,
+    RemovedByAgent,
+    TypedJustBeforeCrash,
+}
+
+/// Shows that the model doesn't excuse every loss.
+#[derive(Clone, Debug, Default)]
+struct Tally {
+    typed: usize,
+    written_by_agent: usize,
+    given_up: BTreeMap<Reason, usize>,
+    alive_at_the_end: usize,
+    /// Marks that were only in a tab when the app ended, and had to come back from the database.
+    restored: usize,
+    restored_with_project: usize,
+    answers: BTreeMap<&'static str, usize>,
+}
+
+impl Tally {
+    fn add(&mut self, other: Tally) {
+        self.typed += other.typed;
+        self.written_by_agent += other.written_by_agent;
+        self.alive_at_the_end += other.alive_at_the_end;
+        self.restored += other.restored;
+        self.restored_with_project += other.restored_with_project;
+        for (reason, count) in other.given_up {
+            *self.given_up.entry(reason).or_default() += count;
+        }
+        for (answer, count) in other.answers {
+            *self.answers.entry(answer).or_default() += count;
+        }
+    }
+}
+
 struct Tab {
     window: WindowHandle<MultiWorkspace>,
     workspace: EntityId,
@@ -176,6 +231,7 @@ struct Tab {
     buffer: EntityId,
     path: Option<PathBuf>,
     text: String,
+    painted_text: Option<String>,
     is_dirty: bool,
     has_conflict: bool,
     is_active_in_pane: bool,
@@ -217,6 +273,7 @@ struct Usage<'a> {
     /// Nothing is left to do until time passes or something happens.
     is_idle: bool,
     log: Vec<String>,
+    tally: Tally,
 }
 
 fn marks(text: &str) -> BTreeSet<String> {
@@ -225,11 +282,7 @@ fn marks(text: &str) -> BTreeSet<String> {
         let Some(body) = piece.strip_suffix(';') else {
             continue;
         };
-        let digits = body
-            .chars()
-            .rev()
-            .take_while(char::is_ascii_digit)
-            .count();
+        let digits = body.chars().rev().take_while(char::is_ascii_digit).count();
         let Some(start) = body.len().checked_sub(digits + 1) else {
             continue;
         };
@@ -276,13 +329,14 @@ impl<'a> Usage<'a> {
             file_events_are_delayed: false,
             is_idle: true,
             log: vec![format!("start with autosave {autosave:?}")],
+            tally: Tally::default(),
         };
         let fs = this.app_state.fs.as_fake();
         for project in PROJECTS {
             fs.insert_tree(project, json!({ ".git": {} })).await;
         }
         for file in 0..PROJECTS.len() * FILES.len() {
-            let text = format!("{}\n", this.new_mark('a'));
+            let text = format!("{}\n", this.new_mark());
             fs.insert_file(file_path(file), text.into_bytes()).await;
         }
         this.cx.run_until_parked();
@@ -296,9 +350,10 @@ impl<'a> Usage<'a> {
         self.cx.executor().now()
     }
 
-    fn new_mark(&mut self, author: char) -> String {
+    fn new_mark(&mut self) -> String {
         self.next_mark += 1;
-        let mark = format!("{author}{};", self.next_mark);
+        self.tally.written_by_agent += 1;
+        let mark = format!("a{};", self.next_mark);
         self.alive.insert(mark.clone(), self.now());
         mark
     }
@@ -366,12 +421,12 @@ impl<'a> Usage<'a> {
                                 pane: pane_entity.entity_id(),
                                 item: item.item_id(),
                                 buffer: buffer.entity_id(),
-                                path: project::File::from_dyn(buffer.read(cx).file())
-                                    .map(|file| {
-                                        use language::LocalFile as _;
-                                        file.abs_path(cx)
-                                    }),
+                                path: project::File::from_dyn(buffer.read(cx).file()).map(|file| {
+                                    use language::LocalFile as _;
+                                    file.abs_path(cx)
+                                }),
                                 text: buffer.read(cx).text(),
+                                painted_text: editor.read(cx).painted_text(),
                                 is_dirty: item.is_dirty(cx),
                                 has_conflict: item.has_conflict(cx),
                                 is_active_in_pane,
@@ -482,9 +537,7 @@ impl<'a> Usage<'a> {
         let ended_at = self.now();
         let files = self.files();
         let database = db::AppDatabase::test_new();
-        let source = self
-            .cx
-            .read(|cx| db::AppDatabase::global(cx).clone());
+        let source = self.cx.read(|cx| db::AppDatabase::global(cx).clone());
         database
             .0
             .write(move |destination| source.backup_main(destination))
@@ -545,16 +598,27 @@ impl<'a> Usage<'a> {
         self.cx.run_until_parked();
 
         let seen = self.seen_marks();
+        let on_disk = self.marks_on_disk();
+        self.tally.restored += self
+            .alive
+            .keys()
+            .filter(|mark| seen.contains(*mark) && !on_disk.contains(*mark))
+            .count();
         for stored in self.stored.values_mut() {
             stored.returns_at_launch = false;
         }
         if crashed {
-            let stored = &self.stored;
-            self.alive.retain(|mark, typed_at| {
-                seen.contains(mark)
-                    || stored.contains_key(mark)
-                    || ended_at.duration_since(*typed_at) >= STORED_AFTER
-            });
+            let not_stored_yet = self
+                .alive
+                .iter()
+                .filter(|(mark, typed_at)| {
+                    !seen.contains(*mark)
+                        && !self.stored.contains_key(*mark)
+                        && ended_at.duration_since(**typed_at) < STORED_AFTER
+                })
+                .map(|(mark, _)| mark.clone())
+                .collect::<Vec<_>>();
+            self.give_up(Reason::TypedJustBeforeCrash, not_stored_yet);
         }
         for (roots, marks) in closing_projects {
             for mark in marks.difference(&seen) {
@@ -567,8 +631,7 @@ impl<'a> Usage<'a> {
         for mark in &seen {
             self.stored.remove(mark);
         }
-        self.stored
-            .retain(|_, stored| !stored.roots.is_empty());
+        self.stored.retain(|_, stored| !stored.roots.is_empty());
         Ok(())
     }
 
@@ -580,11 +643,36 @@ impl<'a> Usage<'a> {
         seen
     }
 
-    fn give_up(&mut self, marks: impl IntoIterator<Item = String>) {
+    fn give_up(&mut self, reason: Reason, marks: impl IntoIterator<Item = String>) {
         for mark in marks {
-            self.alive.remove(&mark);
             self.stored.remove(&mark);
+            if self.alive.remove(&mark).is_some() {
+                *self.tally.given_up.entry(reason).or_default() += 1;
+            }
         }
+    }
+
+    /// Marks that another program took off the disk, unless they are in a tab with unsaved edits:
+    /// there the user decides which side stays.
+    fn removed_by_agent(&mut self, before: &BTreeMap<PathBuf, String>) {
+        let after = self.marks_on_disk();
+        let mut kept = after;
+        for tab in self.tabs() {
+            let is_unsaved = tab.is_dirty || tab.has_conflict;
+            let was_written = tab
+                .path
+                .as_ref()
+                .is_some_and(|path| before.get(path) == Some(&tab.text));
+            if is_unsaved && !was_written {
+                kept.extend(marks(&tab.text));
+            }
+        }
+        let removed = before
+            .values()
+            .flat_map(|text| marks(text))
+            .filter(|mark| !kept.contains(mark))
+            .collect::<Vec<_>>();
+        self.give_up(Reason::RemovedByAgent, removed);
     }
 
     /// Lets the user change the text of the active tab on purpose.
@@ -595,7 +683,10 @@ impl<'a> Usage<'a> {
         let (Some(before), Some(after)) = (before, after) else {
             return;
         };
-        self.give_up(before.difference(&after).cloned().collect::<Vec<_>>());
+        self.give_up(
+            Reason::RemovedByUser,
+            before.difference(&after).cloned().collect::<Vec<_>>(),
+        );
         let now = self.now();
         for mark in after.difference(&before) {
             self.alive.insert(mark.clone(), now);
@@ -610,6 +701,7 @@ impl<'a> Usage<'a> {
             return Ok(());
         }
         self.next_mark += 1;
+        self.tally.typed += 1;
         let mark = format!("u{};", self.next_mark);
         self.log.push(format!("  types {mark}"));
         self.edit(|this| {
@@ -621,8 +713,8 @@ impl<'a> Usage<'a> {
                 })
                 .ok();
             for character in mark.chars() {
-                let keystroke = Keystroke::parse(&character.to_string())
-                    .expect("a character is a keystroke");
+                let keystroke =
+                    Keystroke::parse(&character.to_string()).expect("a character is a keystroke");
                 this.cx.dispatch_keystroke(window.into(), keystroke);
             }
         });
@@ -679,6 +771,7 @@ impl<'a> Usage<'a> {
         let answers = answers_to(&message);
         let answer = answers[choice % answers.len()];
         self.log.push(format!("  {message:?}: {answer}"));
+        *self.tally.answers.entry(answer).or_default() += 1;
 
         let tabs = self.tabs();
         let closing = self
@@ -721,15 +814,21 @@ impl<'a> Usage<'a> {
             "Discard Edits" => {
                 let on_disk = self.marks_on_disk();
                 for tab in asked {
-                    let gone = marks(&tab.text).difference(&on_disk).cloned().collect::<Vec<_>>();
-                    self.give_up(gone);
+                    let gone = marks(&tab.text)
+                        .difference(&on_disk)
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    self.give_up(Reason::Discarded, gone);
                 }
             }
             "Overwrite" | "Save" if !message.contains("contains unsaved edits") => {
                 for tab in asked {
                     if let Some(text) = tab.path.as_ref().and_then(|path| on_disk.get(path)) {
                         let kept = marks(&tab.text);
-                        self.give_up(marks(text).difference(&kept).cloned().collect::<Vec<_>>());
+                        self.give_up(
+                            Reason::Overwritten,
+                            marks(text).difference(&kept).cloned().collect::<Vec<_>>(),
+                        );
                     }
                 }
             }
@@ -747,8 +846,11 @@ impl<'a> Usage<'a> {
             }
         }
         for tab in discarded {
-            let gone = marks(&tab.text).difference(&kept).cloned().collect::<Vec<_>>();
-            self.give_up(gone);
+            let gone = marks(&tab.text)
+                .difference(&kept)
+                .cloned()
+                .collect::<Vec<_>>();
+            self.give_up(Reason::Discarded, gone);
         }
     }
 
@@ -779,7 +881,10 @@ impl<'a> Usage<'a> {
                 replaced.extend(marks(&tab.text));
             }
         }
-        self.give_up(replaced.difference(&saved).cloned().collect::<Vec<_>>());
+        self.give_up(
+            Reason::Overwritten,
+            replaced.difference(&saved).cloned().collect::<Vec<_>>(),
+        );
         self.cx.simulate_new_path_selection(|_| Some(path));
     }
 
@@ -796,7 +901,11 @@ impl<'a> Usage<'a> {
         let from = tabs[from % tabs.len()].1.center();
         let to = tabs[to % tabs.len()].1.center();
         cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_move(from + gpui::point(gpui::px(8.), gpui::px(0.)), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            from + gpui::point(gpui::px(8.), gpui::px(0.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
         cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     }
@@ -804,15 +913,14 @@ impl<'a> Usage<'a> {
     /// Runs a change of another program. Marks that its last moment took off the disk were removed
     /// by it, and not by the app.
     async fn agent(&mut self, change: Task<anyhow::Result<()>>) {
-        let mut before = self.marks_on_disk();
+        let mut before = self.files();
         while !change.is_ready() {
-            before = self.marks_on_disk();
+            before = self.files();
             if !self.cx.executor().tick() {
                 break;
             }
         }
-        let after = self.marks_on_disk();
-        self.give_up(before.difference(&after).cloned().collect::<Vec<_>>());
+        self.removed_by_agent(&before);
     }
 
     async fn agent_writes(&mut self, path: PathBuf, text: String) {
@@ -823,14 +931,13 @@ impl<'a> Usage<'a> {
                 .await
                 .expect("the folder can be created");
         }
-        let before = self.marks_on_disk();
+        let before = self.files();
         self.app_state
             .fs
             .as_fake()
             .insert_file(path, text.into_bytes())
             .await;
-        let after = self.marks_on_disk();
-        self.give_up(before.difference(&after).cloned().collect::<Vec<_>>());
+        self.removed_by_agent(&before);
     }
 
     async fn perform(&mut self, step: Step) -> Result<(), String> {
@@ -935,7 +1042,7 @@ impl<'a> Usage<'a> {
                         .difference(&on_disk)
                         .cloned()
                         .collect::<Vec<_>>();
-                    self.give_up(gone);
+                    self.give_up(Reason::ReloadedByUser, gone);
                     self.dispatch(editor::actions::ReloadFile);
                 }
             }
@@ -1042,13 +1149,13 @@ impl<'a> Usage<'a> {
             }
             Step::AgentAppends(file) => {
                 let path = file_path(file);
-                let mark = self.new_mark('a');
+                let mark = self.new_mark();
                 let mut text = self.files().remove(&path).unwrap_or_default();
                 text.push_str(&format!("{mark}\n"));
                 self.agent_writes(path, text).await;
             }
             Step::AgentReplaces(file) => {
-                let mark = self.new_mark('a');
+                let mark = self.new_mark();
                 self.agent_writes(file_path(file), format!("{mark}\n"))
                     .await;
             }
@@ -1100,7 +1207,7 @@ impl<'a> Usage<'a> {
             Step::AgentSwitchesBranch => {
                 let mut head = Vec::new();
                 for (file, name) in FILES.iter().enumerate() {
-                    let text = format!("{}\n", self.new_mark('a'));
+                    let text = format!("{}\n", self.new_mark());
                     self.agent_writes(file_path(file), text.clone()).await;
                     head.push((*name, text));
                 }
@@ -1136,7 +1243,9 @@ impl<'a> Usage<'a> {
             .is_some_and(|closing| closing.kind == ClosingKind::App);
         for mark in self.alive.keys() {
             if seen.contains(mark) {
-                self.stored.remove(mark);
+                if self.stored.remove(mark).is_some() {
+                    self.tally.restored_with_project += 1;
+                }
                 continue;
             }
             if let Some(stored) = self.stored.get(mark) {
@@ -1150,8 +1259,7 @@ impl<'a> Usage<'a> {
                 continue;
             }
             let closed_with_project = self.last_tabs.iter().find(|tab| {
-                marks(&tab.text).contains(mark)
-                    && !self.workspace_is_open(tab.workspace)
+                marks(&tab.text).contains(mark) && !self.workspace_is_open(tab.workspace)
             });
             if let Some(tab) = closed_with_project
                 && (!tab.roots.is_empty() || returns_at_launch)
@@ -1170,9 +1278,28 @@ impl<'a> Usage<'a> {
                 .iter()
                 .find(|tab| marks(&tab.text).contains(mark))
                 .map(|tab| (tab.path.clone(), tab.is_dirty, tab.has_conflict));
+            let author = if mark.starts_with('a') {
+                "written by another program"
+            } else {
+                "typed by the user"
+            };
             return Err(format!(
-                "{mark} is lost: it is in no file and in no tab. Last in the tab {last_seen:?}"
+                "{mark}, {author}, is lost: it is in no file and in no tab. Last in the tab {last_seen:?}"
             ));
+        }
+
+        if self.is_idle {
+            for tab in &tabs {
+                if tab.is_active
+                    && let Some(painted) = &tab.painted_text
+                    && *painted != tab.text
+                {
+                    return Err(format!(
+                        "the screen shows {painted:?}, but the tab has {:?}",
+                        tab.text
+                    ));
+                }
+            }
         }
 
         if is_settled && !self.file_events_are_delayed && !self.asks() {
@@ -1267,7 +1394,9 @@ impl<'a> Usage<'a> {
         }
         self.cx.executor().advance_clock(Duration::from_secs(1));
         self.settle(None).await?;
-        self.check(true)
+        self.check(true)?;
+        self.tally.alive_at_the_end = self.alive.len();
+        Ok(())
     }
 }
 
@@ -1311,7 +1440,7 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
     }
 }
 
-fn replay(seed: u64, moves: &[Move]) -> Result<(), Failure> {
+fn replay(seed: u64, moves: &[Move]) -> Result<Tally, Failure> {
     let log = std::sync::Mutex::new(Vec::new());
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
         let dispatcher = TestDispatcher::new(seed);
@@ -1327,7 +1456,8 @@ fn replay(seed: u64, moves: &[Move]) -> Result<(), Failure> {
                     usage.check(waited && ticks.is_none())?;
                     *log.lock().expect("no other thread logs") = usage.log.clone();
                 }
-                usage.finish().await
+                usage.finish().await?;
+                Ok(usage.tally.clone())
             }
             .await;
             *log.lock().expect("no other thread logs") = usage.log.clone();
@@ -1344,7 +1474,7 @@ fn replay(seed: u64, moves: &[Move]) -> Result<(), Failure> {
         result
     }));
     let message = match result {
-        Ok(Ok(())) => return Ok(()),
+        Ok(Ok(tally)) => return Ok(tally),
         Ok(Err(message)) => message,
         Err(payload) => format!("panicked: {}", panic_message(payload)),
     };
@@ -1371,7 +1501,7 @@ fn shorten(seed: u64, mut moves: Vec<Move>, mut failure: Failure) -> (Vec<Move>,
                     moves = fewer;
                     failure = shorter;
                 }
-                Ok(()) => start += size,
+                Ok(_) => start += size,
             }
         }
         size /= 2;
@@ -1379,10 +1509,11 @@ fn shorten(seed: u64, mut moves: Vec<Move>, mut failure: Failure) -> (Vec<Move>,
     (moves, failure)
 }
 
-fn use_at_random(seed: u64) {
-    let moves = random_moves(seed, STEPS_PER_RUN);
-    let Err(failure) = replay(seed, &moves) else {
-        return;
+fn use_at_random(seed: u64, other_programs: OtherPrograms) -> Tally {
+    let moves = random_moves(seed, STEPS_PER_RUN, other_programs);
+    let failure = match replay(seed, &moves) {
+        Ok(tally) => return tally,
+        Err(failure) => failure,
     };
     let first_message = failure.message.clone();
     let (moves, failure) = shorten(seed, moves, failure);
@@ -1398,10 +1529,22 @@ fn use_at_random(seed: u64) {
     );
 }
 
+fn use_with_seeds(count: u64, other_programs: OtherPrograms) {
+    let mut tally = Tally::default();
+    let (seeds, _) = gpui::calculate_seeds(count, &[]);
+    for seed in seeds {
+        eprintln!("seed = {seed}");
+        tally.add(use_at_random(seed, other_programs));
+    }
+    eprintln!("{tally:#?}");
+}
+
 #[test]
 fn test_random_use_loses_no_edits() {
-    let (seeds, _) = gpui::calculate_seeds(8, &[]);
-    for seed in seeds {
-        use_at_random(seed);
-    }
+    use_with_seeds(4, OtherPrograms::None);
+}
+
+#[test]
+fn test_random_use_next_to_other_programs_loses_no_edits() {
+    use_with_seeds(4, OtherPrograms::ChangeFiles);
 }
