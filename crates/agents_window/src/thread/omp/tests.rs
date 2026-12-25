@@ -1733,6 +1733,20 @@ fn bash_shows_its_output_without_timing_notes() {
 }
 
 #[test]
+fn a_failed_edit_without_a_file_says_that_it_failed() {
+    let mut edit = omp_tool("edit", ToolCallStatus::Failed, json!({"input": "?"}), None);
+    edit.title = "edit".into();
+    assert_eq!(tool_view(&edit).unwrap().label.as_ref(), "Edit failed");
+
+    edit.title = "Edit a.rs".into();
+    assert!(tool_view(&edit).is_none(), "omp's own title is kept");
+
+    edit.title = "edit".into();
+    edit.status = ToolCallStatus::InProgress;
+    assert!(tool_view(&edit).is_none());
+}
+
+#[test]
 fn a_failed_tool_shows_the_error_like_any_agent() {
     let tool = omp_tool(
         "bash",
@@ -4213,12 +4227,15 @@ mt_body_case!(
     }
 );
 mt_body_case!(
-    bash_matrix_body_failed_default,
+    bash_matrix_body_failed_keeps_command_and_error,
     "bash",
     ToolCallStatus::Failed,
     json!({"command": "ls"}),
     Some(json!({"content": [{"type": "text", "text": "err"}]})),
-    OmpToolBody::Default
+    OmpToolBody::Command {
+        command: "ls".into(),
+        output: Some("err".into())
+    }
 );
 mt_body_case!(
     bash_matrix_body_pending_keeps_early_output,

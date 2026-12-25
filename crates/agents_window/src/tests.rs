@@ -972,6 +972,41 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    async fn closing_in_the_changes_panel_takes_its_tab_before_the_session(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        let session = add_session(&view, Harness::ClaudeCode, "first", &mut cx);
+        let session_view = view.read_with(&cx, |this, _| {
+            this.session(session)
+                .map(|session| session.view.clone())
+                .expect("the session was just added")
+        });
+        session_view.update_in(&mut cx, |view, window, cx| {
+            view.toggle_review(&ToggleReview, window, cx);
+        });
+        draw(&mut cx);
+        settle_motion(&mut cx);
+        draw(&mut cx);
+        let panel = cx
+            .debug_bounds("agents-inspector")
+            .expect("the panel is open");
+        cx.simulate_click(panel.center(), gpui::Modifiers::none());
+
+        cx.dispatch_action(CloseSession);
+        draw(&mut cx);
+        settle_motion(&mut cx);
+        draw(&mut cx);
+        assert_eq!(cx.debug_bounds("agents-inspector"), None);
+        assert_eq!(titles(&view, &mut cx), ["first"]);
+
+        cx.dispatch_action(CloseSession);
+        assert!(titles(&view, &mut cx).is_empty());
+    }
+
+    #[gpui::test]
     async fn the_title_names_the_folder_and_the_branch_it_is_on_now(cx: &mut TestAppContext) {
         let app_state = init(cx);
         let fs = app_state.fs.clone();

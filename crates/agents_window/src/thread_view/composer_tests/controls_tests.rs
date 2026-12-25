@@ -2430,10 +2430,23 @@ fn open_asking<'a>(
         },
     ));
     let (view, cx) = open(Harness::Omp, &launcher, app_state, cx);
+    ask_before_commands(&view, cx);
     cx.simulate_input("go");
     cx.simulate_keystrokes("enter");
     draw(cx);
     (launcher, view, cx)
+}
+
+fn ask_before_commands(view: &Entity<ThreadView>, cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.restore_options(vec![crate::thread::sessions::ChosenOption {
+                option: "flint_approvals".into(),
+                value: "ask".into(),
+            }]);
+            cx.notify();
+        })
+    });
 }
 
 fn approval_request(details: &str, options: &[&str]) -> Value {
@@ -2679,15 +2692,7 @@ async fn an_omp_command_that_waits_for_approval_is_shown_once(cx: &mut TestAppCo
         },
     ));
     let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
-    view.update(cx, |view, cx| {
-        view.thread.update(cx, |thread, cx| {
-            thread.restore_options(vec![crate::thread::sessions::ChosenOption {
-                option: "flint_approvals".into(),
-                value: "ask".into(),
-            }]);
-            cx.notify();
-        })
-    });
+    ask_before_commands(&view, cx);
     cx.simulate_input("go");
     cx.simulate_keystrokes("enter");
     draw(cx);

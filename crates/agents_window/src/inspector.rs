@@ -26,7 +26,7 @@ use ui::{
 use util::ResultExt as _;
 
 use crate::{
-    ToggleReview,
+    CloseSession, ToggleReview,
     sidebar::search_field,
     text_style::AgentText,
     thread::{AgentThread, DiffLine, DiffState, FileDiff},
@@ -385,6 +385,13 @@ impl Inspector {
             self.close_with_last_tab(cx);
         }
         cx.notify();
+    }
+
+    fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_file.clone() {
+            Some(path) => self.close_file(&path, window, cx),
+            None => self.close_changes(cx),
+        }
     }
 
     fn close_changes(&mut self, cx: &mut Context<Self>) {
@@ -1401,6 +1408,9 @@ impl Render for Inspector {
         div()
             .key_context("Inspector")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
+                this.close_active_tab(window, cx);
+            }))
             .debug_selector(|| "agents-inspector".into())
             .w(width)
             .min_w_0()

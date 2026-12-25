@@ -29,13 +29,14 @@ use crate::{
     harness::Harness,
     thread::{
         ComputedDiff, Subagent, SubagentStatus, ToolEntry,
-        command_summary::untitled_command,
+        command_summary::{cut_to, untitled_command},
         omp::{Answer, OmpToolBody, Source, TodoPhase},
     },
 };
 
 /// How many lines of a file or a search an omp tool shows before it cuts them.
 const MAX_OMP_LINES: usize = 80;
+const MAX_REASON_CHARS: usize = 80;
 
 /// Whose way of reading a tool call is used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +93,22 @@ pub(super) enum ToolSection {
 }
 
 fn summarize(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
+    let mut summary = summary_in(look, tool);
+    if summary.detail.is_none() && tool.status == ToolCallStatus::Failed && tool.failure.is_none() {
+        summary.detail = failure_reason(tool);
+    }
+    summary
+}
+
+fn failure_reason(tool: &ToolEntry) -> Option<SharedString> {
+    let reason = shown_output(tool)?
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("```"))?;
+    Some(cut_to(reason.to_string(), MAX_REASON_CHARS).into())
+}
+
+fn summary_in(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
     let counts = if tool.diffs.is_empty() {
         None
     } else {

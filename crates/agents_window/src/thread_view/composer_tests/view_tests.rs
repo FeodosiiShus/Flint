@@ -1115,6 +1115,49 @@ async fn the_model_list_opens_on_the_model_in_use(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_failed_step_says_why_on_its_line(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let step = |output: &str, failure: Option<crate::thread::ToolFailure>| {
+        let ThreadEntry::Tool(mut tool) = read_tool(1, ToolCallStatus::Failed) else {
+            panic!("a tool is expected");
+        };
+        tool.output = Some(output.to_string().into());
+        tool.failure = failure;
+        ThreadEntry::Tool(tool)
+    };
+    let mut reason = |entry: ThreadEntry| {
+        push_entries(&view, cx, vec![entry]);
+        view.read_with(cx, |view, cx| {
+            let thread = view.thread.read(cx);
+            let Some(ThreadEntry::Tool(tool)) = thread.entries.iter().last() else {
+                panic!("the tool was just added");
+            };
+            super::super::tool_body::ToolCache::default()
+                .prepare(None, super::super::tool_body::ToolLook::Plain, tool, false)
+                .summary
+                .detail
+                .clone()
+        })
+    };
+    assert_eq!(
+        reason(step("```\n\nNo such file: a.rs\nTry again\n```", None)).as_deref(),
+        Some("No such file: a.rs")
+    );
+    assert_eq!(
+        reason(step(&"long ".repeat(40), None)).map(|reason| reason.chars().count()),
+        Some(80)
+    );
+    assert_eq!(reason(step("   ", None)), None);
+    assert_eq!(
+        reason(step("Stopped", Some(crate::thread::ToolFailure::Cancelled))),
+        None,
+        "the row already says that it was stopped"
+    );
+}
+
+#[gpui::test]
 async fn an_unchanged_tool_is_worked_out_once(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));

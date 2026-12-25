@@ -391,6 +391,9 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
             })
         }
         "eval" => eval_view(tool, done),
+        "edit" if failed && &*tool.title == name => {
+            Some(view("Edit failed".into(), None, OmpToolBody::Default))
+        }
         "wait" => {
             let (label, outcome) = waited_view(details, done);
             Some(view(label, outcome, OmpToolBody::Default))

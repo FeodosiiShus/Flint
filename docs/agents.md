@@ -117,7 +117,7 @@ To copy the address of a link in an answer, right-click it and choose Copy Link.
 | ----------------- | --------------------------------------- |
 | ``⌘` ``, ``⇧⌘` `` | Next or previous window                 |
 | `⌘N`              | New session                             |
-| `⌘W`              | Close the session                       |
+| `⌘W`              | Close the session, or the open tab of the changes panel while the keyboard is there |
 | `⇧⌘]`, `⇧⌘[`      | Next or previous session                |
 | `⌃Tab`            | Switch between recent sessions          |
 | `F2`              | Rename the session                      |
