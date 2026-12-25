@@ -2226,6 +2226,54 @@ async fn test_files_load_when_the_scanner_restarts(cx: &mut TestAppContext) {
     }
 }
 
+/// The project search loads ignored folders before it lists their files, and operations on files
+/// wait until the tree shows their result.
+#[gpui::test(iterations = 20)]
+async fn test_requests_wait_for_the_scanner_that_replaces_theirs(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(
+        "/root",
+        json!({
+            ".git": {},
+            ".gitignore": "ignored",
+            "ignored": { "nested": { "a.txt": "" } },
+            "deleted.txt": "",
+        }),
+    )
+    .await;
+    let tree = scanned_worktree("/root", fs.clone(), cx).await;
+
+    let (mut loaded, deleted) = tree.update(cx, |tree, cx| {
+        let deleted = tree.entry_for_path(rel_path("deleted.txt")).unwrap().id;
+        let loaded = tree
+            .as_local()
+            .unwrap()
+            .add_path_prefix_to_scan(rel_path("ignored").into());
+        (loaded, tree.delete_entry(deleted, cx).unwrap())
+    });
+    cx.executor().simulate_random_delay().await;
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.project.worktree.file_scan_exclusions =
+                Some(SplicingVec::from(vec!["**/excluded".to_string()]));
+        });
+    });
+
+    loaded.recv().await;
+    tree.read_with(cx, |tree, _| {
+        assert!(
+            tree.entry_for_path(rel_path("ignored/nested/a.txt"))
+                .is_some(),
+            "the ignored folder is not loaded"
+        );
+    });
+    deleted.await.unwrap();
+    tree.read_with(cx, |tree, _| {
+        assert!(tree.entry_for_path(rel_path("deleted.txt")).is_none());
+    });
+}
+
 #[gpui::test]
 async fn test_open_gitignored_files(cx: &mut TestAppContext) {
     init_test(cx);
