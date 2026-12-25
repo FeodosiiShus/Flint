@@ -1,9 +1,13 @@
 use std::{
+    cell::Cell,
     collections::{BTreeSet, HashMap},
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
+use futures::StreamExt as _;
 use gpui::{
     Action as _, AppContext as _, Entity, Focusable as _, SharedString, TestAppContext,
     UpdateGlobal as _, VisualTestContext, px,
@@ -462,4 +466,85 @@ async fn test_language_services_panel_toggle_focus_action_toggles_the_panel(
             "the second toggle returns focus to the center"
         );
     });
+}
+
+#[gpui::test]
+async fn test_button_shows_that_a_server_loads_the_project(cx: &mut TestAppContext) {
+    let (workspace, panel, cx) = build_panel(cx).await;
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let languages = project.read_with(cx, |project, _| project.languages().clone());
+    languages.add(language::rust_lang());
+    let mut servers = languages.register_fake_lsp(
+        "Rust",
+        language::FakeLspAdapter {
+            name: "rust-analyzer",
+            disk_based_diagnostics_progress_token: Some("flycheck".into()),
+            ..language::FakeLspAdapter::default()
+        },
+    );
+    let _file = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/project/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    let server = servers.next().await.unwrap();
+    cx.run_until_parked();
+    let shown = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.debug_bounds("tool_window_button_activity").is_some()
+    };
+    let wait = |milliseconds, cx: &mut VisualTestContext| {
+        cx.executor()
+            .advance_clock(Duration::from_millis(milliseconds));
+        cx.run_until_parked();
+    };
+    assert!(!shown(cx));
+
+    server.start_progress("short").await;
+    wait(200, cx);
+    server.end_progress("short");
+    wait(1000, cx);
+    assert!(!shown(cx), "a short step doesn't flash");
+
+    server.start_progress("flycheck").await;
+    wait(1000, cx);
+    assert!(!shown(cx), "a check after a save is not loading");
+    server.end_progress("flycheck");
+
+    server.start_progress("indexing").await;
+    wait(400, cx);
+    assert!(shown(cx));
+    let activity = panel.read_with(cx, |panel, cx| panel.activity(cx));
+    assert!(
+        activity
+            .as_ref()
+            .is_some_and(|activity| activity.starts_with("rust-analyzer")),
+        "{activity:?}"
+    );
+
+    let redraws = Rc::new(Cell::new(0));
+    let _observation = cx.update(|_, cx| {
+        let redraws = redraws.clone();
+        cx.observe(&panel, move |_, _| redraws.set(redraws.get() + 1))
+    });
+    for _ in 0..5 {
+        server.end_progress("indexing");
+        wait(400, cx);
+        assert!(shown(cx), "gaps between the steps don't hide it");
+        server.start_progress("indexing").await;
+        wait(400, cx);
+    }
+    assert_eq!(redraws.get(), 0, "steps that look the same draw nothing");
+
+    server.end_progress("indexing");
+    wait(1000, cx);
+    assert!(!shown(cx));
+    assert_eq!(redraws.get(), 1);
+    wait(60_000, cx);
+    assert_eq!(
+        redraws.get(),
+        1,
+        "nothing is drawn while the server is idle"
+    );
 }
