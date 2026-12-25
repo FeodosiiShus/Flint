@@ -25,6 +25,7 @@ use language::LanguageName;
 use lsp::LanguageServerName;
 use moka::sync::Cache;
 use node_runtime::NodeRuntime;
+use parking_lot::Mutex;
 use release_channel::ReleaseChannel;
 use semver::Version;
 use settings::Settings;
@@ -47,6 +48,7 @@ use wit::Extension;
 
 pub struct WasmHost {
     engine: Engine,
+    epoch_ticker: EpochTicker,
     release_channel: ReleaseChannel,
     http_client: Arc<dyn HttpClient>,
     node_runtime: NodeRuntime,
@@ -463,7 +465,7 @@ type ExtensionCall = Box<
     dyn Send + for<'a> FnOnce(&'a mut Extension, &'a mut Store<WasmState>) -> BoxFuture<'a, ()>,
 >;
 
-fn wasm_engine(executor: &BackgroundExecutor) -> wasmtime::Engine {
+fn wasm_engine() -> wasmtime::Engine {
     static WASM_ENGINE: OnceLock<wasmtime::Engine> = OnceLock::new();
     WASM_ENGINE
         .get_or_init(|| {
@@ -480,35 +482,77 @@ fn wasm_engine(executor: &BackgroundExecutor) -> wasmtime::Engine {
             // back to the executor at regular intervals.
             config.epoch_interruption(true);
 
-            let engine = wasmtime::Engine::new(&config).unwrap();
-
-            // It might be safer to do this on a non-async thread to make sure it makes progress
-            // regardless of if extensions are blocking.
-            // However, due to our current setup, this isn't a likely occurrence and we'd rather
-            // not have a dedicated thread just for this. If it becomes an issue, we can consider
-            // creating a separate thread for epoch interruption.
-            let engine_ref = engine.weak();
-            let executor2 = executor.clone();
-            executor
-                .spawn(async move {
-                    // Somewhat arbitrary interval, as it isn't a guaranteed interval.
-                    // But this is a rough upper bound for how long the extension execution can block on
-                    // `Future::poll`.
-                    const EPOCH_INTERVAL: Duration = Duration::from_millis(100);
-                    loop {
-                        executor2.timer(EPOCH_INTERVAL).await;
-                        // Exit the loop and thread once the engine is dropped.
-                        let Some(engine) = engine_ref.upgrade() else {
-                            break;
-                        };
-                        engine.increment_epoch();
-                    }
-                })
-                .detach();
-
-            engine
+            wasmtime::Engine::new(&config).unwrap()
         })
         .clone()
+}
+
+/// Advances the epochs of the engine while extensions run, which makes them yield. Extensions are
+/// idle most of the time, and then there is no timer that wakes up the processor.
+#[derive(Clone)]
+struct EpochTicker {
+    engine: Engine,
+    executor: BackgroundExecutor,
+    state: Arc<Mutex<EpochTickerState>>,
+}
+
+#[derive(Default)]
+struct EpochTickerState {
+    running_calls: usize,
+    is_ticking: bool,
+}
+
+/// Counts as one running call until it is dropped.
+struct RunningCall(Arc<Mutex<EpochTickerState>>);
+
+impl Drop for RunningCall {
+    fn drop(&mut self) {
+        self.0.lock().running_calls -= 1;
+    }
+}
+
+impl EpochTicker {
+    // Somewhat arbitrary, and a rough upper bound for how long the extension execution can block
+    // on `Future::poll`.
+    const INTERVAL: Duration = Duration::from_millis(100);
+
+    fn new(engine: Engine, executor: BackgroundExecutor) -> Self {
+        Self {
+            engine,
+            executor,
+            state: Arc::default(),
+        }
+    }
+
+    fn start_call(&self) -> RunningCall {
+        let mut state = self.state.lock();
+        state.running_calls += 1;
+        if !state.is_ticking {
+            state.is_ticking = true;
+            let ticker = self.clone();
+            // It might be safer to do this on a non-async thread to make sure it makes progress
+            // regardless of if extensions are blocking. If that becomes an issue, we can consider
+            // creating a separate thread for epoch interruption.
+            self.executor
+                .spawn(async move { ticker.tick_while_calls_run().await })
+                .detach();
+        }
+        RunningCall(self.state.clone())
+    }
+
+    async fn tick_while_calls_run(self) {
+        loop {
+            self.executor.timer(Self::INTERVAL).await;
+            {
+                let mut state = self.state.lock();
+                if state.running_calls == 0 {
+                    state.is_ticking = false;
+                    return;
+                }
+            }
+            self.engine.increment_epoch();
+        }
+    }
 }
 
 fn cache_store() -> Arc<IncrementalCompilationCache> {
@@ -676,8 +720,10 @@ impl WasmHost {
         })
         .detach_and_log_err(cx);
 
+        let engine = wasm_engine();
         Arc::new(Self {
-            engine: wasm_engine(cx.background_executor()),
+            epoch_ticker: EpochTicker::new(engine.clone(), cx.background_executor().clone()),
+            engine,
             fs,
             work_dir,
             http_client,
@@ -698,7 +744,6 @@ impl WasmHost {
     ) -> Task<Result<WasmExtension>> {
         let this = self.clone();
         let manifest = manifest.clone();
-        let executor = cx.background_executor().clone();
 
         // Parse version and compile component on gpui's background executor.
         // These are cpu-bound operations that don't require a tokio runtime.
@@ -710,7 +755,7 @@ impl WasmHost {
                     .with_file_name(COMPILED_COMPONENT_CACHE_DIRECTORY)
             });
 
-            executor.spawn(async move {
+            cx.background_executor().spawn(async move {
                 let zed_api_version = parse_wasm_extension_version(&manifest_id, &wasm_bytes)?;
                 let component = match &cache_directory {
                     Some(cache_directory) => compile_component_with_disk_cache(
@@ -728,6 +773,8 @@ impl WasmHost {
 
         let load_extension = |zed_api_version: Version, component| async move {
             let wasi_ctx = this.build_wasi_ctx(&manifest).await?;
+            let epoch_ticker = this.epoch_ticker.clone();
+            let loading = epoch_ticker.start_call();
             let mut store = wasmtime::Store::new(
                 &this.engine,
                 WasmState {
@@ -747,7 +794,6 @@ impl WasmHost {
             store.epoch_deadline_async_yield_and_update(1);
 
             let mut extension = Extension::instantiate_async(
-                &executor,
                 &mut store,
                 this.release_channel,
                 zed_api_version.clone(),
@@ -760,10 +806,12 @@ impl WasmHost {
                 .await
                 .map_err(anyhow::Error::from)
                 .context("failed to initialize wasm extension")?;
+            drop(loading);
 
             let (tx, mut rx) = mpsc::unbounded::<ExtensionCall>();
             let extension_task = async move {
                 while let Some(call) = rx.next().await {
+                    let _running_call = epoch_ticker.start_call();
                     (call)(&mut extension, &mut store).await;
                 }
             };
@@ -1112,6 +1160,84 @@ mod tests {
             extension::init(cx);
             gpui_tokio::init(cx);
         });
+    }
+
+    fn create_host(cx: &mut TestAppContext) -> Arc<WasmHost> {
+        let fs = FakeFs::new(cx.executor());
+        cx.update(|cx| {
+            WasmHost::new(
+                fs,
+                FakeHttpClient::with_200_response(),
+                NodeRuntime::unavailable(),
+                Arc::new(ExtensionHostProxy::default()),
+                PathBuf::from("/work"),
+                cx,
+            )
+        })
+    }
+
+    #[gpui::test]
+    fn test_idle_host_does_not_wake_up(cx: &mut TestAppContext) {
+        init_test(cx);
+        let _host = create_host(cx);
+        cx.run_until_parked();
+        assert!(
+            !cx.dispatcher.advance_clock_to_next_timer(),
+            "no timer runs while no extension does"
+        );
+    }
+
+    #[gpui::test]
+    fn test_hung_extension_yields_and_then_the_ticker_stops(cx: &mut TestAppContext) {
+        // (module (func (export "spin") (loop br 0)))
+        const SPINNING_MODULE: &[u8] = b"\0asm\x01\0\0\0\
+            \x01\x04\x01\x60\0\0\
+            \x03\x02\x01\0\
+            \x07\x08\x01\x04spin\0\0\
+            \x0a\x09\x01\x07\0\x03\x40\x0c\0\x0b\x0b";
+
+        init_test(cx);
+        let host = create_host(cx);
+        let running_call = host.epoch_ticker.start_call();
+        let engine = host.engine.clone();
+        let extension = std::thread::spawn(move || {
+            futures::executor::block_on(async {
+                let module = wasmtime::Module::new(&engine, SPINNING_MODULE).unwrap();
+                let mut store = Store::new(&engine, ());
+                store.set_epoch_deadline(1);
+                store.epoch_deadline_async_yield_and_update(1);
+                let instance = wasmtime::Instance::new_async(&mut store, &module, &[])
+                    .await
+                    .unwrap();
+                let spin = instance
+                    .get_typed_func::<(), ()>(&mut store, "spin")
+                    .unwrap();
+                let mut call = std::pin::pin!(spin.call_async(&mut store, ()));
+                let first_poll = futures::poll!(call.as_mut());
+                first_poll.is_pending()
+            })
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !extension.is_finished() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the extension never gave its thread back"
+            );
+            cx.executor().advance_clock(EpochTicker::INTERVAL);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(extension.join().unwrap());
+
+        drop(running_call);
+        cx.executor().advance_clock(EpochTicker::INTERVAL);
+        assert!(!cx.dispatcher.advance_clock_to_next_timer());
+
+        let _next_call = host.epoch_ticker.start_call();
+        cx.run_until_parked();
+        assert!(
+            cx.dispatcher.advance_clock_to_next_timer(),
+            "the next call starts it again"
+        );
     }
 
     #[gpui::test]

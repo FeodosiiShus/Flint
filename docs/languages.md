@@ -82,6 +82,7 @@ To use your own build of `tsgo`, set its arguments as well:
 - ESLint checks a file when you pause typing. To check only on save, set `lsp.eslint.settings.run` to `"onSave"`.
 - If a project uses Biome and doesn't install Prettier, Flint formats with Biome.
 - Saving doesn't reformat the languages in [Highlighting only](#highlighting-only). To format one with Prettier, name it as the formatter: `"languages": { "HTML": { "formatter": "prettier" } }`.
+- Prettier writes LF line endings unless its options say otherwise. For files with CRLF, set `"endOfLine": "crlf"` in the Prettier configuration. With `"auto"`, Flint changes them to LF.
 - oxlint and Biome take their options from `lsp.oxlint.settings` and `lsp.biome.settings`.
 
 ## Java and C#
@@ -93,6 +94,8 @@ Flint installs these two as extensions when you open such a project. To prevent 
   "auto_install_extensions": { "java": false, "csharp": false }
 }
 ```
+
+If the download fails, a notification shows why and has a Try Again button. Flint also tries again when you open a Java or C# file.
 
 Java needs a JDK. C# needs a .NET runtime; Flint finds one in `~/.dotnet` by itself.
 
