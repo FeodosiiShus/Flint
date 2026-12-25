@@ -34671,8 +34671,8 @@ async fn test_restore_hunk_after_staging_older_version(cx: &mut TestAppContext) 
 
     cx.assert_editor_state(indoc! {"
         one
-        ˇtwo
-        three
+        two
+        ˇthree
     "});
     cx.assert_index_text(Some(head_text));
 }
@@ -34704,8 +34704,8 @@ async fn test_restore_hunk_keeps_other_lines_in_index(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     cx.assert_editor_state(indoc! {"
-        ˇone
-        two
+        one
+        ˇtwo
         three
     "});
     cx.assert_index_text(Some(index_text));

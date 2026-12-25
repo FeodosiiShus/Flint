@@ -929,7 +929,7 @@ async fn diff_mark_all_hunks_pending_stage_sets_removal_pending(cx: &mut TestApp
         assert_eq!(before.len(), 1);
         assert_eq!(
             before[0].secondary_status,
-            DiffHunkSecondaryStatus::HasSecondaryHunk
+            DiffHunkSecondaryStatus::OverlapsWithSecondaryHunk
         );
         diff.mark_all_hunks_pending(true, &buffer, cx);
         let after: Vec<_> = diff.snapshot(cx).hunks(&buffer).collect();
