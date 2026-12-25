@@ -1668,6 +1668,167 @@ async fn test_internal_symlink_updates_preserve_entry_ids(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn test_linked_file_follows_changes_of_its_target(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(
+        "/root",
+        json!({
+            "AGENTS.md": "old",
+            "docs": { "guide.md": "old" },
+        }),
+    )
+    .await;
+    fs.create_symlink("/root/CLAUDE.md".as_ref(), "AGENTS.md".into())
+        .await
+        .unwrap();
+    fs.create_symlink("/root/manual".as_ref(), "docs".into())
+        .await
+        .unwrap();
+    let tree = scanned_worktree("/root", fs.clone(), cx).await;
+
+    // These links appear while the project is open.
+    fs.create_symlink("/root/GEMINI.md".as_ref(), "AGENTS.md".into())
+        .await
+        .unwrap();
+    fs.create_symlink("/root/help".as_ref(), "docs".into())
+        .await
+        .unwrap();
+    // A target that is a link itself must not hide the folder link above it.
+    fs.create_symlink("/root/guide.md".as_ref(), "docs/guide.md".into())
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+
+    let sizes = |cx: &mut TestAppContext, paths: &[&str]| {
+        tree.read_with(cx, |tree, _| {
+            paths
+                .iter()
+                .map(|path| tree.entry_for_path(rel_path(path)).map(|entry| entry.size))
+                .collect::<Vec<_>>()
+        })
+    };
+    let file_links = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"];
+    let folder_links = [
+        "docs/guide.md",
+        "manual/guide.md",
+        "help/guide.md",
+        "guide.md",
+    ];
+    assert_eq!(sizes(cx, &file_links), vec![Some(3); 3]);
+    assert_eq!(sizes(cx, &folder_links), vec![Some(3); 4]);
+
+    fs.write("/root/AGENTS.md".as_ref(), b"changed by an agent")
+        .await
+        .unwrap();
+    fs.write("/root/docs/guide.md".as_ref(), b"changed by an agent")
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+
+    assert_eq!(sizes(cx, &file_links), vec![Some(19); 3]);
+    assert_eq!(sizes(cx, &folder_links), vec![Some(19); 4]);
+}
+
+#[gpui::test]
+async fn test_link_to_a_parent_of_the_project_does_not_stop_updates(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(
+        "/root",
+        json!({ "project": { "old.rs": "", "links": {} }, "outside.md": "" }),
+    )
+    .await;
+    fs.create_symlink("/root/project/links/up".as_ref(), "/root".into())
+        .await
+        .unwrap();
+    let tree = scanned_worktree("/root/project", fs.clone(), cx).await;
+
+    // Neither do links that lead to a file outside or back to the project.
+    for (link, target) in [("outside.md", "../outside.md"), ("circle", ".")] {
+        fs.create_symlink(&Path::new("/root/project").join(link), target.into())
+            .await
+            .unwrap();
+    }
+    fs.write("/root/outside.md".as_ref(), b"changed")
+        .await
+        .unwrap();
+    fs.write("/root/project/new.rs".as_ref(), b"")
+        .await
+        .unwrap();
+    fs.remove_file("/root/project/old.rs".as_ref(), Default::default())
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+
+    tree.read_with(cx, |tree, _| {
+        assert!(tree.entry_for_path(rel_path("new.rs")).is_some());
+        assert!(tree.entry_for_path(rel_path("old.rs")).is_none());
+        assert!(tree.entry_for_path(rel_path("outside.md")).is_some());
+    });
+}
+
+#[gpui::test]
+async fn test_gitignore_applies_when_a_line_cannot_be_read(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    // What Git ignores with each of these files was checked with `git check-ignore`.
+    let ignore_files: [(&str, &[u8]); 3] = [
+        ("invalid-pattern", b"first\n{x\nlast\n"),
+        ("byte-order-mark", b"\xef\xbb\xbffirst\nlast\n"),
+        ("latin-1-comment", b"first\n# caf\xe9\nlast\n"),
+    ];
+    for (project, ignore_file) in ignore_files {
+        let root = Path::new("/root").join(project);
+        fs.insert_tree(
+            &root,
+            json!({ ".git": {}, "first": "", "last": "", "tracked": "" }),
+        )
+        .await;
+        fs.write(&root.join(".gitignore"), ignore_file)
+            .await
+            .unwrap();
+        let tree = scanned_worktree(&root, fs.clone(), cx).await;
+        tree.read_with(cx, |tree, _| {
+            let ignored = ["first", "last", "tracked"]
+                .map(|path| tree.entry_for_path(rel_path(path)).unwrap().is_ignored);
+            assert_eq!(ignored, [true, true, false], "{project}");
+        });
+    }
+}
+
+async fn scanned_worktree(
+    path: impl AsRef<Path>,
+    fs: Arc<FakeFs>,
+    cx: &mut TestAppContext,
+) -> Entity<Worktree> {
+    let tree = Worktree::local(
+        path.as_ref(),
+        true,
+        fs,
+        Default::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    cx.read(|cx| tree.read(cx).as_local().unwrap().scan_complete())
+        .await;
+    cx.run_until_parked();
+    tree
+}
+
+#[gpui::test]
 async fn test_renaming_case_only(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     init_test(cx);
