@@ -1501,6 +1501,11 @@ pub struct AgentThread {
     /// being opened.
     opening_prompt: Option<UserMessage>,
     queue: MessageQueue,
+    /// What waited in the session the thread left last, until its owner stores it.
+    left_messages: Vec<UserMessage>,
+    /// The entry of the message that the agent worked on or that waited for a sign-in when the
+    /// agent went away.
+    cut_off_at: Option<usize>,
     joining_messages: Vec<JoiningMessage>,
     next_joining_message: usize,
     send_now_joining: bool,
@@ -1724,6 +1729,8 @@ impl AgentThread {
             streaming_text: None,
             opening_prompt: None,
             queue: MessageQueue::default(),
+            left_messages: Vec::new(),
+            cut_off_at: None,
             joining_messages: Vec::new(),
             next_joining_message: 0,
             send_now_joining: false,
@@ -2004,7 +2011,9 @@ impl AgentThread {
             self.capture_omp_loop_prompt(&text);
         }
         let message = self.message_with_images(text);
-        // A message says that the user goes on, after a Stop too.
+        // A message says that the user goes on, after a Stop too. It goes first then, whether or
+        // not the turn has ended by now.
+        let goes_first = self.queue.waits_for_the_user() && self.is_stopping();
         self.queue.resume();
         if self.can_start_turn() {
             self.start_turn(message, cx);
@@ -2013,6 +2022,8 @@ impl AgentThread {
         } else if self.awaits_opening_prompt() {
             self.show_user_message(&message, cx);
             self.opening_prompt = Some(message);
+        } else if goes_first {
+            self.queue.push_front(message);
         } else {
             self.queue.push(message);
         }
@@ -2970,7 +2981,7 @@ impl AgentThread {
         // A prompt that waits for a login is sent once the agent signs in.
         if !sessions::is_auth_error(&message) {
             self.opening_prompt = None;
-            self.queue.pause();
+            self.queue.pause_for_agent();
         }
         self.loading = None;
         self.status = ThreadStatus::Failed(message.into());

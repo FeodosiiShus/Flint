@@ -46,9 +46,11 @@ The sidebar lists your sessions, grouped by folder. They are still there after a
 
 `⌘N` starts the next session with the folder and the agent of the one you were in, or with the project you just came from in the editor. If that folder was deleted, you get the one used before it. Choose others on the page if you want them.
 
-The Agents window opens the way you left it: with the same session or start page, collapsed folders and text you haven't sent. Images and messages that wait for the end of a turn are not kept. Only the session you see starts its agent; the others start when you open them.
+The Agents window opens the way you left it: with the same session or start page, collapsed folders and text you haven't sent. Messages that still waited to be sent are back in the message field of their session, and nothing is sent until you press `Enter`. Images are not kept. Only the session you see starts its agent; the others start when you open them.
 
-Closing a session stops its agent and moves the session to the history. Flint asks first only if the agent is working.
+Closing a session stops its agent and moves the session to the history. Flint asks first only if the agent is working. Text and messages that weren't sent are in the message field when you open the session again. If the session never started, or you hadn't sent anything in it, there is nothing to keep in the history: what you wrote goes back to the start page.
+
+If an agent stops working by itself, Retry starts it again in the same session. A message it had not answered yet waits above the message field then, so that you can send it again or remove it. If the conversation has no answer at all, its only message is sent again right away.
 
 ## History
 
@@ -93,7 +95,7 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 - `/` lists the agent's commands and `@` adds a file. Codex also has `$` for skills, omp has `^` for models.
 - The plus button attaches any files. You can also paste them, copied in Finder, or drop them on the message field. PNG, JPEG, GIF and WebP pictures go along as images and show above the text, where you can remove them. Any other file is mentioned with its path, and the agent reads it from there.
 - Paste a screenshot or a copied picture to attach it.
-- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, remove or send a waiting message at once. An agent's command, such as `/compact`, always waits for the end of the turn. If you stop the agent, waiting messages stay there until you send them.
+- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, remove or send a waiting message at once. An agent's command, such as `/compact`, always waits for the end of the turn. If you stop the agent, waiting messages stay there until you send them, also when the agent is started again. A message you type after that goes out before them.
 
 The files and pictures also work on the page where you start a session. The lists behind `/`, `@`, `$` and `^` need a running agent.
 
