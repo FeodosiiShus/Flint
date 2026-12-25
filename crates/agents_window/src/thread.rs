@@ -34,6 +34,7 @@ use crate::{
 };
 
 mod activity;
+mod agent_image;
 pub mod child_sessions;
 pub mod claude;
 pub(crate) mod command_summary;
@@ -43,6 +44,7 @@ pub mod kiro;
 pub mod mentions;
 pub mod message_queue;
 pub mod omp;
+mod printed_text;
 pub mod sessions;
 mod streaming_text;
 mod text_search;
@@ -53,9 +55,12 @@ use activity::{
     Generated, Loading, MidTurnMessages, RunningTurn, SentMessage, estimated_argument_tokens,
     estimated_tokens,
 };
+pub use agent_image::AgentImage;
 use child_sessions::ChildSessions;
 use mentions::MentionDelivery;
 use message_queue::{MessageQueue, UserMessage};
+use printed_text::PrintedText;
+pub(crate) use printed_text::printed;
 use sessions::{AgentFeatures, PastSession};
 use streaming_text::StreamingText;
 use text_search::{finder_of, only_place, only_place_of};
@@ -202,6 +207,10 @@ pub struct ToolEntry {
     pub tool_name: Option<SharedString>,
     /// Why a failed tool did not do its work, when it did not simply go wrong.
     pub failure: Option<ToolFailure>,
+    /// The line of the file the tool is about, counted from 1.
+    pub line: Option<u32>,
+    /// The pictures it returned.
+    pub images: Vec<AgentImage>,
     pub readings: ToolReadings,
 }
 
@@ -210,7 +219,7 @@ pub struct ToolEntry {
 #[derive(Default)]
 pub struct ToolReadings {
     readings: RefCell<Vec<(TypeId, Rc<dyn Any>)>>,
-    streamed_output: RefCell<String>,
+    streamed_output: RefCell<PrintedText>,
 }
 
 impl std::fmt::Debug for ToolReadings {
@@ -274,27 +283,35 @@ impl ToolEntry {
         *self.readings.streamed_output.borrow_mut() = streamed;
     }
 
-    fn replace_streamed_output(&mut self, text: &str) {
-        let mut buffer = self.readings.streamed_output.borrow_mut();
-        buffer.clear();
-        buffer.push_str(text);
-        trim_tool_output(&mut buffer);
-        self.output = (!buffer.trim().is_empty()).then(|| SharedString::from(buffer.as_str()));
+    /// Whether `text` is not output but tells the model that the user turned the tool down.
+    fn note_refusal(&mut self, text: &str) -> bool {
+        let refusal = claude::refusal(text);
+        self.failure = self.failure.or(refusal);
+        refusal.is_some()
     }
 
-    fn append_streamed_output(&mut self, delta: &str) {
-        if delta.is_empty() {
+    fn replace_streamed_output(&mut self, text: &str) {
+        if self.note_refusal(text) {
             return;
         }
         let mut buffer = self.readings.streamed_output.borrow_mut();
-        if buffer.is_empty()
+        buffer.clear();
+        buffer.push(text);
+        self.output = kept_output(&mut buffer);
+    }
+
+    fn append_streamed_output(&mut self, delta: &str) {
+        if delta.is_empty() || self.note_refusal(delta) {
+            return;
+        }
+        let mut buffer = self.readings.streamed_output.borrow_mut();
+        if buffer.as_str().is_empty()
             && let Some(output) = &self.output
         {
-            buffer.push_str(output);
+            buffer.push(output);
         }
-        buffer.push_str(delta);
-        trim_tool_output(&mut buffer);
-        self.output = (!buffer.trim().is_empty()).then(|| SharedString::from(buffer.as_str()));
+        buffer.push(delta);
+        self.output = kept_output(&mut buffer);
     }
 
     pub fn subagents(&self) -> Vec<Subagent> {
@@ -324,10 +341,18 @@ impl ToolEntry {
         );
         if is_open {
             self.status = ToolCallStatus::Failed;
-            self.failure = Some(ToolFailure::Cancelled);
+            self.failure = self.failure.or(Some(ToolFailure::Cancelled));
             self.name_failed_edit();
         }
         is_open
+    }
+
+    fn drop_image_copies(&mut self) {
+        if !self.images.is_empty()
+            && let Some(raw_output) = &mut self.raw_output
+        {
+            agent_image::drop_copies(raw_output, &self.images);
+        }
     }
 
     fn name_failed_edit(&mut self) {
@@ -1326,6 +1351,7 @@ const LIVE_RATE_MIN_TOKENS: f64 = 1.;
 pub(in crate::thread) struct TranscriptState {
     entries: Vec<ThreadEntry>,
     user_images: HashMap<usize, Vec<Arc<Image>>>,
+    answer_images: HashMap<usize, Vec<AgentImage>>,
     message_speeds: HashMap<usize, MeasuredMessage>,
     plan: Vec<PlanItem>,
     permissions: Vec<PendingPermission>,
@@ -2328,6 +2354,14 @@ impl AgentThread {
         self.entries.message_speed(index)
     }
 
+    /// The pictures that follow the text of an answer.
+    pub(crate) fn answer_images(&self, index: usize) -> &[AgentImage] {
+        if self.stored_tail.is_some() {
+            return &[];
+        }
+        self.entries.answer_images(index)
+    }
+
     fn finish_turn(&mut self, response: Result<schema::PromptResponse>, cx: &mut Context<Self>) {
         if response.is_err() && self.is_agent_gone() {
             // The connection's end follows, which says why and ends the rest.
@@ -2687,6 +2721,17 @@ impl AgentThread {
         };
         let permission = self.permissions.remove(index);
         self.note_permission_update(&permission);
+        let is_denied = permission.options.iter().any(|option| {
+            Some(&option.option_id) == option_id.as_ref()
+                && matches!(
+                    option.kind,
+                    schema::PermissionOptionKind::RejectOnce
+                        | schema::PermissionOptionKind::RejectAlways
+                )
+        });
+        if is_denied {
+            self.note_denied_tool(&permission.tool_call_id);
+        }
         let outcome = match option_id {
             Some(option_id) => schema::RequestPermissionOutcome::Selected(
                 schema::SelectedPermissionOutcome::new(option_id).meta(meta.clone()),
@@ -2720,6 +2765,22 @@ impl AgentThread {
     fn is_model_option(&self, option_id: &str) -> bool {
         self.option(OptionCategory::Model)
             .is_some_and(|option| option.id == option_id)
+    }
+
+    /// Keeps why the tool fails until the agent reports that it did.
+    fn note_denied_tool(&mut self, id: &str) {
+        if let Some(tool) = self.entries.tool_mut(id) {
+            tool.failure = Some(ToolFailure::Denied);
+            return;
+        }
+        let children = self.children.update_tools(|tool| {
+            let is_denied = tool.id == id;
+            if is_denied {
+                tool.failure = Some(ToolFailure::Denied);
+            }
+            is_denied
+        });
+        self.note_child_updates(children);
     }
 
     pub fn set_option(&mut self, option_id: &str, value: SharedString, cx: &mut Context<Self>) {
@@ -3343,7 +3404,10 @@ impl AgentThread {
                     return;
                 }
                 self.end_open_thoughts();
-                if let Some(text) = text_of(&chunk.content) {
+                if let Some(image) = AgentImage::of(&chunk.content, &[]) {
+                    let message_id = chunk.message_id.map(|id| id.0.to_string());
+                    self.add_answer_image(image, message_id, cx);
+                } else if let Some(text) = text_of(&chunk.content) {
                     let text = self.kiro_visible_text(&text);
                     if !text.is_empty() {
                         // omp writes several messages in one turn, such as when
@@ -3757,8 +3821,27 @@ impl AgentThread {
         }
     }
 
+    fn add_answer_image(
+        &mut self,
+        image: AgentImage,
+        message_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let starts_message = message_id.is_some() && message_id != self.assistant_message_id;
+        if starts_message {
+            self.assistant_message_id = message_id;
+        }
+        if starts_message || !matches!(self.entries.last(), Some(ThreadEntry::Assistant { .. })) {
+            self.push_assistant_text("", cx);
+        }
+        self.entries.add_answer_image(image);
+    }
+
     fn append_assistant_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if !matches!(self.entries.last(), Some(ThreadEntry::Assistant { .. })) {
+        // Text after a picture belongs below it.
+        if !matches!(self.entries.last(), Some(ThreadEntry::Assistant { .. }))
+            || self.entries.ends_with_image()
+        {
             self.push_assistant_text(text, cx);
             return;
         }
@@ -3790,6 +3873,7 @@ impl AgentThread {
             .entries
             .len()
             .checked_sub(interruptions + 1)
+            .filter(|index| self.entries.answer_images(*index).is_empty())
             .and_then(|index| self.entries.entry_mut(index))
         else {
             return false;
@@ -3851,12 +3935,14 @@ impl AgentThread {
         if self.tool(&id).is_none() {
             self.entries.push(ThreadEntry::Tool(new_tool(update)));
         }
-        let goes_on = self.stopped_on_restore.remove(id.as_str()) && update.fields.status.is_none();
+        let goes_on = self.stopped_on_restore.remove(id.as_str());
         if let Some(tool) = self.entries.tool_mut(&id) {
             let changed_files = !tool.diffs.is_empty();
             if goes_on && tool.failure == Some(ToolFailure::Cancelled) {
-                tool.status = ToolCallStatus::InProgress;
                 tool.failure = None;
+                if update.fields.status.is_none() {
+                    tool.status = ToolCallStatus::InProgress;
+                }
             }
             update_tool(tool, update);
             self.changed_files_are_stale |= changed_files || !tool.diffs.is_empty();
@@ -4363,7 +4449,7 @@ fn tool_name_of(name: Option<&str>, meta: Option<&schema::Meta>) -> Option<Share
 
 fn tool_failure(status: ToolCallStatus, meta: Option<&schema::Meta>) -> Option<ToolFailure> {
     (status == ToolCallStatus::Failed)
-        .then(|| kiro::tool_failure(meta))
+        .then(|| kiro::tool_failure(meta).or_else(|| claude::tool_failure(meta)))
         .flatten()
 }
 
@@ -4379,11 +4465,18 @@ fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> 
     let tool_name = tool_name_of(tool_call.name.as_deref(), tool_call.meta.as_ref())
         .or_else(|| previous.and_then(|tool| tool.tool_name.clone()));
     let output = output_of(&tool_call.content);
+    let images = images_of(
+        &tool_call.content,
+        previous
+            .map(|tool| tool.images.as_slice())
+            .unwrap_or_default(),
+    );
     let mut tool = ToolEntry {
         id: tool_call.tool_call_id.0.to_string().into(),
         title: tool_call.title.into(),
         kind: tool_call.kind,
         status: tool_call.status,
+        line: line_of(&tool_call.locations),
         paths: tool_call
             .locations
             .into_iter()
@@ -4395,12 +4488,14 @@ fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> 
         raw_input: tool_call.raw_input,
         tool_name,
         failure: tool_failure(tool_call.status, tool_call.meta.as_ref()),
+        images,
         readings: ToolReadings::default(),
     };
     if let Some(output) = output {
         tool.replace_streamed_output(&output);
     }
     apply_tool_output_meta(&mut tool, tool_call.meta.as_ref());
+    tool.drop_image_copies();
     add_written_file(&mut tool);
     tool.name_failed_edit();
     tool
@@ -4421,6 +4516,8 @@ fn new_tool(update: &schema::ToolCallUpdate) -> ToolEntry {
         raw_input: None,
         tool_name: None,
         failure: None,
+        line: None,
+        images: Vec::new(),
         readings: ToolReadings::default(),
     }
 }
@@ -4435,16 +4532,22 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
     }
     if let Some(status) = fields.status {
         tool.status = status;
-        tool.failure = tool_failure(status, update.meta.as_ref());
+        // Agents report a step that was stopped or denied like any other that failed.
+        tool.failure = tool
+            .failure
+            .filter(|_| status == ToolCallStatus::Failed)
+            .or_else(|| tool_failure(status, update.meta.as_ref()));
     }
     if let Some(locations) = &fields.locations {
         tool.paths = locations
             .iter()
             .map(|location| filesystem_path(location.path.clone()))
             .collect();
+        tool.line = line_of(locations);
     }
     if let Some(content) = &fields.content {
         tool.diffs = diffs_of(content, &tool.diffs);
+        tool.images = images_of(content, &tool.images);
         if let Some(output) = output_of(content) {
             tool.replace_streamed_output(&output);
         } else if !content
@@ -4464,6 +4567,9 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
         tool.tool_name = Some(name);
     }
     apply_tool_output_meta(tool, update.meta.as_ref());
+    if fields.content.is_some() || fields.raw_output.is_some() {
+        tool.drop_image_copies();
+    }
     add_written_file(tool);
     tool.name_failed_edit();
 }
@@ -4500,15 +4606,10 @@ fn apply_tool_output_meta(tool: &mut ToolEntry, meta: Option<&schema::Meta>) {
 
 const MAX_TOOL_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
-fn trim_tool_output(output: &mut String) {
-    if output.len() <= MAX_TOOL_OUTPUT_BYTES {
-        return;
-    }
-    let mut start = output.len() - MAX_TOOL_OUTPUT_BYTES;
-    while !output.is_char_boundary(start) {
-        start += 1;
-    }
-    output.drain(..start);
+fn kept_output(printed: &mut PrintedText) -> Option<SharedString> {
+    printed.keep_last(MAX_TOOL_OUTPUT_BYTES);
+    let output = printed.as_str();
+    (!output.trim().is_empty()).then(|| SharedString::from(output))
 }
 
 /// Agents send a tool's whole content with every update, so a diff whose
@@ -4718,6 +4819,21 @@ fn output_of(content: &[ToolCallContent]) -> Option<SharedString> {
         .collect::<Vec<_>>()
         .join("\n");
     (!text.trim().is_empty()).then(|| text.into())
+}
+
+fn images_of(content: &[ToolCallContent], known: &[AgentImage]) -> Vec<AgentImage> {
+    content
+        .iter()
+        .filter_map(|content| match content {
+            ToolCallContent::Content(content) => AgentImage::of(&content.content, known),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The line to open a tool's file at. It is only used for a tool that is about one file.
+fn line_of(locations: &[schema::ToolCallLocation]) -> Option<u32> {
+    locations.iter().find_map(|location| location.line)
 }
 
 fn thread_options(

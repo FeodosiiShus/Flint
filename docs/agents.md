@@ -132,9 +132,11 @@ Above the message field you see what the session is busy with. Click a line to o
 - **Subagents**: the agents that the agent started, what each one does now and how long it has worked. Click one to read its whole conversation in the place of the main one, and Back or `Esc` to return. It stays there until your next message. If omp keeps its sessions in a folder of your own, you see only the last tools and the result.
 - The files that were changed, by the agent or by one of its subagents, and the messages that wait their turn. A file leaves this list, and the Changes tab, when it is committed. If the agent changes it again, you see only what is new since the commit.
 
-In the conversation, each step is one line that says what the agent did, such as which files it read or what it searched for. Click it to see the whole command and its output. A command that Flint can't put into words is shown as it is. The title of the window names the session, its folder and the branch that is checked out there now.
+In the conversation, each step is one line that says what the agent did, such as which files it read or what it searched for. Click it to see the whole command and its output. A command that Flint can't put into words is shown as it is. A step that you stopped or didn't allow says Stopped or Denied. Pictures that a step returned, such as screenshots, are there too. A click on the name of the file opens it at the line that the agent worked on. The title of the window names the session, its folder and the branch that is checked out there now.
 
 Every answer says how fast it was written, in tokens per second. The time that tools take doesn't count. `~` stands for an estimate: agents tell the exact number of tokens only at the end of the turn, and Kiro CLI never does. Conversations that were loaded again don't show it.
+
+A path in an answer, such as `src/main.rs:12`, is a link if the file exists: click it to open the file at that line.
 
 To copy the address of a link in an answer, right-click it and choose Copy Link.
 
