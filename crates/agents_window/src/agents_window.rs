@@ -539,6 +539,10 @@ struct AgentSession {
     /// The stored session the agent opened last.
     opened_session: Option<SharedString>,
     checkout_read: Option<CheckoutRead>,
+    checkout_read_is_queued: bool,
+    /// The last of the Git calls in the background, which waits for those before it.
+    git_work: Task<()>,
+    followed_turn: Option<std::time::Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -4678,6 +4682,7 @@ impl AgentsWindow {
                     });
                     this.read_checkout(id, Duration::ZERO, cx);
                 }
+                this.follow_turn(id, cx);
                 if this.active_session == Some(id) {
                     this.visit_watched_session(window, cx);
                 }
@@ -4783,9 +4788,13 @@ impl AgentsWindow {
                 model: None,
                 opened_session: None,
                 checkout_read: None,
+                checkout_read_is_queued: false,
+                git_work: Task::ready(()),
+                followed_turn: None,
                 _subscriptions: subscriptions,
             },
         );
+        self.follow_turn(id, cx);
         self.watch_usage_of_live_sessions(cx);
     }
 
@@ -4803,14 +4812,42 @@ impl AgentsWindow {
             }
             Some(_) | None => Duration::ZERO,
         };
+        let task = if wait.is_zero() {
+            self.queue_checkout_read(id, cx);
+            Task::ready(())
+        } else {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |this, cx| this.queue_checkout_read(id, cx))
+                    .ok();
+            })
+        };
+        if let Some(session) = self.session_mut(id) {
+            session.checkout_read = Some(CheckoutRead {
+                due: now + wait,
+                _task: task,
+            });
+        }
+    }
+
+    fn queue_checkout_read(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        if std::mem::replace(&mut session.checkout_read_is_queued, true) {
+            return;
+        }
         let directory = session.directory.clone();
         let thread = session.thread.downgrade();
         let fs = self.app_state.fs.clone();
         let git_binary = self.services.git_binary.clone();
-        let task = cx.spawn(async move |this, cx| {
-            if !wait.is_zero() {
-                cx.background_executor().timer(wait).await;
-            }
+        self.queue_git_work(id, cx, async move |this, cx| {
+            this.update(cx, |this, _| {
+                if let Some(session) = this.session_mut(id) {
+                    session.checkout_read_is_queued = false;
+                }
+            })
+            .ok();
             let Ok(files) = thread.read_with(cx, |thread, _| thread.uncommitted_files()) else {
                 return;
             };
@@ -4844,13 +4881,96 @@ impl AgentsWindow {
                     log::debug!("reading the checkout of {}: {error:#}", directory.display())
                 }
             }
+            let Ok(Some(check)) = thread.read_with(cx, |thread, _| thread.command_check()) else {
+                return;
+            };
+            let found = cx
+                .background_spawn({
+                    let directory = directory.clone();
+                    async move {
+                        check
+                            .run(fs.as_ref(), &directory, git_binary.as_deref())
+                            .await
+                    }
+                })
+                .await;
+            match found {
+                Ok(found) => {
+                    thread
+                        .update(cx, |thread, cx| thread.note_command_changes(found, cx))
+                        .ok();
+                }
+                Err(error) => log::warn!(
+                    "looking for what commands changed in {}: {error:#}",
+                    directory.display()
+                ),
+            }
         });
-        if let Some(session) = self.session_mut(id) {
-            session.checkout_read = Some(CheckoutRead {
-                due: now + wait,
-                _task: task,
-            });
+    }
+
+    /// Runs `work` after the Git calls that the session already waits for, never beside them.
+    fn queue_git_work(
+        &mut self,
+        id: ThreadId,
+        cx: &mut Context<Self>,
+        work: impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncApp) + 'static,
+    ) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        let previous = std::mem::replace(&mut session.git_work, Task::ready(()));
+        session.git_work = cx.spawn(async move |this, cx| {
+            previous.await;
+            work(this, cx).await;
+        });
+    }
+
+    /// Reads the checkout when a turn has ended, and remembers how it is when one starts.
+    fn follow_turn(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        let turn = session.thread.read(cx).turn_started();
+        let previous = std::mem::replace(&mut session.followed_turn, turn);
+        if previous == turn {
+            return;
         }
+        if previous.is_some() {
+            self.read_checkout(id, Duration::ZERO, cx);
+        }
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        let Some(turn) = session.thread.read(cx).turn_to_compare() else {
+            return;
+        };
+        let directory = session.directory.clone();
+        let thread = session.thread.downgrade();
+        let fs = self.app_state.fs.clone();
+        let git_binary = self.services.git_binary.clone();
+        self.queue_git_work(id, cx, async move |_, cx| {
+            let start = cx
+                .background_spawn({
+                    let directory = directory.clone();
+                    async move {
+                        turn.read_checkout(fs.as_ref(), &directory, git_binary.as_deref())
+                            .await
+                    }
+                })
+                .await;
+            match start {
+                Ok(Some(start)) => {
+                    thread
+                        .update(cx, |thread, _| thread.remember_turn_start(start))
+                        .ok();
+                }
+                Ok(None) => {}
+                Err(error) => log::warn!(
+                    "looking for changes in {} before a turn: {error:#}",
+                    directory.display()
+                ),
+            }
+        });
     }
 
     fn set_branch(&mut self, id: ThreadId, branch: Option<SharedString>, cx: &mut Context<Self>) {

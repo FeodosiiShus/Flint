@@ -39,6 +39,7 @@ use crate::{
 mod activity;
 pub mod child_sessions;
 pub mod claude;
+pub(crate) mod command_changes;
 pub(crate) mod command_summary;
 pub mod elicitation;
 pub mod keywords;
@@ -1362,6 +1363,7 @@ pub(in crate::thread) struct TranscriptState {
     changed_files: Vec<ComputedDiff>,
     changed_file_sources: Vec<ChangedFileSource>,
     recorded_changes: omp::change_log::RecordedChanges,
+    command_changes: command_changes::CommandChanges,
     committed_edits: HashMap<PathBuf, Vec<Arc<FileDiff>>>,
     context: Option<ContextUsage>,
     context_percent: Option<f64>,
@@ -1561,6 +1563,7 @@ pub struct AgentThread {
     /// Whether a tool changed so that the changed files may be others now.
     changed_files_are_stale: bool,
     recorded_changes: omp::change_log::RecordedChanges,
+    command_changes: command_changes::CommandChanges,
     committed_edits: HashMap<PathBuf, Vec<Arc<FileDiff>>>,
     followed_changes: omp::change_log::FollowedChanges,
     #[cfg(test)]
@@ -1787,6 +1790,7 @@ impl AgentThread {
             changed_file_sources: Vec::new(),
             changed_files_are_stale: false,
             recorded_changes: Default::default(),
+            command_changes: Default::default(),
             committed_edits: HashMap::default(),
             followed_changes: Default::default(),
             #[cfg(test)]
@@ -3937,6 +3941,14 @@ impl AgentThread {
         self.refresh_changed_files(cx);
     }
 
+    fn committed_edit_pointers(&self) -> HashSet<*const FileDiff> {
+        self.committed_edits
+            .values()
+            .flatten()
+            .map(Arc::as_ptr)
+            .collect()
+    }
+
     fn recorded_files(
         &self,
         pending: &mut Vec<ComputedDiff>,
@@ -4011,12 +4023,7 @@ impl AgentThread {
         let mut indices: HashMap<&Path, usize> = HashMap::new();
         let mut pending: Vec<ComputedDiff> = Vec::new();
         let recorded_files = self.recorded_files(&mut pending);
-        let committed = self
-            .committed_edits
-            .values()
-            .flatten()
-            .map(Arc::as_ptr)
-            .collect::<HashSet<_>>();
+        let committed = self.committed_edit_pointers();
         for tool in own_tools.chain(child_tools) {
             for diff in &tool.diffs {
                 if diff.state == DiffState::Pending {
@@ -4050,6 +4057,35 @@ impl AgentThread {
                     }
                 }
             }
+        }
+        let command_changes = &self.command_changes.files;
+        for change in command_changes {
+            if committed.contains(&Arc::as_ptr(&change.diff.file)) {
+                continue;
+            }
+            let index = *indices.entry(change.diff.path()).or_insert_with(|| {
+                files.push((Vec::new(), 0));
+                files.len() - 1
+            });
+            let Some((edits, writes)) = files.get_mut(index) else {
+                continue;
+            };
+            let comes_before = |edit: &&ComputedDiff| {
+                let is = |file: &Arc<FileDiff>| Arc::ptr_eq(file, &edit.file);
+                change.after.as_ref().is_some_and(is)
+                    || command_changes.iter().any(|change| is(&change.diff.file))
+            };
+            let position = edits.iter().rposition(comes_before);
+            edits.insert(position.map_or(0, |position| position + 1), &change.diff);
+            *writes += change.writes;
+        }
+        let covered = command_changes
+            .iter()
+            .flat_map(|change| &change.covers)
+            .map(Arc::as_ptr)
+            .collect::<HashSet<_>>();
+        for (edits, _) in &mut files {
+            edits.retain(|edit| !covered.contains(&Arc::as_ptr(&edit.file)));
         }
         let known = self
             .changed_files

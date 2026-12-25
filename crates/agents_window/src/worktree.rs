@@ -120,6 +120,38 @@ impl WorktreeFormBackend for FolderWorktreeFormBackend {
     }
 }
 
+/// Those of `paths` that are in the repository, with their paths there.
+pub async fn repo_paths<'a>(
+    fs: &dyn Fs,
+    found: &FolderRepository,
+    paths: &'a [PathBuf],
+) -> Result<Vec<(&'a PathBuf, RepoPath)>> {
+    let resolved_directory = fs.canonicalize(&found.work_directory).await?;
+    Ok(paths
+        .iter()
+        .filter_map(|path| {
+            let relative = path
+                .strip_prefix(&found.work_directory)
+                .or_else(|_| path.strip_prefix(&resolved_directory))
+                .ok()?;
+            let relative = RelPath::new(relative, PathStyle::local()).ok()?;
+            Some((path, RepoPath::from_rel_path(&relative)))
+        })
+        .collect())
+}
+
+/// The files in the folder that are not as in the last commit, except for ignored ones.
+pub async fn changed_paths(found: &FolderRepository) -> Result<Vec<RepoPath>> {
+    let folder = RelPath::new(&found.relative_folder, PathStyle::local())?;
+    let folder = RepoPath::from_rel_path(&folder);
+    let status = found.repository.status(&[folder]).await?;
+    Ok(status
+        .entries
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect())
+}
+
 /// What the last commit has of a file.
 pub enum Committed {
     /// All of it: the file is as in the commit.
@@ -133,18 +165,7 @@ pub async fn committed_files(
     found: &FolderRepository,
     paths: &[PathBuf],
 ) -> Result<HashMap<PathBuf, Committed>> {
-    let resolved_directory = fs.canonicalize(&found.work_directory).await?;
-    let in_repository = paths
-        .iter()
-        .filter_map(|path| {
-            let relative = path
-                .strip_prefix(&found.work_directory)
-                .or_else(|_| path.strip_prefix(&resolved_directory))
-                .ok()?;
-            let relative = RelPath::new(relative, PathStyle::local()).ok()?;
-            Some((path, RepoPath::from_rel_path(&relative)))
-        })
-        .collect::<Vec<_>>();
+    let in_repository = repo_paths(fs, found, paths).await?;
     if in_repository.is_empty() {
         return Ok(HashMap::new());
     }
