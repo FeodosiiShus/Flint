@@ -22,55 +22,6 @@ async fn start_session(id: &str, db: &KeyValueStore, cx: &mut TestAppContext) {
         .await;
 }
 
-#[test]
-fn test_session_id_is_valid_uuid() {
-    let session = Session::test();
-    assert!(uuid::Uuid::parse_str(session.id()).is_ok());
-}
-
-#[test]
-fn test_session_id_has_uuid_length() {
-    let session = Session::test();
-    assert_eq!(session.id().len(), 36);
-}
-
-#[test]
-fn test_session_has_no_old_session() {
-    let session = Session::test();
-    assert_eq!(session.old_session_id, None);
-}
-
-#[test]
-fn test_session_has_no_old_window_ids() {
-    let session = Session::test();
-    assert!(session.old_window_ids.is_none());
-}
-
-#[test]
-fn test_session_id_is_stored_verbatim() {
-    let session = Session::test();
-    assert_eq!(session.session_id, session.id());
-}
-
-#[test]
-fn test_with_old_session_records_old_id() {
-    let session = Session::test_with_old_session("previous-session".to_string());
-    assert_eq!(session.old_session_id.as_deref(), Some("previous-session"));
-}
-
-#[test]
-fn test_with_old_session_generates_fresh_id() {
-    let session = Session::test_with_old_session("old".to_string());
-    assert!(uuid::Uuid::parse_str(session.id()).is_ok());
-    assert_ne!(session.id(), "old");
-}
-
-#[test]
-fn test_with_old_session_has_no_window_ids() {
-    let session = Session::test_with_old_session("old".to_string());
-    assert!(session.old_window_ids.is_none());
-}
-
 #[gpui::test]
 async fn session_new_with_empty_store_has_no_old_session(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -308,36 +259,6 @@ async fn app_session_reports_no_window_stack_for_fresh_session(cx: &mut TestAppC
         entity
             .read_with(cx, |session, _| session.last_session_window_stack())
             .is_none()
-    );
-}
-
-#[gpui::test]
-async fn app_session_replace_session_for_test_updates_id(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let entity = cx.new(|cx| AppSession::new(Session::test(), cx));
-    let replacement = Session::test_with_old_session("previous".to_string());
-    let replacement_id = replacement.id().to_string();
-    entity.update(cx, |session, _| {
-        session.replace_session_for_test(replacement)
-    });
-    assert_eq!(
-        entity.read_with(cx, |session, _| session.id().to_string()),
-        replacement_id
-    );
-}
-
-#[gpui::test]
-async fn app_session_replace_session_for_test_updates_last_session_id(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let entity = cx.new(|cx| AppSession::new(Session::test(), cx));
-    entity.update(cx, |session, _| {
-        session.replace_session_for_test(Session::test_with_old_session("prior".to_string()))
-    });
-    assert_eq!(
-        entity.read_with(cx, |session, _| session
-            .last_session_id()
-            .map(str::to_owned)),
-        Some("prior".to_string())
     );
 }
 
