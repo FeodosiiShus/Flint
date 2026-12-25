@@ -34,6 +34,22 @@ The sidebar lists your sessions, grouped by folder. They are still there after a
 
 The Agents window opens the way you left it: with the same session or start page, collapsed folders and text you haven't sent. Images and messages that wait for the end of a turn are not kept. Only the session you see starts its agent; the others start when you open them.
 
+## When a session needs you
+
+macOS shows a notification when an agent finishes, stops because of an error or waits for your answer, unless you are looking at that session. Click it to open the session. It shows only the session's title and what happened, and goes away once you have seen the session. A turn you stop yourself is not reported. macOS asks for permission the first time; you can change it later in System Settings → Notifications.
+
+To turn these notifications off:
+
+```json
+{
+  "agents_window": { "notifications": false }
+}
+```
+
+`⇧⌘J` goes to the next session that needs you: first those that wait for an answer, then those that failed, then those that finished. If there is none, Flint says so.
+
+## Close a session
+
 Closing a session stops its agent and moves the session to the history. Flint asks first only if the agent is working.
 
 ## History
@@ -77,6 +93,7 @@ To copy the address of a link in an answer, right-click it and choose Copy Link.
 | `⌘N`              | New session                           |
 | `⌘W`              | Close the session                     |
 | `⇧⌘]`, `⇧⌘[`      | Next or previous session              |
+| `⇧⌘J`             | Next session that needs you           |
 | `⌃Tab`            | Switch between recent sessions        |
 | `F2`              | Rename the session                    |
 | `⇧⌘H`             | History                               |

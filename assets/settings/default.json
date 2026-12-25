@@ -2355,6 +2355,12 @@
     // Default rules are viewable via the "zed: show default semantic token rules" action.
     "semantic_token_rules": [],
   },
+  // Agents window settings
+  "agents_window": {
+    // Whether macOS shows a notification when an agent finishes, fails or waits for your answer
+    // in a session you are not looking at.
+    "notifications": true,
+  },
   // Which-key popup settings
   "which_key": {
     // Whether to show the which-key popup when holding down key combinations.

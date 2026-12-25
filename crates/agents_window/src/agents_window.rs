@@ -1,4 +1,5 @@
 mod acp;
+mod awaiting_user;
 mod harness;
 mod history;
 mod inspector;
@@ -58,6 +59,7 @@ pub use zed_actions::agents_window::{
 };
 
 use acp::{AgentCommand, AgentLauncher, AgentProcesses, ProcessLauncher};
+use awaiting_user::SessionsAwaitingUser;
 use harness::Harness;
 use session_switcher::{SessionSwitcher, SessionSwitcherEvent, SwitcherEntry};
 use sidebar::{
@@ -88,6 +90,8 @@ actions!(
         NextSession,
         /// Selects the session above the active one.
         PreviousSession,
+        /// Goes to the next session that waits for your answer, failed or finished.
+        NextSessionAwaitingYou,
         /// Stops the active session's agent and moves the session to the history.
         CloseSession,
         /// Opens the active session's folder in a Flint window.
@@ -687,6 +691,7 @@ pub struct AgentsWindow {
     sessions: Vec<AgentSession>,
     active_session: Option<ThreadId>,
     session_load: Option<SessionLoad>,
+    awaiting_user: SessionsAwaitingUser,
     /// The sessions the user opened, the last one first.
     recent_sessions: Vec<ThreadId>,
     /// The session the user turned to since a folder or harness was last chosen. A new session
@@ -807,7 +812,10 @@ impl AgentsWindow {
                 }
             }),
             cx.subscribe_in(&sidebar, window, Self::handle_sidebar_event),
-            cx.observe_global::<AgentActivity>(|this, cx| this.sync_sidebar(cx)),
+            cx.observe_global::<AgentActivity>(|this, cx| {
+                this.forget_seen_elsewhere(cx);
+                this.sync_sidebar(cx)
+            }),
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.sync_sidebar(cx);
                 this.restore_state(window, cx);
@@ -831,11 +839,13 @@ impl AgentsWindow {
             cx.on_app_quit(|this, cx| {
                 this.save_state(cx);
                 this.save_running_transcripts(cx);
+                this.dismiss_notifications(cx);
                 this.store.read(cx).flush()
             }),
             cx.on_release(|this, cx| {
                 this.save_state(cx);
                 this.save_running_transcripts(cx);
+                this.dismiss_notifications(cx);
                 this.clear_session_activity(cx);
                 workspace::release_background_images_of(this.window_handle.window_id(), cx);
             }),
@@ -864,6 +874,7 @@ impl AgentsWindow {
             sessions: Vec::new(),
             active_session: None,
             session_load: None,
+            awaiting_user: SessionsAwaitingUser::default(),
             recent_sessions: Vec::new(),
             new_session_follows: None,
             state_restored: false,
@@ -912,6 +923,7 @@ impl AgentsWindow {
             _worktree_form_subscription: None,
             _subscriptions: subscriptions,
         };
+        awaiting_user::follow_notifications(cx);
         this.add_folders(folders, cx);
         this.detect_harnesses(cx);
         this.sync_sidebar(cx);
@@ -2028,6 +2040,7 @@ impl AgentsWindow {
             if let Some(activity_id) = self.session(id).map(|session| session.activity_id) {
                 mark_visited(activity_id, cx);
             }
+            self.see_session(id, cx);
             self.recent_sessions.retain(|recent| *recent != id);
             self.recent_sessions.insert(0, id);
             self.new_session_follows = Some(id);
@@ -2403,18 +2416,18 @@ impl AgentsWindow {
         .detach_and_log_err(cx);
     }
 
-    fn visit_watched_session(&self, window: &Window, cx: &mut Context<Self>) {
+    fn visit_watched_session(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !window.is_window_active() || !window.is_visible() {
             return;
         }
-        let Some(activity_id) = self
-            .active_session
-            .and_then(|id| self.session(id))
-            .map(|session| session.activity_id)
+        let Some((id, activity_id)) = self
+            .active_session()
+            .map(|session| (session.id, session.activity_id))
         else {
             return;
         };
         mark_visited(activity_id, cx);
+        self.see_session(id, cx);
     }
 
     fn restore_session(&mut self, id: ThreadId, cx: &mut Context<Self>) {
@@ -2875,6 +2888,7 @@ impl AgentsWindow {
     fn stop_agent(&mut self, id: ThreadId, cx: &mut Context<Self>) -> Option<AgentSession> {
         let index = self.sessions.iter().position(|session| session.id == id)?;
         let session = self.sessions.remove(index);
+        self.forget_awaiting(id, cx);
         let activity_id = session.activity_id;
         cx.update_default_global::<AgentActivity, _>(|activity, _| {
             activity.remove_session(activity_id)
@@ -3392,6 +3406,7 @@ impl AgentsWindow {
                 if this.active_session == Some(id) {
                     this.visit_watched_session(window, cx);
                 }
+                this.note_who_awaits_user(id, event, window, cx);
                 let stopped = matches!(&status, Some(status) if !is_alive(status));
                 // A turn or a stopped agent spends subscription usage, so the
                 // numbers are fetched again.
@@ -4723,6 +4738,7 @@ impl Render for AgentsWindow {
             .on_action(
                 cx.listener(|this, _: &NextSession, window, cx| this.step_session(1, window, cx)),
             )
+            .on_action(cx.listener(Self::go_to_next_awaiting))
             .on_action(cx.listener(|this, _: &PreviousSession, window, cx| {
                 this.step_session(-1, window, cx)
             }))
@@ -4768,6 +4784,7 @@ impl Render for AgentsWindow {
                             }),
                     ),
             )
+            .children(self.render_nobody_awaits(cx))
             .children(self.session_switcher.as_ref().map(|open| {
                 deferred(
                     div()

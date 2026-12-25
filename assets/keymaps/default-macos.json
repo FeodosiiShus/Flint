@@ -1703,6 +1703,7 @@
       "ctrl-cmd-f": "zed::ToggleFullScreen",
       "cmd-}": "agents_window::NextSession",
       "cmd-{": "agents_window::PreviousSession",
+      "cmd-shift-j": "agents_window::NextSessionAwaitingYou",
       "cmd-shift-o": "agents_window::OpenSessionFolder",
       "cmd-alt-j": "agents_window::ToggleSidebar",
       "cmd-alt-;": "agents_window::FocusSessionFilter",

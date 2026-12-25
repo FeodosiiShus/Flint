@@ -189,6 +189,9 @@ pub struct SettingsContent {
     /// Settings related to the file finder.
     pub file_finder: Option<FileFinderSettingsContent>,
 
+    /// Settings for the Agents window.
+    pub agents_window: Option<AgentsWindowSettingsContent>,
+
     pub git_panel: Option<GitPanelSettingsContent>,
 
     pub search_panel: Option<SearchPanelSettingsContent>,
@@ -291,7 +294,7 @@ impl SettingsContent {
 fallible_options::flattened_deserialize!(SettingsContent {
     sections: { project, theme, extension, workspace, editor },
     options: {
-        command_palette, file_finder, git_panel, search_panel, project_diagnostics_panel,
+        command_palette, file_finder, agents_window, git_panel, search_panel, project_diagnostics_panel,
         language_services_panel, tabs, tab_bar, panel, preview_tabs,
         base_keymap, debugger, diagnostics,
         git,
@@ -805,6 +808,16 @@ pub struct MarkdownPreviewSettingsContent {
     ///
     /// Default: 600
     pub heading_font_weight: Option<FontWeightContent>,
+}
+
+/// Settings for the Agents window.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct AgentsWindowSettingsContent {
+    /// Whether macOS shows a notification when an agent finishes, fails or waits for your
+    /// answer in a session you are not looking at.
+    ///
+    /// Default: true
+    pub notifications: Option<bool>,
 }
 
 /// Settings for configuring the which-key popup behaviour.

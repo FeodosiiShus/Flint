@@ -6041,6 +6041,34 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
+    fn agents_window_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader("Agents Window"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Agent Notifications",
+                description: "Show a macOS notification when an agent finishes, fails or waits for your answer in a session you are not looking at.",
+                field: Box::new(SettingField {
+                    json_path: Some("agents_window.notifications"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agents_window
+                            .as_ref()?
+                            .notifications
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .agents_window
+                            .get_or_insert_default()
+                            .notifications = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     fn language_services_panel_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader("Language Services Panel"),
@@ -6177,6 +6205,7 @@ fn panels_page() -> SettingsPage {
             search_panel_section(),
             project_diagnostics_panel_section(),
             language_services_panel_section(),
+            agents_window_section(),
         ],
     }
 }

@@ -416,6 +416,7 @@ impl AgentThread {
         });
         self.turn = Some(turn);
         self.last_turn_failed = false;
+        self.stopped_by_user = false;
         self.streamed_output_chars = 0;
         self.settle_status(cx);
     }
@@ -458,6 +459,7 @@ impl AgentThread {
         };
         self.flush_streamed_text(cx);
         self.end_thoughts();
+        self.stopped_by_user = turn.is_stopping();
         if turn.is_stopping() {
             let children = self.children.cancel_running(cx.background_executor().now());
             self.note_child_updates(children);
@@ -757,6 +759,7 @@ impl AgentThread {
         self._events = Task::ready(());
         self._quota_fetch = Task::ready(());
         self._quota_timer = Task::ready(());
+        self.stopped_by_user = true;
         self.close(ThreadStatus::Closed(STOPPED.into()), cx);
     }
 
