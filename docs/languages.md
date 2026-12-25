@@ -103,7 +103,7 @@ There is no extension marketplace. Other extensions can be installed from a fold
 
 ## Memory
 
-Each project, and each worktree, runs its own servers. Closing the project's tab stops them. The [Language Services](tool-windows.md#language-services) tool window shows how much memory each one uses.
+Each project, and each worktree, runs its own servers. Folders opened together in one project share a server where they can; ESLint always runs once per folder. Closing the project's tab stops them. The [Language Services](tool-windows.md#language-services) tool window shows how much memory each one uses.
 
 | Server   | Default limit                                                                                         | How to change it                                                            |
 | -------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
