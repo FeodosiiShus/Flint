@@ -9,7 +9,7 @@ use collections::{HashMap, HashSet};
 use file_icons::FileIcons;
 use git::Oid;
 use git::repository::{CommitData, RepoPath};
-use git::status::{DiffTreeType, TreeDiff, TreeDiffStatus};
+use git::status::{TreeDiff, TreeDiffStatus};
 use gpui::{
     Anchor, AnyElement, AnyWindowHandle, App, AsyncApp, Context, DismissEvent, Entity,
     EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point,
@@ -1229,16 +1229,10 @@ async fn tree_diff(
     commit: Oid,
     cx: &mut AsyncApp,
 ) -> Result<Vec<Change>> {
-    let receiver = repository.update(cx, |repository, cx| {
-        repository.diff_tree(
-            DiffTreeType::Since {
-                base: base.into(),
-                head: commit.to_string().into(),
-            },
-            cx,
-        )
+    let diff = repository.update(cx, |repository, cx| {
+        repository.diff_commits(base, commit, cx)
     })?;
-    Ok(tree_diff_changes(receiver.await??, commit))
+    Ok(tree_diff_changes(diff.await?, commit))
 }
 
 fn contiguous_range_base(history: &[(Oid, Option<Oid>)]) -> Option<String> {
@@ -1252,6 +1246,34 @@ fn contiguous_range_base(history: &[(Oid, Option<Oid>)]) -> Option<String> {
             .1
             .map_or_else(|| EMPTY_TREE_SHA.to_string(), |parent| parent.to_string())
     })
+}
+
+async fn changes_from_contents(
+    repository: &WeakEntity<Repository>,
+    commit: Oid,
+    cx: &mut AsyncApp,
+) -> Result<Vec<Change>> {
+    let diff = repository
+        .update(cx, |repository, cx| {
+            repository.load_commit_diff(commit.to_string(), false, cx)
+        })?
+        .await?;
+    if diff.is_shallow_boundary {
+        return tree_diff(repository, EMPTY_TREE_SHA.to_string(), commit, cx).await;
+    }
+    Ok(diff
+        .files
+        .into_iter()
+        .map(|file| Change {
+            kind: match (&file.old_text, &file.new_text) {
+                (None, Some(_)) => ChangeKind::Added,
+                (Some(_), None) => ChangeKind::Deleted,
+                _ => ChangeKind::Modified,
+            },
+            path: file.path,
+            commit,
+        })
+        .collect())
 }
 
 async fn load_commit_changes(
@@ -1290,25 +1312,17 @@ async fn load_commit_changes(
             });
             continue;
         }
-        let diff_task = repository.update(cx, |repository, cx| {
-            repository.load_commit_diff(commit.to_string(), false, cx)
-        })?;
-        let diff = diff_task.await?;
-        let changes = if diff.is_shallow_boundary {
-            tree_diff(&repository, EMPTY_TREE_SHA.to_string(), commit, cx).await?
-        } else {
-            diff.files
-                .into_iter()
-                .map(|file| Change {
-                    kind: match (&file.old_text, &file.new_text) {
-                        (None, Some(_)) => ChangeKind::Added,
-                        (Some(_), None) => ChangeKind::Deleted,
-                        _ => ChangeKind::Modified,
-                    },
-                    path: file.path,
-                    commit,
-                })
-                .collect()
+        let base = parents
+            .first()
+            .map_or_else(|| EMPTY_TREE_SHA.to_string(), |parent| parent.to_string());
+        let changes = match tree_diff(&repository, base, commit, cx).await {
+            Ok(changes) => changes,
+            // A shallow clone doesn't have the parent, and a repository with SHA-256 names has
+            // another empty tree. Loading the whole commit, contents included, handles both.
+            Err(error) => {
+                log::debug!("listing the files of {commit} from its contents: {error:#}");
+                changes_from_contents(&repository, commit, cx).await?
+            }
         };
         loaded.push(CommitChanges {
             changes,

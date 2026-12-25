@@ -120,6 +120,7 @@ pub(crate) enum CommitTableEvent {
 }
 
 struct DisplayedLog {
+    filter: LogFilter,
     graph: CommitGraph,
     commits: Arc<Vec<Arc<InitialGraphCommitData>>>,
     /// Whether each commit, by its position in `commits`, is reachable from HEAD.
@@ -182,8 +183,9 @@ struct ColumnResize {
 }
 
 struct ScrollAnchor {
-    sha: Oid,
-    top_gap: Pixels,
+    /// The commits on screen with the distance of their rows from its top, the preferred first.
+    /// A rebase or an amend can remove any of them.
+    candidates: Vec<(Oid, Pixels)>,
     at_top: bool,
 }
 
@@ -212,6 +214,9 @@ pub(crate) struct CommitTable {
     /// The history and its authors load once the table is first drawn: on a huge repository they
     /// take hundreds of megabytes, which a Git tool window that stays closed shouldn't cost.
     shown: bool,
+    /// The history changed, and is read again once the table is drawn: a log in a closed tool
+    /// window or behind another tab shouldn't read all of it after every commit of an agent.
+    reload_when_drawn: bool,
     displayed: Option<DisplayedLog>,
     is_loading: bool,
     fully_loaded: bool,
@@ -283,6 +288,7 @@ impl CommitTable {
             branch_names: Vec::new(),
             commits: Vec::new(),
             shown: false,
+            reload_when_drawn: false,
             displayed: None,
             is_loading: false,
             fully_loaded: false,
@@ -492,7 +498,11 @@ impl CommitTable {
     ) {
         match event {
             RepositoryEvent::GraphEvent((source, order), graph_event) => {
-                if !self.shown || *order != LOG_ORDER || *source != self.log_source() {
+                if !self.shown
+                    || self.reload_when_drawn
+                    || *order != LOG_ORDER
+                    || *source != self.log_source()
+                {
                     return;
                 }
                 match graph_event {
@@ -519,12 +529,12 @@ impl CommitTable {
             RepositoryEvent::HeadChanged | RepositoryEvent::BranchListChanged => {
                 self.update_ref_context(cx);
                 if repository.read(cx).scan_id > 1 {
-                    self.reload(cx);
+                    self.schedule_reload(cx);
                 }
             }
             RepositoryEvent::StashEntriesChanged => {
                 if self.filter.revisions.is_empty() && repository.read(cx).scan_id > 2 {
-                    self.reload(cx);
+                    self.schedule_reload(cx);
                 }
             }
             _ => {}
@@ -590,16 +600,27 @@ impl CommitTable {
         }
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    fn forget_loaded_commits(&mut self) {
         self.commits.clear();
         self.build_task = None;
         self.rebuild_requested = false;
         self.built_commit_count = 0;
         self.fully_loaded = false;
         self.load_error = None;
+    }
+
+    fn schedule_reload(&mut self, cx: &mut Context<Self>) {
+        self.forget_loaded_commits();
+        self.reload_when_drawn = true;
+        cx.notify();
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.forget_loaded_commits();
         if !self.shown {
             return;
         }
+        self.reload_when_drawn = false;
         let Some(repository) = self.repository.clone() else {
             self.displayed = None;
             self.set_loading(false, cx);
@@ -619,8 +640,10 @@ impl CommitTable {
         self.load_error = error;
         self.fully_loaded = !is_loading;
         self.set_loading(is_loading, cx);
-        if !self.commits.is_empty() || self.fully_loaded || self.load_error.is_some() {
+        if self.fully_loaded || self.load_error.is_some() {
             self.schedule_graph_build(cx);
+        } else if !self.commits.is_empty() {
+            self.build_partial_graph(cx);
         }
         cx.notify();
     }
@@ -646,8 +669,41 @@ impl CommitTable {
         // only once the history has doubled: the work stays proportional to its length rather
         // than its square, and fewer graphs are alive at once. Loading ends with a full build.
         if self.commits.len() >= 2 * self.built_commit_count {
-            self.schedule_graph_build(cx);
+            self.build_partial_graph(cx);
         }
+    }
+
+    fn build_partial_graph(&mut self, cx: &mut Context<Self>) {
+        if self.partial_log_keeps_view() {
+            self.schedule_graph_build(cx);
+        } else {
+            self.built_commit_count = self.commits.len();
+        }
+    }
+
+    /// Whether the commits loaded so far can replace the displayed log without taking away the
+    /// rows on screen or the selection.
+    fn partial_log_keeps_view(&self) -> bool {
+        let Some(displayed) = self
+            .displayed
+            .as_ref()
+            .filter(|displayed| displayed.filter == self.filter)
+        else {
+            return true;
+        };
+        let first_visible = self.first_visible_row();
+        let last_visible = first_visible + self.visible_row_count() + 1;
+        let mut missing = (first_visible..=last_visible.min(displayed.graph.row_count()))
+            .filter_map(|row| displayed.graph.sha_at_row(row))
+            .chain(self.selection.iter().copied())
+            .collect::<HashSet<_>>();
+        for commit in &self.commits {
+            missing.remove(&commit.sha);
+            if missing.is_empty() {
+                return true;
+            }
+        }
+        missing.is_empty()
     }
 
     fn schedule_graph_build(&mut self, cx: &mut Context<Self>) {
@@ -693,6 +749,7 @@ impl CommitTable {
         self.build_task = None;
         let anchor = self.scroll_anchor();
         self.displayed = Some(DisplayedLog {
+            filter: self.filter.clone(),
             graph,
             commits,
             contained_in_head,
@@ -750,18 +807,15 @@ impl CommitTable {
             .map_or(Pixels::ZERO, |bounds| bounds.size.height);
         let visible_count = ((viewport_height / row_height).ceil().max(1.) as usize).max(1);
         let visible_end = (first_visible + visible_count).min(row_count);
-        let target_row = (first_visible..visible_end)
-            .find(|row| {
-                displayed
-                    .graph
-                    .sha_at_row(*row)
-                    .is_some_and(|sha| self.selection.contains(&sha))
+        let mut candidates = (first_visible..visible_end)
+            .filter_map(|row| {
+                let sha = displayed.graph.sha_at_row(row)?;
+                Some((sha, row_height * row as f32 - scroll_top))
             })
-            .unwrap_or(first_visible);
-        let sha = displayed.graph.sha_at_row(target_row)?;
+            .collect::<Vec<_>>();
+        candidates.sort_by_key(|(sha, _)| !self.selection.contains(sha));
         Some(ScrollAnchor {
-            sha,
-            top_gap: row_height * target_row as f32 - scroll_top,
+            candidates,
             at_top: scroll_top <= Pixels::ZERO,
         })
     }
@@ -773,12 +827,16 @@ impl CommitTable {
         if anchor.at_top {
             return;
         }
-        let Some(row) = self.row_of(&anchor.sha) else {
+        let Some((row, top_gap)) = anchor
+            .candidates
+            .iter()
+            .find_map(|(sha, top_gap)| Some((self.row_of(sha)?, *top_gap)))
+        else {
             return;
         };
         let base_handle = self.scroll_handle.0.borrow().base_handle.clone();
         let offset = base_handle.offset();
-        let top = (self.row_height() * row as f32 - anchor.top_gap).max(Pixels::ZERO);
+        let top = (self.row_height() * row as f32 - top_gap).max(Pixels::ZERO);
         base_handle.set_offset(point(offset.x, -top));
     }
 
@@ -786,6 +844,11 @@ impl CommitTable {
         self.displayed
             .as_ref()
             .map_or(0, |displayed| displayed.graph.row_count())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn displayed_commit_count(&self) -> usize {
+        self.row_count()
     }
 
     fn sha_at_row(&self, row: usize) -> Option<Oid> {
@@ -2445,6 +2508,12 @@ impl Render for CommitTable {
             cx.defer_in(window, |this, _, cx| {
                 this.load_authors(cx);
                 this.reload(cx);
+            });
+        } else if self.reload_when_drawn {
+            cx.defer_in(window, |this, _, cx| {
+                if this.reload_when_drawn {
+                    this.reload(cx);
+                }
             });
         }
         let frame = self.compute_frame(window, cx);

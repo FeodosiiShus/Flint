@@ -1064,7 +1064,7 @@ async fn restoring_a_deleted_merged_branch_brings_back_its_tip_and_upstream(
     fixture
         .wait_for("the upstream to return", |_| {
             std::fs::read_to_string(root.join(".git/config"))
-                .is_ok_and(|config| config.contains("[branch \"topic\"]"))
+                .is_ok_and(|config| config.contains("merge = refs/heads/topic"))
         })
         .await;
 

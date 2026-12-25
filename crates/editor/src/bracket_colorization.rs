@@ -23,6 +23,7 @@ impl Editor {
 
         if invalidate {
             self.bracket_fetched_tree_sitter_chunks.clear();
+            self.bracket_colors_outdated = true;
         }
 
         let Some(accent_data) = self.accent_data.as_ref() else {
@@ -112,21 +113,16 @@ impl Editor {
         }));
 
         self.colorize_brackets_task = cx.spawn(async move |editor, cx| {
-            if invalidate {
-                editor
-                    .update(cx, |editor, cx| {
-                        editor.clear_highlights_with(
-                            &mut |key| matches!(key, HighlightKey::ColorizeBracket(_)),
-                            cx,
-                        );
-                    })
-                    .ok();
-            }
-
             let (bracket_matches_by_accent, updated_chunks) = bracket_matches_by_accent.await;
 
             editor
                 .update(cx, |editor, cx| {
+                    if std::mem::take(&mut editor.bracket_colors_outdated) {
+                        editor.clear_highlights_with(
+                            &mut |key| matches!(key, HighlightKey::ColorizeBracket(_)),
+                            cx,
+                        );
+                    }
                     editor
                         .bracket_fetched_tree_sitter_chunks
                         .extend(updated_chunks);

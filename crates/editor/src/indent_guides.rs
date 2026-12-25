@@ -110,13 +110,14 @@ impl Editor {
                     state.pending_refresh = Some(cx.spawn_in(window, async move |editor, cx| {
                         let result = cx.background_spawn(future).await;
                         editor
-                            .update(cx, |editor, _| {
+                            .update(cx, |editor, cx| {
                                 editor.active_indent_guides_state.active_indent_range = result;
                                 editor.active_indent_guides_state.pending_refresh = None;
+                                cx.notify();
                             })
                             .log_err();
                     }));
-                    return None;
+                    // Until then the previous guide stays, instead of going out for a frame.
                 }
             }
         }
