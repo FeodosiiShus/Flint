@@ -30,6 +30,11 @@ name = "memory"
 harness = false
 required-features = ["bench-support"]
 
+[[test]]
+name = "probe"
+harness = false
+required-features = ["bench-support"]
+
 [dependencies]
 agents_window.workspace = true
 assets.workspace = true
@@ -59,3 +64,6 @@ workspace.workspace = true
 [dev-dependencies]
 bench_metrics.workspace = true
 gungraun.workspace = true
+libc.workspace = true
+tree-sitter-json.workspace = true
+tree-sitter-typescript.workspace = true
