@@ -307,16 +307,19 @@ fn main() {
     );
 
     let (shell_env_loaded_tx, shell_env_loaded_rx) = oneshot::channel();
+    let (agents_env_loaded_tx, agents_env_loaded_rx) = oneshot::channel::<()>();
     if !stdout_is_a_pty() {
         app.background_executor()
             .spawn(async {
                 #[cfg(unix)]
                 util::load_login_shell_environment().await.log_err();
                 shell_env_loaded_tx.send(()).ok();
+                agents_env_loaded_tx.send(()).ok();
             })
             .detach();
     } else {
-        drop(shell_env_loaded_tx)
+        drop(shell_env_loaded_tx);
+        drop(agents_env_loaded_tx);
     }
 
     app.on_open_urls({
@@ -525,6 +528,13 @@ fn main() {
         terminal_view::init(cx);
         terminal_view::terminal_panel::use_ghostty_when_installed(cx);
         agents_window::init(cx);
+        agents_window::wait_for_shell_environment(
+            async move {
+                // A sender that is gone has nothing to wait for either.
+                agents_env_loaded_rx.await.ok();
+            },
+            cx,
+        );
         encoding_selector::init(cx);
         language_selector::init(cx);
         line_ending_selector::init(cx);

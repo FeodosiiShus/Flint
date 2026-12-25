@@ -6,6 +6,7 @@ mod open_in_editor;
 mod open_timer;
 mod opening;
 mod session_switcher;
+mod shell_environment;
 mod sidebar;
 mod text_style;
 mod thread;
@@ -55,6 +56,7 @@ use workspace::{
     notifications::DetachAndPromptErr as _,
 };
 
+pub use shell_environment::wait_for_shell_environment;
 pub use zed_actions::agents_window::{
     NextWindow, OpenAgentsWindow, PreviousWindow, ToggleAgentsWindow, ToggleSessionSwitcher,
 };
@@ -1574,6 +1576,9 @@ impl AgentsWindow {
     /// Finds which harnesses are installed. Their subscription usage is not
     /// fetched here: only harnesses with a live session are watched.
     fn detect_harnesses(&mut self, cx: &mut Context<Self>) {
+        if shell_environment::is_pending(cx) {
+            return;
+        }
         let search_path = self.services.search_path.clone();
         let environment = self.services.usage_environment.clone();
         self._detect_harnesses = cx.spawn(async move |this, cx| {
@@ -1612,6 +1617,7 @@ impl AgentsWindow {
                     this.agent_versions = versions;
                     this.sign_ins_changed_at = sign_ins;
                     this.harnesses_detected = true;
+                    this.log_agents_found();
                     let previous_harness = this.selected_harness;
                     if !this.is_installed(this.selected_harness)
                         && let Some(harness) = this
@@ -3942,7 +3948,7 @@ impl AgentsWindow {
                         .as_ref()
                         .is_some_and(|status| *status != ThreadStatus::Starting)
                 {
-                    this.log_agent_ready();
+                    this.log_agent_ready(matches!(status, Some(ThreadStatus::Failed(_))));
                 }
                 if let Some(status) = &status {
                     cx.update_default_global::<AgentActivity, _>(|activity, _| match status {

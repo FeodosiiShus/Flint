@@ -8,7 +8,7 @@ struct LeftSession {
     launcher: Arc<FakeLauncher>,
     session: ThreadId,
     program: PathBuf,
-    _programs: tempfile::TempDir,
+    programs: tempfile::TempDir,
 }
 
 /// The app after a restart, with a session shown when it was left. Its agent is installed.
@@ -86,7 +86,7 @@ async fn app_with_left_session(cx: &mut TestAppContext) -> LeftSession {
         launcher,
         session,
         program,
-        _programs: programs,
+        programs,
     }
 }
 
@@ -300,4 +300,70 @@ async fn pressing_the_shortcut_again_waits_for_nothing(cx: &mut TestAppContext) 
     assert!(cx.is_window_on_screen(left.editor));
     cx.run_until_parked();
     assert_eq!(left.launcher.launched.lock().len(), launched);
+}
+
+/// As when the app was started from the Dock and the shell reads a long `.zshrc`.
+#[gpui::test]
+async fn an_agent_waits_for_the_path_of_the_shell(cx: &mut TestAppContext) {
+    let left = app_with_left_session(cx).await;
+    let full_path = left.programs.path().as_os_str().to_owned();
+    let search_path = Rc::new(std::cell::RefCell::new(std::ffi::OsString::new()));
+    let (shell_is_ready, shell_ready) = futures::channel::oneshot::channel::<()>();
+    cx.update(|cx| {
+        let launcher = left.launcher.clone();
+        let search_path = search_path.clone();
+        cx.set_global(TestServices(Arc::new(move || AgentsServices {
+            commands: FakeCommands::new([]),
+            launcher: launcher.clone(),
+            usage_environment: crate::usage::UsageEnvironment {
+                home: PathBuf::from("/home/nobody"),
+                claude_config_dir: None,
+                codex_home: None,
+                data_home: None,
+                use_keychain: false,
+            },
+            search_path: Some(search_path.borrow().clone()),
+            git_binary: None,
+        })));
+        crate::wait_for_shell_environment(
+            async move {
+                shell_ready.await.ok();
+            },
+            cx,
+        );
+        opening::prepare(cx);
+    });
+    cx.run_until_parked();
+    press(left.editor, "cmd-i", cx);
+    let agents = agents_window(cx);
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    let status = active_thread(agents, cx).read_with(cx, |thread, _| thread.status.clone());
+    assert_eq!(status, ThreadStatus::Starting, "nothing is called missing");
+    assert!(left.launcher.launched.lock().is_empty());
+
+    *search_path.borrow_mut() = full_path;
+    shell_is_ready
+        .send(())
+        .expect("the app waits for the shell");
+    cx.run_until_parked();
+    let launched = left.launcher.launched.lock().clone();
+    assert_eq!(launched.len(), 1, "without opening the window again");
+    assert_eq!(launched[0].0.program, left.program);
+}
+
+#[gpui::test]
+async fn a_shell_that_hangs_does_not_keep_the_agents_from_starting(cx: &mut TestAppContext) {
+    let left = app_with_left_session(cx).await;
+    cx.update(|cx| {
+        crate::wait_for_shell_environment(std::future::pending(), cx);
+        opening::prepare(cx);
+    });
+    cx.run_until_parked();
+    press(left.editor, "cmd-i", cx);
+    assert!(left.launcher.launched.lock().is_empty());
+
+    cx.executor().advance_clock(Duration::from_secs(11));
+    cx.run_until_parked();
+    assert_eq!(left.launcher.launched.lock().len(), 1);
 }
