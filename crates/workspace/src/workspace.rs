@@ -9504,6 +9504,9 @@ pub async fn restore_multiworkspace(
     Ok(window_handle)
 }
 
+/// More would leave the active project, which is already in use, too little of the processor.
+const MAX_PROJECTS_RESTORED_AT_ONCE: usize = 3;
+
 /// Reopens the projects a window held next to its active one, so every project tab comes
 /// back after a restart, in its old place.
 async fn restore_other_workspaces(
@@ -9528,32 +9531,40 @@ async fn restore_other_workspaces(
         })
         .log_err();
 
-    for workspace in other_workspaces {
-        let paths = workspace.paths.paths().to_vec();
-        let restored = cx
-            .update(|cx| {
-                Workspace::new_local_with_options(
-                    paths,
-                    app_state.clone(),
-                    OpenOptions {
-                        requesting_window: Some(window_handle),
-                        open_mode: OpenMode::Add,
-                        raise_window: false,
-                        restored_workspace: Some(workspace.workspace_id),
-                        ..OpenOptions::default()
-                    },
-                    None,
-                    cx,
-                )
-            })
-            .await;
-        if let Err(error) = restored {
-            log::error!(
-                "Failed to restore the project {:?} of a window: {error:#}",
-                workspace.paths
-            );
+    let restored = other_workspaces.into_iter().map(|workspace| {
+        let app_state = app_state.clone();
+        let cx = cx.clone();
+        async move {
+            let paths = workspace.paths.paths().to_vec();
+            let restored = cx
+                .update(|cx| {
+                    Workspace::new_local_with_options(
+                        paths,
+                        app_state,
+                        OpenOptions {
+                            requesting_window: Some(window_handle),
+                            open_mode: OpenMode::Add,
+                            raise_window: false,
+                            restored_workspace: Some(workspace.workspace_id),
+                            ..OpenOptions::default()
+                        },
+                        None,
+                        cx,
+                    )
+                })
+                .await;
+            if let Err(error) = restored {
+                log::error!(
+                    "Failed to restore the project {:?} of a window: {error:#}",
+                    workspace.paths
+                );
+            }
         }
-    }
+    });
+    futures::stream::iter(restored)
+        .buffer_unordered(MAX_PROJECTS_RESTORED_AT_ONCE)
+        .collect::<()>()
+        .await;
 
     window_handle
         .update(cx, |multi_workspace, _window, cx| {
