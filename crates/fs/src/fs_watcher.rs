@@ -1,4 +1,4 @@
-use futures::{FutureExt as _, Stream, StreamExt as _, future::Shared};
+use futures::{Stream, StreamExt as _};
 use gpui::{BackgroundExecutor, Task};
 use notify::{Event, EventKind};
 use parking_lot::Mutex;
@@ -593,7 +593,7 @@ async fn poll_path_until_created(
     pending_registrations: Arc<Mutex<HashMap<Arc<Path>, Task<()>>>>,
 ) {
     loop {
-        native_watcher.next_missing_path_check(&executor).await;
+        executor.timer(poll_interval()).await;
 
         if !pending_registrations.lock().contains_key(path.as_ref()) {
             return;
@@ -931,7 +931,6 @@ pub struct OsWatcher {
     backend: Mutex<Option<Box<dyn WatchBackend>>>,
     event_tx: async_channel::Sender<notify::Result<notify::Event>>,
     _dispatch_task: Task<()>,
-    missing_path_check: Mutex<Option<Shared<Task<()>>>>,
     diagnostics: Arc<diagnostics::DiagnosticRecorder>,
 }
 
@@ -972,7 +971,6 @@ impl OsWatcher {
             backend: Mutex::new(backend),
             event_tx,
             _dispatch_task: dispatch_task,
-            missing_path_check: Default::default(),
             diagnostics: Default::default(),
         })
     }
@@ -998,20 +996,6 @@ impl OsWatcher {
             });
             enqueue(&event_tx, event);
         }
-    }
-
-    /// One timer for all paths that don't exist yet. A timer for each of them would wake an
-    /// idle app many times between two checks of the same path.
-    fn next_missing_path_check(&self, executor: &BackgroundExecutor) -> Shared<Task<()>> {
-        let mut next_check = self.missing_path_check.lock();
-        if let Some(check) = next_check.as_ref()
-            && check.peek().is_none()
-        {
-            return check.clone();
-        }
-        let check = executor.timer(poll_interval()).shared();
-        *next_check = Some(check.clone());
-        check
     }
 
     pub(crate) fn is_recursive(&self) -> bool {
@@ -1551,7 +1535,6 @@ mod tests {
             ),
             event_tx,
             _dispatch_task: Task::ready(()),
-            missing_path_check: Default::default(),
             diagnostics: Default::default(),
         }
     }
@@ -2244,7 +2227,6 @@ mod tests {
             })),
             backend: Mutex::new(None),
             event_tx,
-            missing_path_check: Default::default(),
             _dispatch_task: gpui::Task::ready(()),
             diagnostics: Default::default(),
         }

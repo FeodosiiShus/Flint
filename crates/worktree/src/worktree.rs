@@ -77,7 +77,7 @@ use std::{
 use sum_tree::{Bias, Dimensions, Edit, KeyedItem, SeekTarget, SumTree, Summary, TreeMap, TreeSet};
 use text::{LineEnding, Rope};
 use util::{
-    ResultExt, maybe, normalize_path,
+    ResultExt, maybe,
     paths::{PathMatcher, PathStyle, SanitizedPath, home_dir},
     post_inc,
     rel_path::{RelPath, RelPathBuf},
@@ -3722,7 +3722,6 @@ impl BackgroundScannerState {
                 .insert(abs_parent_path, (ignore, false));
         }
 
-        parent_entry.read_error = None;
         let parent_entry_id = parent_entry.id;
         self.scanned_dirs.insert(parent_entry_id);
         let mut entries_by_path_edits = vec![Edit::Insert(parent_entry)];
@@ -5150,19 +5149,10 @@ impl BackgroundScanner {
                 }
             }
 
-            // Outside the worktree, only the path through the link is visible to it, apart from
-            // the git directory of a linked checkout, which is inside the main one.
+            // Outside the worktree, only the path through the link is visible to it.
             !is_behind_link
                 || abs_path.starts_with(root_canonical_path)
                 || abs_path.starts_with(root_path)
-                || state.snapshot.git_repositories.values().any(|repository| {
-                    abs_path
-                        .as_path()
-                        .starts_with(&repository.common_dir_abs_path)
-                        || abs_path
-                            .as_path()
-                            .starts_with(&repository.repository_dir_abs_path)
-                })
         });
         events.extend(mapped_events);
         events
@@ -5683,9 +5673,7 @@ impl BackgroundScanner {
             drop(scan_job_tx);
         }
         while let Ok(job) = scan_job_rx.recv().await {
-            if let Err(error) = self.scan_dir(&job).await {
-                self.report_unreadable_dir(&job.path, &error).await;
-            }
+            self.scan_dir(&job).await.log_err();
         }
 
         !mem::take(&mut self.state.lock().await.paths_to_scan).is_empty()
@@ -5749,9 +5737,10 @@ impl BackgroundScanner {
                                 // Recursively load directories from the file system.
                                 job = scan_jobs_rx.recv().fuse() => {
                                     let Ok(job) = job else { break };
-                                    if let Err(error) = self.scan_dir(&job).await {
-                                        self.report_unreadable_dir(&job.path, &error).await;
-                                    }
+                                    if let Err(err) = self.scan_dir(&job).await
+                                        && job.path.is_empty() {
+                                            log::error!("error scanning directory {:?}: {}", job.abs_path, err);
+                                        }
                                 }
                             }
                         }
@@ -5797,26 +5786,6 @@ impl BackgroundScanner {
                 answered_requests,
             })
             .is_ok()
-    }
-
-    async fn report_unreadable_dir(&self, path: &Arc<RelPath>, error: &anyhow::Error) {
-        let kind = error
-            .downcast_ref::<io::Error>()
-            .map_or(io::ErrorKind::Other, |error| error.kind());
-        // It was deleted before it was read, which the file system reports as well.
-        if kind == io::ErrorKind::NotFound && !path.is_empty() {
-            return;
-        }
-        log::error!("could not read directory {path:?}: {error:#}");
-        let mut state = self.state.lock().await;
-        let Some(mut entry) = state.snapshot.entry_for_path(path).cloned() else {
-            return;
-        };
-        entry.read_error = Some(kind);
-        state.snapshot.entries_by_path.insert_or_replace(entry, ());
-        if let Err(ix) = state.changed_paths.binary_search(path) {
-            state.changed_paths.insert(ix, path.clone());
-        }
     }
 
     async fn scan_dir(&self, job: &ScanJob) -> Result<()> {
@@ -6002,8 +5971,6 @@ impl BackgroundScanner {
                     Ok(path) => path,
                     Err(err) => {
                         log::error!("error reading target of symlink {child_abs_path:?}: {err:#}",);
-                        self.remember_dangling_symlink(&child_abs_path, &child_path)
-                            .await;
                         continue;
                     }
                 };
@@ -6136,19 +6103,10 @@ impl BackgroundScanner {
         let metadata = futures::future::join_all(
             abs_paths
                 .iter()
-                .zip(relative_paths)
-                .map(|(abs_path, path)| async move {
+                .map(|abs_path| async move {
                     let metadata = self.fs.metadata(abs_path).await?;
                     if let Some(metadata) = metadata {
-                        let canonical_path = match self.fs.canonicalize(abs_path).await {
-                            Ok(canonical_path) => canonical_path,
-                            Err(error) => {
-                                if metadata.is_symlink {
-                                    self.remember_dangling_symlink(abs_path, path).await;
-                                }
-                                return Err(error);
-                            }
-                        };
+                        let canonical_path = self.fs.canonicalize(abs_path).await?;
 
                         // If we're on a case-insensitive filesystem (default on macOS), we want
                         // to only ignore metadata for non-symlink files if their absolute-path matches
@@ -6321,33 +6279,6 @@ impl BackgroundScanner {
             usize::MAX,
             Ord::cmp,
         );
-    }
-
-    /// Remembers where a link will lead once its target exists, so that it appears then.
-    async fn remember_dangling_symlink(&self, link_abs_path: &Path, path: &Arc<RelPath>) {
-        let target = async {
-            let folder = self.fs.canonicalize(link_abs_path.parent()?).await.ok()?;
-            let target = self.fs.read_link(link_abs_path).await.ok()?;
-            let target = normalize_path(&folder.join(target));
-            // Events name the real folder, which can itself be behind a link.
-            match self.fs.canonicalize(target.parent()?).await {
-                Ok(target_folder) => Some(target_folder.join(target.file_name()?)),
-                Err(_) => Some(target),
-            }
-        }
-        .await;
-        let Some(target) = target else {
-            return;
-        };
-        let mut state = self.state.lock().await;
-        let root_path = state.snapshot.abs_path().clone();
-        let root_canonical_path = self
-            .fs
-            .canonicalize(&root_path)
-            .await
-            .unwrap_or_else(|_| root_path.to_path_buf());
-        let is_external = !target.starts_with(&root_canonical_path);
-        state.remember_symlink(&target, path, false, is_external);
     }
 
     fn remove_repo_path(&self, path: Arc<RelPath>, snapshot: &mut LocalSnapshot) -> Option<()> {
