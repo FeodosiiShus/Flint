@@ -3478,6 +3478,296 @@ async fn test_server_with_a_pull_delay_is_pulled_once_per_pause_in_typing(
     );
 }
 
+type DiagnosticsAnswer = Result<Vec<(u32, &'static str)>>;
+
+/// Two servers that check the same file. Each diagnostics request waits until the test answers it.
+struct TwoCheckers {
+    lsp_store: Entity<LspStore>,
+    buffer: Entity<Buffer>,
+    linter: futures::channel::mpsc::UnboundedReceiver<
+        futures::channel::oneshot::Sender<DiagnosticsAnswer>,
+    >,
+    type_checker: futures::channel::mpsc::UnboundedReceiver<
+        futures::channel::oneshot::Sender<DiagnosticsAnswer>,
+    >,
+    project: Entity<Project>,
+    _servers: Vec<lsp::FakeLanguageServer>,
+    _handle: project::lsp_store::OpenLspBufferHandle,
+}
+
+impl TwoCheckers {
+    async fn new(linter_settings: serde_json::Value, cx: &mut gpui::TestAppContext) -> Self {
+        init_test(cx);
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |settings, cx| {
+                settings.update_user_settings(cx, |settings| {
+                    settings.project.lsp.0.insert(
+                        "the-linter".into(),
+                        settings::LspSettings {
+                            settings: Some(linter_settings),
+                            ..Default::default()
+                        },
+                    );
+                });
+            })
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/dir"), json!({ "a.rs": "one\ntwo\nthree\n" }))
+            .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let languages = project.read_with(cx, |project, _| project.languages().clone());
+        languages.add(rust_lang());
+        let mut requests = Vec::new();
+        let mut servers = Vec::new();
+        for name in ["the-linter", "the-type-checker"] {
+            let (request_tx, request_rx) = futures::channel::mpsc::unbounded();
+            requests.push(request_rx);
+            servers.push(languages.register_fake_lsp(
+                "Rust",
+                FakeLspAdapter {
+                    name,
+                    pulls_diagnostics_only_on_save: Some(|settings| {
+                        settings.is_some_and(|settings| settings["run"] == "onSave")
+                    }),
+                    capabilities: lsp::ServerCapabilities {
+                        diagnostic_provider: Some(lsp::DiagnosticServerCapabilities::Options(
+                            lsp::DiagnosticOptions::default(),
+                        )),
+                        ..lsp::ServerCapabilities::default()
+                    },
+                    initializer: Some(Box::new(move |fake_server| {
+                        let request_tx = request_tx.clone();
+                        fake_server
+                            .set_request_handler::<lsp::request::DocumentDiagnosticRequest, _, _>(
+                                move |_, _| {
+                                    let (answer_tx, answer_rx) =
+                                        futures::channel::oneshot::channel::<DiagnosticsAnswer>();
+                                    request_tx.unbounded_send(answer_tx).unwrap();
+                                    async move {
+                                        let items = answer_rx
+                                            .await
+                                            .unwrap_or_else(|_| {
+                                                Err(anyhow::anyhow!("never answered"))
+                                            })?
+                                            .into_iter()
+                                            .map(|(row, message)| lsp::Diagnostic {
+                                                range: lsp::Range::new(
+                                                    lsp::Position::new(row, 0),
+                                                    lsp::Position::new(row, 2),
+                                                ),
+                                                severity: Some(DiagnosticSeverity::ERROR),
+                                                message: lsp::DiagnosticMessage::from(message),
+                                                ..lsp::Diagnostic::default()
+                                            })
+                                            .collect();
+                                        Ok(lsp::DocumentDiagnosticReportResult::Report(
+                                            lsp::DocumentDiagnosticReport::Full(
+                                                lsp::RelatedFullDocumentDiagnosticReport {
+                                                    related_documents: None,
+                                                    full_document_diagnostic_report:
+                                                        lsp::FullDocumentDiagnosticReport {
+                                                            result_id: None,
+                                                            items,
+                                                        },
+                                                },
+                                            ),
+                                        ))
+                                    }
+                                },
+                            );
+                    })),
+                    ..FakeLspAdapter::default()
+                },
+            ));
+        }
+        let (buffer, _handle) = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(path!("/dir/a.rs"), cx)
+            })
+            .await
+            .unwrap();
+        let mut _servers = Vec::new();
+        for server in &mut servers {
+            _servers.push(server.next().await.unwrap());
+        }
+        cx.executor().run_until_parked();
+        let mut requests = requests.into_iter();
+        let mut checkers = Self {
+            lsp_store: project.read_with(cx, |project, _| project.lsp_store()),
+            buffer,
+            linter: requests.next().unwrap(),
+            type_checker: requests.next().unwrap(),
+            project,
+            _servers,
+            _handle,
+        };
+        // Whatever opening the file asked for is not part of the test.
+        while checkers.linter.next().now_or_never().flatten().is_some() {}
+        while checkers
+            .type_checker
+            .next()
+            .now_or_never()
+            .flatten()
+            .is_some()
+        {}
+        cx.executor().run_until_parked();
+        checkers
+    }
+
+    fn pull(&self, cx: &mut gpui::TestAppContext) -> gpui::Task<Result<()>> {
+        let pull = self.lsp_store.update(cx, |lsp_store, cx| {
+            lsp_store.pull_diagnostics_for_buffer(self.buffer.clone(), cx)
+        });
+        cx.executor().run_until_parked();
+        pull
+    }
+
+    fn shown(&self, cx: &mut gpui::TestAppContext) -> Vec<(u32, String)> {
+        cx.executor().run_until_parked();
+        self.buffer.read_with(cx, |buffer, _| {
+            buffer
+                .snapshot()
+                .diagnostics_in_range::<_, Point>(0..buffer.len(), false)
+                .map(|entry| (entry.range.start.row, entry.diagnostic.message.to_string()))
+                .collect()
+        })
+    }
+}
+
+fn next_request(
+    requests: &mut futures::channel::mpsc::UnboundedReceiver<
+        futures::channel::oneshot::Sender<DiagnosticsAnswer>,
+    >,
+) -> futures::channel::oneshot::Sender<DiagnosticsAnswer> {
+    requests
+        .next()
+        .now_or_never()
+        .flatten()
+        .expect("the server should be asked for diagnostics")
+}
+
+fn problems(expected: &[(u32, &str)]) -> Vec<(u32, String)> {
+    expected
+        .iter()
+        .map(|(row, message)| (*row, message.to_string()))
+        .collect()
+}
+
+#[gpui::test]
+async fn test_pulled_diagnostics_are_shown_as_each_server_answers(cx: &mut gpui::TestAppContext) {
+    let mut checkers = TwoCheckers::new(json!({}), cx).await;
+
+    let pull = checkers.pull(cx);
+    let linter = next_request(&mut checkers.linter);
+    next_request(&mut checkers.type_checker)
+        .send(Ok(vec![(0, "old type error")]))
+        .unwrap();
+    assert_eq!(
+        checkers.shown(cx),
+        problems(&[(0, "old type error")]),
+        "the type checker's answer doesn't wait for the linter"
+    );
+    linter.send(Ok(vec![(1, "old lint")])).unwrap();
+    pull.await.unwrap();
+    assert_eq!(
+        checkers.shown(cx),
+        problems(&[(0, "old type error"), (1, "old lint")])
+    );
+
+    let pull = checkers.pull(cx);
+    let linter = next_request(&mut checkers.linter);
+    next_request(&mut checkers.type_checker)
+        .send(Ok(vec![(0, "new type error")]))
+        .unwrap();
+    assert_eq!(
+        checkers.shown(cx),
+        problems(&[(0, "new type error"), (1, "old lint")]),
+        "the slow linter's old problems stay until it answers"
+    );
+    linter.send(Ok(Vec::new())).unwrap();
+    pull.await.unwrap();
+    assert_eq!(checkers.shown(cx), problems(&[(0, "new type error")]));
+}
+
+#[gpui::test]
+async fn test_a_failing_or_hanging_server_does_not_hide_pulled_diagnostics(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut checkers = TwoCheckers::new(json!({}), cx).await;
+
+    let pull = checkers.pull(cx);
+    next_request(&mut checkers.linter)
+        .send(Err(anyhow::anyhow!("the linter crashed on this file")))
+        .unwrap();
+    cx.executor().run_until_parked();
+    next_request(&mut checkers.type_checker)
+        .send(Ok(vec![(0, "type error")]))
+        .unwrap();
+    assert!(pull.await.is_err(), "the failure is still reported");
+    assert_eq!(checkers.shown(cx), problems(&[(0, "type error")]));
+
+    let _hanging_pull = checkers.pull(cx);
+    let _never_answered = next_request(&mut checkers.linter);
+    next_request(&mut checkers.type_checker)
+        .send(Ok(vec![(2, "another type error")]))
+        .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(10));
+    assert_eq!(checkers.shown(cx), problems(&[(2, "another type error")]));
+}
+
+#[gpui::test]
+async fn test_pulled_diagnostics_of_an_older_text_are_dropped(cx: &mut gpui::TestAppContext) {
+    let mut checkers = TwoCheckers::new(json!({}), cx).await;
+
+    let old_pull = checkers.pull(cx);
+    let old_answer = next_request(&mut checkers.type_checker);
+    checkers
+        .buffer
+        .update(cx, |buffer, cx| buffer.edit([(0..0, "zero\n")], None, cx));
+    let new_pull = checkers.pull(cx);
+    next_request(&mut checkers.type_checker)
+        .send(Ok(vec![(1, "new text")]))
+        .unwrap();
+    assert_eq!(checkers.shown(cx), problems(&[(1, "new text")]));
+
+    old_answer.send(Ok(vec![(0, "old text")])).unwrap();
+    assert_eq!(checkers.shown(cx), problems(&[(1, "new text")]));
+    drop((old_pull, new_pull));
+}
+
+#[gpui::test]
+async fn test_diagnostics_pulled_on_save_follow_the_text_typed_since(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut checkers = TwoCheckers::new(json!({ "run": "onSave" }), cx).await;
+
+    checkers
+        .project
+        .update(cx, |project, cx| {
+            project.save_buffer(checkers.buffer.clone(), cx)
+        })
+        .await
+        .unwrap();
+    cx.executor().run_until_parked();
+    let linter = next_request(&mut checkers.linter);
+    checkers.buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "zero\n"), (8..8, "!")], None, cx)
+    });
+    cx.executor().run_until_parked();
+    linter
+        .send(Ok(vec![
+            (0, "moved down"),
+            (1, "unchanged"),
+            (2, "on the edited line"),
+        ]))
+        .unwrap();
+    assert_eq!(
+        checkers.shown(cx),
+        problems(&[(1, "moved down"), (2, "unchanged")]),
+        "nobody asks the linter again before the next save, so its answer follows the text, except for the line that was edited"
+    );
+}
+
 #[gpui::test]
 async fn test_single_file_worktrees_diagnostics(cx: &mut gpui::TestAppContext) {
     init_test(cx);
@@ -12359,6 +12649,135 @@ async fn test_perform_rename_falls_back_when_prepared_server_is_gone(
     assert_eq!(
         buffer.read_with(cx, |buffer, _| buffer.text()),
         "const TWO: usize = 1;"
+    );
+}
+
+#[gpui::test]
+async fn test_perform_rename_changes_nothing_when_a_renamed_file_changed_meanwhile(
+    cx: &mut gpui::TestAppContext,
+) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/dir"),
+        json!({
+            "one.rs": "const ONE: usize = 1;\n",
+            "two.rs": "const TWO: usize = one::ONE;\n",
+            "three.rs": "const THREE: usize = 3;\n",
+        }),
+    )
+    .await;
+
+    let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let mut fake_servers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            capabilities: lsp::ServerCapabilities {
+                rename_provider: Some(lsp::OneOf::Left(true)),
+                ..lsp::ServerCapabilities::default()
+            },
+            ..FakeLspAdapter::default()
+        },
+    );
+
+    let mut buffers = Vec::new();
+    let mut handles = Vec::new();
+    for path in [
+        path!("/dir/one.rs"),
+        path!("/dir/two.rs"),
+        path!("/dir/three.rs"),
+    ] {
+        let (buffer, handle) = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(path, cx)
+            })
+            .await
+            .unwrap();
+        buffers.push(buffer);
+        handles.push(handle);
+    }
+    let fake_server = fake_servers.next().await.unwrap();
+    cx.executor().run_until_parked();
+
+    let rename_while_editing = async |edited: usize, cx: &mut gpui::TestAppContext| {
+        let (respond, response_allowed) = oneshot::channel::<()>();
+        let response_allowed = response_allowed.shared();
+        fake_server.set_request_handler::<lsp::request::Rename, _, _>(move |_, _| {
+            let response_allowed = response_allowed.clone();
+            async move {
+                response_allowed.await.ok();
+                let edit = |path: &str, start, end| {
+                    (
+                        lsp::Uri::from_file_path(path).unwrap(),
+                        vec![lsp::TextEdit::new(
+                            lsp::Range::new(
+                                lsp::Position::new(0, start),
+                                lsp::Position::new(0, end),
+                            ),
+                            "UNO".to_string(),
+                        )],
+                    )
+                };
+                Ok(Some(lsp::WorkspaceEdit {
+                    changes: Some(
+                        [
+                            edit(path!("/dir/one.rs"), 6, 9),
+                            edit(path!("/dir/two.rs"), 24, 27),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    ),
+                    ..lsp::WorkspaceEdit::default()
+                }))
+            }
+        });
+        let rename = project.update(cx, |project, cx| {
+            project.perform_rename(buffers[0].clone(), 7, "UNO".to_string(), None, cx)
+        });
+        cx.executor().run_until_parked();
+        buffers[edited].update(cx, |buffer, cx| {
+            buffer.edit([(0..0, "// changed\n")], None, cx)
+        });
+        respond.send(()).unwrap();
+        rename.await
+    };
+    let texts = |cx: &mut gpui::TestAppContext| {
+        buffers
+            .iter()
+            .map(|buffer| buffer.read_with(cx, |buffer, _| buffer.text()))
+            .collect::<Vec<_>>()
+    };
+
+    let error = rename_while_editing(1, cx).await.unwrap_err();
+    assert!(
+        error.to_string().contains("two.rs"),
+        "the error must name the changed file: {error}"
+    );
+    assert_eq!(
+        texts(cx),
+        [
+            "const ONE: usize = 1;\n",
+            "// changed\nconst TWO: usize = one::ONE;\n",
+            "const THREE: usize = 3;\n",
+        ]
+    );
+
+    buffers[1].update(cx, |buffer, cx| {
+        buffer.edit([(0.."// changed\n".len(), "")], None, cx)
+    });
+    cx.executor().run_until_parked();
+
+    rename_while_editing(2, cx).await.unwrap();
+    assert_eq!(
+        texts(cx),
+        [
+            "const UNO: usize = 1;\n",
+            "const TWO: usize = one::UNO;\n",
+            "// changed\nconst THREE: usize = 3;\n",
+        ]
     );
 }
 

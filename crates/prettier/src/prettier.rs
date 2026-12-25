@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 use util::{
+    ConnectionResult,
     paths::{PathMatcher, PathStyle},
     rel_path::RelPath,
 };
@@ -40,6 +41,24 @@ pub struct TestPrettier {
     default: bool,
 }
 
+/// Why no answer came back from the Prettier process, which has to be replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LostPrettier {
+    Exited,
+    TimedOut,
+}
+
+impl std::fmt::Display for LostPrettier {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Exited => "the prettier process exited",
+            Self::TimedOut => "the prettier process did not answer in time",
+        })
+    }
+}
+
+impl std::error::Error for LostPrettier {}
+
 pub const FAIL_THRESHOLD: usize = 4;
 pub const PRETTIER_SERVER_FILE: &str = "prettier_server.js";
 pub const PRETTIER_SERVER_JS: &str = include_str!("./prettier_server.js");
@@ -52,6 +71,16 @@ pub const FORMAT_SUFFIX: &str = "\nformatted by test prettier";
 pub const RANGE_FORMAT_SUFFIX: &str = "\nrange formatted by test prettier";
 
 impl Prettier {
+    /// A Prettier that is already running and talks through `server`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_server(server: Arc<LanguageServer>, prettier_dir: PathBuf) -> Self {
+        Self::Real(RealPrettier {
+            server,
+            default: prettier_dir == default_prettier_dir().as_path(),
+            prettier_dir,
+        })
+    }
+
     pub const CONFIG_FILE_NAMES: &'static [&'static str] = &[
         ".prettierrc",
         ".prettierrc.json",
@@ -524,8 +553,21 @@ impl Prettier {
                 let response = local
                     .server
                     .request::<Format>(params, request_timeout)
-                    .await
-                    .into_response()?;
+                    .await;
+                let response = match response {
+                    ConnectionResult::Result(Ok(response)) => response,
+                    ConnectionResult::Result(Err(error)) => {
+                        let answered = error.is::<lsp::ResponseError>()
+                            || error.root_cause().is::<serde_json::Error>();
+                        return Err(if answered {
+                            error
+                        } else {
+                            error.context(LostPrettier::Exited)
+                        });
+                    }
+                    ConnectionResult::ConnectionReset => return Err(LostPrettier::Exited.into()),
+                    ConnectionResult::Timeout => return Err(LostPrettier::TimedOut.into()),
+                };
                 let diff_task = buffer.update(cx, |buffer, cx| buffer.diff(response.text, cx));
                 Ok(diff_task.await)
             }
