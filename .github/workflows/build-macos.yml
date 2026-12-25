@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      # Shows which window tests skipped their checks although they passed.
+      NEXTEST_SUCCESS_OUTPUT: final
     permissions:
       actions: write
       contents: read
