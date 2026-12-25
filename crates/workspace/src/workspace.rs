@@ -2134,6 +2134,7 @@ impl Workspace {
             open_mode,
             raise_window,
             replace_window,
+            restored_workspace,
             ..
         } = open_options;
         let project_handle = Project::local(
@@ -2169,7 +2170,18 @@ impl Workspace {
                 }
             }
 
-            let serialized_workspace = db.workspace_for_roots(paths_to_open.as_slice());
+            // Two windows that share a stored workspace would overwrite each other's files.
+            let workspaces_in_other_windows =
+                cx.update(|cx| workspaces_in_other_windows(requesting_window, cx));
+            let serialized_workspace = restored_workspace
+                .filter(|workspace_id| !workspaces_in_other_windows.contains(workspace_id))
+                .and_then(|workspace_id| db.workspace_for_id(workspace_id))
+                .or_else(|| {
+                    db.workspace_for_roots_except(
+                        paths_to_open.as_slice(),
+                        &workspaces_in_other_windows,
+                    )
+                });
 
             if let Some(paths) = serialized_workspace.as_ref().map(|ws| &ws.paths) {
                 paths_to_open = paths.ordered_paths().cloned().collect();
@@ -9288,13 +9300,16 @@ pub async fn restore_multiworkspace(
         .await
     } else {
         cx.update(|cx| {
-            Workspace::new_local(
+            Workspace::new_local_with_options(
                 active_workspace.paths.paths().to_vec(),
                 app_state.clone(),
+                OpenOptions {
+                    open_mode: OpenMode::Add,
+                    raise_window: false,
+                    restored_workspace: Some(active_workspace.workspace_id),
+                    ..OpenOptions::default()
+                },
                 None,
-                None,
-                None,
-                OpenMode::Add,
                 cx,
             )
         })
@@ -9387,13 +9402,17 @@ async fn restore_other_workspaces(
         let paths = workspace.paths.paths().to_vec();
         let restored = cx
             .update(|cx| {
-                Workspace::new_local(
+                Workspace::new_local_with_options(
                     paths,
                     app_state.clone(),
-                    Some(window_handle),
+                    OpenOptions {
+                        requesting_window: Some(window_handle),
+                        open_mode: OpenMode::Add,
+                        raise_window: false,
+                        restored_workspace: Some(workspace.workspace_id),
+                        ..OpenOptions::default()
+                    },
                     None,
-                    None,
-                    OpenMode::Add,
                     cx,
                 )
             })
@@ -9698,6 +9717,21 @@ impl WindowPlace {
     }
 }
 
+/// The stored workspaces that are open in a window other than `window`.
+fn workspaces_in_other_windows(
+    window: Option<WindowHandle<MultiWorkspace>>,
+    cx: &App,
+) -> HashSet<WorkspaceId> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|other_window| other_window.downcast::<MultiWorkspace>())
+        .filter(|other_window| Some(*other_window) != window)
+        .filter_map(|other_window| other_window.read(cx).ok())
+        .flat_map(|multi_workspace| multi_workspace.workspaces())
+        .filter_map(|workspace| workspace.read(cx).database_id())
+        .collect()
+}
+
 /// Brings `window` to the front, hiding `replace_window` if it was opened from there.
 fn show_window(window: &Window, replace_window: Option<AnyWindowHandle>) {
     match replace_window {
@@ -9849,6 +9883,8 @@ pub struct OpenOptions {
     pub replace_window: Option<AnyWindowHandle>,
     pub open_mode: OpenMode,
     pub env: Option<HashMap<String, String>>,
+    /// The stored workspace to open, when it is known: several can have the same paths.
+    pub restored_workspace: Option<WorkspaceId>,
 }
 
 impl Default for OpenOptions {
@@ -9865,6 +9901,7 @@ impl Default for OpenOptions {
             replace_window: None,
             open_mode: OpenMode::default(),
             env: None,
+            restored_workspace: None,
         }
     }
 }

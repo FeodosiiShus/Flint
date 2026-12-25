@@ -1082,12 +1082,20 @@ impl Domain for WorkspaceDb {
 db::static_connection!(WorkspaceDb, []);
 
 impl WorkspaceDb {
-    /// Returns a serialized workspace for the given worktree_roots. If the passed array
-    /// is empty, the most recent workspace is returned instead. If no workspace for the
-    /// passed roots is stored, returns none.
+    #[cfg(test)]
     pub(crate) fn workspace_for_roots<P: AsRef<Path>>(
         &self,
         worktree_roots: &[P],
+    ) -> Option<SerializedWorkspace> {
+        self.workspace_for_roots_except(worktree_roots, &HashSet::default())
+    }
+
+    /// Returns the last used workspace for the given worktree_roots that is not one of
+    /// `excluded_workspaces`. If there is none, or no roots are passed, returns none.
+    pub(crate) fn workspace_for_roots_except<P: AsRef<Path>>(
+        &self,
+        worktree_roots: &[P],
+        excluded_workspaces: &HashSet<WorkspaceId>,
     ) -> Option<SerializedWorkspace> {
         // paths are sorted before db interactions to ensure that the order of the paths
         // doesn't affect the workspace selection for existing workspaces
@@ -1099,97 +1107,22 @@ impl WorkspaceDb {
             return None;
         }
 
-        // Note that we re-assign the workspace_id here in case it's empty
-        // and we've grabbed the most recent workspace
-        let (
-            workspace_id,
-            paths,
-            paths_order,
-            identity_paths,
-            identity_paths_order,
-            window_bounds,
-            display,
-            centered_layout,
-            docks,
-            window_id,
-        ): (
-            WorkspaceId,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<SerializedWindowBounds>,
-            Option<Uuid>,
-            Option<bool>,
-            DockStructure,
-            Option<u64>,
-        ) = self
-            .select_row_bound(sql! {
-                SELECT
-                    workspace_id,
-                    paths,
-                    paths_order,
-                    identity_paths,
-                    identity_paths_order,
-                    window_state,
-                    window_x,
-                    window_y,
-                    window_width,
-                    window_height,
-                    display,
-                    centered_layout,
-                    left_dock_visible,
-                    left_dock_active_panel,
-                    left_dock_zoom,
-                    right_dock_visible,
-                    right_dock_active_panel,
-                    right_dock_zoom,
-                    bottom_dock_visible,
-                    bottom_dock_active_panel,
-                    bottom_dock_zoom,
-                    window_id
+        let workspace_ids = self
+            .select_bound::<String, WorkspaceId>(sql! {
+                SELECT workspace_id
                 FROM workspaces
                 WHERE
                     paths IS ? AND
                     remote_connection_id IS NULL
-                LIMIT 1
+                ORDER BY timestamp DESC, workspace_id DESC
             })
             .and_then(|mut prepared_statement| (prepared_statement)(root_paths.serialize().paths))
             .context("No workspaces found")
-            .warn_on_err()
-            .flatten()?;
-
-        let paths = PathList::deserialize(&SerializedPathList {
-            paths,
-            order: paths_order,
-        });
-        let identity_paths = identity_paths.map(|paths| {
-            PathList::deserialize(&SerializedPathList {
-                paths,
-                order: identity_paths_order.unwrap_or_default(),
-            })
-        });
-
-        Some(SerializedWorkspace {
-            id: workspace_id,
-            location: SerializedWorkspaceLocation::Local,
-            paths,
-            identity_paths,
-            center_group: self
-                .get_center_pane_group(workspace_id)
-                .context("Getting center group")
-                .log_err()?,
-            window_bounds,
-            centered_layout: centered_layout.unwrap_or(false),
-            display,
-            docks,
-            session_id: None,
-            bookmarks: self.bookmarks(workspace_id),
-            breakpoints: self.breakpoints(workspace_id),
-            window_id,
-            user_toolchains: self.user_toolchains(workspace_id),
-            recent_navigation_history: self.recent_navigation_history(workspace_id),
-        })
+            .warn_on_err()?;
+        let workspace_id = workspace_ids
+            .into_iter()
+            .find(|workspace_id| !excluded_workspaces.contains(workspace_id))?;
+        self.workspace_for_id(workspace_id)
     }
 
     /// Returns the workspace with the given ID, loading all associated data.
@@ -1532,6 +1465,8 @@ impl WorkspaceDb {
                 // Clear out old workspaces with the same paths.
                 // Skip this for empty workspaces - they are identified by workspace_id, not paths.
                 // Multiple empty workspaces with different content should coexist.
+                // So should the windows of one session that show the same project: deleting the
+                // workspace of another window deletes its unsaved files too.
                 if !paths.paths.is_empty() {
                     conn.exec_bound(sql!(
                         DELETE
@@ -1539,10 +1474,12 @@ impl WorkspaceDb {
                         WHERE
                             workspace_id != ?1 AND
                             paths IS ?2 AND
-                            remote_connection_id IS NULL
+                            remote_connection_id IS NULL AND
+                            (session_id IS NULL OR session_id != ?3)
                     ))?((
                         workspace.id,
                         paths.paths.clone(),
+                        workspace.session_id.clone(),
                     ))
                     .context("clearing out old locations")?;
                 }
