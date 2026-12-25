@@ -423,7 +423,13 @@ async fn archiving_moves_to_the_nearest_session_of_the_project(cx: &mut TestAppC
 
 #[gpui::test]
 async fn the_plus_of_a_project_starts_a_session_there(cx: &mut TestAppContext) {
-    let mut window = TestWindow::new(cx);
+    let app_state = init(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code", json!({"app": {}, "lib": {}}))
+        .await;
+    let mut window = TestWindow::open(app_state, cx);
     window.add("/code/lib", "library");
     window.add("/code/app", "application");
     window.hover("agent-project-/code/lib");

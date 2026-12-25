@@ -106,12 +106,12 @@ Some of them open real windows, take the focus and switch to full screen. Outsid
 
 Pull requests open, edit and scroll large files and large diffs, and stream, edit, type, scroll and switch sessions in the Agents window, using the scenarios in [`crates/performance_checks`](../crates/performance_checks). The checks fail when:
 
-- the interface thread needs over 10% more processor instructions for one of them than on the base branch ("Performance", one job for each scenario);
-- opening and closing an editor or an agent session again and again keeps more and more memory ("Memory").
+- the interface thread needs over 10% more processor instructions for one of them than on the base branch;
+- opening and closing an editor or an agent session again and again keeps more and more memory.
 
-Both versions of a scenario run on the same machine, because the number of instructions also depends on the processor.
+Both checks are steps of the job "Memory and performance". The numbers of the base branch usually come from the pull request that was merged last. They are measured again when there are none for the same code, scenarios, build settings, libraries and processor features. Both versions run the scenarios of the pull request, unless those don't compile on the base branch; then a warning says so.
 
-Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of each scenario are in the summary of its job. When a change is slower on purpose, say why in the pull request.
+Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of each scenario are in the summary of the job, and every scenario that got slower has its own error. When a change is slower on purpose, say why in the pull request.
 
 Valgrind doesn't run on Apple Silicon, so on a Mac only the memory check works:
 
@@ -151,6 +151,31 @@ script/ci-mutants local <crate> --file 'crates/<crate>/src/<file>.rs' --limit 20
 ```
 
 The first form takes the lines that differ from `origin/main`, the second a whole file. Both work in a temporary copy, so you can go on editing. A small crate needs some seconds for each change, a large one a minute or more.
+
+### Check the tests of a crate
+
+Green tests can still be wrong: they check something else than their name says, or a situation that never happens. To go through the tests of one crate:
+
+1. Run `script/weak-tests <crate>` (for the app: `script/weak-tests zed --bin flint`). It needs `cargo-mutants`, builds the crate a few times and runs its tests a few times more. It lists tests that
+   - pass whichever of the functions they call is broken;
+   - are ignored, so nothing runs them;
+   - differ from many others only in their values and can be one table.
+2. Read the tests and ask of each one:
+   - Can the input happen? Keys come from [`parse_keystroke`](../crates/gpui_macos/src/events.rs), and a fake must answer like the real thing.
+   - Does it expect what its name and the documentation say, or just what the code does today?
+   - Would it fail? Look for state that was right before the action, assertions that are never reached, and background work that nobody waits for.
+   - Does the app use the code?
+3. Prove each suspicion before you change the test: break the code that the test is about, and see it pass. Then fix the test and see it fail with the same break.
+
+A test on the list is only a suspicion. Some check that nothing happens or that something compiles, and are fine.
+
+Three checks run with the ordinary tests and need no reading:
+
+- `simulate_keystrokes` refuses keys that a Mac never sends, such as `cmd-shift-]`, which arrives as `cmd-}`. The shipped keymaps are checked in the same way.
+- [`fake_fs_contract_tests.rs`](../crates/fs/tests/integration/fake_fs_contract_tests.rs) does the same things to the fake and to a real file system and compares the results.
+- [`fake_git_contract_tests.rs`](../crates/fs/tests/integration/fake_git_contract_tests.rs) does it with the fake repository and Git. The fake doesn't move files when it stashes or resets, so test those with a real repository.
+
+When you teach a fake something new, add it to these tests.
 
 ## Publish a build
 

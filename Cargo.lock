@@ -3775,15 +3775,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "feature_flags_macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "ffmpeg-next"
 version = "9.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4469,6 +4460,7 @@ dependencies = [
  "merge_diff",
  "multi_buffer",
  "notifications",
+ "paths",
  "picker",
  "pretty_assertions",
  "project",
@@ -11666,6 +11658,7 @@ dependencies = [
  "release_channel",
  "schemars 1.2.3",
  "serde",
+ "serde_json",
  "settings",
  "sysinfo",
  "theme",
@@ -14664,6 +14657,7 @@ dependencies = [
  "menu",
  "node_runtime",
  "parking_lot",
+ "paths",
  "postage",
  "pretty_assertions",
  "project",

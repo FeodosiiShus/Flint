@@ -10,15 +10,15 @@ use settings_content::{
     BaseKeymapContent, FontFamilyName, FontFeaturesContent, FontSize, FontStyleContent,
     FontWeightContent, ModifiersContent, PixelSetting, WindowBackgroundContent,
 };
-use util::rel_path::RelPath;
+use util::{asset_str, rel_path::RelPath};
 
 use crate::{
     BaseKeymap, Editorconfig, EditorconfigStore, IntoGpui, KeybindSource, KeybindUpdateOperation,
     KeybindUpdateTarget, KeymapFile, KeymapFileLoadResult, LocalSettingsPath, MigrationStatus,
-    ParseStatus, Settings, SettingsContent, SettingsStore, VsCodeSettings, VsCodeSettingsSource,
-    WorktreeId, default_keymap, default_semantic_token_rules, default_settings,
-    initial_keymap_content, initial_project_settings_content, initial_user_settings_content,
-    parse_json_with_comments, test_settings, visual_test_settings,
+    ParseStatus, Settings, SettingsAssets, SettingsContent, SettingsStore, VsCodeSettings,
+    VsCodeSettingsSource, WorktreeId, default_keymap, default_semantic_token_rules,
+    default_settings, initial_keymap_content, initial_project_settings_content,
+    initial_user_settings_content, parse_json_with_comments, test_settings, visual_test_settings,
 };
 
 gpui::actions!(settings_extra_tests, [SimpleAction, OtherAction]);
@@ -3369,6 +3369,26 @@ fn settings_store_initial_project_settings_parse() {
     let result = parse_json_with_comments::<Value>(&initial_project_settings_content())
         .expect("initial local settings parse");
     assert!(result.is_object());
+}
+
+#[test]
+fn a_keyboard_can_send_every_shipped_key() {
+    let mut checked = 0;
+    let mut impossible = Vec::new();
+    for path in SettingsAssets::iter().filter(|path| path.starts_with("keymaps/")) {
+        let content = asset_str::<SettingsAssets>(&path);
+        let keymap = KeymapFile::parse(&content).unwrap_or_else(|error| panic!("{path}: {error}"));
+        for (keystrokes, _) in keymap.sections().flat_map(|section| section.bindings()) {
+            for keystroke in keystrokes.split_whitespace() {
+                checked += 1;
+                if !Keystroke::parse(keystroke).unwrap().is_sent_by_macos() {
+                    impossible.push(format!("{path}: {keystrokes}"));
+                }
+            }
+        }
+    }
+    assert!(checked > 1000, "only {checked} keys were found");
+    assert!(impossible.is_empty(), "{impossible:#?}");
 }
 
 #[test]

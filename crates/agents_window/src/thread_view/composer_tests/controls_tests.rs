@@ -2771,12 +2771,7 @@ async fn kiros_tools_tab_switches_trust_and_settings(cx: &mut TestAppContext) {
         );
     }
     let trusts = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
-        view.read_with(cx, |view, cx| {
-            view.thread
-                .read(cx)
-                .kiro()
-                .is_some_and(|kiro| kiro.trust_all_tools)
-        })
+        view.read_with(cx, |view, cx| view.thread.read(cx).approves_all_tools())
     };
     let before = trusts(&view, cx);
     click_at(cx, "kiro-trust-all");

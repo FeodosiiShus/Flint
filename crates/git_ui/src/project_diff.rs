@@ -998,6 +998,9 @@ mod tests {
         init_test(cx);
 
         let fs = FakeFs::new(cx.executor());
+        fs::Fs::create_dir(fs.as_ref(), paths::config_dir())
+            .await
+            .unwrap();
         fs.insert_tree(
             path!("/project"),
             json!({
