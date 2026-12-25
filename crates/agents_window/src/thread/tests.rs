@@ -1364,7 +1364,7 @@ async fn omp_models_are_grouped_by_provider(cx: &mut TestAppContext) {
                 .iter()
                 .map(|choice| choice.group.as_deref())
                 .collect::<Vec<_>>(),
-            [Some("openai-codex"), Some("anthropic")]
+            [Some("OpenAI (ChatGPT)"), Some("Anthropic")]
         );
     });
 }

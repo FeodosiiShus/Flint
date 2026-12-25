@@ -1769,17 +1769,15 @@ async fn codex_restrictive_modes_switch_to_agent_before_the_prompt(cx: &mut Test
 
 #[gpui::test]
 async fn codex_already_safe_modes_send_nothing(cx: &mut TestAppContext) {
-    for current in ["agent"] {
-        let mut codex = adapter(CODEX_SESSION);
-        config_option_mut(&mut codex.new_session, "mode")["currentValue"] = json!(current);
-        let launcher = replaying_agent(codex, turn(""), |_, _| false);
-        let thread = start(Harness::Codex, &launcher, Some("Hi"), cx);
-        cx.run_until_parked();
-        assert_eq!(startup_calls(&launcher), ["prompt"], "{current}");
-        thread.read_with(cx, |thread, _| {
-            assert_eq!(mode_value(thread).as_deref(), Some(current));
-        });
-    }
+    let mut codex = adapter(CODEX_SESSION);
+    config_option_mut(&mut codex.new_session, "mode")["currentValue"] = json!("agent");
+    let launcher = replaying_agent(codex, turn(""), |_, _| false);
+    let thread = start(Harness::Codex, &launcher, Some("Hi"), cx);
+    cx.run_until_parked();
+    assert_eq!(startup_calls(&launcher), ["prompt"]);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(mode_value(thread).as_deref(), Some("agent"));
+    });
 
     let mut codex = adapter(CODEX_SESSION);
     config_option_mut(&mut codex.new_session, "collaboration_mode")["currentValue"] = json!("plan");
@@ -1951,7 +1949,10 @@ async fn clear_keeps_the_approval_mode_and_effort(cx: &mut TestAppContext) {
     let thread = start(Harness::ClaudeCode, &launcher, Some("Hi"), cx);
     cx.run_until_parked();
     thread.update(cx, |thread, cx| {
-        thread.set_option("mode", "bypassPermissions".into(), cx);
+        thread.set_option("mode", "bypassPermissions".into(), cx)
+    });
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
         thread.set_option("effort", "high".into(), cx)
     });
     cx.run_until_parked();

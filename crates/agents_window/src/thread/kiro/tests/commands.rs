@@ -1079,6 +1079,7 @@ async fn clear_starts_kiros_next_session_on_the_same_model_and_effort(cx: &mut T
             "modeId": "reviewer",
             "modelId": "claude-sonnet-4.5",
             "effortLevel": "high",
+            "policyPreset": ["approve-for-me", "edit-workspace", "read-only-shell"],
         }})
     );
 }

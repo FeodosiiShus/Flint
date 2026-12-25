@@ -1980,6 +1980,11 @@ async fn a_new_session_starts_as_the_one_shown(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_code_window_chooses_the_folder_of_the_next_session(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code/site", json!({"index.html": ""}))
+        .await;
     let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
     add_session(&window.view, Harness::Codex, "first", &mut window.cx);
     // As the toggle does when it comes from a code window.
@@ -2353,14 +2358,14 @@ fn listed_models(window: &mut TestWindow) -> Vec<String> {
 async fn the_models_show_at_once_after_a_restart(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
     let launcher = agent_with_models(Harness::ClaudeCode, &["default", "opus"]);
-    let mut window = open(app_state, launcher.clone(), cx);
+    let mut window = open(app_state, launcher, cx);
     window.click("harness-pill-claude");
     window.click("start-page-model-picker");
     let_menu_open(&mut window);
     assert_eq!(listed_models(&mut window), ["default", "opus"]);
 
     let silent = Arc::new(FakeLauncher::new(|_, _| {}));
-    let mut window = restart(window, silent.clone());
+    let mut window = restart(window, silent);
     window.click("harness-pill-claude");
     window.click("start-page-model-picker");
     let_menu_open(&mut window);
@@ -2470,11 +2475,11 @@ async fn a_new_session_asks_before_commands(
     window.cx.run_until_parked();
     window.draw();
     assert_eq!(answer_to(&launcher, "first"), None, "the user is asked");
-    assert!(window.bounds("permission-card-0").is_some());
+    assert!(window.bounds("permission-option-0-0").is_some());
     assert!(window.bounds(&shown).is_some(), "the sidebar says so");
     window.click("permission-option-0-0");
     assert_eq!(answer_to(&launcher, "first").as_deref(), Some("yes"));
-    assert_eq!(window.bounds("permission-card-0"), None);
+    assert_eq!(window.bounds("permission-option-0-0"), None);
     assert_eq!(window.bounds(&shown), None);
 
     let chosen = |window: &TestWindow| {
@@ -2617,6 +2622,9 @@ async fn window_with_stored_models(
     window.click("model-choice-opus");
     let mut window = restart(window, launcher);
     window.cx.update(|window, _| window.activate_window());
+    window.cx.run_until_parked();
+    // The activated window looks for the harnesses, of which this machine may have none.
+    install_every_harness(&mut window);
     window.click("harness-pill-claude");
     window
 }

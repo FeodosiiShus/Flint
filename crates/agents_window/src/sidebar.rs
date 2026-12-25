@@ -525,10 +525,32 @@ impl AgentsSidebar {
 
     /// Scrolls the entry into view, clear of the sticky header that covers the top of the list.
     fn reveal_entry(&self, index: usize) {
+        // Rows that were never laid out count as having no height, so scrolling past them by
+        // pixels ends short of the row. The row before it leaves room for the header.
+        let row_before = ListOffset {
+            item_ix: index.saturating_sub(1),
+            offset_in_item: px(0.),
+        };
+        let scroll_top = self.list_state.logical_scroll_top().item_ix;
+        let is_measured = |item| self.list_state.bounds_for_item(item).is_some();
+        // A new row can be in view, though it was not laid out yet.
+        let is_past_view = (scroll_top..=index)
+            .find(|item| !is_measured(*item))
+            .and_then(|item| self.list_state.bounds_for_item(item.checked_sub(1)?))
+            .is_some_and(|last| last.bottom() >= self.list_state.viewport_bounds().bottom());
+        if is_past_view {
+            self.list_state.scroll_to(row_before);
+            return;
+        }
         self.list_state.scroll_to_reveal_item(index);
+        let revealed = self.list_state.logical_scroll_top();
         let is_session = matches!(self.entries.get(index), Some(ListEntry::Session(_)));
-        if is_session && self.list_state.logical_scroll_top().item_ix == index {
-            self.list_state.scroll_by(-self.project_header_height);
+        if is_session && revealed.item_ix == index {
+            self.list_state.scroll_to(row_before);
+            if is_measured(row_before.item_ix) {
+                self.list_state.scroll_to(revealed);
+                self.list_state.scroll_by(-self.project_header_height);
+            }
         }
     }
 
@@ -1465,6 +1487,9 @@ pub(crate) fn splice_changed_items<Id: Eq + Hash>(
     previous: &[Id],
     current: &[Id],
 ) {
+    if previous == current {
+        return;
+    }
     let is_at_start = {
         let top = list_state.logical_scroll_top();
         top.item_ix == 0 && top.offset_in_item <= px(0.)
@@ -1500,28 +1525,45 @@ pub(crate) fn splice_changed_items<Id: Eq + Hash>(
 /// Where the most rows that are in both lists in the same order are in each of them: when one
 /// row moved, all the others.
 fn kept_items<Id: Eq + Hash>(previous: &[Id], current: &[Id]) -> Vec<(usize, usize)> {
+    // Most changes touch a few rows of a long list.
+    let equal_rows = |rows: &mut dyn Iterator<Item = (&Id, &Id)>| {
+        rows.take_while(|(previous, current)| previous == current)
+            .count()
+    };
+    let before = equal_rows(&mut previous.iter().zip(current));
+    let after = equal_rows(
+        &mut previous
+            .iter()
+            .skip(before)
+            .rev()
+            .zip(current.iter().skip(before).rev()),
+    );
     let places = previous
         .iter()
         .enumerate()
+        .take(previous.len() - after)
+        .skip(before)
         .map(|(index, id)| (id, index))
         .collect::<HashMap<_, _>>();
     let in_both = current
         .iter()
         .enumerate()
+        .take(current.len() - after)
+        .skip(before)
         .filter_map(|(index, id)| Some((*places.get(id)?, index)))
         .collect::<Vec<_>>();
     // The longest increasing subsequence of the previous places. `ends` holds, for each length,
     // the row with the lowest place that such a sequence can end with.
     let mut ends: Vec<usize> = Vec::new();
-    let mut before = vec![None; in_both.len()];
+    let mut row_before = vec![None; in_both.len()];
     for (row, (place, _)) in in_both.iter().enumerate() {
         let length = ends.partition_point(|end| {
             in_both
                 .get(*end)
                 .is_some_and(|(end_place, _)| end_place < place)
         });
-        if let Some(before) = before.get_mut(row) {
-            *before = length
+        if let Some(row_before) = row_before.get_mut(row) {
+            *row_before = length
                 .checked_sub(1)
                 .and_then(|length| ends.get(length).copied());
         }
@@ -1534,10 +1576,14 @@ fn kept_items<Id: Eq + Hash>(previous: &[Id], current: &[Id]) -> Vec<(usize, usi
     let mut row = ends.last().copied();
     while let Some(index) = row {
         kept.extend(in_both.get(index).copied());
-        row = before.get(index).copied().flatten();
+        row = row_before.get(index).copied().flatten();
     }
     kept.reverse();
-    kept
+    let unchanged_start = (0..before).map(|index| (index, index));
+    let unchanged_end = (0..after)
+        .rev()
+        .map(|index| (previous.len() - 1 - index, current.len() - 1 - index));
+    unchanged_start.chain(kept).chain(unchanged_end).collect()
 }
 
 /// The field above a list that searches it. `clear` shows while something is typed.

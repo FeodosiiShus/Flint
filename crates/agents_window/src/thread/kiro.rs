@@ -484,7 +484,7 @@ impl Consent {
 }
 
 /// Everything Kiro's V3 server tells its client beyond the protocol.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct KiroState {
     /// Whether `session/fork` takes the message to fork at.
     pub can_rewind: bool,
@@ -540,51 +540,6 @@ pub struct KiroState {
     keep_checkpoints: bool,
     /// Files a command asked the view to open in the editor.
     pub requested_files: Vec<std::path::PathBuf>,
-}
-
-impl Default for KiroState {
-    fn default() -> Self {
-        Self {
-            can_rewind: false,
-            extension_methods: None,
-            mcp_servers: Vec::new(),
-            tool_tags: Vec::new(),
-            steering: Vec::new(),
-            hooks: Vec::new(),
-            powers: Vec::new(),
-            sandbox: None,
-            enterprise: false,
-            breakdown: None,
-            context_rules: Vec::new(),
-            session_credits: Vec::new(),
-            last_turn_credits: Vec::new(),
-            knowledge: None,
-            prompts: Vec::new(),
-            approves_for_me: false,
-            granted_presets: &[],
-            subtask_tools: HashMap::new(),
-            external_urls: Vec::new(),
-            message_ids: Vec::new(),
-            queued_steering: Vec::new(),
-            steering_messages: Vec::new(),
-            visible_tail: String::new(),
-            permission_presets: Vec::new(),
-            turn_error_shown: false,
-            turn_usage: None,
-            requested_tab: None,
-            compacting: false,
-            cli: None,
-            follow_up: None,
-            merge: None,
-            user_timestamps: Vec::new(),
-            jobs: Vec::new(),
-            checkpoints_on_start: false,
-            checkpoints: None,
-            previous_checkpoints: None,
-            keep_checkpoints: false,
-            requested_files: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
