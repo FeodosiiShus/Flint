@@ -361,7 +361,17 @@ impl KiroCli for GitKiroCli {
 
 #[gpui::test]
 async fn checkpoints_of_a_new_session_count_from_its_first_message(cx: &mut TestAppContext) {
-    let launcher = kiro_agent(|_, _| {});
+    let home = tempfile::tempdir().expect("a home directory");
+    let settings = home.path().join(".kiro/settings");
+    std::fs::create_dir_all(&settings).expect("Kiro's settings directory");
+    std::fs::write(
+        settings.join("cli.json"),
+        json!({"chat.enableCheckpoint": true}).to_string(),
+    )
+    .expect("Kiro's settings");
+    let mut launcher = Arc::into_inner(kiro_agent(|_, _| {})).expect("nobody else has it yet");
+    launcher.home = home.path().to_path_buf();
+    let launcher = Arc::new(launcher);
     let thread = cx.new(|cx| {
         let options = StartOptions {
             harness: Harness::KiroCli,
@@ -378,7 +388,6 @@ async fn checkpoints_of_a_new_session_count_from_its_first_message(cx: &mut Test
         let prompt = Some("fix the build".to_string());
         let mut thread = AgentThread::start(options, prompt, launcher, None, cx);
         thread.set_kiro_cli(Arc::new(GitKiroCli::default()));
-        thread.kiro.as_mut().unwrap().checkpoints_on_start = true;
         thread
     });
     cx.run_until_parked();

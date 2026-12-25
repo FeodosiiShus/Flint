@@ -416,8 +416,10 @@ async fn the_activity_bar_opens_and_closes_its_parts(cx: &mut TestAppContext) {
         assert!(part.left() >= bar.left() && part.right() <= bar.right());
         assert!(part.top() >= bar.top() && part.bottom() <= bar.bottom());
     }
+    // The second message refused what the agent asked for, so the plan doesn't make room anymore.
+    assert_eq!(chosen(&launcher), [json!("no")]);
     for (header, row, is_open) in [
-        ("thread-plan-header", "thread-plan-item-1", false),
+        ("thread-plan-header", "thread-plan-item-1", true),
         ("thread-edits-header", "thread-edit-1", false),
         ("thread-queue-header", "thread-queue-item-0", true),
     ] {
