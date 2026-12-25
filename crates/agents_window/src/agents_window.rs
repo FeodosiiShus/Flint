@@ -647,6 +647,7 @@ struct WaitingAgent {
 struct HeldContent {
     /// The session that was shown, or `None` for the start page.
     session: Option<ThreadId>,
+    kept_session: Option<AgentSession>,
     _release: Task<()>,
 }
 
@@ -1459,7 +1460,11 @@ impl AgentsWindow {
                 self.checkout_mode = CheckoutMode::Local;
             }
             self.selected_worktree = None;
-            self.checkouts = FolderCheckouts::default();
+            let was_repository = self.checkouts.is_repository;
+            self.checkouts = FolderCheckouts {
+                is_repository: was_repository,
+                ..Default::default()
+            };
             self.checkouts_folder = None;
             self.model_probes.clear();
             self.probed_model_harnesses.clear();
@@ -2942,35 +2947,36 @@ impl AgentsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(id) = id {
-            self.forget_unstarted_session(id, cx);
-        }
         let previous = self.content_on_screen();
+        let kept = id.and_then(|id| self.forget_unstarted_session(id, cx));
         self.visit_session(id, window, cx);
         if let Some(id) = id {
             self.load_session(id, window, cx);
             self.read_checkout(id, CHECKOUT_MAX_AGE, cx);
-            self.hold_content_of(previous, CONTENT_HOLD, cx);
+            self.hold_content_of(previous, kept, CONTENT_HOLD, cx);
         }
     }
 
     /// Lets a stored session that has failed before its agent ran be read again, because the user
     /// may have brought back the agent or the folder since. What was typed there is kept.
-    fn forget_unstarted_session(&mut self, id: ThreadId, cx: &mut Context<Self>) {
-        let Some(session) = self.session(id) else {
-            return;
-        };
+    fn forget_unstarted_session(
+        &mut self,
+        id: ThreadId,
+        cx: &mut Context<Self>,
+    ) -> Option<AgentSession> {
+        let session = self.session(id)?;
         let thread = session.thread.read(cx);
         if thread.has_agent_command() || is_alive(&thread.status) {
-            return;
+            return None;
         }
         let draft = session.view.read(cx).composer_area.read(cx).draft(cx);
-        self.stop_agent(id, cx);
+        let removed = self.stop_agent(id, cx);
         if !draft.images.is_empty() {
             self.early_images.insert(id, draft.images);
         }
         self.store
             .update(cx, |store, cx| store.set_draft(id, draft.text, cx));
+        removed
     }
 
     /// The session whose conversation is on screen, `Some(None)` for the start page. It is not the
@@ -2981,16 +2987,29 @@ impl AgentsWindow {
             None => self.active_session,
         };
         match shown {
-            Some(id) => self.session(id).map(|session| Some(session.id)),
+            Some(id) => {
+                let is_present = self.session(id).is_some()
+                    || self
+                        .held_content
+                        .as_ref()
+                        .and_then(|held| held.kept_session.as_ref())
+                        .is_some_and(|kept| kept.id == id);
+                is_present.then_some(Some(id))
+            }
             None => Some(None),
         }
     }
 
     /// The session whose conversation is drawn.
     fn content_session(&self) -> Option<&AgentSession> {
-        self.content_on_screen()
-            .flatten()
-            .and_then(|id| self.session(id))
+        let id = self.content_on_screen()??;
+        self.session(id).or_else(|| {
+            self.held_content
+                .as_ref()?
+                .kept_session
+                .as_ref()
+                .filter(|kept| kept.id == id)
+        })
     }
 
     /// Keeps `previous`, which was on screen, there while the shown session is read, but not for
@@ -2998,18 +3017,21 @@ impl AgentsWindow {
     fn hold_content_of(
         &mut self,
         previous: Option<Option<ThreadId>>,
+        kept_session: Option<AgentSession>,
         duration: Duration,
         cx: &mut Context<Self>,
     ) {
         let is_read = self
             .session_load
             .as_ref()
-            .is_some_and(|load| !load.waits_for_harness);
+            .is_some_and(|load| !load.waits_for_harness)
+            || kept_session.is_some();
         let Some(previous) = previous.filter(|_| is_read) else {
             return;
         };
         self.held_content = Some(HeldContent {
             session: previous,
+            kept_session,
             _release: cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(duration).await;
                 this.update(cx, |this, cx| {
@@ -3019,6 +3041,21 @@ impl AgentsWindow {
                 .ok();
             }),
         });
+    }
+
+    fn preview_session(&mut self, id: Option<ThreadId>, cx: &mut Context<Self>) {
+        let previous = self.content_on_screen();
+        self.show_session(id, cx);
+        if let Some(previous) = previous
+            && id.is_some_and(|id| self.session(id).is_none())
+        {
+            self.held_content = Some(HeldContent {
+                session: previous,
+                kept_session: None,
+                _release: Task::ready(()),
+            });
+            cx.notify();
+        }
     }
 
     fn visit_session(&mut self, id: Option<ThreadId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -3509,7 +3546,8 @@ impl AgentsWindow {
             previous_focus,
             switcher: switcher.clone(),
         });
-        self.show_session(switcher.read(cx).selected_session(), cx);
+        let selected = switcher.read(cx).selected_session();
+        self.preview_session(selected, cx);
     }
 
     fn handle_session_switcher_event(
@@ -3520,7 +3558,7 @@ impl AgentsWindow {
         cx: &mut Context<Self>,
     ) {
         match event {
-            SessionSwitcherEvent::Preview(id) => self.show_session(Some(*id), cx),
+            SessionSwitcherEvent::Preview(id) => self.preview_session(Some(*id), cx),
             SessionSwitcherEvent::Confirmed(id) => self.activate_session(Some(*id), window, cx),
             SessionSwitcherEvent::Dismissed => {
                 let Some(open) = self.session_switcher.take() else {
@@ -3591,8 +3629,8 @@ impl AgentsWindow {
         let Some(id) = order.get(next).copied() else {
             return;
         };
-        self.forget_unstarted_session(id, cx);
         let previous = self.content_on_screen();
+        let kept = self.forget_unstarted_session(id, cx);
         self.visit_session(Some(id), window, cx);
         if self.session(id).is_none() {
             // Held down, the key passes many sessions, and their agents need not start.
@@ -3607,7 +3645,7 @@ impl AgentsWindow {
                 waits_for_rest: true,
                 _task: task,
             });
-            self.hold_content_of(previous, STEP_LOAD_DELAY + CONTENT_HOLD, cx);
+            self.hold_content_of(previous, kept, STEP_LOAD_DELAY + CONTENT_HOLD, cx);
         }
     }
 
