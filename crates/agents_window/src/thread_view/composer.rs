@@ -102,7 +102,7 @@ pub(crate) enum ComposerEvent {
 }
 
 /// What the user wrote in the composer and has not sent.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct ComposerDraft {
     pub(crate) text: String,
     pub(crate) images: Vec<PastedImage>,
@@ -470,6 +470,9 @@ impl ComposerArea {
     }
 
     pub(crate) fn draft(&self, cx: &App) -> ComposerDraft {
+        if let Some(draft) = &self.prefill_draft {
+            return draft.clone();
+        }
         if let Some(draft) = self.draft_behind_recalled_prompt(cx) {
             let mut draft = draft.clone();
             if let Some(recalled) = &self.recalled {
@@ -518,6 +521,7 @@ impl ComposerArea {
         cx: &mut Context<Self>,
     ) {
         self.recalled = None;
+        self.prefill_draft = None;
         self.below_drafts.clear();
         self.pasted_images = draft.images;
         self.composer.update(cx, |editor, cx| {
@@ -619,6 +623,15 @@ impl ComposerArea {
             return false;
         };
         card.update(cx, |card, cx| card.choose_number(digit, window, cx))
+    }
+
+    /// What is typed in the answer to a question, when the keyboard is there.
+    pub(super) fn focused_answer(&self, window: &Window, cx: &App) -> Option<String> {
+        self.elicitation_cards
+            .first()?
+            .read(cx)
+            .focused_answer(window, cx)
+            .map(|(_, text)| text)
     }
 
     fn press_enter_on_card(&self, window: &mut Window, cx: &mut Context<Self>) {

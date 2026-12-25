@@ -891,9 +891,12 @@ impl Markdown {
                 .windows(2)
                 .all(|ranges| (ranges[0].start, ranges[0].end) <= (ranges[1].start, ranges[1].end))
         );
+        let active = active.filter(|active| *active < highlights.len());
+        if *self.search_highlights == *highlights && self.active_search_highlight == active {
+            return;
+        }
         self.search_highlights = highlights.into();
-        self.active_search_highlight =
-            active.filter(|active| *active < self.search_highlights.len());
+        self.active_search_highlight = active;
         cx.notify();
     }
 

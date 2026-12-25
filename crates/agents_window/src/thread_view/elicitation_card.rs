@@ -566,6 +566,20 @@ impl ElicitationCard {
         }
     }
 
+    /// The question whose text field has the keyboard, and what is typed there.
+    pub(super) fn focused_answer(&self, window: &Window, cx: &App) -> Option<(usize, String)> {
+        let fields = self.text_editors.iter().enumerate();
+        fields
+            .chain(self.other_editors.iter().enumerate())
+            .find_map(|(field_index, editor)| {
+                let editor = editor.as_ref()?;
+                editor
+                    .focus_handle(cx)
+                    .is_focused(window)
+                    .then(|| (field_index, editor.read(cx).text(cx)))
+            })
+    }
+
     pub(super) fn choose_number(
         &mut self,
         digit: usize,
@@ -591,6 +605,9 @@ impl ElicitationCard {
             };
             self.accept_one(&field.key, Value::Bool(answer), cx);
             return true;
+        }
+        if let Some((field_index, _)) = self.focused_answer(window, cx) {
+            self.current_field = field_index;
         }
         let field_index = self.current_field;
         let Some(field) = self.elicitation.fields().get(field_index) else {

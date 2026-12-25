@@ -85,7 +85,11 @@ pub(crate) enum EntryKey {
     },
     /// A subagent that runs as a session of its own.
     ChildSession(SharedString),
-    User(SharedString),
+    User {
+        text: SharedString,
+        /// The same text can be sent more than once.
+        ordinal: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -135,6 +139,8 @@ pub(crate) struct Timeline {
     stored_tail: Option<Rc<[ThreadEntry]>>,
     /// How many thoughts started at each instant.
     thoughts_started: HashMap<Instant, usize>,
+    /// How often each message was sent.
+    messages_sent: HashMap<SharedString, usize>,
     /// Whether the user left an entry open or closed, for those that were clicked. The others are
     /// open only while they matter.
     disclosed: HashMap<EntryKey, bool>,
@@ -206,6 +212,7 @@ impl Timeline {
             messages: Vec::new(),
             stored_tail,
             thoughts_started: HashMap::default(),
+            messages_sent: HashMap::default(),
             disclosed: HashMap::default(),
             thoughts: HashMap::default(),
             thought_previews: RefCell::default(),
@@ -379,6 +386,7 @@ impl Timeline {
         self.keys.clear();
         self.messages.clear();
         self.thoughts_started.clear();
+        self.messages_sent.clear();
         self.parsed_texts.clear();
         let count = self.thread.read(cx).shown_entries().len();
         self.list
@@ -392,7 +400,15 @@ impl Timeline {
     /// Notes the key of the first entry that has no row yet.
     fn push_key(&mut self, cx: &App) {
         let key = match self.thread.read(cx).shown_entries().get(self.keys.len()) {
-            Some(ThreadEntry::User { text }) => Some(EntryKey::User(text.clone())),
+            Some(ThreadEntry::User { text }) => {
+                let count = self.messages_sent.entry(text.clone()).or_default();
+                let ordinal = *count;
+                *count += 1;
+                Some(EntryKey::User {
+                    text: text.clone(),
+                    ordinal,
+                })
+            }
             Some(ThreadEntry::Tool(tool)) => Some(EntryKey::Tool(tool.id.clone())),
             Some(ThreadEntry::Thought { started, .. }) => {
                 let count = self.thoughts_started.entry(*started).or_default();
@@ -422,7 +438,7 @@ impl Timeline {
             EntryKey::Tool(_)
             | EntryKey::Thought { .. }
             | EntryKey::ChildSession(_)
-            | EntryKey::User(_) => keys.contains(key),
+            | EntryKey::User { .. } => keys.contains(key),
         };
         self.disclosed.retain(|key, _| is_present(key));
         self.thoughts.retain(|key, _| is_present(key));
@@ -802,7 +818,7 @@ impl Timeline {
             };
         if should_open && let Some(key) = key {
             self.disclosed.insert(key.clone(), true);
-            if matches!(key, EntryKey::User(_))
+            if matches!(key, EntryKey::User { .. })
                 && let Some(message) = self.messages.get_mut(row).and_then(Option::as_mut)
             {
                 message.is_open = true;
@@ -922,7 +938,7 @@ impl Timeline {
         self.disclosed.insert(key.clone(), !is_open);
         let row = self.keys.iter().position(|row| row.as_ref() == Some(key));
         if let Some(row) = row {
-            if matches!(key, EntryKey::User(_)) {
+            if matches!(key, EntryKey::User { .. }) {
                 if let Some(message) = self.messages.get_mut(row).and_then(Option::as_mut) {
                     message.is_open = !is_open;
                 }

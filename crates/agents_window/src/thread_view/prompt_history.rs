@@ -42,7 +42,8 @@ impl ComposerArea {
                     return false;
                 }
                 let draft = self.below_drafts.remove(0);
-                let rest = std::mem::take(&mut self.below_drafts);
+                let mut rest = std::mem::take(&mut self.below_drafts);
+                self.keep_unsent(&mut rest, cx);
                 self.restore_draft(draft, window, cx);
                 self.below_drafts = rest;
                 return true;
@@ -64,7 +65,7 @@ impl ComposerArea {
             });
             return true;
         }
-        let Some(recalled) = self.recalled.take() else {
+        let Some(mut recalled) = self.recalled.take() else {
             return false;
         };
         let is_changed = recalled.text != self.composer.read(cx).text(cx);
@@ -104,6 +105,9 @@ impl ComposerArea {
                 true
             }
             Recall::Later => {
+                if is_changed {
+                    self.keep_unsent(&mut recalled.drafts, cx);
+                }
                 let index = recalled.index.min(prompts.len()) + 1;
                 if index < prompts.len() {
                     let text = prompts.swap_remove(index);
@@ -126,6 +130,17 @@ impl ComposerArea {
                     true
                 }
             }
+        }
+    }
+
+    /// Puts what is in the composer behind the other `drafts`, so that Down comes back to it.
+    fn keep_unsent(&self, drafts: &mut Vec<ComposerDraft>, cx: &App) {
+        let draft = ComposerDraft {
+            text: self.composer.read(cx).text(cx),
+            images: self.pasted_images.clone(),
+        };
+        if !draft.is_empty() && !drafts.contains(&draft) {
+            drafts.push(draft);
         }
     }
 

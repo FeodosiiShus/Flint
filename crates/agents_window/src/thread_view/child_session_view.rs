@@ -346,7 +346,7 @@ impl<'a> Subject<'a> {
                 let index = subagents.iter().position(|found| found.id == *subagent)?;
                 Some(Self::Task { subagents, index })
             }
-            EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::User(_) => None,
+            EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::User { .. } => None,
         }
     }
 
@@ -550,7 +550,7 @@ impl Timeline {
                 EntryKey::ChildSession(_)
                 | EntryKey::Tool(_)
                 | EntryKey::Thought { .. }
-                | EntryKey::User(_) => None,
+                | EntryKey::User { .. } => None,
             };
             (subject.state(thread).is_running(), file)
         };
@@ -984,7 +984,9 @@ impl Timeline {
                     ToolLook::Plain | ToolLook::Omp => ToolLook::Plain,
                 },
                 EntryKey::Subagent { .. } => ToolLook::Omp,
-                EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::User(_) => ToolLook::Plain,
+                EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::User { .. } => {
+                    ToolLook::Plain
+                }
             };
             let mut copy_label = "Copy Message";
             let mut text = None;
@@ -1105,7 +1107,7 @@ impl Timeline {
                 SharedString::from(format!("{tool}/{subagent}")),
                 ToolLook::Omp,
             ),
-            EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::User(_) => return None,
+            EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::User { .. } => return None,
         };
         let entries = subject.entries(&opened.transcript);
         let text_of = |part: CardPart, copy_id: Option<String>| {

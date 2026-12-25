@@ -534,6 +534,24 @@ impl ThreadView {
         }
     }
 
+    /// Whether a digit belongs to a text: a message or an answer that was begun, or any other
+    /// field.
+    fn is_digit_typed(&self, window: &Window, cx: &App) -> bool {
+        if !self.composer.read(cx).text(cx).trim().is_empty() {
+            return true;
+        }
+        if self.composer.focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        match self.composer_area.read(cx).focused_answer(window, cx) {
+            Some(answer) => !answer.trim().is_empty(),
+            None => window
+                .context_stack()
+                .last()
+                .is_some_and(|context| context.contains("Editor")),
+        }
+    }
+
     fn pick_option_number(
         &mut self,
         digit: usize,
@@ -541,7 +559,7 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if plain && !self.composer.read(cx).text(cx).trim().is_empty() {
+        if plain && self.is_digit_typed(window, cx) {
             cx.propagate();
             return;
         }
@@ -970,7 +988,8 @@ impl Conversation {
             buffer_font_size: settings.buffer_font_size(cx),
         };
         let previous_height = layout.composer_height.get();
-        if layout.measured_for.get() == Some(measured_for) {
+        // A window that draws everything again shows changes that the composer has not told of yet.
+        if layout.measured_for.get() == Some(measured_for) && !window.is_refreshing() {
             let mut composer_area = self
                 .composer_area
                 .clone()

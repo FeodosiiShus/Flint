@@ -2395,6 +2395,11 @@ impl Window {
         }
     }
 
+    /// Whether this frame draws every view anew, also those that are cached and did not change.
+    pub fn is_refreshing(&self) -> bool {
+        self.refreshing
+    }
+
     /// Close this window.
     pub fn remove_window(&mut self) {
         self.removed = true;

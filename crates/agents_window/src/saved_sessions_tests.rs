@@ -2415,10 +2415,10 @@ async fn a_model_chosen_while_the_agent_is_stopped_shows_and_reaches_the_next_st
         status(&window),
         Some(ThreadStatus::Working { .. })
     ));
-    window.click("stop-turn");
+    window.click("ICON-Stop");
     window.cx.executor().advance_clock(Duration::from_secs(10));
     window.cx.run_until_parked();
-    window.click("stop-turn");
+    window.click("ICON-Stop");
     window.cx.run_until_parked();
     assert!(matches!(status(&window), Some(ThreadStatus::Closed(_))));
 
