@@ -134,13 +134,19 @@ enum FooterRank {
     Quota,
     Cost,
     Rate,
+    Worktree,
+    // Known later than the others, so these give way to all of them.
     Plan,
     Credits,
     Provider,
-    Worktree,
 }
 
 const USAGE_PROBLEM_SELECTOR: &str = "footer-usage-problem";
+/// An invisible part as wide as limits get. It keeps their place until they are
+/// known, so that in a narrow window they neither push others out nor let them
+/// in.
+const USAGE_PENDING_SELECTOR: &str = "footer-usage-pending";
+const USAGE_PENDING_TEXT: &str = "5h 100% (4h 59m) · 7d 100% (6d 23h)";
 
 struct FooterPart {
     rank: FooterRank,
@@ -1000,13 +1006,9 @@ impl ComposerArea {
             );
         }
         if thread.features.quota == Some(true) {
-            if thread.agent_quota.is_none() && thread.agent_plan.is_none() {
-                return None;
-            }
-            let pools = thread
-                .agent_quota
-                .as_ref()
-                .map_or(&[][..], |quota| quota.pools.as_slice());
+            // The plan is known earlier, but it stands before the numbers and
+            // would show on its own first.
+            let pools = &thread.agent_quota.as_ref()?.pools;
             return Some(UsageReport {
                 plan: thread.agent_plan.clone(),
                 ..usage::agent_usage(pools)
@@ -1103,14 +1105,6 @@ impl ComposerArea {
                     "No usage data".into(),
                     Color::Muted,
                 );
-            } else if agent_quota.is_some_and(|quota| quota.is_stale) {
-                leading(
-                    FooterRank::Quota,
-                    "footer-usage-stale",
-                    None,
-                    usage::stale_text(thread.agent_quota_time, chrono::Local::now()).into(),
-                    Color::Muted,
-                );
             }
             if let Some(credits) = quota.credits {
                 leading(
@@ -1121,12 +1115,29 @@ impl ComposerArea {
                     Color::Muted,
                 );
             }
+            if agent_quota.is_some_and(|quota| quota.is_stale) {
+                leading(
+                    FooterRank::Quota,
+                    "footer-usage-stale",
+                    None,
+                    usage::stale_text(thread.agent_quota_time, chrono::Local::now()).into(),
+                    Color::Muted,
+                );
+            }
         } else if usage_problem.is_some() {
             leading(
                 FooterRank::Quota,
                 USAGE_PROBLEM_SELECTOR,
                 None,
                 "Usage unavailable".into(),
+                Color::Muted,
+            );
+        } else if thread.harness != Harness::Omp {
+            leading(
+                FooterRank::Quota,
+                USAGE_PENDING_SELECTOR,
+                None,
+                USAGE_PENDING_TEXT.into(),
                 Color::Muted,
             );
         }
@@ -1239,7 +1250,7 @@ impl ComposerArea {
             let room = column - rems(1.).to_pixels(rem_size);
             let separator = FOOTER_SEPARATOR_GAPS.to_pixels(rem_size)
                 + text_width("·".into(), AgentText::Caption, window, cx);
-            let widths = parts
+            let mut widths = parts
                 .iter()
                 .map(|part| {
                     let icon = part
@@ -1254,6 +1265,24 @@ impl ComposerArea {
                     icon + separator + text
                 })
                 .collect::<Vec<_>>();
+            if self.thread.read(cx).harness != Harness::Omp {
+                let quota = |(index, part): (usize, &FooterPart)| {
+                    (part.rank == FooterRank::Quota).then_some(index)
+                };
+                let quota = parts
+                    .iter()
+                    .enumerate()
+                    .filter_map(quota)
+                    .collect::<Vec<_>>();
+                let used = quota
+                    .iter()
+                    .fold(px(0.), |used, index| used + widths[*index]);
+                let reserved = separator
+                    + text_width(USAGE_PENDING_TEXT.into(), AgentText::Caption, window, cx);
+                if let Some(first) = quota.first() {
+                    widths[*first] += (reserved - used).max(px(0.));
+                }
+            }
             let mut order = parts.iter().zip(widths).enumerate().collect::<Vec<_>>();
             order.sort_by_key(|(_, (part, _))| part.rank);
             let mut used = px(0.);
@@ -1653,7 +1682,10 @@ fn quota_color(used_percent: f32) -> Color {
 }
 
 fn dotted_row(parts: Vec<FooterPart>) -> Div {
-    let count = parts.len();
+    let count = parts
+        .iter()
+        .filter(|part| part.selector != USAGE_PENDING_SELECTOR)
+        .count();
     h_flex()
         .min_w_0()
         .gap_1()
@@ -1673,6 +1705,7 @@ fn dotted_row(parts: Vec<FooterPart>) -> Div {
                         h_flex()
                             .debug_selector(move || selector.into())
                             .gap_1()
+                            .when(selector == USAGE_PENDING_SELECTOR, |item| item.invisible())
                             .map(|item| {
                                 if part.rank == FooterRank::Branch {
                                     item.min_w_0()
