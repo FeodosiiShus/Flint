@@ -7592,6 +7592,197 @@ mod tests {
         }
     }
 
+    async fn open_file_and_type(
+        window: WindowHandle<MultiWorkspace>,
+        path: &str,
+        text: &str,
+        cx: &mut TestAppContext,
+    ) -> gpui::Entity<Editor> {
+        let open_file = window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    workspace.open_abs_path(PathBuf::from(path), OpenOptions::default(), window, cx)
+                })
+            })
+            .unwrap();
+        let editor = open_file.await.unwrap().downcast::<Editor>().unwrap();
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert(text, window, cx));
+            })
+            .unwrap();
+        editor
+    }
+
+    #[gpui::test]
+    async fn test_text_typed_while_a_closing_tab_is_saved_is_not_lost(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let fake_fs = app_state.fs.as_fake();
+        fake_fs
+            .insert_tree(path!("/root"), json!({ "a.txt": "" }))
+            .await;
+        let window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        let editor = open_file_and_type(window, path!("/root/a.txt"), "first", cx).await;
+        // `TestAppContext::dispatch_action` would wait until the tab is closed.
+        window
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(pane::CloseActiveItem::default()), cx)
+            })
+            .unwrap();
+        let text_on_disk = || {
+            let bytes = fake_fs.read_file_sync(path!("/root/a.txt")).unwrap();
+            String::from_utf8(bytes).unwrap().replace('\n', "")
+        };
+        while text_on_disk() != "first" {
+            assert!(cx.executor().tick(), "closing the tab saves the file");
+        }
+        let has_open_tab = |cx: &mut TestAppContext| {
+            window
+                .read_with(cx, |multi_workspace, cx| {
+                    let workspace = multi_workspace.workspace().read(cx);
+                    workspace.active_item(cx).is_some()
+                })
+                .unwrap()
+        };
+        assert!(has_open_tab(cx), "the user can still type");
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert(" second", window, cx));
+            })
+            .unwrap();
+        drop(editor);
+        cx.run_until_parked();
+
+        assert!(!has_open_tab(cx));
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(text_on_disk(), "first second");
+    }
+
+    /// Opens `a.txt` in two splits and `b.txt` and `c.txt` in the active one, all with edits.
+    async fn edit_a_file_in_two_splits(
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<MultiWorkspace>, gpui::Entity<Editor>) {
+        let app_state = init_test(cx);
+        disable_autosave(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({ "a.txt": "", "b.txt": "", "c.txt": "" }),
+            )
+            .await;
+        let window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        let in_other_split = open_file_and_type(window, path!("/root/a.txt"), "a", cx).await;
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    let pane = workspace.active_pane().clone();
+                    workspace.split_and_clone(pane, SplitDirection::Right, window, cx)
+                })
+            })
+            .unwrap()
+            .await;
+        cx.run_until_parked();
+        open_file_and_type(window, path!("/root/b.txt"), "b", cx).await;
+        open_file_and_type(window, path!("/root/c.txt"), "c", cx).await;
+        cx.run_until_parked();
+        assert_eq!(unsaved_texts(cx), ["a", "a", "b", "c"]);
+        (window, in_other_split)
+    }
+
+    #[gpui::test]
+    async fn test_discard_all_keeps_the_edits_of_a_file_open_in_another_split(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, in_other_split) = edit_a_file_in_two_splits(cx).await;
+        cx.dispatch_action(window.into(), pane::CloseAllItems::default());
+        cx.run_until_parked();
+        let (_, files) = cx.pending_prompt().unwrap();
+        assert_eq!(files, "b.txt\nc.txt", "a.txt stays open in the other split");
+        cx.simulate_prompt_answer("Discard all");
+        cx.run_until_parked();
+        in_other_split.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), "a"));
+        assert_eq!(unsaved_texts(cx), ["a"]);
+    }
+
+    #[gpui::test]
+    async fn test_closing_other_tabs_keeps_the_edits_of_a_file_open_in_another_split(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, in_other_split) = edit_a_file_in_two_splits(cx).await;
+        cx.dispatch_action(
+            window.into(),
+            pane::CloseOtherItems {
+                save_intent: Some(SaveIntent::Skip),
+                close_pinned: false,
+            },
+        );
+        cx.run_until_parked();
+        in_other_split.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), "a"));
+        assert_eq!(unsaved_texts(cx), ["a", "c"]);
+    }
+
+    #[gpui::test]
+    async fn test_closing_a_tab_without_saving_discards_only_the_last_tab_of_a_file(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, in_other_split) = edit_a_file_in_two_splits(cx).await;
+        open_file_and_type(window, path!("/root/a.txt"), "", cx).await;
+        for (expected, case) in [
+            (vec!["a", "b", "c"], "a.txt stays open in the other split"),
+            (vec!["b", "c"], "no other tab shows a.txt"),
+        ] {
+            cx.dispatch_action(
+                window.into(),
+                pane::CloseActiveItem {
+                    save_intent: Some(SaveIntent::Skip),
+                    close_pinned: false,
+                },
+            );
+            cx.run_until_parked();
+            assert_eq!(unsaved_texts(cx), expected, "{case}");
+            window
+                .update(cx, |multi_workspace, window, cx| {
+                    multi_workspace.workspace().update(cx, |workspace, cx| {
+                        workspace.activate_item(&in_other_split, true, true, window, cx);
+                    })
+                })
+                .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    async fn test_saving_a_file_under_its_own_name_keeps_its_tab(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        disable_autosave(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "a.txt": "" }))
+            .await;
+        let window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        let editor = open_file_and_type(window, path!("/root/a.txt"), "edited", cx).await;
+
+        cx.dispatch_action(window.into(), workspace::SaveAs);
+        cx.run_until_parked();
+        let path = PathBuf::from(path!("/root/a.txt"));
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+
+        assert_eq!(app_state.fs.load(&path).await.unwrap(), "edited\n");
+        window
+            .read_with(cx, |multi_workspace, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                assert_eq!(
+                    workspace.active_item(cx).map(|item| item.item_id()),
+                    Some(editor.entity_id())
+                );
+            })
+            .unwrap();
+    }
+
     #[gpui::test]
     async fn test_two_windows_of_one_project_are_both_restored(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
