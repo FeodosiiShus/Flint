@@ -7340,6 +7340,142 @@ mod tests {
         }
     }
 
+    /// The names of the tabs of the only window, in order.
+    fn tab_names(cx: &mut TestAppContext) -> Vec<String> {
+        workspace_windows(cx)[0]
+            .read_with(cx, |multi_workspace, cx| {
+                multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .panes()
+                    .iter()
+                    .flat_map(|pane| pane.read(cx).items())
+                    .map(|item| item.tab_content_text(0, cx).to_string())
+                    .collect()
+            })
+            .unwrap()
+    }
+
+    /// Opens `names` in a window, makes the files in `unreadable` impossible to open, and starts
+    /// Flint again.
+    async fn restart_with_unreadable_files(
+        names: &[&str],
+        unreadable: &[&str],
+        cx: &mut TestAppContext,
+    ) -> Arc<AppState> {
+        let app_state = init_test(cx);
+        let fs = app_state.fs.as_fake();
+        let files = names
+            .iter()
+            .map(|name| (name.to_string(), json!("text")))
+            .collect::<serde_json::Map<_, _>>();
+        fs.insert_tree(path!("/root"), files.into()).await;
+        let window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        for name in names {
+            open_file(window, name, cx).await;
+        }
+        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+        cx.run_until_parked();
+        assert_eq!(tab_names(cx), names);
+
+        quit_and_start_again(&app_state, cx).await;
+        for name in unreadable {
+            // Flint doesn't open binary files as text.
+            fs.insert_file(Path::new(path!("/root")).join(name), vec![0; 1000])
+                .await;
+        }
+        restore_last_session(&app_state, cx).await;
+        app_state
+    }
+
+    async fn open_file(window: WindowHandle<MultiWorkspace>, name: &str, cx: &mut TestAppContext) {
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    workspace.open_abs_path(
+                        Path::new(path!("/root")).join(name),
+                        workspace::OpenOptions::default(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+        cx.run_until_parked();
+    }
+
+    async fn make_readable_and_restart(
+        app_state: &Arc<AppState>,
+        name: &str,
+        cx: &mut TestAppContext,
+    ) {
+        quit_and_start_again(app_state, cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(Path::new(path!("/root")).join(name), b"text".to_vec())
+            .await;
+        restore_last_session(app_state, cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_a_tab_whose_file_does_not_open_returns_at_a_later_start(cx: &mut TestAppContext) {
+        let names = ["a.txt", "b.txt", "c.txt"];
+        let app_state = restart_with_unreadable_files(&names, &["b.txt"], cx).await;
+        assert_eq!(tab_names(cx), ["a.txt", "c.txt"]);
+
+        // The record has to survive a start in which the file still doesn't open.
+        quit_and_start_again(&app_state, cx).await;
+        restore_last_session(&app_state, cx).await;
+        assert_eq!(tab_names(cx), ["a.txt", "c.txt"]);
+
+        make_readable_and_restart(&app_state, "b.txt", cx).await;
+        assert_eq!(tab_names(cx), names);
+    }
+
+    #[gpui::test]
+    async fn test_tabs_return_even_if_none_of_their_files_opened(cx: &mut TestAppContext) {
+        let app_state = restart_with_unreadable_files(&["a.txt"], &["a.txt"], cx).await;
+        assert_eq!(tab_names(cx), Vec::<String>::new());
+
+        make_readable_and_restart(&app_state, "a.txt", cx).await;
+        assert_eq!(tab_names(cx), ["a.txt"]);
+    }
+
+    #[gpui::test]
+    async fn test_the_tab_of_a_deleted_file_does_not_return(cx: &mut TestAppContext) {
+        let app_state = restart_with_unreadable_files(&["a.txt", "b.txt"], &["b.txt"], cx).await;
+
+        quit_and_start_again(&app_state, cx).await;
+        app_state
+            .fs
+            .remove_file(Path::new(path!("/root/b.txt")), Default::default())
+            .await
+            .unwrap();
+        restore_last_session(&app_state, cx).await;
+        make_readable_and_restart(&app_state, "b.txt", cx).await;
+        assert_eq!(tab_names(cx), ["a.txt"]);
+    }
+
+    #[gpui::test]
+    async fn test_a_file_that_the_user_opened_again_gets_one_tab(cx: &mut TestAppContext) {
+        let app_state = restart_with_unreadable_files(&["a.txt", "b.txt"], &["b.txt"], cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/b.txt"), b"text".to_vec())
+            .await;
+        let window = workspace_windows(cx)[0];
+        open_file(window, "b.txt", cx).await;
+
+        quit_and_start_again(&app_state, cx).await;
+        restore_last_session(&app_state, cx).await;
+        assert_eq!(tab_names(cx), ["a.txt", "b.txt"]);
+    }
+
     #[gpui::test]
     async fn test_quit_does_not_ask_about_an_untitled_file_without_text(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
