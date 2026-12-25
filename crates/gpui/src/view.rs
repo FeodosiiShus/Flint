@@ -253,6 +253,7 @@ pub struct ViewElement<V: View> {
     view: Option<V>,
     entity_id: Option<EntityId>,
     cached_style: Option<StyleRefinement>,
+    reused_in_redrawn_parent: bool,
     #[cfg(debug_assertions)]
     source: &'static core::panic::Location<'static>,
 }
@@ -265,6 +266,7 @@ impl<V: View> ViewElement<V> {
         ViewElement {
             entity_id,
             cached_style: None,
+            reused_in_redrawn_parent: false,
             view: Some(view),
             #[cfg(debug_assertions)]
             source: core::panic::Location::caller(),
@@ -284,6 +286,14 @@ impl<V: View> ViewElement<V> {
         self.cached_style = Some(style);
         self
     }
+
+    /// Reuse a cached view also while a cached view around it is drawn again, which otherwise draws
+    /// everything inside of it. This suits a view that is slow to draw and is notified of
+    /// everything it shows, whatever its parent does.
+    pub fn reused_in_redrawn_parent(mut self) -> Self {
+        self.reused_in_redrawn_parent = true;
+        self
+    }
 }
 
 impl<V: View> IntoElement for ViewElement<V> {
@@ -299,6 +309,9 @@ struct ViewElementState {
     paint_range: Range<PaintIndex>,
     cache_key: ViewElementCacheKey,
     accessed_entities: Rc<FxHashSet<EntityId>>,
+    /// The draw that the ranges belong to. When a view is reused, the state of the cached views
+    /// inside of it is kept, but not their ranges.
+    draw_count: u64,
 }
 
 struct ViewElementCacheKey {
@@ -372,6 +385,7 @@ impl<V: View> Element for ViewElement<V> {
                 entity_id,
                 global_id,
                 bounds,
+                self.reused_in_redrawn_parent,
                 element,
                 window,
                 cx,
@@ -470,6 +484,7 @@ fn prepaint_view(
     entity_id: EntityId,
     global_id: Option<&GlobalElementId>,
     bounds: Bounds<Pixels>,
+    reused_in_redrawn_parent: bool,
     element: &mut Option<AnyElement>,
     window: &mut Window,
     cx: &mut App,
@@ -499,7 +514,10 @@ fn prepaint_view(
                         || element_state.cache_key.glass_fills == window.glass_fills)
                     && element_state.cache_key.opacity == opacity
                     && !window.dirty_views.contains(&entity_id)
-                    && !window.refreshing
+                    && (!window.refreshing
+                        || (reused_in_redrawn_parent
+                            && !window.refreshing_all_views
+                            && element_state.draw_count + 1 == window.draw_count))
                 {
                     let prepaint_start = window.prepaint_index();
                     window.reuse_prepaint(element_state.prepaint_range.clone());
@@ -511,6 +529,7 @@ fn prepaint_view(
                         .push((entity_id, element_state.accessed_entities.clone()));
                     let prepaint_end = window.prepaint_index();
                     element_state.prepaint_range = prepaint_start..prepaint_end;
+                    element_state.draw_count = window.draw_count;
 
                     return (None, element_state);
                 }
@@ -538,6 +557,7 @@ fn prepaint_view(
                     Some(element),
                     ViewElementState {
                         accessed_entities,
+                        draw_count: window.draw_count,
                         prepaint_range: prepaint_start..prepaint_end,
                         paint_range: PaintIndex::default()..PaintIndex::default(),
                         cache_key: ViewElementCacheKey {
@@ -623,7 +643,8 @@ fn paint_component(
 mod tests {
     use super::*;
     use crate::{
-        AppContext as _, ParentElement as _, Styled as _, TestAppContext, WindowHandle, div, px,
+        AppContext as _, InteractiveElement as _, ParentElement as _,
+        StatefulInteractiveElement as _, Styled as _, TestAppContext, WindowHandle, div, px,
     };
     use std::cell::Cell;
 
@@ -710,6 +731,218 @@ mod tests {
             assert_eq!(counts(&renders), [round, 0, round]);
             assert_eq!(counts(&other_renders), [0]);
         }
+    }
+
+    /// A view with colored squares, a click area and a key context, around another view.
+    struct Nested {
+        name: &'static str,
+        color: u32,
+        squares: usize,
+        shared: Entity<u32>,
+        child: Option<Entity<Nested>>,
+        reuse_child: bool,
+        clicks: usize,
+        renders: usize,
+    }
+
+    impl Nested {
+        fn new(name: &'static str, shared: &Entity<u32>, child: Option<Entity<Nested>>) -> Self {
+            Self {
+                name,
+                color: 0,
+                squares: 1,
+                shared: shared.clone(),
+                child,
+                reuse_child: false,
+                clicks: 0,
+                renders: 0,
+            }
+        }
+    }
+
+    impl Render for Nested {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders += 1;
+            let color = crate::rgb(self.color + *self.shared.read(cx));
+            div()
+                .id(self.name)
+                .key_context(self.name)
+                .size_full()
+                .on_click(cx.listener(|this, _, _, _| this.clicks += 1))
+                .children((0..self.squares).map(|index| {
+                    div()
+                        .id(index)
+                        .size(px(5.))
+                        .bg(color)
+                        .cursor_pointer()
+                        .child(format!("{index}"))
+                }))
+                .children(self.child.clone().map(|child| {
+                    let child = child.cached(StyleRefinement::default().size_full());
+                    div()
+                        .absolute()
+                        .top(px(100.))
+                        .left(px(10.))
+                        .size(px(100.))
+                        .child(if self.reuse_child {
+                            child.reused_in_redrawn_parent()
+                        } else {
+                            child
+                        })
+                }))
+        }
+    }
+
+    struct NestedWindow {
+        window: WindowHandle<Nested>,
+        views: Vec<Entity<Nested>>,
+    }
+
+    impl NestedWindow {
+        /// Root, parent, child and grandchild, each cached in the one before it.
+        fn open(shared: &Entity<u32>, reuse_child: bool, cx: &mut TestAppContext) -> Self {
+            let grandchild = cx.new(|_| Nested::new("grandchild", shared, None));
+            let child = cx.new(|_| Nested::new("child", shared, Some(grandchild.clone())));
+            let parent = cx.new(|_| Nested {
+                reuse_child,
+                ..Nested::new("parent", shared, Some(child.clone()))
+            });
+            let window = cx.add_window(|_, _| Nested::new("root", shared, Some(parent.clone())));
+            let root = window.root(cx).unwrap();
+            cx.run_until_parked();
+            Self {
+                window,
+                views: vec![root, parent, child, grandchild],
+            }
+        }
+
+        fn change(&self, view: usize, cx: &mut TestAppContext) {
+            self.views[view].update(cx, |view, cx| {
+                view.color += 0x10;
+                view.squares = view.squares % 4 + 1;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+
+        fn renders(&self, view: usize, cx: &TestAppContext) -> usize {
+            self.views[view].read_with(cx, |view, _| view.renders)
+        }
+
+        /// Everything the frame consists of, without the IDs that differ between windows.
+        fn frame(&self, cx: &mut TestAppContext) -> Vec<String> {
+            self.window
+                .update(cx, |_, window, _| {
+                    let frame = &window.rendered_frame;
+                    let quads = frame.scene.quads.iter().map(|quad| {
+                        format!(
+                            "{} {:?} {:?} {:?}",
+                            quad.order, quad.bounds, quad.content_mask, quad.background
+                        )
+                    });
+                    let glyphs = frame
+                        .scene
+                        .monochrome_sprites
+                        .iter()
+                        .map(|glyph| format!("{} {:?}", glyph.order, glyph.bounds));
+                    let hitboxes = frame
+                        .hitboxes
+                        .iter()
+                        .map(|hitbox| format!("{:?} {:?}", hitbox.bounds, hitbox.content_mask));
+                    let counts = format!(
+                        "{} {} {}",
+                        frame.mouse_listeners.iter().flatten().count(),
+                        frame.cursor_styles.len(),
+                        frame.element_states.len(),
+                    );
+                    quads
+                        .chain(glyphs)
+                        .chain(hitboxes)
+                        .chain(frame.dispatch_tree.describe())
+                        .chain([counts])
+                        .collect()
+                })
+                .unwrap()
+        }
+
+        fn refresh(&self, cx: &mut TestAppContext) {
+            self.window
+                .update(cx, |_, window, _| window.refresh())
+                .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn a_nested_cached_view_is_reused_in_a_redrawn_parent_only_on_request(cx: &mut TestAppContext) {
+        let shared = cx.new(|_| 0);
+        for reuse_child in [false, true] {
+            let nested = NestedWindow::open(&shared, reuse_child, cx);
+            let before = nested.renders(2, cx);
+            for _ in 0..10 {
+                nested.change(1, cx);
+            }
+            assert_eq!(
+                nested.renders(2, cx) - before,
+                if reuse_child { 0 } else { 10 }
+            );
+
+            let before = nested.renders(2, cx);
+            nested.change(2, cx);
+            nested.change(3, cx);
+            nested.refresh(cx);
+            assert_eq!(nested.renders(2, cx) - before, 3);
+
+            let before = nested.renders(2, cx);
+            nested.change(1, cx);
+            shared.update(cx, |_, cx| cx.notify_readers());
+            cx.run_until_parked();
+            assert_eq!(
+                nested.renders(2, cx) - before,
+                if reuse_child { 1 } else { 2 },
+                "the child reads the entity"
+            );
+        }
+    }
+
+    #[gpui::test(iterations = 20)]
+    fn reusing_nested_views_draws_the_same_as_drawing_everything(
+        cx: &mut TestAppContext,
+        mut rng: rand::rngs::StdRng,
+    ) {
+        use rand::Rng as _;
+
+        let shared = cx.new(|_| 0);
+        let reusing = NestedWindow::open(&shared, true, cx);
+        let redrawing = NestedWindow::open(&shared, false, cx);
+        for _ in 0..30 {
+            // The root grows in front of its parent, which is then reused as a whole.
+            let changed = rng.random_range(0..5);
+            if changed < 4 {
+                reusing.change(changed, cx);
+                redrawing.change(changed, cx);
+            } else {
+                shared.update(cx, |shared, cx| {
+                    *shared += 1;
+                    cx.notify_readers();
+                });
+                cx.run_until_parked();
+            }
+            redrawing.refresh(cx);
+            assert_eq!(reusing.frame(cx), redrawing.frame(cx), "after {changed}");
+        }
+
+        let mut cx = crate::VisualTestContext::from_window(reusing.window.into(), cx);
+        for _ in 0..10 {
+            reusing.change(1, &mut cx);
+        }
+        // The root, parent and child put the view inside of them 10 to the right and 100 down.
+        cx.simulate_click(crate::point(px(80.), px(310.)), crate::Modifiers::none());
+        assert_eq!(
+            reusing.views[3].read_with(&cx, |view, _| view.clicks),
+            1,
+            "input reaches a view that was reused many times"
+        );
     }
 
     #[gpui::test]

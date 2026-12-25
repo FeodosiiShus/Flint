@@ -137,6 +137,24 @@ pub(crate) struct DispatchActionListener {
 }
 
 impl DispatchTree {
+    /// The parent, key context and focus of each node, and how many listeners it has.
+    #[cfg(test)]
+    pub(crate) fn describe(&self) -> Vec<String> {
+        self.nodes
+            .iter()
+            .map(|node| {
+                format!(
+                    "{:?} {:?} {:?} {} {}",
+                    node.parent,
+                    node.context,
+                    node.focus_id,
+                    node.key_listeners.len(),
+                    node.action_listeners.len()
+                )
+            })
+            .collect()
+    }
+
     pub fn new(keymap: Rc<RefCell<Keymap>>, action_registry: Rc<ActionRegistry>) -> Self {
         Self {
             node_stack: Vec::new(),

@@ -1261,6 +1261,10 @@ pub struct Window {
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
     pub(crate) refreshing: bool,
+    /// `refreshing` as it was when the draw began. During the draw it is also set inside of a
+    /// cached view that is drawn again.
+    pub(crate) refreshing_all_views: bool,
+    pub(crate) draw_count: u64,
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
     pub(crate) focus: Option<FocusId>,
     focus_enabled: bool,
@@ -2164,6 +2168,8 @@ impl Window {
             long_press_timer: None,
             long_press_capture: None,
             refreshing: false,
+            refreshing_all_views: false,
+            draw_count: 0,
             activation_observers: SubscriberSet::new(),
             focus: None,
             focus_enabled: true,
@@ -3502,6 +3508,8 @@ impl Window {
         if self.platform_window.prepare_frame() {
             self.refresh();
         }
+        self.refreshing_all_views = self.refreshing;
+        self.draw_count += 1;
         self.invalidate_entities();
         cx.entities.clear_accessed();
         debug_assert!(self.rendered_entity_stack.is_empty());
