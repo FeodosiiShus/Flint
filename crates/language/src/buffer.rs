@@ -1793,22 +1793,25 @@ impl Buffer {
         cx: &Context<Self>,
     ) -> oneshot::Receiver<Option<Transaction>> {
         let (tx, rx) = futures::channel::oneshot::channel();
-        let prev_version = self.text.version();
+        // What is typed from here on isn't in the file, so it must not end up in the diff.
+        let current = self.snapshot().text;
 
         self.reload_task = Some(cx.spawn(async move |this, cx| {
-            let Some((new_mtime, load_bytes_task, current)) = this.update(cx, |this, cx| {
-                let file = this.file.as_ref()?.as_local()?;
-                Some((
-                    file.disk_state().mtime(),
-                    file.load_bytes(cx),
-                    CurrentText {
-                        rope: this.as_rope().clone(),
-                        encoding: this.encoding,
-                        has_bom: this.has_bom,
-                    },
-                ))
-            })?
-            else {
+            let load = |cx: &mut gpui::AsyncApp| {
+                this.update(cx, |this, cx| {
+                    let file = this.file.as_ref()?.as_local()?;
+                    Some((
+                        file.disk_state().mtime(),
+                        file.load_bytes(cx),
+                        CurrentText {
+                            rope: current.as_rope().clone(),
+                            encoding: this.encoding,
+                            has_bom: this.has_bom,
+                        },
+                    ))
+                })
+            };
+            let Some((new_mtime, load_bytes_task, current_text)) = load(cx)? else {
                 return Ok(());
             };
 
@@ -1816,7 +1819,7 @@ impl Buffer {
             let (decoded, digest) = cx
                 .background_spawn(futures::future::lazy(move |_| {
                     let digest = ContentDigest::of_bytes(&bytes);
-                    let decoded = decode_changed_file(bytes, &current, force_encoding)?;
+                    let decoded = decode_changed_file(bytes, &current_text, force_encoding)?;
                     anyhow::Ok((decoded, digest))
                 }))
                 .await?;
@@ -1827,9 +1830,11 @@ impl Buffer {
                 has_bom,
             } = decoded;
 
-            let diff = this.update(cx, |this, cx| this.diff(new_text, cx))?.await;
+            let diff = this
+                .update(cx, |_, cx| Self::diff_with(&current, new_text, cx))?
+                .await;
             this.update(cx, |this, cx| {
-                if this.version() == diff.base_version {
+                if !this.has_edits_since(&diff.base_version) {
                     this.finalize_last_transaction();
                     let old_encoding = this.encoding;
                     let old_has_bom = this.has_bom;
@@ -1853,17 +1858,16 @@ impl Buffer {
                     this.has_conflict = false;
                     this.saved_digest = Some(digest);
                     this.did_reload(this.version(), this.line_ending(), new_mtime, cx);
+                } else if diff.edits.is_empty()
+                    && diff.line_ending == this.line_ending()
+                    && encoding_used == this.encoding
+                    && has_bom == this.has_bom
+                {
+                    this.saved_digest = Some(digest);
+                    this.did_reload(diff.base_version, diff.line_ending, new_mtime, cx);
                 } else {
-                    if !diff.edits.is_empty()
-                        || this
-                            .edits_since::<usize>(&diff.base_version)
-                            .next()
-                            .is_some()
-                    {
-                        this.has_conflict = true;
-                    }
-
-                    this.did_reload(prev_version, this.line_ending(), this.saved_mtime, cx);
+                    this.has_conflict = true;
+                    this.did_reload(diff.base_version, this.line_ending(), this.saved_mtime, cx);
                 }
 
                 this.reload_task.take();
@@ -2519,8 +2523,15 @@ impl Buffer {
     where
         T: AsRef<str> + Send + 'static,
     {
-        let old_text = self.as_rope().clone();
-        let base_version = self.version();
+        Self::diff_with(&self.text, new_text, cx)
+    }
+
+    fn diff_with<T>(old_text: &TextBufferSnapshot, new_text: T, cx: &App) -> Task<Diff>
+    where
+        T: AsRef<str> + Send + 'static,
+    {
+        let base_version = old_text.version().clone();
+        let old_text = old_text.as_rope().clone();
         cx.background_spawn(futures::future::lazy(move |_| {
             let old_text = old_text.to_string();
             let mut new_text = new_text.as_ref().to_owned();
