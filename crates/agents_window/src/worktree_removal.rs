@@ -12,7 +12,12 @@ use ui::{ActivityIndicatorKind, prelude::*};
 use util::ResultExt as _;
 use workspace::MultiWorkspace;
 
-use crate::{AgentsWindow, thread_store::ThreadId, usage::CommandRunner};
+use crate::{
+    AgentsWindow,
+    pull_request::{PullRequestState, read_pull_request},
+    thread_store::ThreadId,
+    usage::CommandRunner,
+};
 
 const INSPECTION_TIMEOUT: Duration = Duration::from_secs(60);
 /// Git is not to be stopped while it deletes, and a build folder may take a while.
@@ -61,6 +66,12 @@ pub(crate) enum Obstacle {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BranchFate {
     Deleted(String),
+    /// Stays, as Git doesn't find its commits on the remote. GitHub has them: the pull request
+    /// that ends with the very same commit is merged.
+    KeptMerged {
+        branch: String,
+        pull_request: u64,
+    },
     /// The branch others start from stays.
     KeptDefault(String),
     /// No branch is checked out.
@@ -265,12 +276,17 @@ pub(crate) async fn inspect(
         )
         .await?;
         if !unpushed.trim().is_empty() {
-            return Ok(Err(Obstacle::Unpushed {
+            let Some(pull_request) = merged_pull_request(commands, root, &commit).await else {
+                return Ok(Err(Obstacle::Unpushed {
+                    branch,
+                    commits: lines(unpushed),
+                }));
+            };
+            BranchFate::KeptMerged {
                 branch,
-                commits: lines(unpushed),
-            }));
-        }
-        if is_default_branch(commands, root, &branch).await? {
+                pull_request,
+            }
+        } else if is_default_branch(commands, root, &branch).await? {
             BranchFate::KeptDefault(branch)
         } else {
             BranchFate::Deleted(branch)
@@ -283,6 +299,24 @@ pub(crate) async fn inspect(
         branch,
         commit,
     }))
+}
+
+/// The merged pull request whose last commit is `commit`, as after a squash merge that deleted the
+/// remote branch. Without a clear answer from GitHub there is none.
+async fn merged_pull_request(
+    commands: &dyn CommandRunner,
+    root: &Path,
+    commit: &str,
+) -> Option<u64> {
+    match read_pull_request(commands, root).await {
+        Ok(pull_request) => (pull_request.state == PullRequestState::Merged
+            && pull_request.head == commit)
+            .then_some(pull_request.number),
+        Err(error) => {
+            log::debug!("GitHub does not say whether the branch is merged: {error:#}");
+            None
+        }
+    }
 }
 
 async fn is_default_branch(
@@ -334,7 +368,7 @@ pub(crate) async fn remove(commands: &dyn CommandRunner, agreed: &Removal) -> Re
         .await
         .err()
         .map(|error| format!("{error:#}")),
-        BranchFate::KeptDefault(_) | BranchFate::Detached => None,
+        BranchFate::KeptMerged { .. } | BranchFate::KeptDefault(_) | BranchFate::Detached => None,
     };
     Ok(Outcome::Removed { branch_problem })
 }
@@ -363,6 +397,13 @@ impl Removal {
         match &self.branch {
             BranchFate::Deleted(branch) => parts.push(format!(
                 "The local branch {branch} is deleted as well. All its commits are on the remote."
+            )),
+            BranchFate::KeptMerged {
+                branch,
+                pull_request,
+            } => parts.push(format!(
+                "Pull request #{pull_request} is merged and ends with the same commit, so \
+                 GitHub has everything. The local branch {branch} stays."
             )),
             BranchFate::KeptDefault(branch) => parts.push(format!("The branch {branch} stays.")),
             BranchFate::Detached => {}

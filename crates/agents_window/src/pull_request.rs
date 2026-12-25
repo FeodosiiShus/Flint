@@ -371,14 +371,7 @@ impl PullRequestMonitor {
                 continue;
             }
 
-            let answer = commands
-                .run_in(
-                    &directory,
-                    "gh",
-                    &["pr", "view", "--json", FIELDS],
-                    COMMAND_TIMEOUT,
-                )
-                .await;
+            let answer = read_pull_request(commands.as_ref(), &directory).await;
             let now = cx.background_executor().now();
             let Ok(goes_on) = this.update(cx, |this, cx| {
                 this.apply(directory.clone(), checkout, answer, now, cx)
@@ -398,7 +391,7 @@ impl PullRequestMonitor {
         &mut self,
         directory: PathBuf,
         checkout: Checkout,
-        answer: Result<String>,
+        answer: Result<PullRequest>,
         now: Instant,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -408,7 +401,7 @@ impl PullRequestMonitor {
             .checkout
             .as_ref()
             .is_some_and(|previous| previous.branch != checkout.branch);
-        let pull_request = match answer.and_then(|json| PullRequest::parse(&json)) {
+        let pull_request = match answer {
             Ok(pull_request) => Some(pull_request),
             Err(error) => {
                 log::debug!("no pull request to show: {error:#}");
@@ -433,6 +426,22 @@ impl PullRequestMonitor {
         cx.notify();
         known.awaits_checks()
     }
+}
+
+/// Asks GitHub for the pull request of the branch checked out in `directory`.
+pub(crate) async fn read_pull_request(
+    commands: &dyn CommandRunner,
+    directory: &Path,
+) -> Result<PullRequest> {
+    let answer = commands
+        .run_in(
+            directory,
+            "gh",
+            &["pr", "view", "--json", FIELDS],
+            COMMAND_TIMEOUT,
+        )
+        .await?;
+    PullRequest::parse(&answer)
 }
 
 /// The commit and branch checked out in `directory`, or `None` if there is no branch.

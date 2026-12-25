@@ -67,7 +67,7 @@ Nothing is deleted, and Flint tells you why, while
 - it has commits that aren't pushed;
 - a merge, a rebase or a similar operation isn't finished there, or the worktree is locked.
 
-After a squash merge, Git no longer finds the branch's commits on the remote once the remote branch is deleted and you fetched with pruning. Flint then counts them as not pushed and keeps the worktree.
+After a squash merge that deleted the remote branch, Git may no longer find the commits on the remote. Flint then asks GitHub with `gh`. If the pull request is merged and ends with exactly the commit of the worktree, the worktree can go, and the local branch stays. Without `gh`, a connection or a clear answer, the commits count as not pushed.
 
 ## Pull request
 
