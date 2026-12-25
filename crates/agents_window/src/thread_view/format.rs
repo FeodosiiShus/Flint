@@ -5,7 +5,9 @@ use std::{path::Path, time::Duration};
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use ui::prelude::*;
 
-use crate::thread::{ComputedDiff, DiffLine, DiffState, Subagent, ToolEntry, TurnStats};
+use crate::thread::{
+    ComputedDiff, DiffLine, DiffState, MessageSpeed, Subagent, ToolEntry, TurnStats,
+};
 
 pub(crate) fn line_counts(added: usize, removed: usize) -> AnyElement {
     h_flex()
@@ -174,6 +176,23 @@ pub(super) fn live_rate_label(rate: f64) -> String {
     format!("~{}", format_rate(rate))
 }
 
+pub(super) fn turn_rate_label(stats: &TurnStats) -> Option<String> {
+    stats
+        .tokens_per_second()
+        .map(format_rate)
+        .or_else(|| stats.estimated_tokens_per_second().map(live_rate_label))
+}
+
+pub(super) fn message_speed_label(speed: MessageSpeed) -> Option<String> {
+    let rate = speed.rate()?;
+    let rate = if speed.is_exact {
+        format_rate(rate)
+    } else {
+        live_rate_label(rate)
+    };
+    Some(format!("{rate} · {:.1}s", speed.generating.as_secs_f64()))
+}
+
 /// Token counts the way omp prints them: `70`, `3.1K`, `18K`, `1.2M`.
 pub(crate) fn format_tokens(tokens: u64) -> String {
     let scaled = |value: f64, suffix: &str| {
@@ -246,8 +265,8 @@ pub(crate) fn turn_summary(stats: &TurnStats) -> String {
     if let Some(cached) = stats.cached_read_tokens.filter(|tokens| *tokens > 0) {
         parts.push(format!("{} cached", format_tokens(cached)));
     }
-    if let Some(rate) = stats.tokens_per_second() {
-        parts.push(format_rate(rate));
+    if let Some(rate) = turn_rate_label(stats) {
+        parts.push(rate);
     }
     if let Some(cost) = stats.cost.filter(|cost| *cost > 0.) {
         parts.push(format!("{} this turn", format_cost(cost)));

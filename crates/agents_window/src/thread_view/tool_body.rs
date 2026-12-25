@@ -14,6 +14,7 @@ use ui::{Tooltip, prelude::*};
 use util::paths::PathWithPosition;
 
 use super::{
+    child_session_view::{SubagentState, subagent_name},
     code_blocks::{
         MAX_SHOWN_LINES, PreparedDiff, PreparedLines, PreparedOutput, render_command,
         render_diff_card, render_lines, render_output,
@@ -27,7 +28,7 @@ use super::{
 use crate::{
     harness::Harness,
     thread::{
-        ComputedDiff, Subagent, ToolEntry,
+        ComputedDiff, Subagent, SubagentStatus, ToolEntry,
         omp::{Answer, OmpToolBody, Source, TodoPhase},
     },
 };
@@ -421,27 +422,38 @@ pub(super) fn render_sections(
 #[derive(Clone)]
 pub(super) struct PreparedTool {
     pub(super) summary: Rc<ToolSummary>,
-    pub(super) subagents: Rc<[PreparedSubagent]>,
+    pub(super) subagents: Rc<Vec<Subagent>>,
     /// The body; `None` while it is closed.
     pub(super) sections: Option<Rc<[ToolSection]>>,
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct PreparedSubagent {
-    pub(super) subagent: Subagent,
-    pub(super) output: Option<PreparedOutput>,
-    pub(super) task_preview: SharedString,
-}
-
-fn task_preview(task: &str) -> SharedString {
-    let mut lines = task.lines().map(str::trim).filter(|line| !line.is_empty());
-    let first = lines.clone().next();
-    lines
-        .find(|line| !line.starts_with('#'))
-        .or(first)
-        .unwrap_or_default()
-        .to_string()
-        .into()
+fn started_subagents_summary(subagents: &[Subagent]) -> ToolSummary {
+    let total = subagents.len();
+    let noun = if total == 1 { "subagent" } else { "subagents" };
+    let names = subagents
+        .iter()
+        .map(|subagent| subagent_name(subagent).to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let done = subagents
+        .iter()
+        .filter(|subagent| !SubagentState::of_subagent(subagent.status).is_running())
+        .count();
+    let failed = subagents
+        .iter()
+        .filter(|subagent| subagent.status == SubagentStatus::Failed)
+        .count();
+    let mut detail = format!("{done} of {total} done");
+    if failed > 0 {
+        detail.push_str(&format!(" · {failed} failed"));
+    }
+    ToolSummary {
+        label: format!("Started {total} {noun}: {names}").into(),
+        detail: Some(detail.into()),
+        counts: None,
+        expandable: false,
+        location: None,
+    }
 }
 
 /// The tool a prepared call belongs to: one of the session's own, or of a child session.
@@ -461,22 +473,12 @@ struct ToolVersion;
 
 impl CachedTool {
     fn new(look: ToolLook, tool: &ToolEntry, version: Rc<ToolVersion>) -> Self {
-        let subagents: Rc<[PreparedSubagent]> = tool
-            .subagents()
-            .into_iter()
-            .map(|mut subagent| PreparedSubagent {
-                output: subagent
-                    .output
-                    .take()
-                    .filter(|output| !output.trim().is_empty())
-                    .map(|output| PreparedOutput::new(output.into(), MAX_SHOWN_LINES)),
-                task_preview: task_preview(&subagent.task),
-                subagent,
-            })
-            .collect();
-        let mut summary = summarize(look, tool);
-        // The subagents' cards take the place of the body.
-        summary.expandable &= subagents.is_empty();
+        let subagents = tool.reading(ToolEntry::subagents);
+        let summary = if subagents.is_empty() {
+            summarize(look, tool)
+        } else {
+            started_subagents_summary(&subagents)
+        };
         Self {
             version,
             prepared: PreparedTool {

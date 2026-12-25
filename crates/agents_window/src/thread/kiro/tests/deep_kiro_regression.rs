@@ -372,6 +372,7 @@ async fn checkpoints_of_a_new_session_count_from_its_first_message(cx: &mut Test
             },
             directory: PathBuf::from("/code/app"),
             model: None,
+            effort: None,
             client_version: "0.0.0".into(),
         };
         let prompt = Some("fix the build".to_string());

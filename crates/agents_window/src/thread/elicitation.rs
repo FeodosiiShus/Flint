@@ -22,6 +22,17 @@ const CUSTOM_ANSWER_SUFFIX: &str = "_custom";
 const CUSTOM_ANSWER_META: &str = "_askUserQuestionCustomAnswer";
 /// Where Claude Code puts an option's preview.
 const OPTION_META: &str = "_claude/askUserQuestionOption";
+const TOOL_APPROVAL_PREFIX: &str = "Allow tool: ";
+const TOOL_APPROVAL_FIELD: &str = "value";
+const APPROVE_ONCE_VALUES: [&str; 2] = ["Approve", "Approve Once"];
+const DENY_VALUE: &str = "Deny";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolApproval {
+    pub tool: SharedString,
+    pub details: SharedString,
+    pub approval: Map<String, Value>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Elicitation {
@@ -197,6 +208,22 @@ impl Elicitation {
             }
             _ => None,
         }
+    }
+
+    pub fn tool_approval(&self) -> Option<ToolApproval> {
+        let asked = self.message.strip_prefix(TOOL_APPROVAL_PREFIX)?;
+        let (tool, details) = asked.split_once('\n').unwrap_or((asked, ""));
+        let (field, options) = self.single_pick()?;
+        let has_deny = options.iter().any(|option| option.value == DENY_VALUE);
+        let approve = options
+            .iter()
+            .find(|option| APPROVE_ONCE_VALUES.contains(&option.value.as_str()))
+            .filter(|_| has_deny && field.key == TOOL_APPROVAL_FIELD)?;
+        Some(ToolApproval {
+            tool: tool.trim().to_string().into(),
+            details: details.trim().to_string().into(),
+            approval: Map::from_iter([(field.key.clone(), Value::String(approve.value.clone()))]),
+        })
     }
 
     /// A form that is one yes-or-no question, such as an extension's
@@ -546,6 +573,7 @@ impl AgentThread {
             Ok(elicitation) => {
                 self.note_elicitation_update(&elicitation);
                 self.elicitations.push(elicitation);
+                self.auto_approve(cx);
                 self.settle_status(cx);
             }
             Err(reason) => {

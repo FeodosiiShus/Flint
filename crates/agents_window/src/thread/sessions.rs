@@ -779,7 +779,6 @@ impl AgentThread {
 
     fn permission_presets(&self) -> PresetChoices {
         match &self.kiro {
-            Some(_) if self.approves_all_tools => &[],
             Some(kiro) if kiro.approves_for_me => KIRO_REVIEWED_PRESETS,
             Some(_) => KIRO_PRESETS,
             None => &[],
@@ -862,6 +861,7 @@ impl AgentThread {
         let is_restored = is_first && self.restored_session.is_some();
         let sets_approval = !is_restored && !keeps_approval && (is_first || !kept.is_empty());
         let startup_model = self.startup_model.clone().filter(|_| is_first);
+        let startup_effort = self.startup_effort.clone().filter(|_| is_first);
         let session_id = self.session_id.clone();
         let offers = |option_id: &str| self.options.iter().any(|option| option.id == option_id);
         let options_to_come = self.options_are_to_come();
@@ -876,6 +876,12 @@ impl AgentThread {
         } else {
             (None, startup_model)
         };
+        let (late_effort, startup_effort) = if options_to_come {
+            (startup_effort, None)
+        } else {
+            (None, startup_effort)
+        };
+        let late_effort = late_effort.map(|effort| (effort, Self::options_arrival(cx)));
         if options_to_come {
             self.wait_for_kiro_models(early_model.clone(), cx);
         }
@@ -951,6 +957,17 @@ impl AgentThread {
                             change.await;
                         }
                     }
+                    if let Some(effort) = startup_effort {
+                        let change = set_up_this.update(cx, |this, cx| {
+                            if this.session_id != session_id {
+                                return None;
+                            }
+                            this.effort_request(&effort, cx)
+                        })?;
+                        if let Some(change) = change {
+                            change.await;
+                        }
+                    }
                     for choice in kept {
                         let change = set_up_this.update(cx, |this, cx| {
                             if !may_choose(this, Some(&choice.option_id)) {
@@ -980,6 +997,20 @@ impl AgentThread {
                 if let Some(done) = done.take()
                     && done.send(()).is_err()
                 {}
+                if let Some((effort, (arrival, _observation))) = late_effort
+                    && arrival.await.is_ok()
+                    && let Some(change) = set_up_this
+                        .update(cx, |this, cx| {
+                            if this.session_id != session_id {
+                                return None;
+                            }
+                            this.effort_request(&effort, cx)
+                        })
+                        .log_err()
+                        .flatten()
+                {
+                    change.await;
+                }
             });
             set_up.detach();
             let timer = cx.background_executor().timer(SET_UP_TIME);
@@ -1436,15 +1467,19 @@ impl AgentThread {
         let kiro = self.kiro.as_ref().map(|kiro| kiro.session_snapshot());
         self.reset_kiro_session();
         self.joining_messages.clear();
+        self.followed_changes = Default::default();
         let user_images = self.entries.take_user_images();
+        let message_speeds = self.entries.take_message_speeds();
         super::TranscriptState {
             entries: self.entries.take(),
             user_images,
+            message_speeds,
             plan: std::mem::take(&mut self.plan),
             permissions: std::mem::take(&mut self.permissions),
             elicitations: std::mem::take(&mut self.elicitations),
             children: std::mem::take(&mut self.children),
             changed_files: std::mem::take(&mut self.changed_files),
+            recorded_changes: std::mem::take(&mut self.recorded_changes),
             context: self.context.take(),
             context_percent: self.context_percent.take(),
             last_turn: self.last_turn.take(),
@@ -1462,11 +1497,14 @@ impl AgentThread {
     pub(in crate::thread) fn restore_transcript(&mut self, state: super::TranscriptState) {
         self.entries.replace(state.entries);
         self.entries.replace_user_images(state.user_images);
+        self.entries.replace_message_speeds(state.message_speeds);
         self.plan = state.plan;
         self.permissions = state.permissions;
         self.elicitations = state.elicitations;
         self.children = state.children;
         self.changed_files = state.changed_files;
+        self.recorded_changes = state.recorded_changes;
+        self.followed_changes = Default::default();
         self.context = state.context;
         self.context_percent = state.context_percent;
         self.last_turn = state.last_turn;

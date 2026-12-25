@@ -9,11 +9,34 @@ use std::{
     collections::{BTreeSet, HashMap},
     ops::{Deref, Range},
     sync::Arc,
+    time::Duration,
 };
 
 use gpui::{Image, SharedString};
 
 use super::{ThreadEntry, ThreadEvent, ToolEntry};
+
+pub(super) const MIN_GENERATING: Duration = Duration::from_millis(250);
+pub(super) const MIN_ESTIMATED_TOKENS: f64 = 8.;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MessageSpeed {
+    pub tokens: f64,
+    pub generating: Duration,
+    pub is_exact: bool,
+}
+
+impl MessageSpeed {
+    pub fn rate(&self) -> Option<f64> {
+        (self.generating >= MIN_GENERATING && self.tokens >= MIN_ESTIMATED_TOKENS)
+            .then(|| self.tokens / self.generating.as_secs_f64())
+    }
+}
+
+pub struct MeasuredMessage {
+    response: u64,
+    speed: Option<MessageSpeed>,
+}
 
 #[derive(Default)]
 pub struct Transcript {
@@ -21,6 +44,8 @@ pub struct Transcript {
     tools: HashMap<SharedString, usize>,
     subagents: HashMap<SharedString, usize>,
     user_images: HashMap<usize, Vec<Arc<Image>>>,
+    message_speeds: HashMap<usize, MeasuredMessage>,
+    responses: u64,
     /// How many of the entries, from the first on, the listeners know.
     published: usize,
     updated: BTreeSet<usize>,
@@ -86,6 +111,68 @@ impl Transcript {
 
     pub fn replace_user_images(&mut self, images: HashMap<usize, Vec<Arc<Image>>>) {
         self.user_images = images;
+    }
+
+    pub fn next_response_id(&mut self) -> u64 {
+        self.responses += 1;
+        self.responses
+    }
+
+    pub fn measure_message(&mut self, index: usize, response: u64) {
+        if !matches!(self.entries.get(index), Some(ThreadEntry::Assistant { .. })) {
+            return;
+        }
+        self.message_speeds
+            .entry(index)
+            .and_modify(|measured| measured.response = response)
+            .or_insert(MeasuredMessage {
+                response,
+                speed: None,
+            });
+    }
+
+    pub fn message_speed(&self, index: usize) -> Option<MessageSpeed> {
+        self.message_speeds.get(&index)?.speed
+    }
+
+    pub fn set_response_speed(&mut self, response: u64, speed: MessageSpeed) {
+        let changed = self
+            .message_speeds
+            .iter_mut()
+            .filter(|(_, measured)| measured.response == response && measured.speed != Some(speed))
+            .map(|(index, measured)| {
+                measured.speed = Some(speed);
+                *index
+            })
+            .collect::<Vec<_>>();
+        for index in changed {
+            self.note_update(index);
+        }
+    }
+
+    pub fn make_speeds_exact(&mut self, first_response: u64, factor: f64) {
+        let changed = self
+            .message_speeds
+            .iter_mut()
+            .filter(|(_, measured)| measured.response >= first_response)
+            .filter_map(|(index, measured)| {
+                let speed = measured.speed.as_mut()?;
+                speed.tokens *= factor;
+                speed.is_exact = true;
+                Some(*index)
+            })
+            .collect::<Vec<_>>();
+        for index in changed {
+            self.note_update(index);
+        }
+    }
+
+    pub fn take_message_speeds(&mut self) -> HashMap<usize, MeasuredMessage> {
+        std::mem::take(&mut self.message_speeds)
+    }
+
+    pub fn replace_message_speeds(&mut self, speeds: HashMap<usize, MeasuredMessage>) {
+        self.message_speeds = speeds;
     }
 
     fn index(&mut self, index: usize, entry: &ThreadEntry) {
@@ -190,11 +277,8 @@ impl Transcript {
         }
         self.entries.remove(index);
         self.index_all();
-        self.user_images = std::mem::take(&mut self.user_images)
-            .into_iter()
-            .filter(|(entry, _)| *entry != index)
-            .map(|(entry, images)| (if entry > index { entry - 1 } else { entry }, images))
-            .collect();
+        self.user_images = without_entry(std::mem::take(&mut self.user_images), index);
+        self.message_speeds = without_entry(std::mem::take(&mut self.message_speeds), index);
         if index < self.published {
             self.published -= 1;
             self.removed.push(index..index + 1);
@@ -221,6 +305,7 @@ impl Transcript {
         let previous = std::mem::replace(&mut self.entries, entries);
         self.index_all();
         self.user_images.clear();
+        self.message_speeds.clear();
         self.was_replaced |= self.published > 0;
         self.published = 0;
         self.updated.clear();
@@ -250,6 +335,14 @@ impl Transcript {
         let added = (known..self.entries.len()).map(|_| ThreadEvent::NewEntry);
         removed.chain(updated).chain(added).collect()
     }
+}
+
+fn without_entry<Value>(beside: HashMap<usize, Value>, removed: usize) -> HashMap<usize, Value> {
+    beside
+        .into_iter()
+        .filter(|(entry, _)| *entry != removed)
+        .map(|(entry, value)| (if entry > removed { entry - 1 } else { entry }, value))
+        .collect()
 }
 
 #[cfg(test)]

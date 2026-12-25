@@ -22,12 +22,12 @@ use crate::{
 };
 
 mod activity_bar;
+pub(crate) mod attachments;
 mod child_session_view;
 mod code_blocks;
 pub(crate) mod composer;
 mod elicitation_card;
 mod format;
-pub(crate) mod image_paste;
 mod kiro_panel;
 mod kiro_tools;
 mod links;
@@ -52,10 +52,11 @@ pub(crate) use format::{
     KnownCounts, files_changed_label, line_counts, relative_path, sum_of_counts,
 };
 
+use child_session_view::SubagentClocks;
 use composer::{ComposerArea, ComposerEvent};
 use permission_prompts::{AllowAlways, AllowOnce, PermissionPrompts, RejectOnce};
 use pulse::Pulses;
-use timeline::Timeline;
+use timeline::{Timeline, TimelineEvent};
 
 actions!(
     agents_window,
@@ -197,12 +198,14 @@ impl ThreadView {
         let layout = Rc::new(ConversationLayout::default());
         let pulses = Pulses::default();
         let permission_prompts = cx.new(|_| PermissionPrompts::new(thread.clone()));
+        let subagent_clocks = SubagentClocks::default();
         let timeline = cx.new(|cx| {
             Timeline::new(
                 thread.clone(),
                 layout.composer_height.clone(),
                 pulses.clone(),
                 permission_prompts.clone(),
+                subagent_clocks.clone(),
                 cx,
             )
         });
@@ -213,6 +216,7 @@ impl ThreadView {
                 is_linked_worktree,
                 usage,
                 permission_prompts.clone(),
+                subagent_clocks,
                 layout.composer_max_height.clone(),
                 layout.composer_width.clone(),
                 window,
@@ -224,7 +228,11 @@ impl ThreadView {
                 &composer_area,
                 window,
                 |this, _, event, window, cx| match event {
-                    ComposerEvent::Sent => this.jump_to_latest(cx),
+                    ComposerEvent::Sent => {
+                        this.timeline
+                            .update(cx, |timeline, cx| timeline.close_subagent(cx));
+                        this.jump_to_latest(cx)
+                    }
                     ComposerEvent::ShowChanges(file) => {
                         this.show_panel(window, cx);
                         if let Some((file, inspector)) = file.as_ref().zip(this.inspector.as_ref())
@@ -232,10 +240,35 @@ impl ThreadView {
                             inspector.update(cx, |inspector, cx| inspector.show_change(file, cx));
                         }
                     }
-                    ComposerEvent::ShowTool(id) => this
-                        .timeline
-                        .update(cx, |timeline, cx| timeline.scroll_to_tool(id, cx)),
+                    ComposerEvent::ShowTool(id) => this.timeline.update(cx, |timeline, cx| {
+                        timeline.close_subagent(cx);
+                        timeline.scroll_to_tool(id, cx)
+                    }),
+                    ComposerEvent::ToggleSubagent(key) => {
+                        this.timeline.update(cx, |timeline, cx| {
+                            timeline.toggle_subagent(key.clone(), window, cx)
+                        })
+                    }
                     ComposerEvent::OpenTerminal => this.open_terminal(window, cx),
+                },
+            ),
+            cx.subscribe_in(
+                &timeline,
+                window,
+                |this, timeline, event, window, cx| match event {
+                    TimelineEvent::OpenedSubagent(key) => {
+                        this.composer_area.update(cx, |composer_area, cx| {
+                            composer_area.set_opened_subagent(key.clone(), cx)
+                        });
+                        let view_had_focus = key.is_none()
+                            && timeline
+                                .read(cx)
+                                .subagent_focus
+                                .contains_focused(window, cx);
+                        if view_had_focus {
+                            window.focus(&this.composer.focus_handle(cx), cx);
+                        }
+                    }
                 },
             ),
             cx.observe(&composer_area, |this, _, cx| {

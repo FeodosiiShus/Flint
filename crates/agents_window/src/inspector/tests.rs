@@ -78,6 +78,7 @@ fn start_thread_with(launcher: Arc<FakeLauncher>, cx: &mut TestAppContext) -> En
                 },
                 directory: root(),
                 model: None,
+                effort: None,
                 client_version: "0.0.0".into(),
             },
             None,

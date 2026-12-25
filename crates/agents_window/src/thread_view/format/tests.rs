@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::thread::{FileDiff, SubagentStatus};
+use crate::thread::{FileDiff, MessageSpeed, SubagentStatus};
 
 #[test]
 fn token_counts_read_like_omp() {
@@ -58,6 +58,8 @@ fn a_turn_line_shows_time_tokens_rate_and_cost() {
         total_tokens: Some(18_376),
         cost: Some(0.21),
         credits: None,
+        generating: None,
+        estimated_output_tokens: None,
     };
     assert_eq!(
         turn_summary(&stats),
@@ -835,6 +837,36 @@ fn live_rate_label_uses_compact_kilo_suffix() {
 #[test]
 fn live_rate_label_uses_compact_mega_suffix() {
     assert_eq!(live_rate_label(1_000_000.0), "~1M tok/s");
+}
+
+#[test]
+fn a_message_line_marks_an_estimate() {
+    let speed = |tokens: f64, milliseconds: u64, is_exact: bool| MessageSpeed {
+        tokens,
+        generating: Duration::from_millis(milliseconds),
+        is_exact,
+    };
+    assert_eq!(
+        message_speed_label(speed(130., 3_100, false)).as_deref(),
+        Some("~41.9 tok/s · 3.1s")
+    );
+    assert_eq!(
+        message_speed_label(speed(130., 3_100, true)).as_deref(),
+        Some("41.9 tok/s · 3.1s")
+    );
+    assert_eq!(message_speed_label(speed(130., 249, true)), None);
+    assert_eq!(message_speed_label(speed(7., 3_100, true)), None);
+}
+
+#[test]
+fn a_turn_without_token_counts_shows_the_estimated_rate() {
+    let stats = TurnStats {
+        duration: Duration::from_secs(32),
+        generating: Some(Duration::from_secs(2)),
+        estimated_output_tokens: Some(20),
+        ..TurnStats::default()
+    };
+    assert_eq!(turn_summary(&stats), "32.0s · ~10.0 tok/s");
 }
 
 #[test]

@@ -1744,6 +1744,14 @@
     }
   },
   {
+    "context": "AgentsWindow > AgentPrompt > Editor && !showing_completions",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "agents_window::StartSession",
+      "shift-enter": "editor::Newline"
+    }
+  },
+  {
     "context": "AgentPrompt > Editor && !showing_completions",
     "use_key_equivalents": true,
     "bindings": {

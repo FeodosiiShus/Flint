@@ -420,14 +420,51 @@ fn an_opened_subagent_shows_its_report_at_once() {
         let mut window = working(Harness::Omp, cx).await;
         update(&window, subagent_task());
         settle(&mut window);
-        let header = "thread-subagent-header-1-Scanner";
-        let recording = record(&mut window.cx, QUIET, |cx| click(cx, header));
+        let line = "thread-tool-header-1";
+        let recording = record(&mut window.cx, QUIET, |cx| click(cx, line));
         let last = recording.0.last().expect("a frame");
         assert!(
-            last.text_in("thread-subagent-output-1-Scanner")
+            last.text_in("thread-child-report-text-Scanner")
                 .contains("threefiles")
         );
         recording.assert_direct("opening a subagent");
+    });
+}
+
+#[test]
+fn a_running_omp_subagent_never_shows_zero_seconds() {
+    run(0..1, async |cx| {
+        let mut window = working(Harness::Omp, cx).await;
+        update(
+            &window,
+            json!({"sessionUpdate": "tool_call", "toolCallId": "task", "title": "Delegate",
+                "kind": "other", "status": "in_progress",
+                "rawOutput": {"details": {"progress": [{"index": 0, "id": "Scanner",
+                    "agent": "task", "status": "running", "assignment": "List the files",
+                    "toolCount": 2, "durationMs": 0}]}}}),
+        );
+        settle(&mut window);
+        let numbers = "thread-subagent-numbers-Scanner";
+        assert_eq!(Frame::take(&mut window.cx).text_in(numbers), "2tools");
+        click(&mut window.cx, "thread-subagent-row-Scanner");
+        settle(&mut window);
+        assert!(
+            !Frame::take(&mut window.cx)
+                .text_in("subagent-stats")
+                .contains("0s")
+        );
+
+        window.cx.executor().advance_clock(Duration::from_secs(5));
+        window.cx.run_until_parked();
+        window.draw();
+        let frame = Frame::take(&mut window.cx);
+        for name in [numbers, "subagent-stats"] {
+            let text = frame.text_in(name);
+            assert!(
+                text.ends_with("5s") || text.ends_with("6s"),
+                "{name} counts from when it was first seen: {text}"
+            );
+        }
     });
 }
 

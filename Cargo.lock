@@ -126,6 +126,7 @@ dependencies = [
  "agent-client-protocol-schema",
  "anyhow",
  "askpass",
+ "async-compression",
  "async-trait",
  "base64 0.22.1",
  "chrono",
@@ -15070,7 +15071,7 @@ dependencies = [
 
 [[package]]
 name = "zed"
-version = "1.33.0"
+version = "1.34.0"
 dependencies = [
  "agents_window",
  "anyhow",

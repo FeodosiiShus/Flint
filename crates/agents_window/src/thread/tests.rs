@@ -106,6 +106,7 @@ fn start_harness(
                 },
                 directory: PathBuf::from("/code/app"),
                 model: model.map(SharedString::from),
+                effort: None,
                 client_version: "0.0.0".into(),
             },
             prompt.map(ToOwned::to_owned),
@@ -1010,6 +1011,7 @@ async fn omp_reports_cost_turn_usage_and_subscription(cx: &mut TestAppContext) {
                 },
                 directory: PathBuf::from("/code/app"),
                 model: None,
+                effort: None,
                 client_version: "0.0.0".into(),
             },
             PastSession {
@@ -2727,13 +2729,15 @@ async fn probing_reads_the_models_without_opening_a_session(cx: &mut TestAppCont
         Harness::KiroCli,
         probe_command(),
         PathBuf::from("/code/app"),
+        None,
         "0.0.0".into(),
         launcher.clone(),
         &cx.executor(),
     )
     .await
     .expect("the probe answers")
-    .expect("the models are listed");
+    .expect("the models are listed")
+    .models;
     assert_eq!(option.source, OptionSource::ConfigOption);
     assert_eq!(option.current, "auto");
     assert_eq!(
@@ -2785,6 +2789,7 @@ async fn probing_cleans_up_its_session_when_the_agent_can(cx: &mut TestAppContex
             Harness::Codex,
             probe_command(),
             PathBuf::from("/code/app"),
+            None,
             "0.0.0".into(),
             launcher.clone(),
             &cx.executor(),
@@ -2806,13 +2811,15 @@ async fn probing_reads_kiro_legacy_models(cx: &mut TestAppContext) {
         Harness::KiroCli,
         probe_command(),
         PathBuf::from("/code/app"),
+        None,
         "0.0.0".into(),
         launcher.clone(),
         &cx.executor(),
     )
     .await
     .expect("the probe answers")
-    .expect("the models are listed");
+    .expect("the models are listed")
+    .models;
     assert_eq!(option.source, OptionSource::LegacyModel);
     assert_eq!(option.current, "auto");
     assert_eq!(
@@ -2864,13 +2871,15 @@ async fn probing_decorates_kiro_models_with_their_rates(cx: &mut TestAppContext)
         Harness::KiroCli,
         probe_command(),
         PathBuf::from("/code/app"),
+        None,
         "0.0.0".into(),
         launcher.clone(),
         &cx.executor(),
     )
     .await
     .expect("the probe answers")
-    .expect("the models are listed");
+    .expect("the models are listed")
+    .models;
     assert_eq!(
         option.choices[0].description.as_deref(),
         Some("Picks one · 2× credits")
@@ -2895,6 +2904,7 @@ async fn a_failed_probe_reports_the_error(cx: &mut TestAppContext) {
         Harness::Codex,
         probe_command(),
         PathBuf::from("/code/app"),
+        None,
         "0.0.0".into(),
         launcher.clone(),
         &cx.executor(),
@@ -3084,6 +3094,19 @@ fn tokens_per_second_need_output_and_time() {
     assert_eq!(stats(Some(0), 2_000).tokens_per_second(), None);
     assert_eq!(stats(None, 2_000).tokens_per_second(), None);
     assert_eq!(stats(Some(100), 0).tokens_per_second(), None);
+}
+
+#[test]
+fn tokens_per_second_divide_by_the_generating_time() {
+    let stats = |generating: Duration| TurnStats {
+        duration: Duration::from_secs(60),
+        output_tokens: Some(100),
+        generating: Some(generating),
+        ..TurnStats::default()
+    };
+    assert_eq!(stats(Duration::from_secs(2)).tokens_per_second(), Some(50.));
+    assert_eq!(stats(Duration::from_millis(100)).tokens_per_second(), None);
+    assert_eq!(stats(Duration::ZERO).tokens_per_second(), None);
 }
 
 #[test]
@@ -3912,7 +3935,7 @@ async fn listing_sessions_left_unanswered_does_not_keep_the_agent_running(cx: &m
 }
 
 fn thread_ext_rate(milliseconds: u64, chars: u64) -> Option<f64> {
-    live_token_rate(Duration::from_millis(milliseconds), chars)
+    live_token_rate(Duration::from_millis(milliseconds), chars as f64 / 4.)
 }
 
 macro_rules! thread_ext_rate_case {
@@ -4156,6 +4179,8 @@ fn thread_ext_turn_stats_ignores_other_token_counts() {
         total_tokens: Some(999),
         cost: Some(1.0),
         credits: None,
+        generating: None,
+        estimated_output_tokens: None,
     };
     assert_eq!(stats.tokens_per_second(), Some(2.5));
 }

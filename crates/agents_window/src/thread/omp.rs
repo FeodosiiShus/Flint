@@ -23,6 +23,10 @@ use super::{
 };
 use crate::acp::AgentCommand;
 
+pub(crate) mod change_log;
+pub(crate) mod session_file;
+pub(crate) mod subagent_transcript;
+
 /// How one of omp's tools reads, as its terminal shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OmpTool {
@@ -1982,4 +1986,4 @@ pub mod extension;
 pub(crate) mod fixtures;
 pub mod scheduling;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

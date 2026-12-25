@@ -1,5 +1,6 @@
-//! The bar above the composer that says what the session is busy with: the agent's plan, the
-//! files it changed and the messages that wait their turn. Each part opens on its own.
+//! The bar above the composer that says what the session is busy with: the agent's plan, its
+//! subagents, the files it changed and the messages that wait their turn. Each part opens on its
+//! own.
 
 use agent_client_protocol_schema::v1::PlanEntryStatus;
 use editor::{Editor, EditorEvent};
@@ -8,6 +9,7 @@ use theme::ActiveTheme as _;
 use ui::{GLASS_RADIUS_SMALL, Tooltip, prelude::*};
 
 use super::{
+    child_session_view::{ListedSubagent, SubagentState, listed_subagents},
     composer::{ComposerArea, ComposerEvent},
     format::{KnownCounts, files_changed_label, line_counts, relative_path, total_counts_if_known},
     named,
@@ -26,6 +28,7 @@ const QUEUED_TEXT_MIN_WIDTH: Rems = rems(5.);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum ActivitySection {
     Plan,
+    Subagents,
     Edits,
     Queue,
 }
@@ -35,7 +38,7 @@ impl ActivitySection {
         match self {
             // The review panel shows more of the changes than their names.
             Self::Edits => false,
-            Self::Plan | Self::Queue => true,
+            Self::Plan | Self::Subagents | Self::Queue => true,
         }
     }
 }
@@ -66,6 +69,7 @@ impl ComposerArea {
         let queued = self.queued_rows(cx);
         let sections = [
             self.render_plan(cx),
+            self.render_subagents(cx),
             self.render_edits(cx),
             self.render_queue(&queued, cx),
         ]
@@ -90,6 +94,22 @@ impl ComposerArea {
                 }))
                 .into_any_element(),
         )
+    }
+
+    fn section_rows(&self, section: ActivitySection, id: &'static str) -> Stateful<Div> {
+        let scroll_handle = self
+            .section_scrolls
+            .borrow_mut()
+            .entry(section)
+            .or_default()
+            .clone();
+        section_rows(id)
+            .track_scroll(&scroll_handle)
+            .on_scroll_wheel(move |_, _, cx| {
+                if scroll_handle.max_offset().y > px(0.) {
+                    cx.stop_propagation();
+                }
+            })
     }
 
     fn is_section_open(&self, section: ActivitySection) -> bool {
@@ -198,12 +218,178 @@ impl ComposerArea {
                 .child(self.render_section_header(header, cx))
                 .when(is_open, |this| {
                     this.child(
-                        section_rows("thread-plan-items")
+                        self.section_rows(ActivitySection::Plan, "thread-plan-items")
                             .children(thread.plan.iter().enumerate().map(render_plan_item)),
                     )
                 })
                 .into_any_element(),
         )
+    }
+
+    fn render_subagents(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let thread = self.thread.read(cx);
+        let subagents = listed_subagents(
+            thread,
+            &self.subagent_clocks,
+            cx.background_executor().now(),
+        );
+        if subagents.is_empty() {
+            return None;
+        }
+        let is_open = self.is_section_open(ActivitySection::Subagents);
+        let done = subagents
+            .iter()
+            .filter(|subagent| !subagent.state.is_running())
+            .count();
+        let current = subagents
+            .iter()
+            .filter(|subagent| subagent.state.is_running())
+            .find_map(|subagent| subagent.doing.clone())
+            .filter(|_| !is_open);
+        let waits_for_answer = subagents
+            .iter()
+            .any(|subagent| subagent.state == SubagentState::NeedsInput);
+        let title = match subagents.len() {
+            1 => "1 Subagent".to_string(),
+            count => format!("{count} Subagents"),
+        };
+        let detail = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .child(div().flex_1().min_w_0().children(current.map(|doing| {
+                Label::new(doing)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .truncate()
+            })))
+            .when(waits_for_answer && !is_open, |this| {
+                this.child(
+                    Icon::new(IconName::Warning)
+                        .size(IconSize::Small)
+                        .color(Color::Warning),
+                )
+            })
+            .child(
+                Label::new(format!("{done} of {} done", subagents.len()))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .into_any_element();
+        let header = SectionHeader {
+            section: ActivitySection::Subagents,
+            selector: "thread-subagents-header",
+            icon: IconName::UserGroup,
+            title: title.into(),
+            detail,
+            is_open,
+        };
+        let rows = is_open.then(|| {
+            self.section_rows(ActivitySection::Subagents, "thread-subagents-rows")
+                .children(
+                    subagents
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, subagent)| self.render_subagent_row(index, subagent, cx)),
+                )
+        });
+        Some(
+            v_flex()
+                .debug_selector(|| "thread-subagents".into())
+                .w_full()
+                .min_w_0()
+                .child(self.render_section_header(header, cx))
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
+    fn render_subagent_row(
+        &self,
+        index: usize,
+        subagent: ListedSubagent,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let ListedSubagent {
+            key,
+            id,
+            depth,
+            state,
+            name,
+            role,
+            model,
+            doing,
+            numbers,
+        } = subagent;
+        let is_shown = self.opened_subagent.as_ref() == Some(&key);
+        let (icon, icon_color) = state.icon();
+        let colors = cx.theme().colors();
+        let hover = colors.ghost_element_hover;
+        let selected = colors.ghost_element_selected;
+        let selector = format!("thread-subagent-row-{id}");
+        let muted = |text: SharedString| {
+            div().min_w_0().child(
+                Label::new(text)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .truncate(),
+            )
+        };
+        h_flex()
+            .id(("thread-subagent-row", index))
+            .debug_selector(move || selector)
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .px_1()
+            .py_0p5()
+            .when(depth > 0, |this| this.pl(rems(depth as f32)))
+            .gap_2()
+            .rounded(GLASS_RADIUS_SMALL)
+            .cursor_pointer()
+            .when(is_shown, |this| this.bg(selected))
+            .hover(|style| style.bg(hover))
+            .child(
+                div()
+                    .flex_none()
+                    .child(Icon::new(icon).size(IconSize::Small).color(icon_color)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .child(Label::new(name).size(LabelSize::Small).truncate()),
+            )
+            .children(role.map(muted))
+            .children(model.map(muted))
+            .child(div().flex_1().min_w_0().children(doing.map(|doing| {
+                Label::new(doing)
+                    .size(LabelSize::Small)
+                    .color(Color::Placeholder)
+                    .truncate()
+            })))
+            .when(!numbers.is_empty(), |this| {
+                let selector = format!("thread-subagent-numbers-{id}");
+                this.child(
+                    div().flex_none().debug_selector(move || selector).child(
+                        Label::new(numbers)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+                )
+            })
+            .when(is_shown, |this| {
+                let selector = format!("thread-subagent-row-open-{id}");
+                this.child(
+                    div().flex_none().debug_selector(move || selector).child(
+                        Icon::new(IconName::ChevronRight)
+                            .size(IconSize::Small)
+                            .color(Color::Placeholder),
+                    ),
+                )
+            })
+            .on_click(
+                cx.listener(move |_, _, _, cx| cx.emit(ComposerEvent::ToggleSubagent(key.clone()))),
+            )
     }
 
     fn render_edits(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -247,8 +433,8 @@ impl ComposerArea {
         };
         let hover = cx.theme().colors().ghost_element_hover;
         let rows = is_open.then(|| {
-            section_rows("thread-edits-files").children(changed.iter().enumerate().map(
-                |(index, diff)| {
+            self.section_rows(ActivitySection::Edits, "thread-edits-files")
+                .children(changed.iter().enumerate().map(|(index, diff)| {
                     let path = diff.file.path.clone();
                     h_flex()
                         .id(("thread-edit", index))
@@ -276,8 +462,7 @@ impl ComposerArea {
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(ComposerEvent::ShowChanges(Some(path.clone())))
                         }))
-                },
-            ))
+                }))
         });
         Some(
             v_flex()
@@ -342,16 +527,17 @@ impl ComposerArea {
                 .min_w_0()
                 .child(self.render_section_header(header, cx))
                 .when(is_open, |this| {
-                    this.child(section_rows("thread-queue-messages").children(
-                        queued.iter().enumerate().map(|(index, row)| {
-                            match (row.is_edited, &self.queued_edit) {
-                                (true, Some((editor, _))) => {
-                                    render_queued_edit(index, editor, cx).into_any_element()
+                    this.child(
+                        self.section_rows(ActivitySection::Queue, "thread-queue-messages")
+                            .children(queued.iter().enumerate().map(|(index, row)| {
+                                match (row.is_edited, &self.queued_edit) {
+                                    (true, Some((editor, _))) => {
+                                        render_queued_edit(index, editor, cx).into_any_element()
+                                    }
+                                    _ => render_queued_row(index, row, cx).into_any_element(),
                                 }
-                                _ => render_queued_row(index, row, cx).into_any_element(),
-                            }
-                        }),
-                    ))
+                            })),
+                    )
                 })
                 .into_any_element(),
         )

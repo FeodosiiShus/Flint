@@ -23,6 +23,7 @@ use super::{
     AgentThread, ComputedDiff, OptionCategory, OptionChoice, SessionChange, SlashCommand,
     ThreadEntry, ThreadEvent, ThreadOption, ToolEntry, ToolFailure,
     activity::{Loading, LoadingEnd, SentMessage},
+    elicitation::ElicitationResponse,
     message_queue::UserMessage,
 };
 use crate::{
@@ -1427,12 +1428,12 @@ pub(super) fn drop_unloaded_models(
     options.retain(|option| option.category != OptionCategory::Model || !stands_in(option));
 }
 
-/// The models Kiro sends some time after it opened the session `session_id`.
-pub(super) async fn models_to_come(
+/// The options Kiro sends with its models some time after it opened the session `session_id`.
+pub(super) async fn options_with_models_to_come(
     events: &mut AgentEvents,
     session_id: &schema::SessionId,
     executor: &gpui::BackgroundExecutor,
-) -> Result<ThreadOption> {
+) -> Result<Vec<ThreadOption>> {
     let mut timeout = executor.timer(MODELS_TIME);
     loop {
         let event = match futures::future::select(events.next(), &mut timeout).await {
@@ -1447,11 +1448,11 @@ pub(super) async fn models_to_come(
                 let mut options = super::thread_options(&update.config_options, None);
                 decorate_options(&mut options, &update.config_options);
                 drop_unloaded_models(&mut options, &update.config_options);
-                if let Some(models) = options
-                    .into_iter()
-                    .find(|option| option.category == OptionCategory::Model)
+                if options
+                    .iter()
+                    .any(|option| option.category == OptionCategory::Model)
                 {
-                    return Ok(models);
+                    return Ok(options);
                 }
             }
             Some(AgentEvent::Closed { reason }) => anyhow::bail!(reason),
@@ -1848,6 +1849,18 @@ impl AgentThread {
             .collect();
         for (request_id, option_id) in approvals {
             self.answer_permission_in_scope(&request_id, option_id, ConsentScope::Session, cx);
+        }
+        let tool_approvals = self
+            .elicitations
+            .iter()
+            .filter(|_| self.harness == Harness::Omp)
+            .filter_map(|elicitation| {
+                let approval = elicitation.tool_approval()?.approval;
+                Some((elicitation.request_id.clone(), approval))
+            })
+            .collect::<Vec<_>>();
+        for (request_id, approval) in tool_approvals {
+            self.answer_elicitation(&request_id, ElicitationResponse::Accept(approval), cx);
         }
     }
 
@@ -2336,10 +2349,8 @@ impl AgentThread {
             return;
         }
         self.end_open_thoughts();
-        self.streamed_output_chars = self
-            .streamed_output_chars
-            .saturating_add(held.chars().count() as u64);
         self.append_assistant_text(&held, cx);
+        self.measure_message_output(&held, false, cx);
     }
 
     fn kiro_flush_visible_text(&mut self) -> String {
@@ -3097,7 +3108,7 @@ impl AgentThread {
             drop_unloaded_models(&mut self.options, raw);
         }
         self.name_kiro_approvals();
-        if self.harness == crate::harness::Harness::Omp {
+        if self.harness == Harness::Omp {
             super::omp::decorate_options(&mut self.options);
         }
         self.show_yolo();

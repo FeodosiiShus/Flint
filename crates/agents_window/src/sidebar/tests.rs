@@ -120,6 +120,7 @@ impl TestWindow {
                     },
                     directory: PathBuf::from(directory),
                     model: None,
+                    effort: None,
                     client_version: "0.0.0".to_string(),
                 },
                 Some(prompt.to_string()),

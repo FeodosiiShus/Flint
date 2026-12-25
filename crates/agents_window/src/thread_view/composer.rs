@@ -3,7 +3,7 @@
 //! draws nothing of the transcript, and the transcript growing nothing of it.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ops::Range,
     path::PathBuf,
@@ -16,9 +16,9 @@ use agent_client_protocol_schema::v1::PlanEntryStatus;
 use chrono::Utc;
 use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset};
 use gpui::{
-    AnyElement, App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    HighlightStyle, Hsla, Pixels, Point, Rems, ScrollHandle, SharedString, Subscription, Task,
-    TextRun, UniformListScrollHandle, WeakEntity, Window, deferred, px, rems,
+    AnyElement, App, Context, Entity, EntityId, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable, HighlightStyle, Hsla, Pixels, Point, Rems, ScrollHandle, SharedString, Subscription,
+    Task, TextRun, UniformListScrollHandle, WeakEntity, Window, deferred, px, rems,
 };
 use picker::Picker;
 use theme::ActiveTheme as _;
@@ -31,17 +31,20 @@ use zed_actions::editor::{MoveDown, MoveUp};
 use super::{
     TIMELINE_WIDTH,
     activity_bar::ActivitySection,
-    elicitation_card::ElicitationCard,
+    attachments::{Incoming, PastedImage, accept_file_drops, attached_images_strip},
+    child_session_view::SubagentClocks,
+    elicitation_card::{ElicitationCard, request_header, request_inset},
     format::{
-        format_cost, format_credits, format_duration, format_rate, format_tokens, live_rate_label,
+        format_cost, format_credits, format_duration, format_tokens, live_rate_label,
+        turn_rate_label,
     },
-    image_paste::PastedImage,
     model_picker::{ModelPickerDelegate, model_button_label},
     named,
     omp_panel::OmpTab,
     permission_prompts::{PermissionPrompts, is_in_transcript},
     session_controls::SessionPickerDelegate,
     suggestions::{SuggestionKind, Suggestions},
+    timeline::EntryKey,
     tool_body::{ToolCache, ToolLook, render_sections},
 };
 use crate::{
@@ -51,16 +54,12 @@ use crate::{
     text_style::{AgentText, text_field},
     thread::{
         AgentThread, OptionCategory, PendingPermission, PlanItem, ThreadEvent, ThreadOption,
-        ThreadStatus, TurnStats, keywords,
+        ThreadStatus, keywords,
         kiro::{self, KiroTab},
         mentions::FileIndex,
     },
     usage::{self, UsageMonitor, UsageReport, UsageState},
 };
-
-/// How high the details of a permission get above the composer before they scroll, so that its
-/// answers stay in sight.
-const MAX_PERMISSION_DETAILS_HEIGHT: Rems = rems(18.);
 
 const TRANSCRIPT_FADE_HEIGHT: Pixels = px(24.);
 const TRANSCRIPT_FADE_STEPS: usize = 12;
@@ -86,6 +85,7 @@ pub(crate) enum ComposerEvent {
     ShowChanges(Option<PathBuf>),
     /// The tool call with this id is to be scrolled to.
     ShowTool(SharedString),
+    ToggleSubagent(EntryKey),
     OpenTerminal,
 }
 
@@ -189,6 +189,9 @@ pub(crate) struct ComposerArea {
     pub(super) permission_prompts: Entity<PermissionPrompts>,
     /// The parts of the activity bar shown the other way than at first.
     pub(super) toggled_sections: HashSet<ActivitySection>,
+    pub(super) section_scrolls: RefCell<HashMap<ActivitySection, ScrollHandle>>,
+    pub(super) subagent_clocks: SubagentClocks,
+    pub(super) opened_subagent: Option<EntryKey>,
     /// The box a waiting message is changed in.
     pub(super) queued_edit: Option<(Entity<Editor>, Subscription)>,
     pub(crate) suggestions: Option<Suggestions>,
@@ -223,6 +226,7 @@ impl ComposerArea {
         is_linked_worktree: bool,
         usage: Entity<UsageMonitor>,
         permission_prompts: Entity<PermissionPrompts>,
+        subagent_clocks: SubagentClocks,
         max_height: Rc<Cell<Pixels>>,
         width: Rc<Cell<Pixels>>,
         window: &mut Window,
@@ -290,6 +294,9 @@ impl ComposerArea {
             cards: None,
             permission_prompts,
             toggled_sections: HashSet::default(),
+            section_scrolls: RefCell::default(),
+            subagent_clocks,
+            opened_subagent: None,
             queued_edit: None,
             suggestions: None,
             suggestion_scroll: UniformListScrollHandle::new(),
@@ -419,11 +426,17 @@ impl ComposerArea {
         !self.thread.read(cx).permissions.is_empty() || self.kiro_tab == Some(KiroTab::Rewind)
     }
 
-    /// Draws the clock of a running turn again.
+    /// Draws the clocks of a running turn and of subagents again.
     pub(super) fn tick(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.thread.read(cx).status, ThreadStatus::Working { .. }) {
+        let thread = self.thread.read(cx);
+        if matches!(thread.status, ThreadStatus::Working { .. }) || thread.children.any_running() {
             cx.notify();
         }
+    }
+
+    pub(super) fn set_opened_subagent(&mut self, key: Option<EntryKey>, cx: &mut Context<Self>) {
+        self.opened_subagent = key;
+        cx.notify();
     }
 
     pub(super) fn send_message(
@@ -526,44 +539,47 @@ impl ComposerArea {
             .map(|(index, permission)| {
                 let tool_id =
                     is_in_transcript(thread, permission).then(|| permission.tool_call_id.clone());
+                let show = tool_id.map(|tool_id| {
+                    named(
+                        format!("show-permission-{index}"),
+                        Button::new(("show-permission", index), "Show")
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .tooltip(Tooltip::text("Scroll to the Tool Call"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(ComposerEvent::ShowTool(tool_id.clone()))
+                            })),
+                    )
+                    .into_any_element()
+                });
+                let title = div()
+                    .w_full()
+                    .min_w_0()
+                    .child(Label::new(permission.title.clone()).weight(gpui::FontWeight::MEDIUM));
                 composer_card(cx)
                     .debug_selector(move || format!("permission-card-{index}"))
                     .overflow_hidden()
                     .border_1()
                     .border_color(cx.theme().status().warning_border)
                     .child(
-                        h_flex()
+                        v_flex()
                             .w_full()
                             .min_w_0()
-                            .px_2()
-                            .py_1p5()
-                            .gap_2()
-                            .child(
-                                Icon::new(IconName::Warning)
-                                    .size(IconSize::Small)
-                                    .color(Color::Warning),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Label::new(permission.title.clone())),
-                            )
-                            .children(tool_id.map(|tool_id| {
-                                named(
-                                    format!("show-permission-{index}"),
-                                    Button::new(("show-permission", index), "Show")
-                                        .size(ButtonSize::Compact)
-                                        .label_size(LabelSize::Small)
-                                        .color(Color::Muted)
-                                        .tooltip(Tooltip::text("Scroll to the Tool Call"))
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.emit(ComposerEvent::ShowTool(tool_id.clone()))
-                                        })),
-                                )
-                            })),
+                            .p_3()
+                            .gap_3()
+                            .child(request_header(
+                                IconName::Warning,
+                                Color::Warning,
+                                title,
+                                PermissionPrompts::asked_by(thread, permission),
+                                show,
+                                cx,
+                            ))
+                            .children(
+                                self.render_permission_details(index, permission, window, cx),
+                            ),
                     )
-                    .children(self.render_permission_details(index, permission, window, cx))
                     .child(PermissionPrompts::render_answers(
                         &self.permission_prompts,
                         index,
@@ -577,7 +593,7 @@ impl ComposerArea {
 
     /// What a permission is asked for, as the terminal's prompt shows it: the
     /// plan Claude Code's ExitPlanMode wants approved, the edit or the
-    /// command; and the subagent that asks.
+    /// command.
     fn render_permission_details(
         &self,
         index: usize,
@@ -586,16 +602,7 @@ impl ComposerArea {
         cx: &App,
     ) -> Option<AnyElement> {
         let thread = self.thread.read(cx);
-        let asker = permission
-            .child_session
-            .as_ref()
-            .and_then(|child| thread.children.get(child))
-            .map(|child| {
-                Label::new(format!("Asked by the {} subagent", child.label()))
-                    .size(LabelSize::Small)
-                    .color(Color::Muted)
-            });
-        let details = thread
+        let sections = thread
             .permission_tool(permission)
             .and_then(|tool| {
                 self.permission_tools
@@ -607,35 +614,22 @@ impl ComposerArea {
                     )
                     .sections
             })
-            .filter(|sections| !sections.is_empty());
-        if asker.is_none() && details.is_none() {
-            return None;
-        }
+            .filter(|sections| !sections.is_empty())?;
+        let scroll = self.permission_prompts.read(cx).details_scroll(permission);
         Some(
-            v_flex()
-                .id(("permission-details", index))
+            request_inset(("permission-details", index), &scroll, cx)
                 .debug_selector(move || format!("permission-details-{index}"))
-                .w_full()
-                .min_w_0()
-                .max_h(MAX_PERMISSION_DETAILS_HEIGHT)
-                .overflow_y_scroll()
-                .px_2()
-                .pb_2()
-                .gap_2()
-                .children(asker)
-                .when_some(details, |this, sections| {
-                    this.children(
-                        render_sections(
-                            &format!("permission-{}", permission.request_id),
-                            &sections,
-                            &thread.directory,
-                            window,
-                            cx,
-                        )
-                        .into_iter()
-                        .map(|section| div().flex_none().w_full().min_w_0().child(section)),
+                .children(
+                    render_sections(
+                        &format!("permission-{}", permission.request_id),
+                        &sections,
+                        &thread.directory,
+                        window,
+                        cx,
                     )
-                })
+                    .into_iter()
+                    .map(|section| div().flex_none().w_full().min_w_0().child(section)),
+                )
                 .into_any_element(),
         )
     }
@@ -901,7 +895,7 @@ impl ComposerArea {
             .into_iter()
             .chain(kiro_button.map(IntoElement::into_any_element))
             .chain(omp_button.map(IntoElement::into_any_element))
-            .chain(self.render_attach_button(cx))
+            .chain(Some(self.render_attach_button(cx)))
             .collect::<Vec<_>>();
         let rem_size = window.rem_size();
         let room = self
@@ -942,7 +936,7 @@ impl ComposerArea {
                 .children(context_usage)
                 .child(actions)
         };
-        composer_card(cx)
+        let card = composer_card(cx)
             .debug_selector(|| "thread-composer".into())
             .key_context("AgentComposer")
             .on_action(cx.listener(Self::send_message))
@@ -959,7 +953,7 @@ impl ComposerArea {
                 }
             }))
             .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
-                if this.paste_images(window, cx) {
+                if this.paste_attachments(window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -971,13 +965,23 @@ impl ComposerArea {
             }))
             .gap_1()
             .p_2()
+            .children(
+                attached_images_strip(&self.pasted_images, &self.composer, cx)
+                    .map(|strip| strip.px_1()),
+            )
             .child(
                 div()
                     .px_1()
                     .child(text_field(&self.composer, AgentText::Body, cx)),
             )
-            .child(toolbar)
-            .into_any_element()
+            .child(toolbar);
+        accept_file_drops(
+            card,
+            cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.attach(Incoming::Files(paths.paths().to_vec()), window, cx)
+            }),
+        )
+        .into_any_element()
     }
 
     /// Has the numbers read with the harness's own sign-in when its agent does
@@ -1202,17 +1206,8 @@ impl ComposerArea {
                     live_rate_label(rate).into(),
                 );
             }
-        } else if let Some(rate) = thread
-            .last_turn
-            .as_ref()
-            .and_then(TurnStats::tokens_per_second)
-        {
-            trailing(
-                FooterRank::Rate,
-                "footer-turn-rate",
-                None,
-                format_rate(rate).into(),
-            );
+        } else if let Some(rate) = thread.last_turn.as_ref().and_then(turn_rate_label) {
+            trailing(FooterRank::Rate, "footer-turn-rate", None, rate.into());
         }
         if let Some(cost) = &thread.cost {
             trailing(

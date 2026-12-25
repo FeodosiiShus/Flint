@@ -64,7 +64,7 @@ pub fn mentions(text: &str) -> Vec<Mention> {
         let (path, length) = match quote {
             Some(quote) => {
                 let quoted = &rest[1..];
-                let Some(close) = quoted.find(quote) else {
+                let Some(close) = closing_quote(quoted, quote) else {
                     continue;
                 };
                 (&quoted[..close], close + 2)
@@ -86,6 +86,21 @@ pub fn mentions(text: &str) -> Vec<Mention> {
         });
     }
     found
+}
+
+fn closing_quote(quoted: &str, quote: char) -> Option<usize> {
+    quoted
+        .match_indices(quote)
+        .map(|(index, _)| index)
+        .find(|index| {
+            quoted[index + quote.len_utf8()..]
+                .chars()
+                .next()
+                .is_none_or(|next| {
+                    next.is_whitespace() || next == '@' || TRAILING_PUNCTUATION.contains(&next)
+                })
+        })
+        .or_else(|| quoted.find(quote))
 }
 
 /// The word starting with `sigil` that the cursor is in: its range, to be

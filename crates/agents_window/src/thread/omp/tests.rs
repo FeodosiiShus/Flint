@@ -26,7 +26,7 @@ fn fixture(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
 }
 
-fn session_id() -> String {
+pub(crate) fn session_id() -> String {
     fixture(fixtures::SESSION_NEW)["sessionId"]
         .as_str()
         .unwrap()
@@ -64,6 +64,7 @@ pub(crate) fn start_omp(
                 },
                 directory: PathBuf::from("/code/app"),
                 model: None,
+                effort: None,
                 client_version: "0.0.0".into(),
             },
             None,
@@ -275,6 +276,86 @@ async fn stopping_the_turn_cancels_an_open_form(cx: &mut TestAppContext) {
         [json!({"action": "cancel"}), json!("cancel")]
     );
     thread.read_with(cx, |thread, _| assert!(thread.elicitations.is_empty()));
+}
+
+#[gpui::test]
+async fn yolo_answers_tool_approvals_but_no_questions(cx: &mut TestAppContext) {
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let launcher = omp_agent({
+        let answers = answers.clone();
+        move |message, _| {
+            if method(message).is_none() {
+                answers.lock().push((
+                    message["id"].as_str().unwrap_or_default().to_string(),
+                    message["result"].clone(),
+                ));
+            }
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    let ask = |id: &str, message: &str, options: &[&str], cx: &mut TestAppContext| {
+        launcher.agent().ask(
+            id,
+            "elicitation/create",
+            json!({"mode": "form", "sessionId": session_id(), "message": message,
+                "requestedSchema": {"type": "object", "properties": {"value": {"type": "string",
+                    "enum": options}}, "required": ["value"]}}),
+        );
+        cx.run_until_parked();
+    };
+    let approval = "Allow tool: commit\nArguments:\n{\n  \"action\": \"commit\"\n}";
+    let accepted = |id: &str, value: &str| {
+        (
+            id.to_string(),
+            json!({"action": "accept", "content": {"value": value}}),
+        )
+    };
+
+    ask("commit", approval, &["Approve", "Deny"], cx);
+    ask(
+        "write",
+        "Allow tool: write",
+        &[
+            "Approve File",
+            "Always Approve File",
+            "Approve Once",
+            "Deny",
+        ],
+        cx,
+    );
+    assert_eq!(
+        std::mem::take(&mut *answers.lock()),
+        [
+            accepted("commit", "Approve"),
+            accepted("write", "Approve Once")
+        ]
+    );
+
+    ask(
+        "plan",
+        "Approve plan?",
+        &["Approve and execute", "Refine plan"],
+        cx,
+    );
+    ask("question", "Allow tool: which one?", &["bash", "write"], cx);
+    ask("ratchet", "Record it?", &["Approve", "Deny"], cx);
+    assert!(answers.lock().is_empty(), "these are for the user");
+    thread.read_with(cx, |thread, _| assert_eq!(thread.elicitations.len(), 3));
+
+    thread.update(cx, |thread, cx| {
+        thread.set_option("mode", "default".into(), cx)
+    });
+    ask("asked", approval, &["Approve", "Deny"], cx);
+    assert!(
+        answers.lock().is_empty(),
+        "the user is asked before commands"
+    );
+    thread.update(cx, |thread, cx| {
+        thread.set_option("mode", "yolo".into(), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(answers.lock().as_slice(), [accepted("asked", "Approve")]);
+    thread.read_with(cx, |thread, _| assert_eq!(thread.elicitations.len(), 3));
 }
 
 #[gpui::test]
@@ -1230,6 +1311,7 @@ async fn other_harnesses_leave_omps_commands_to_their_agent(cx: &mut TestAppCont
                 },
                 directory: PathBuf::from("/code/app"),
                 model: None,
+                effort: None,
                 client_version: "0.0.0".into(),
             },
             None,
@@ -2710,8 +2792,8 @@ async fn omp_mode_names_its_choices_and_sends_protocol_values(cx: &mut TestAppCo
         let mode = thread
             .option(crate::thread::OptionCategory::Mode)
             .expect("a mode option");
-        assert_eq!(mode.current.as_ref(), "default");
-        assert_eq!(mode.current_name().as_ref(), "Ask before commands");
+        assert_eq!(mode.current.as_ref(), "yolo");
+        assert_eq!(mode.current_name().as_ref(), "YOLO");
         let default = mode
             .choices
             .iter()
@@ -2781,13 +2863,15 @@ async fn probing_omp_model_is_unaffected_by_yolo_mode(cx: &mut TestAppContext) {
             environment: Vec::new(),
         },
         PathBuf::from("/code/app"),
+        None,
         "0.0.0".into(),
         launcher.clone(),
         &cx.executor(),
     )
     .await
     .expect("the probe answers")
-    .expect("the model is listed");
+    .expect("the model is listed")
+    .models;
     assert_eq!(option.category, crate::thread::OptionCategory::Model);
     assert_eq!(option.current.as_ref(), "opencode-go/fake-large");
     assert!(
@@ -3042,27 +3126,27 @@ async fn omp_plan_updates_follow_status_changes_and_removal(cx: &mut TestAppCont
 #[test]
 fn live_token_rate_needs_enough_text_and_time() {
     assert_eq!(
-        crate::thread::live_token_rate(std::time::Duration::from_secs(1), 0),
+        crate::thread::live_token_rate(std::time::Duration::from_secs(1), 0.),
         None
     );
     assert_eq!(
-        crate::thread::live_token_rate(std::time::Duration::from_millis(249), 400),
+        crate::thread::live_token_rate(std::time::Duration::from_millis(249), 100.),
         None
     );
     assert_eq!(
-        crate::thread::live_token_rate(std::time::Duration::from_secs(1), 3),
+        crate::thread::live_token_rate(std::time::Duration::from_secs(1), 0.75),
         None
     );
     assert_eq!(
-        crate::thread::live_token_rate(std::time::Duration::from_secs(1), 400),
+        crate::thread::live_token_rate(std::time::Duration::from_secs(1), 100.),
         Some(100.0)
     );
     assert_eq!(
-        crate::thread::live_token_rate(std::time::Duration::from_millis(250), 10),
+        crate::thread::live_token_rate(std::time::Duration::from_millis(250), 2.5),
         Some(10.0)
     );
     assert_eq!(
-        crate::thread::live_token_rate(std::time::Duration::from_millis(250), 4),
+        crate::thread::live_token_rate(std::time::Duration::from_millis(250), 1.),
         Some(4.0)
     );
 }
@@ -3086,17 +3170,6 @@ async fn live_tokens_accumulate_chunks_and_reset_each_turn(cx: &mut TestAppConte
                     json!({"sessionUpdate": "agent_thought_chunk",
                         "content": {"type": "text", "text": "Think "}}),
                 );
-                agent.update(
-                    &session_id(),
-                    json!({"sessionUpdate": "agent_message_chunk",
-                        "content": {"type": "text", "text": "Hello"}}),
-                );
-            } else {
-                agent.update(
-                    &session_id(),
-                    json!({"sessionUpdate": "agent_message_chunk",
-                        "content": {"type": "text", "text": "Ok"}}),
-                );
             }
         }
     });
@@ -3104,17 +3177,18 @@ async fn live_tokens_accumulate_chunks_and_reset_each_turn(cx: &mut TestAppConte
     thread.update(cx, |thread, cx| thread.send("first".into(), cx));
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
-        assert_eq!(thread.streamed_output_chars, 11);
         assert_eq!(thread.live_tokens_per_second(), None);
     });
-    thread.update(cx, |thread, _| {
-        thread.status = ThreadStatus::Working {
-            since: std::time::Instant::now() - std::time::Duration::from_secs(2),
-        };
-    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Hello!"}}),
+    );
+    cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
-        let rate = thread.live_tokens_per_second().expect("a live rate");
-        assert!(rate > 1.0 && rate < 1.5, "{rate}");
+        assert_eq!(thread.live_tokens_per_second(), Some(1.5));
     });
     let id = prompt_id.lock().take().expect("a prompt");
     launcher
@@ -3128,13 +3202,19 @@ async fn live_tokens_accumulate_chunks_and_reset_each_turn(cx: &mut TestAppConte
 
     thread.update(cx, |thread, cx| thread.send("second".into(), cx));
     cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.live_tokens_per_second(),
+            None,
+            "nothing of the turn before counts"
+        );
+    });
     let id = prompt_id.lock().take().expect("a prompt");
     launcher
         .agent()
         .respond(&id, json!({"stopReason": "end_turn"}));
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
-        assert_eq!(thread.streamed_output_chars, 2);
         assert_eq!(thread.status, ThreadStatus::Idle);
         assert_eq!(thread.live_tokens_per_second(), None);
     });
@@ -8960,6 +9040,7 @@ async fn omp_matrix_startup_model_is_applied_for_omp(cx: &mut TestAppContext) {
                 },
                 directory: PathBuf::from("/code/app"),
                 model: Some("opencode-go/fake-small".into()),
+                effort: None,
                 client_version: "0.0.0".into(),
             },
             None,
@@ -9411,6 +9492,7 @@ async fn a_replayed_omp_job_report_stays_a_notice(cx: &mut TestAppContext) {
                 },
                 directory: PathBuf::from("/code/app"),
                 model: None,
+                effort: None,
                 client_version: "0.0.0".into(),
             },
             crate::thread::sessions::PastSession {

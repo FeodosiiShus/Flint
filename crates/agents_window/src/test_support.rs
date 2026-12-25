@@ -148,6 +148,7 @@ fn open_with(
                 },
                 directory: directory.clone(),
                 model: None,
+                effort: None,
                 client_version: String::new(),
             },
             Some(prompt.to_string()),

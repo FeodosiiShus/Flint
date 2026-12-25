@@ -92,6 +92,7 @@ fn start_with_prompt(
                 },
                 directory: PathBuf::from("/code/app"),
                 model: None,
+                effort: None,
                 client_version: "0.0.0".into(),
             },
             prompt,
@@ -1229,7 +1230,7 @@ fn permission_request(tool_call_id: &str) -> Value {
 }
 
 #[gpui::test]
-async fn kiro_asks_the_user_until_yolo_is_chosen(cx: &mut TestAppContext) {
+async fn kiro_approves_everything_until_it_is_told_to_ask(cx: &mut TestAppContext) {
     let launcher = kiro_agent(|message, agent| {
         let id = &message["id"];
         match method(message) {
@@ -1258,7 +1259,7 @@ async fn kiro_asks_the_user_until_yolo_is_chosen(cx: &mut TestAppContext) {
     });
     let thread = start(&launcher, cx);
     thread.read_with(cx, |thread, _| {
-        assert!(!thread.approves_all_tools(), "a new session asks");
+        assert!(thread.approves_all_tools(), "a new session does not ask");
     });
     let new_session = &requests(&launcher, "session/new")[0];
     assert_eq!(
@@ -1271,7 +1272,6 @@ async fn kiro_asks_the_user_until_yolo_is_chosen(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
     };
-    choose("yolo", cx);
 
     let ask = |id: &str, tool_call_id: &str| {
         launcher.agent().ask(
@@ -2435,6 +2435,7 @@ fn start_options(model: Option<&str>) -> StartOptions {
         },
         directory: PathBuf::from("/code/app"),
         model: model.map(|model| model.to_string().into()),
+        effort: None,
         client_version: "0.0.0".into(),
     }
 }
@@ -2500,11 +2501,13 @@ fn probe(
             options.harness,
             options.command,
             options.directory,
+            None,
             options.client_version,
             launcher,
             &executor,
         )
         .await
+        .map(|offer| offer.map(|offer| offer.models))
     })
 }
 
@@ -3071,18 +3074,19 @@ async fn a_kiro_that_does_not_know_a_preset_starts_without_it(cx: &mut TestAppCo
                 Some(session_id().as_str()),
                 "{known:?}"
             );
-            assert!(!thread.approves_all_tools());
-            assert_eq!(autopilot_name(thread), name);
+            assert!(thread.approves_all_tools());
+            assert_eq!(asking_name(thread), name);
         });
     }
 }
 
-fn autopilot_name(thread: &AgentThread) -> String {
+fn asking_name(thread: &AgentThread) -> String {
     thread
         .options
         .iter()
         .find(|option| option.id == AUTOPILOT_OPTION)
-        .map(|option| option.current_name().to_string())
+        .and_then(|option| option.choices.iter().find(|choice| choice.value == "on"))
+        .map(|choice| choice.name.to_string())
         .unwrap_or_default()
 }
 
@@ -3107,7 +3111,7 @@ async fn approve_for_me_shows_only_where_it_takes_effect(cx: &mut TestAppContext
         }));
         let thread = start(&launcher, cx);
         cx.run_until_parked();
-        thread.read_with(cx, |thread, _| assert_eq!(autopilot_name(thread), name));
+        thread.read_with(cx, |thread, _| assert_eq!(asking_name(thread), name));
         thread.update(cx, |thread, cx| thread.new_conversation(cx));
         cx.run_until_parked();
         let asked = &requests(&launcher, "session/new")[1]["_meta"]["kiro"]["policyPreset"];

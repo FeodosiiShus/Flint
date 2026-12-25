@@ -117,6 +117,7 @@ const CATALOG_FORMAT: i64 = 1;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ModelCatalog {
     pub models: ThreadOption,
+    pub efforts: BTreeMap<SharedString, Option<ThreadOption>>,
     /// Tells the installed program from the ones before it.
     pub agent_version: String,
     /// Where the agent ran, since a project can have settings of its own for it.
@@ -281,6 +282,9 @@ impl Domain for ThreadDatabase {
                 models TEXT NOT NULL
             ) STRICT;
         ),
+        sql!(
+            ALTER TABLE agents_window_models ADD COLUMN efforts TEXT;
+        ),
     ];
 }
 
@@ -314,32 +318,46 @@ impl ThreadDatabase {
 
     /// One that cannot be read is fetched from the agent again.
     fn model_catalogs(&self) -> Result<HashMap<Harness, ModelCatalog>> {
-        let stored = self.select_bound::<i64, (String, String, PathBuf, String, String)>(
-            "SELECT harness, agent_version, directory, fetched_at, models \
-             FROM agents_window_models \
-             WHERE format = ?",
-        )?(CATALOG_FORMAT)?;
+        let stored = self
+            .select_bound::<i64, (String, String, PathBuf, String, String, Option<String>)>(
+                "SELECT harness, agent_version, directory, fetched_at, models, efforts \
+                 FROM agents_window_models \
+                 WHERE format = ?",
+            )?(CATALOG_FORMAT)?;
         Ok(stored
             .into_iter()
-            .filter_map(|(program, agent_version, directory, fetched_at, models)| {
-                let read = || {
-                    let harness = Harness::from_program(&program).context("no such harness")?;
-                    let fetched_at = DateTime::parse_from_rfc3339(&fetched_at)?.to_utc();
-                    let models = serde_json::from_str(&models)?;
-                    anyhow::Ok((
-                        harness,
-                        ModelCatalog {
-                            models,
-                            agent_version,
-                            directory,
-                            fetched_at,
-                        },
-                    ))
-                };
-                read()
-                    .with_context(|| format!("reading the stored models of {program:?}"))
-                    .log_err()
-            })
+            .filter_map(
+                |(program, agent_version, directory, fetched_at, models, efforts)| {
+                    let read = || {
+                        let harness = Harness::from_program(&program).context("no such harness")?;
+                        let fetched_at = DateTime::parse_from_rfc3339(&fetched_at)?.to_utc();
+                        let models = serde_json::from_str(&models)?;
+                        let efforts = efforts
+                            .as_deref()
+                            .and_then(|efforts| {
+                                serde_json::from_str(efforts)
+                                    .with_context(|| {
+                                        format!("reading the stored levels of {program:?}")
+                                    })
+                                    .log_err()
+                            })
+                            .unwrap_or_default();
+                        anyhow::Ok((
+                            harness,
+                            ModelCatalog {
+                                models,
+                                efforts,
+                                agent_version,
+                                directory,
+                                fetched_at,
+                            },
+                        ))
+                    };
+                    read()
+                        .with_context(|| format!("reading the stored models of {program:?}"))
+                        .log_err()
+                },
+            )
             .collect())
     }
 
@@ -429,15 +447,16 @@ fn save_models(connection: &Connection, harness: Harness, catalog: &ModelCatalog
     let mut statement = Statement::prepare(
         connection,
         "INSERT OR REPLACE INTO agents_window_models\
-            (harness, format, agent_version, directory, fetched_at, models) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+            (harness, format, agent_version, directory, fetched_at, models, efforts) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )?;
     let next = statement.bind(&harness.program(), 1)?;
     let next = statement.bind(&CATALOG_FORMAT, next)?;
     let next = statement.bind(&catalog.agent_version, next)?;
     let next = statement.bind(&catalog.directory, next)?;
     let next = statement.bind(&catalog.fetched_at.to_rfc3339(), next)?;
-    statement.bind(&serde_json::to_string(&catalog.models)?, next)?;
+    let next = statement.bind(&serde_json::to_string(&catalog.models)?, next)?;
+    statement.bind(&serde_json::to_string(&catalog.efforts)?, next)?;
     statement.exec()
 }
 

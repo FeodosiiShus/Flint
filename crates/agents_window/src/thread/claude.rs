@@ -281,6 +281,28 @@ impl AgentThread {
             self.set_option(&raise.option_id, raise.previous, cx);
         }
     }
+
+    pub(crate) fn offered_effort(&self) -> Option<(SharedString, Option<ThreadOption>)> {
+        if self.effort_raise.is_some() || !self.pending_choices.is_empty() {
+            return None;
+        }
+        let model = self.option(OptionCategory::Model)?.current.clone();
+        let effort = self
+            .option(OptionCategory::Thinking)
+            .filter(|option| !option.choices.is_empty())
+            .cloned();
+        Some((model, effort))
+    }
+
+    pub(crate) fn lasting_effort(&self) -> Option<SharedString> {
+        match &self.effort_raise {
+            Some(raise) => Some(raise.previous.clone()),
+            None => self
+                .option(OptionCategory::Thinking)
+                .map(|option| option.current.clone())
+                .or_else(|| self.startup_effort.clone()),
+        }
+    }
 }
 
 #[cfg(test)]
