@@ -108,6 +108,34 @@ fn tool_views(thread: &AgentThread) -> Vec<(String, Option<String>)> {
 }
 
 #[gpui::test]
+async fn omps_context_meter_follows_a_compaction(cx: &mut TestAppContext) {
+    let prompted = Mutex::new(0);
+    let launcher = omp_agent(move |message, agent| {
+        if method(message) != Some("session/prompt") {
+            return;
+        }
+        let mut prompted = prompted.lock();
+        *prompted += 1;
+        let update = match *prompted {
+            1 => json!({"sessionUpdate": "usage_update", "used": 50439, "size": 200000}),
+            _ => json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text",
+                "text": "Server compacted. Tokens: 50439 -> 27667 (saved 22772)."}}),
+        };
+        agent.update(&session_id(), update);
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let thread = start_omp(&launcher, cx);
+    for message in ["go", "/compact"] {
+        thread.update(cx, |thread, cx| thread.send(message.into(), cx));
+        cx.run_until_parked();
+    }
+    thread.read_with(cx, |thread, _| {
+        let context = thread.context.as_ref().expect("the context is known");
+        assert_eq!((context.used, context.size), (27667, 200000));
+    });
+}
+
+#[gpui::test]
 async fn omps_tools_read_as_its_terminal_shows_them(cx: &mut TestAppContext) {
     let launcher = omp_agent(|message, agent| {
         if method(message) == Some("session/prompt") {
@@ -475,6 +503,8 @@ fn read_ranges_and_answers() {
         raw_input: Some(json!({"html": "<form></form>"})),
         tool_name: Some("ask".into()),
         failure: None,
+        line: None,
+        images: Vec::new(),
         readings: Default::default(),
     };
     assert_eq!(
@@ -1472,6 +1502,8 @@ fn omp_tool(
         raw_input: Some(input),
         tool_name: Some(name.to_string().into()),
         failure: None,
+        line: None,
+        images: Vec::new(),
         readings: Default::default(),
     }
 }
@@ -3062,6 +3094,8 @@ fn omp_subagents_prefer_assignments_and_format_recent_tools() {
             ],
         }})),
         failure: None,
+        line: None,
+        images: Vec::new(),
         readings: Default::default(),
     };
     let subagents = tool.subagents();

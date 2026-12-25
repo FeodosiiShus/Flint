@@ -14,7 +14,7 @@ use serde::{Deserialize, Deserializer};
 use util::ResultExt as _;
 
 use super::session_file::SessionFile;
-use crate::thread::{AgentThread, FileDiff};
+use crate::thread::{AgentThread, FileDiff, hash_of};
 
 const CHANGE_LOG: &str = "changes.jsonl";
 const TEXTS_DIRECTORY: &str = "blobs";
@@ -51,6 +51,8 @@ impl RecordedChanges {
 pub(in crate::thread) struct RecordedFile {
     pub(in crate::thread) diff: Arc<FileDiff>,
     pub(in crate::thread) writes: usize,
+    /// The hashes of all the texts it was given, the last one included.
+    pub(in crate::thread) written: Vec<u64>,
 }
 
 struct ChangeLog {
@@ -64,6 +66,7 @@ struct LoggedFile {
     diff: Arc<FileDiff>,
     exists: bool,
     writes: usize,
+    written: Vec<u64>,
     is_listed: bool,
     is_readable: bool,
 }
@@ -109,6 +112,7 @@ impl LoggedFile {
     fn write(&mut self, after: Option<String>) {
         self.exists = after.is_some();
         let new_text = after.unwrap_or_default();
+        self.written.push(hash_of(&new_text));
         match Arc::get_mut(&mut self.diff) {
             Some(diff) => diff.new_text = new_text,
             None => {
@@ -178,6 +182,7 @@ impl ChangeLog {
         }
         let file = LoggedFile {
             exists: after.is_some(),
+            written: vec![hash_of(after.as_deref().unwrap_or_default())],
             diff: Arc::new(FileDiff {
                 path: path.clone(),
                 old_text: before,
@@ -252,6 +257,7 @@ impl ChangeLog {
                 .map(|file| RecordedFile {
                     diff: file.diff.clone(),
                     writes: file.writes,
+                    written: file.written.clone(),
                 })
                 .collect(),
             known_paths: readable().map(|file| file.diff.path.clone()).collect(),
