@@ -12530,14 +12530,20 @@ impl Repository {
 
                         let status_task = backend.status(&changed_paths_vec);
                         let (statuses, diff_stats, staged_diff_stats, unstaged_diff_stats) =
-                            futures::future::try_join4(
+                            futures::future::join4(
                                 status_task,
                                 backend.diff_stat(DiffStatType::HeadToWorktree, &changed_paths_vec),
                                 backend.diff_stat(DiffStatType::HeadToIndex, &changed_paths_vec),
                                 backend
                                     .diff_stat(DiffStatType::IndexToWorktree, &changed_paths_vec),
                             )
-                            .await?;
+                            .await;
+                        // Handled like in `compute_snapshot`: several commands can fail for the
+                        // same reason, and whichever is first, the user is told about it once.
+                        let statuses = statuses?;
+                        let diff_stats = diff_stats.log_err().unwrap_or_default();
+                        let staged_diff_stats = staged_diff_stats.log_err().unwrap_or_default();
+                        let unstaged_diff_stats = unstaged_diff_stats.log_err().unwrap_or_default();
 
                         let diff_stats: HashMap<RepoPath, DiffStat> =
                             HashMap::from_iter(diff_stats.entries.into_iter().cloned());
@@ -14479,6 +14485,76 @@ mod tests {
             repository._worker_task = worker;
         });
         log
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_a_failure_is_reported_once_whichever_command_fails_first(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (project, repository) = open_repository_with_unwatched_file(&root, cx).await;
+        let errors = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update({
+            let errors = errors.clone();
+            |cx| {
+                let git_store = project.read(cx).git_store().clone();
+                cx.subscribe(&git_store, move |_, event, _| {
+                    if let GitStoreEvent::IndexWriteError(error) = event {
+                        errors.borrow_mut().push(error.to_string());
+                    }
+                })
+            }
+        });
+        log_processes(&repository, &root, cx);
+        let script = root.join(".git/counting-git");
+        let scan = async |cx: &mut TestAppContext| {
+            repository
+                .update(cx, |repository, cx| {
+                    repository.schedule_scan(None, cx);
+                    repository.barrier()
+                })
+                .await
+                .unwrap();
+        };
+
+        for slow_command in ["status", "diff"] {
+            for scan_first in [true, false] {
+                let set_failing = |failing: &str| {
+                    std::fs::write(
+                        &script,
+                        format!(
+                            "#!/bin/sh\nfor argument; do\ncase \"$argument\" in\n\
+                             {slow_command}) sleep 0.2;;\nesac\ncase \"$argument\" in\n\
+                             {failing}) echo 'fatal: broken' >&2; exit 128;;\nesac\ndone\n\
+                             exec git \"$@\"\n"
+                        ),
+                    )
+                    .unwrap();
+                };
+                set_failing("status|diff");
+                if scan_first {
+                    scan(cx).await;
+                }
+                update_statuses(&repository, vec![repo_path("a.txt")], cx).await;
+                update_statuses(&repository, vec![repo_path("a.txt")], cx).await;
+                if !scan_first {
+                    scan(cx).await;
+                }
+                let reported = errors.take();
+                assert_eq!(
+                    reported.len(),
+                    1,
+                    "{slow_command} was slow, scan first: {scan_first}, {reported:?}"
+                );
+                assert!(reported[0].contains("fatal: broken"), "{reported:?}");
+
+                set_failing("nothing");
+                scan(cx).await;
+                assert!(errors.borrow().is_empty());
+            }
+        }
     }
 
     #[cfg(unix)]
