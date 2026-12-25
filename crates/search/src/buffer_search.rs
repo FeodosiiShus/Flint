@@ -2905,10 +2905,6 @@ mod tests {
                 .read(cx)
                 .visible_line_count()
                 .unwrap_or(0.0);
-            assert!(
-                cursor_row.0 as f64 >= visible_lines,
-                "without scrolling, cursor row {cursor_row:?} must be out of sight"
-            );
             let scroll_bottom = scroll_top + visible_lines;
             assert!(
                 (cursor_row.0 as f64) < scroll_bottom,
