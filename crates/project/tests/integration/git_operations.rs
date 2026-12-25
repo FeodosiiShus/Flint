@@ -4209,3 +4209,56 @@ async fn an_edit_of_more_files_than_fit_on_a_command_line_updates_their_status(
     )
     .await;
 }
+
+#[gpui::test]
+async fn changed_files_with_unusual_names_are_listed_in_updates_of_any_size(
+    cx: &mut TestAppContext,
+) {
+    let (_directory, _root, main) = local_repository();
+    let mut names = [
+        "two words.txt",
+        "файл.txt",
+        "star*.txt",
+        "[ab].txt",
+        "a.txt",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    for name in &names {
+        write(&main, name, UNTOUCHED);
+    }
+    for index in 0..200 {
+        write(&main, &format!("{index}.txt"), UNTOUCHED);
+    }
+    // Two of the names above match these if Git reads them as patterns.
+    write(&main, "starred.txt", UNTOUCHED);
+    write(&main, "b.txt", UNTOUCHED);
+    git(&main, &["add", "-A"]);
+    git(&main, &["commit", "-q", "-m", "Files"]);
+    let checkout = open(&main, cx).await;
+
+    let expect = async |names: &[String], cx: &mut TestAppContext| {
+        let mut expected = names.to_vec();
+        expected.sort();
+        wait_until(&checkout, cx, "the changed files", |repository| {
+            let mut changed = changed_paths(repository);
+            changed.sort();
+            changed == expected
+        })
+        .await;
+    };
+    for name in &names {
+        write(&main, name, FIRST_CHANGED);
+    }
+    expect(&names, cx).await;
+    for name in &names {
+        write(&main, name, UNTOUCHED);
+    }
+    expect(&[], cx).await;
+
+    names.extend((0..200).map(|index| format!("{index}.txt")));
+    for name in &names {
+        write(&main, name, FIRST_CHANGED);
+    }
+    expect(&names, cx).await;
+}

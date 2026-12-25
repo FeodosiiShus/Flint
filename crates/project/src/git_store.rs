@@ -136,7 +136,7 @@ pub const MAX_CONCURRENT_OBJECT_READS: usize = 16;
 /// Above this, a status update looks at the whole repository. Git compares every path it is given
 /// with every tracked file, so for thousands of paths that takes seconds instead of milliseconds,
 /// and with too many of them the command doesn't start at all.
-const MAX_PATHS_IN_STATUS_UPDATE: usize = 100;
+const MAX_PATHS_IN_STATUS_UPDATE: usize = 50;
 
 #[derive(Clone, Debug)]
 pub struct ParkedRepository {
@@ -12468,6 +12468,19 @@ impl Repository {
         })
     }
 
+    fn report_scan_error(&mut self, scan_error: Option<String>, cx: &mut Context<Self>) {
+        if scan_error == self.reported_scan_error {
+            return;
+        }
+        if let Some(error) = &scan_error
+            && let Some(git_store) = self.git_store()
+        {
+            let error = anyhow::Error::msg(error.clone());
+            git_store.update(cx, |_, cx| cx.emit(GitStoreEvent::IndexWriteError(error)));
+        }
+        self.reported_scan_error = scan_error;
+    }
+
     fn paths_changed(
         &mut self,
         paths: Vec<RepoPath>,
@@ -12499,12 +12512,13 @@ impl Repository {
                     return Ok(());
                 }
 
+                let changed_paths = changed_paths.into_iter().flatten().collect::<Vec<_>>();
+                let failed_paths = changed_paths.clone();
                 let changed_path_statuses = cx
                     .background_spawn(async move {
                         let mut changed_paths = GitStore::coalesce_repo_paths(
                             changed_paths
                                 .into_iter()
-                                .flatten()
                                 .collect::<BTreeSet<_>>()
                                 .into_iter()
                                 .collect(),
@@ -12587,7 +12601,17 @@ impl Repository {
                         }
                         anyhow::Ok(changed_path_statuses)
                     })
-                    .await?;
+                    .await;
+                let changed_path_statuses = match changed_path_statuses {
+                    Ok(statuses) => statuses,
+                    Err(error) => {
+                        return this.update(&mut cx, |this, cx| {
+                            log::error!("failed to update the git status: {error:#}");
+                            this.paths_needing_status_update.push(failed_paths);
+                            this.report_scan_error(Some(format!("{error:#}")), cx);
+                        });
+                    }
+                };
 
                 this.update(&mut cx, |this, cx| {
                     if !changed_path_statuses.is_empty() {
@@ -15127,15 +15151,7 @@ async fn compute_snapshot(
             this.snapshot.stash_entries = stash_entries;
         }
 
-        if scan_error != this.reported_scan_error {
-            if let Some(error) = &scan_error
-                && let Some(git_store) = this.git_store()
-            {
-                let error = anyhow::Error::msg(error.clone());
-                git_store.update(cx, |_, cx| cx.emit(GitStoreEvent::IndexWriteError(error)));
-            }
-            this.reported_scan_error = scan_error;
-        }
+        this.report_scan_error(scan_error, cx);
 
         this.snapshot.clone()
     })
