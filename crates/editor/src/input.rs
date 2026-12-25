@@ -749,12 +749,6 @@ impl Editor {
                     auto_indent_edits.push(edit);
                 }
             }
-            // The first batch of edits moves the text that the second one is meant for.
-            let snapshot = this.buffer.read(cx).snapshot(cx);
-            let auto_indent_edits = auto_indent_edits
-                .into_iter()
-                .map(|(range, text)| (range.to_anchors(&snapshot), text))
-                .collect::<Vec<_>>();
             if !edits.is_empty() {
                 this.edit(edits, cx);
             }
@@ -1914,21 +1908,9 @@ impl Editor {
         let end_offset = TO::to_offset(&query_range.end, &buffer_snapshot);
         let end_difference = end_offset - start_byte_offset;
 
-        let base_text = buffer_snapshot
-            .text_for_range(base_range.clone())
-            .collect::<String>();
-
         // Current range has associated linked ranges.
         let mut linked_edits = HashMap::<_, Vec<_>>::default();
         for range in linked_ranges.iter() {
-            // The language server links ranges with the same text. If they differ, the buffer was
-            // changed since, for example on disk, and the offsets below would hit unrelated text.
-            if !buffer_snapshot
-                .text_for_range(range.clone())
-                .equals_str(&base_text)
-            {
-                continue;
-            }
             let start_offset = TO::to_offset(&range.start, &buffer_snapshot);
             let end_offset = start_offset + end_difference;
             let start_offset = start_offset + start_difference;
