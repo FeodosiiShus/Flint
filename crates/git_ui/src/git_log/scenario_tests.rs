@@ -2177,3 +2177,50 @@ async fn a_log_that_is_not_on_screen_reads_new_commits_once_it_is_shown(cx: &mut
         ])
         .await;
 }
+
+#[gpui::test]
+async fn the_files_of_a_commit_are_listed_without_reading_their_contents(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let repository = new_repository(&sandbox.root, "project");
+    write(&repository, "changed.txt", "one\n");
+    write(&repository, "deleted.txt", "deleted\n");
+    git(&repository, &["add", "-A"]);
+    git(&repository, &["commit", "-q", "-m", "first"]);
+    let first = head(&repository);
+    write(&repository, "changed.txt", "two\n");
+    write(&repository, "added.txt", "added\n");
+    std::fs::remove_file(repository.join("deleted.txt")).expect("the file is removed");
+    git(&repository, &["add", "-A"]);
+    git(&repository, &["commit", "-q", "-m", "second"]);
+    let second = head(&repository);
+    commit_file(&repository, "changed.txt", "three\n", "third");
+    // Like a clone made with `--filter=blob:none` that has no connection.
+    for revision in [
+        format!("{first}:changed.txt"),
+        format!("{first}:deleted.txt"),
+        format!("{second}:changed.txt"),
+    ] {
+        let object = git(&repository, &["rev-parse", &revision]);
+        let (folder, name) = object.split_at(2);
+        std::fs::remove_file(repository.join(".git/objects").join(folder).join(name))
+            .expect("the object is removed");
+    }
+
+    let mut scenario = Scenario::open(cx, sandbox, &[&repository]).await;
+    scenario.click_commit(&second, Modifiers::none()).await;
+    for file in ["added.txt", "changed.txt", "deleted.txt"] {
+        scenario.center_of(&format!("CHANGE_ROW-{file}")).await;
+    }
+
+    scenario.click_commit(&first, Modifiers::none()).await;
+    scenario
+        .wait_for("the files of the first commit", |scenario| {
+            scenario.bounds_center("CHANGE_ROW-added.txt").is_none()
+                && ["changed.txt", "deleted.txt"].iter().all(|file| {
+                    scenario
+                        .bounds_center(&format!("CHANGE_ROW-{file}"))
+                        .is_some()
+                })
+        })
+        .await;
+}

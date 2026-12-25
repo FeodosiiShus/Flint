@@ -499,7 +499,9 @@ impl CommitTable {
             RepositoryEvent::GraphEvent((source, order), graph_event) => {
                 if !self.shown
                     || self.reload_when_drawn
-                    || *order != LOG_ORDER || *source != self.log_source() {
+                    || *order != LOG_ORDER
+                    || *source != self.log_source()
+                {
                     return;
                 }
                 match graph_event {
