@@ -4,6 +4,8 @@ mod harness;
 mod history;
 mod inspector;
 mod open_in_editor;
+mod open_timer;
+mod opening;
 mod pull_request;
 mod session_switcher;
 mod sidebar;
@@ -63,6 +65,8 @@ pub use zed_actions::agents_window::{
 use acp::{AgentCommand, AgentLauncher, AgentProcesses, ProcessLauncher};
 use awaiting_user::SessionsAwaitingUser;
 use harness::Harness;
+use open_timer::OpenTimer;
+use opening::StoredConversation;
 use session_switcher::{SessionSwitcher, SessionSwitcherEvent, SwitcherEntry};
 use sidebar::{
     AgentsSidebar, AgentsSidebarEvent, DraggedAgentsSidebar, SessionSummary, SessionWorktree,
@@ -170,8 +174,8 @@ pub fn init(cx: &mut App) {
     let agent_processes = AgentProcesses::default();
     agent_processes.kill_on_quit(cx);
     cx.set_global(agent_processes);
-    // Reads the stored sessions ahead of the window that lists them.
-    ThreadStore::global(cx);
+    // Reads what the window shows ahead of it.
+    opening::prepare(cx);
     // Deferred because an action dispatched in the agents window runs while
     // that window is taken out for the update, so it could not be reused.
     cx.on_action(|_: &OpenAgentsWindow, cx| {
@@ -377,6 +381,7 @@ pub fn open_agents_window(
     code_window: Option<AnyWindowHandle>,
     cx: &mut App,
 ) {
+    let mut timer = OpenTimer::start();
     let last_code_window =
         code_window.or_else(|| workspace::last_used_workspace_window(cx).map(Into::into));
     let last_folders = if folders.is_empty() {
@@ -396,6 +401,7 @@ pub fn open_agents_window(
                 if code_window.is_some() {
                     agents_window.set_code_window(code_window, window, cx);
                 }
+                agents_window.open_timer = Some(OpenTimer::start());
                 agents_window.show_window(code_window, window, cx);
             })
             .is_ok()
@@ -444,16 +450,31 @@ pub fn open_agents_window(
             ..Default::default()
         },
         |window, cx| {
+            timer.mark("window");
             let services = services_for_new_window(cx);
-            cx.new(|cx| AgentsWindow::new(app_state, services, folders, window, cx))
+            let conversation = opening::take_conversation(cx);
+            let view = cx.new(|cx| {
+                AgentsWindow::with_conversation(
+                    app_state,
+                    services,
+                    folders,
+                    conversation,
+                    window,
+                    cx,
+                )
+            });
+            timer.mark("view");
+            view
         },
     );
+    timer.mark("hidden frame");
     match handle {
         Ok(handle) => {
             cx.set_global(GlobalAgentsWindow(handle));
             cx.set_global(workspace::AgentsWindowHandle(handle.into()));
             handle
                 .update(cx, |agents_window, window, cx| {
+                    agents_window.open_timer = Some(timer);
                     agents_window.set_code_window(code_window, window, cx);
                     agents_window.show_when_restored(code_window, window, cx);
                 })
@@ -588,6 +609,13 @@ struct SessionLoad {
     waits_for_harness: bool,
     problem: Option<SharedString>,
     _task: Task<()>,
+}
+
+/// The agent of the session the window came up with. It starts once the agents that are installed
+/// are known and the window is on screen.
+struct WaitingAgent {
+    id: ThreadId,
+    for_window: bool,
 }
 
 /// What was on screen before a stored session, whose conversation takes a moment to be read. It
@@ -745,6 +773,10 @@ pub struct AgentsWindow {
     awaiting_user: SessionsAwaitingUser,
     held_content: Option<HeldContent>,
     opening: Option<Opening>,
+    open_timer: Option<OpenTimer>,
+    /// The conversation read ahead for this window.
+    stored_conversation: Option<StoredConversation>,
+    waiting_agent: Option<WaitingAgent>,
     /// The sessions the user opened, the last one first.
     recent_sessions: Vec<ThreadId>,
     /// The session the user turned to since a folder or harness was last chosen. A new session
@@ -847,10 +879,23 @@ impl Focusable for AgentsWindow {
 }
 
 impl AgentsWindow {
+    #[cfg(any(test, feature = "bench-support"))]
     fn new(
         app_state: Arc<AppState>,
         services: AgentsServices,
         folders: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_conversation(app_state, services, folders, None, window, cx)
+    }
+
+    /// If the last session is the one of `conversation`, it is there from the first frame on.
+    fn with_conversation(
+        app_state: Arc<AppState>,
+        services: AgentsServices,
+        folders: Vec<PathBuf>,
+        conversation: Option<StoredConversation>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -925,6 +970,7 @@ impl AgentsWindow {
                 this.dismiss_notifications(cx);
                 this.clear_session_activity(cx);
                 workspace::release_background_images_of(this.window_handle.window_id(), cx);
+                cx.defer(opening::prepare);
             }),
         ];
         let weak_this = cx.weak_entity();
@@ -955,6 +1001,9 @@ impl AgentsWindow {
             awaiting_user: SessionsAwaitingUser::default(),
             held_content: None,
             opening: None,
+            open_timer: None,
+            stored_conversation: conversation,
+            waiting_agent: None,
             recent_sessions: Vec::new(),
             new_session_follows: None,
             state_restored: false,
@@ -1021,6 +1070,8 @@ impl AgentsWindow {
         });
         window.focus(&this.prompt_editor.focus_handle(cx), cx);
         this.restore_state(window, cx);
+        this.sidebar
+            .update(cx, |sidebar, cx| sidebar.update_entries_now(cx));
         this
     }
 
@@ -1032,11 +1083,25 @@ impl AgentsWindow {
         cx: &mut Context<Self>,
     ) {
         self.opening = None;
+        self.mark_opening("wait");
+        self.time_next_frame(cx);
         match code_window.filter(|code_window| cx.windows().contains(code_window)) {
             Some(code_window) => window.take_place_of(code_window),
             None => window.activate_window(),
         }
         cx.activate(true);
+        // The window draws its first frame in the task that shows it, which comes first.
+        cx.spawn(async move |this, cx| {
+            this.update(cx, |this, cx| {
+                if let Some(waiting) = &mut this.waiting_agent {
+                    waiting.for_window = false;
+                }
+                this.start_waiting_agent(cx);
+            })
+            .ok();
+        })
+        .detach();
+        self.mark_opening("show");
     }
 
     /// Shows this window once it has what the user left in it, so that it does not come up with
@@ -1089,6 +1154,7 @@ impl AgentsWindow {
             return;
         }
         self.state_restored = true;
+        self.mark_opening("state read");
         for harness in Harness::ALL {
             if !self.model_catalogs.contains_key(&harness)
                 && let Some(catalog) = self.store.read(cx).model_catalog(harness)
@@ -1554,6 +1620,7 @@ impl AgentsWindow {
                 .await;
             let resumed = this
                 .update(cx, |this, cx| {
+                    this.mark_opening("agents found");
                     let installed_changed = this.installed != installed || !this.harnesses_detected;
                     this.installed = installed;
                     this.agent_versions = versions;
@@ -1578,6 +1645,7 @@ impl AgentsWindow {
                     if installed_changed || selected_changed {
                         cx.notify();
                     }
+                    this.start_waiting_agent(cx);
                     let starts = std::mem::take(&mut this.start_when_detected);
                     let loads = this
                         .session_load
@@ -2060,6 +2128,7 @@ impl AgentsWindow {
         };
         self.store
             .update(cx, |store, _| store.save_model_catalog(harness, catalog));
+        self.log_models_listed();
         if self.model_catalogs.get(&harness) != Some(&models) {
             self.model_catalogs.insert(harness, models);
             self.remember_model_label(harness, cx);
@@ -2520,6 +2589,18 @@ impl AgentsWindow {
         let Some(stored) = self.store.read(cx).entry(id).cloned() else {
             return;
         };
+        if let Some(conversation) = self
+            .stored_conversation
+            .take()
+            .filter(|conversation| conversation.id == id)
+        {
+            self.show_stored_session(stored, conversation.tail, window, cx);
+            self.waiting_agent = Some(WaitingAgent {
+                id,
+                for_window: true,
+            });
+            return;
+        }
         let command = self.agent_command(stored.harness).cloned();
         let waits_for_harness = command.is_none() && !self.harnesses_detected;
         let problem = (command.is_none() && !waits_for_harness)
@@ -2531,16 +2612,13 @@ impl AgentsWindow {
                 cx.spawn_in(window, async move |this, cx| {
                     let (has_folder, tail) = futures::join!(fs.is_dir(&stored.directory), tail);
                     this.update_in(cx, |this, window, cx| {
+                        this.mark_opening("conversation read");
                         if has_folder {
-                            this.restore_agent(stored, command, tail, window, cx);
+                            this.show_stored_session(stored, tail, window, cx);
+                            this.start_stored_agent(id, Some(command), cx);
+                            this.mark_opening("session built");
                         } else if let Some(load) = &mut this.session_load {
-                            load.problem = Some(
-                                format!(
-                                    "{} is gone, and the session ran there.",
-                                    stored.directory.display()
-                                )
-                                .into(),
-                            );
+                            load.problem = Some(thread::folder_is_gone(&stored.directory).into());
                             cx.notify();
                         }
                     })
@@ -2558,27 +2636,30 @@ impl AgentsWindow {
         cx.notify();
     }
 
-    fn restore_agent(
+    /// Shows the session with the end of its conversation. Its agent is started after that.
+    fn show_stored_session(
         &mut self,
         stored: ThreadMetadata,
-        command: AgentCommand,
         tail: Option<TranscriptTail>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // The keyboard may have gone elsewhere since the user chose the session.
         let takes_focus = self.focus_handle.is_focused(window);
-        let thread = self.restore_thread(
-            StartOptions {
-                harness: stored.harness,
-                command,
-                directory: stored.directory.clone(),
-                model: None,
-                client_version: release_channel::AppVersion::global(cx).to_string(),
-            },
-            PastSession::from(&stored),
-            cx,
-        );
+        let launcher = self.services.launcher.clone();
+        let language_registry = self.app_state.languages.clone();
+        let session = PastSession::from(&stored);
+        let client_version = release_channel::AppVersion::global(cx).to_string();
+        let thread = cx.new(|cx| {
+            AgentThread::stored(
+                stored.harness,
+                session,
+                client_version,
+                launcher,
+                Some(language_registry),
+                cx,
+            )
+        });
         thread.update(cx, |thread, cx| {
             thread.restore_options(stored.choices.clone());
             if let Some(tail) = tail {
@@ -2605,6 +2686,38 @@ impl AgentsWindow {
         self.show_session(Some(stored.id), cx);
         if takes_focus {
             window.focus(&self.focus_handle(cx), cx);
+        }
+    }
+
+    /// Starts the agent of a session that already shows the end of its conversation, or says there
+    /// that it is not installed.
+    fn start_stored_agent(
+        &mut self,
+        id: ThreadId,
+        command: Option<AgentCommand>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.session(id) {
+            let harness = session.harness;
+            session
+                .thread
+                .clone()
+                .update(cx, |thread, cx| match command {
+                    Some(command) => thread.start_stored(command, cx),
+                    None => thread.fail(missing_harness_message(harness).to_string(), cx),
+                });
+        }
+    }
+
+    fn start_waiting_agent(&mut self, cx: &mut Context<Self>) {
+        if !self.harnesses_detected {
+            return;
+        }
+        if let Some(waiting) = self.waiting_agent.take_if(|waiting| !waiting.for_window)
+            && let Some(harness) = self.session(waiting.id).map(|session| session.harness)
+        {
+            let command = self.agent_command(harness).cloned();
+            self.start_stored_agent(waiting.id, command, cx);
         }
     }
 
@@ -3840,6 +3953,13 @@ impl AgentsWindow {
                 }
                 let status = matches!(event, ThreadEvent::StatusChanged)
                     .then(|| thread.read(cx).status.clone());
+                if this.active_session == Some(id)
+                    && status
+                        .as_ref()
+                        .is_some_and(|status| *status != ThreadStatus::Starting)
+                {
+                    this.log_agent_ready();
+                }
                 if let Some(status) = &status {
                     cx.update_default_global::<AgentActivity, _>(|activity, _| match status {
                         ThreadStatus::Starting => activity.session_starting(activity_id),
@@ -4014,7 +4134,14 @@ impl AgentsWindow {
         let directory = session.directory.clone();
         let branch = session.branch.clone();
         let is_linked_worktree = session.view.read(cx).is_linked_worktree();
-        let command = thread.agent_command().clone();
+        let command = if thread.has_agent_command() {
+            thread.agent_command().clone()
+        } else if let Some(command) = self.agent_command(harness) {
+            command.clone()
+        } else {
+            self.detect_harnesses(cx);
+            return;
+        };
         let unanswered = thread.unanswered_messages();
         let message = match unanswered.as_slice() {
             [message] => Some(message.clone()),
@@ -5271,6 +5398,7 @@ impl Render for AgentsWindow {
                 )
                 .with_priority(1)
             }))
+            .children(self.render_open_timer(cx))
     }
 }
 
