@@ -4,16 +4,21 @@ use std::{
 };
 
 use client::proto;
+use fs::FakeFs;
 use gpui::TestAppContext;
 use language::Buffer;
+use serde_json::json;
+use settings::SettingsStore;
 use text::Rope;
 use util::{
+    path,
     paths::{PathMatcher, PathStyle},
     rel_path::RelPath,
 };
 
 use crate::{
-    search::{DetectBuffers, MatchPositionHint, SearchQuery},
+    Project,
+    search::{CLEARED_BLOCKS, DetectBuffers, MatchPositionHint, SearchQuery, SearchResult},
     search_history::{QueryInsertionBehavior, SearchHistory, SearchHistoryCursor},
 };
 
@@ -1868,7 +1873,7 @@ async fn regex_search_in_selection_sees_surrounding_text(cx: &mut TestAppContext
 }
 
 #[test]
-fn detect_reuses_its_buffers_and_forgets_the_last_file() {
+fn detect_forgets_the_last_file() {
     let filler = "lorem ipsum\n".repeat(20_000);
     let inputs = [
         format!("{filler}needle\n").into_bytes(),
@@ -1882,13 +1887,43 @@ fn detect_reuses_its_buffers_and_forgets_the_last_file() {
     ];
     let query = text("needle", false, true, false);
     let mut buffers = DetectBuffers::default();
-    let mut memory = None;
     for (index, input) in inputs.iter().enumerate() {
         let reused =
             smol::block_on(query.detect_with_buffers(&mut Cursor::new(input), &mut buffers));
         assert_eq!(reused.ok(), detect(&query, input).ok(), "input {index}");
-        let block = buffers.block_memory();
-        assert_eq!(*memory.get_or_insert(block), block, "input {index}");
     }
-    assert!(memory.is_some_and(|(_, length)| length > 0));
+}
+
+#[gpui::test]
+async fn project_search_clears_memory_once_for_each_worker(cx: &mut TestAppContext) {
+    const FILES: usize = 100;
+    cx.update(|cx| {
+        let settings_store = SettingsStore::test(cx);
+        cx.set_global(settings_store);
+    });
+    let fs = FakeFs::new(cx.executor());
+    let files = (0..FILES)
+        .map(|index| (format!("{index}.txt"), json!(format!("needle {index}\n"))))
+        .collect::<serde_json::Map<_, _>>();
+    fs.insert_tree(path!("/root"), files.into()).await;
+    let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+
+    CLEARED_BLOCKS.set(0);
+    let search = project.update(cx, |project, cx| {
+        project.search(text("needle", false, true, false), cx)
+    });
+    let mut found_files = 0;
+    while let Ok(result) = search.rx.recv().await {
+        if let SearchResult::Buffer { ranges, .. } = result {
+            assert_eq!(ranges.len(), 1);
+            found_files += 1;
+        }
+    }
+    assert_eq!(found_files, FILES);
+
+    let cleared = CLEARED_BLOCKS.get();
+    assert!(
+        (1..=cx.executor().num_cpus()).contains(&cleared),
+        "cleared {cleared} blocks for {FILES} files"
+    );
 }

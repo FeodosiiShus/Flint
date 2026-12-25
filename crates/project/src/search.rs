@@ -858,10 +858,9 @@ pub(crate) struct DetectBuffers {
 }
 
 #[cfg(test)]
-impl DetectBuffers {
-    pub(crate) fn block_memory(&self) -> (usize, usize) {
-        (self.block.as_ptr() as usize, self.block.len())
-    }
+thread_local! {
+    /// How many blocks of [`DETECT_BLOCK_BYTES`] were allocated and cleared.
+    pub(crate) static CLEARED_BLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 async fn detect_single_line(
@@ -876,6 +875,10 @@ async fn detect_single_line(
         block,
         window: window_bytes,
     } = buffers;
+    #[cfg(test)]
+    if block.is_empty() {
+        CLEARED_BLOCKS.with(|count| count.set(count.get() + 1));
+    }
     block.resize(BLOCK_BYTES, 0);
     window_bytes.clear();
     let mut window = TextSearchWindow::new(window_bytes);
