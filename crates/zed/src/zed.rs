@@ -4450,9 +4450,8 @@ mod tests {
         editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), formatted));
         assert_eq!(visible_position(&editor, cx), position);
 
-        // Removing the end of a file for good.
+        // Lines that are removed at the end disappear at once.
         write(&original).await;
-        cx.executor().advance_clock(Duration::from_secs(2));
         cx.run_until_parked();
         editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), original));
 
