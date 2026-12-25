@@ -34,6 +34,9 @@ const STOPPED: &str = "Stopped";
 const STOPPED_NOTICE: &str = "Stopped.";
 const COMPACTED_NOTICE: &str = "Compacted the conversation.";
 
+/// How long a Stop waits for Kiro to start the prompt it is meant for.
+const KIRO_CANCEL_HOLD: Duration = Duration::from_secs(2);
+
 const UNPROMPTED_QUIET: Duration = Duration::from_secs(3);
 
 struct UnpromptedWork {
@@ -55,6 +58,10 @@ pub(super) struct RunningTurn {
     pub waiting_since: Option<Instant>,
     stop: StopRequest,
     unprompted: Option<UnpromptedWork>,
+    /// Whether the agent showed that it works on the prompt.
+    has_started: bool,
+    /// Sends the `session/cancel` that waits for the agent to start.
+    held_cancel: Option<Task<()>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +81,15 @@ enum StopRequest {
     Overdue,
 }
 
+fn send_cancel(connection: &acp::AcpConnection, session_id: schema::SessionId) {
+    connection
+        .notify(
+            AGENT_METHOD_NAMES.session_cancel,
+            schema::CancelNotification::new(session_id),
+        )
+        .log_err();
+}
+
 impl RunningTurn {
     pub(super) fn new(cost: Option<&SessionCost>, messages: MidTurnMessages) -> Self {
         Self {
@@ -86,6 +102,8 @@ impl RunningTurn {
             waiting_since: None,
             stop: StopRequest::None,
             unprompted: None,
+            has_started: false,
+            held_cancel: None,
         }
     }
 
@@ -717,12 +735,17 @@ impl AgentThread {
         };
         self.flush_streamed_text(cx);
         self.turn_down_requests(|_, _| true);
-        connection
-            .notify(
-                AGENT_METHOD_NAMES.session_cancel,
-                schema::CancelNotification::new(session_id),
-            )
-            .log_err();
+        if self.holds_cancel() {
+            let held_cancel = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(KIRO_CANCEL_HOLD).await;
+                this.update(cx, |this, _| this.send_held_cancel()).ok();
+            });
+            if let Some(turn) = &mut self.turn {
+                turn.held_cancel = Some(held_cancel);
+            }
+        } else {
+            send_cancel(&connection, session_id);
+        }
         self.cancel_open_tools();
         let children = self.children.cancel_open_tools();
         self.note_child_updates(children);
@@ -748,6 +771,59 @@ impl AgentThread {
             };
         }
         self.settle_status(cx);
+    }
+
+    /// Kiro can drop a cancel that comes right after the prompt, and then runs
+    /// the turn to its end.
+    fn holds_cancel(&self) -> bool {
+        self.kiro
+            .as_ref()
+            .is_some_and(super::kiro::KiroState::tells_turn_start)
+            && self
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.message.is_some() && !turn.has_started)
+    }
+
+    fn send_held_cancel(&mut self) {
+        let is_held = self
+            .turn
+            .as_mut()
+            .is_some_and(|turn| turn.held_cancel.take().is_some());
+        if is_held
+            && let (Some(connection), Some(session_id)) = (&self.connection, &self.session_id)
+        {
+            send_cancel(connection, session_id.clone());
+        }
+    }
+
+    /// Notes that Kiro works on the prompt, which it says itself or shows with
+    /// what only a running prompt makes.
+    pub(super) fn note_turn_start(&mut self, update: &schema::SessionUpdate) {
+        if self.kiro.is_none() {
+            return;
+        }
+        let is_sign = match update {
+            schema::SessionUpdate::AgentMessageChunk(_)
+            | schema::SessionUpdate::AgentThoughtChunk(_)
+            | schema::SessionUpdate::ToolCall(_)
+            | schema::SessionUpdate::ToolCallUpdate(_)
+            | schema::SessionUpdate::Plan(_) => true,
+            schema::SessionUpdate::SessionInfoUpdate(update) => {
+                update
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta.get("kiro"))
+                    .and_then(|kiro| kiro.get("kind"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("turn_start")
+            }
+            _ => false,
+        };
+        if is_sign && let Some(turn) = &mut self.turn {
+            turn.has_started = true;
+            self.send_held_cancel();
+        }
     }
 
     /// Ends the agent's process, keeping the session to load again later.

@@ -508,6 +508,8 @@ pub struct KiroState {
     /// once without asking.
     pub trust_all_tools: bool,
     pub subtask_tools: HashMap<SharedString, SharedString>,
+    /// Kiro's own tool calls, which are not part of the conversation.
+    hidden_tools: std::collections::HashSet<SharedString>,
     pub external_urls: Vec<ExternalUrl>,
     /// Kiro's id of each user message, by the transcript entry that shows
     /// it, so a turn can be rewound to.
@@ -561,6 +563,7 @@ impl Default for KiroState {
             prompts: Vec::new(),
             trust_all_tools: true,
             subtask_tools: HashMap::new(),
+            hidden_tools: Default::default(),
             external_urls: Vec::new(),
             message_ids: Vec::new(),
             queued_steering: Vec::new(),
@@ -692,6 +695,12 @@ impl KiroState {
         self.extension_methods
             .as_ref()
             .is_none_or(|methods| methods.contains(method) || UNLISTED_METHODS.contains(&method))
+    }
+
+    /// Whether this Kiro says when a turn starts, as the versions that list
+    /// their extension methods do.
+    pub(in crate::thread) fn tells_turn_start(&self) -> bool {
+        self.extension_methods.is_some()
     }
 
     /// The commands Flint runs itself, without those this Kiro cannot answer.
@@ -968,6 +977,23 @@ pub fn matching_choice<'a>(option: &'a ThreadOption, typed: &str) -> Option<&'a 
 /// `kiro-cli login` in a terminal, and turns `authenticate` down for it, so
 /// the window runs it as a terminal sign-in of Kiro's own program.
 pub fn run_sign_in_in_terminal(features: &mut super::sessions::AgentFeatures, program: &Path) {
+    // Started with a login, Kiro names only sign-ins that renew it, which do
+    // not help once it ran out.
+    let names_login = features
+        .auth_methods
+        .iter()
+        .any(|sign_in| sign_in.id == KIRO_LOGIN || sign_in.terminal_command.is_some());
+    if !names_login {
+        features.auth_methods.insert(
+            0,
+            super::sessions::SignIn {
+                id: KIRO_LOGIN.into(),
+                name: "Log in to Kiro".into(),
+                description: None,
+                terminal_command: None,
+            },
+        );
+    }
     for sign_in in &mut features.auth_methods {
         if sign_in.id == KIRO_LOGIN && sign_in.terminal_command.is_none() {
             let program = super::sessions::shell_quote(&program.to_string_lossy());
@@ -2085,6 +2111,23 @@ impl AgentThread {
         }
     }
 
+    /// Kiro fetches the settings of an Identity Center account as a tool call
+    /// of its own, which can land in the user's turn. Only the call says what
+    /// it is; its updates name the call.
+    fn hides_kiro_tool(&mut self, id: &SharedString, meta: Option<&Map<String, Value>>) -> bool {
+        let Some(kiro) = self.kiro.as_mut() else {
+            return false;
+        };
+        let tool = meta
+            .and_then(|meta| meta.get("kiro"))
+            .and_then(|kiro| kiro.get("toolId"))
+            .and_then(Value::as_str);
+        if tool == Some("fetch_cloud_config") {
+            kiro.hidden_tools.insert(id.clone());
+        }
+        kiro.hidden_tools.contains(id)
+    }
+
     pub(super) fn apply_kiro_tool_call(
         &mut self,
         tool_call: &schema::ToolCall,
@@ -2094,6 +2137,9 @@ impl AgentThread {
             return false;
         }
         let tool_call_id: SharedString = tool_call.tool_call_id.0.to_string().into();
+        if self.hides_kiro_tool(&tool_call_id, tool_call.meta.as_ref()) {
+            return true;
+        }
         if let Some(spawn) = subtask_spawn(tool_call) {
             if let Some(kiro) = self.kiro.as_mut() {
                 kiro.subtask_tools.insert(tool_call_id, spawn.id.clone());
@@ -2128,6 +2174,9 @@ impl AgentThread {
             return false;
         }
         let tool_call_id: SharedString = update.tool_call_id.0.to_string().into();
+        if self.hides_kiro_tool(&tool_call_id, update.meta.as_ref()) {
+            return true;
+        }
         let meta_id = tool_subtask_id(update.meta.as_ref());
         let spawn_meta = tool_is_subtask_spawn(update.meta.as_ref());
         let mapped_id = self

@@ -2669,6 +2669,7 @@ impl AgentThread {
                     self.apply_child_update(session, notification.update, cx);
                 } else if self.is_shown(session) {
                     self.note_unprompted_work(&notification.update, cx);
+                    self.note_turn_start(&notification.update);
                     self.apply_update(notification.update, cx);
                 } else {
                     log::debug!("skipping an update of session {session}, which is not shown");

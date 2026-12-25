@@ -1409,3 +1409,37 @@ fn a_response_waits_until_the_events_before_it_are_applied() {
     drop(batches);
     assert_eq!(never.try_recv().unwrap(), Some(Ok(json!("never"))));
 }
+
+#[test]
+fn only_a_missing_login_reads_as_one_among_kiros_model_errors() {
+    let read = |error_type: &str, message: &str| {
+        let error = json!({"code": -32000, "message": message,
+            "data": {"errorType": error_type, "retryErrorType": "CLIENT_ERROR"}});
+        RpcError {
+            code: error_code(&error),
+            message: error_message(&error),
+            quota_exceeded: None,
+        }
+        .to_string()
+    };
+    let signed_out = read(
+        "ModelRegistryUnauthenticatedError",
+        "Could not load the models.",
+    );
+    assert!(
+        crate::thread::sessions::is_auth_error(&signed_out),
+        "{signed_out}"
+    );
+    let refused = read(
+        "ModelRegistryUnavailableError",
+        "You are not authorized to use this model.",
+    );
+    assert!(
+        !crate::thread::sessions::is_auth_error(&refused),
+        "{refused}"
+    );
+    assert_eq!(
+        error_code(&json!({"code": -32000, "message": "Authentication required"})),
+        -32000
+    );
+}

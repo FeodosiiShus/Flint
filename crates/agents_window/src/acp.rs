@@ -540,7 +540,7 @@ fn handle_message(
             };
             let result = match message.get("error") {
                 Some(error) => {
-                    let code = error.get("code").and_then(Value::as_i64).unwrap_or(-32603);
+                    let code = error_code(error);
                     Err(RpcError {
                         code,
                         message: error_message(error),
@@ -560,6 +560,32 @@ fn handle_message(
     }
 }
 
+const AUTH_REQUIRED: i64 = -32000;
+const INTERNAL_ERROR: i64 = -32603;
+/// The one model error of Kiro's that a sign-in solves.
+const KIRO_SIGNED_OUT: &str = "ModelRegistryUnauthenticatedError";
+
+/// An error's code. Kiro reports every model error with ACP's code for a
+/// missing login, and tells them apart in `data`.
+fn error_code(error: &Value) -> i64 {
+    let code = error
+        .get("code")
+        .and_then(Value::as_i64)
+        .unwrap_or(INTERNAL_ERROR);
+    let is_model_error = error
+        .pointer("/data/retryErrorType")
+        .is_some_and(Value::is_string);
+    if code == AUTH_REQUIRED && is_model_error && !is_kiro_signed_out(error) {
+        INTERNAL_ERROR
+    } else {
+        code
+    }
+}
+
+fn is_kiro_signed_out(error: &Value) -> bool {
+    error.pointer("/data/errorType").and_then(Value::as_str) == Some(KIRO_SIGNED_OUT)
+}
+
 /// An error's message, with the details agents such as Kiro put in `data`
 /// when the message alone is only "Internal error".
 fn error_message(error: &Value) -> String {
@@ -575,9 +601,14 @@ fn error_message(error: &Value) -> String {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|details| !details.is_empty() && *details != message);
-    match details {
+    let message = match details {
         Some(details) => format!("{message}: {details}"),
         None => message.to_string(),
+    };
+    if is_kiro_signed_out(error) {
+        format!("Authentication required: {message}")
+    } else {
+        message
     }
 }
 
