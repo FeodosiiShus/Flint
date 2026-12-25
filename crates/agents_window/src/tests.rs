@@ -1650,10 +1650,15 @@ pub(crate) mod window {
         );
         launcher.agent().send(frame(fixtures::MODELS_LOADED));
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
+        // The list that replaces the loading one takes the focus with one of the next frames.
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+            cx.run_until_parked();
+        }
         for model in ["auto", "claude-sonnet-4.5", "claude-haiku-4.5"] {
             let row: &'static str = format!("model-choice-{model}").leak();
             assert!(cx.debug_bounds(row).is_some(), "{model} is listed");
@@ -1663,6 +1668,13 @@ pub(crate) mod window {
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            let catalog = this.model_catalogs.get(&Harness::KiroCli);
+            assert_eq!(
+                this.start_model_label(Harness::KiroCli, catalog),
+                "Claude Haiku 4.5"
+            );
+        });
         view.update_in(&mut cx, |this, window, cx| {
             this.prompt_editor
                 .update(cx, |editor, cx| editor.set_text("hello", window, cx));
