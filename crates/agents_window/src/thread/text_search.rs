@@ -1,7 +1,10 @@
 //! Looks for the text of one edit in the texts of the others. A long session has hundreds of edits
 //! of one file, and each of them is looked for in all those before it.
 
-use memchr::memmem::Finder;
+use memchr::memmem::{self, Finder};
+
+/// How much of a text is looked for before all of it.
+const PROBE_BYTES: usize = 32;
 
 /// Takes longer to make for a long text than to use.
 pub(super) fn finder_of(part: &str) -> Finder<'_> {
@@ -15,6 +18,15 @@ pub(super) fn only_place(text: &str, part: &str) -> Option<usize> {
     if part.is_empty() {
         return text.is_empty().then_some(0);
     }
+    if part.len() > text.len() {
+        return None;
+    }
+    // Mostly there is nothing to find, and then this is enough.
+    let start = part
+        .as_bytes()
+        .get(..PROBE_BYTES)
+        .unwrap_or(part.as_bytes());
+    memmem::find(text.as_bytes(), start)?;
     only_place_of(&finder_of(part), text)
 }
 

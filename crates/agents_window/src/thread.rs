@@ -54,7 +54,7 @@ use mentions::MentionDelivery;
 use message_queue::{MessageQueue, UserMessage};
 use sessions::{AgentFeatures, PastSession};
 use streaming_text::StreamingText;
-use text_search::only_place;
+use text_search::{finder_of, only_place, only_place_of};
 use transcript::Transcript;
 use transcript_tail::TranscriptTail;
 
@@ -3975,8 +3975,10 @@ fn combined_excerpts(
     let known_edits = known.map_or(0, |known| known.edits.len());
     for (index, edit) in edits.iter().enumerate().skip(known_edits) {
         let old_text = edit.file.old_text.as_deref().unwrap_or_default();
+        // Made once, as that costs more than a search and a file can have hundreds of edits.
+        let finder = finder_of(old_text);
         let mut holders = excerpts.iter().enumerate().filter(|(_, earlier)| {
-            !old_text.is_empty() && only_place(&earlier.file.new_text, old_text).is_some()
+            !old_text.is_empty() && only_place_of(&finder, &earlier.file.new_text).is_some()
         });
         let holder = match (holders.next(), holders.next()) {
             (Some((index, _)), None) => Some(index),
