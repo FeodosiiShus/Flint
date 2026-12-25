@@ -1000,9 +1000,7 @@ fn diff_base_path(revision: &str) -> Option<&str> {
     let names_conflict_stage = [":1:", ":2:", ":3:"]
         .iter()
         .any(|stage| revision.starts_with(stage));
-    revision
-        .strip_prefix(':')
-        .filter(|_| !names_conflict_stage)
+    revision.strip_prefix(':').filter(|_| !names_conflict_stage)
 }
 
 fn is_missing_diff_base_error(revision: &str, message: &str) -> bool {
@@ -15558,8 +15556,21 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
                 format!("committed {index}\n").as_bytes(),
             );
         }
+        write_bytes(path, "removed.txt", b"removed\n");
+        write_bytes(path, "conflict.txt", b"base\n");
+        write_bytes(path, "partly staged.txt", b"one\ntwo\n");
         git_command(path, ["add", "-A"]);
+        let submodule = "1234567890123456789012345678901234567890";
+        let cache_info = format!("160000,{submodule},submodule");
+        git_command(path, ["update-index", "--add", "--cacheinfo", &cache_info]);
         git_command(path, ["commit", "-m", "base"]);
+        git_command(path, ["checkout", "-b", "theirs"]);
+        write_bytes(path, "conflict.txt", b"theirs\n");
+        git_command(path, ["commit", "-m", "theirs", "conflict.txt"]);
+        git_command(path, ["checkout", "main"]);
+        write_bytes(path, "conflict.txt", b"ours\n");
+        git_command(path, ["commit", "-m", "ours", "conflict.txt"]);
+        git_command_expecting_failure(path, ["merge", "theirs"]);
         for index in 0..30 {
             write_bytes(
                 path,
@@ -15568,7 +15579,10 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
             );
         }
         write_bytes(path, "added.txt", b"added\n");
-        git_command(path, ["add", "-A"]);
+        write_bytes(path, "partly staged.txt", b"ONE\ntwo\n");
+        git_command(path, ["add", "--", "*.txt", ":!conflict.txt"]);
+        write_bytes(path, "partly staged.txt", b"ONE\nTWO\n");
+        git_command(path, ["rm", "--cached", "removed.txt"]);
         write_bytes(path, "untracked.txt", b"untracked\n");
 
         let mut expected = Vec::new();
@@ -15591,6 +15605,10 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
             ("folder", None, None),
             ("added.txt", None, Some("added\n")),
             ("untracked.txt", None, None),
+            ("removed.txt", Some("removed\n"), None),
+            ("conflict.txt", Some("ours\n"), None),
+            ("submodule", None, None),
+            ("partly staged.txt", Some("one\ntwo\n"), Some("ONE\ntwo\n")),
         ] {
             expected.push((format!("HEAD:{file}"), committed.map(str::to_string)));
             expected.push((format!(":{file}"), staged.map(str::to_string)));
