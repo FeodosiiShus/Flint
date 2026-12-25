@@ -3042,11 +3042,10 @@ impl LocalLspStore {
             .spawn()?;
 
         let stdin = child.stdin.as_mut().context("failed to acquire stdin")?;
-        // Formatters keep the line endings that they read.
-        let (text, line_ending) = buffer.handle.read_with(cx, |buffer, _| {
-            (buffer.as_rope().clone(), buffer.line_ending())
-        });
-        for chunk in text::chunks_with_line_ending(&text, line_ending) {
+        let text = buffer
+            .handle
+            .read_with(cx, |buffer, _| buffer.as_rope().clone());
+        for chunk in text.chunks() {
             stdin.write_all(chunk.as_bytes()).await?;
         }
         stdin.flush().await?;
