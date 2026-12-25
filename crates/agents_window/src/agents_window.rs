@@ -4,6 +4,7 @@ mod harness;
 mod history;
 mod inspector;
 mod open_in_editor;
+mod pull_request;
 mod session_switcher;
 mod sidebar;
 mod text_style;

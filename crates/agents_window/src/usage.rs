@@ -81,6 +81,17 @@ pub trait CommandRunner: Send + Sync {
     /// Stops the program once `timeout` passes, because a harness that does
     /// not know a flag may start an interactive session instead of exiting.
     async fn run(&self, program: &str, arguments: &[&str], timeout: Duration) -> Result<String>;
+
+    /// Like [`Self::run`], for a program that works on the folder it runs in.
+    async fn run_in(
+        &self,
+        _directory: &Path,
+        program: &str,
+        _arguments: &[&str],
+        _timeout: Duration,
+    ) -> Result<String> {
+        bail!("{program} cannot run in a folder here")
+    }
 }
 
 pub struct SystemCommandRunner {
@@ -96,7 +107,38 @@ impl SystemCommandRunner {
 #[async_trait]
 impl CommandRunner for SystemCommandRunner {
     async fn run(&self, program: &str, arguments: &[&str], timeout: Duration) -> Result<String> {
+        self.output(
+            util::command::new_command(program),
+            program,
+            arguments,
+            timeout,
+        )
+        .await
+    }
+
+    async fn run_in(
+        &self,
+        directory: &Path,
+        program: &str,
+        arguments: &[&str],
+        timeout: Duration,
+    ) -> Result<String> {
         let mut command = util::command::new_command(program);
+        command
+            .current_dir(directory)
+            .env("GH_PROMPT_DISABLED", "1");
+        self.output(command, program, arguments, timeout).await
+    }
+}
+
+impl SystemCommandRunner {
+    async fn output(
+        &self,
+        mut command: util::command::Command,
+        program: &str,
+        arguments: &[&str],
+        timeout: Duration,
+    ) -> Result<String> {
         command
             .args(arguments)
             .stdin(util::command::Stdio::null())
