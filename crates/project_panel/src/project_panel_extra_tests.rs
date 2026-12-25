@@ -936,6 +936,7 @@ fn sort_entry(path: &str, kind: EntryKind) -> Entry {
         size: 0,
         char_bag: Default::default(),
         is_fifo: false,
+        read_error: None,
     }
 }
 

@@ -19,7 +19,7 @@ use worktree::{
 use serde_json::json;
 use settings::{LocalSettingsKind, LocalSettingsPath, SettingsStore, SplicingVec, WorktreeId};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     env,
     fmt::Write,
     mem,
@@ -1777,6 +1777,219 @@ async fn test_link_to_a_parent_of_the_project_does_not_stop_updates(cx: &mut Tes
     });
 }
 
+#[cfg(unix)]
+#[gpui::test]
+async fn test_link_to_the_main_checkout_does_not_hide_commits(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    init_test(cx);
+
+    for has_link in [false, true] {
+        let temp_root = TempTree::new(json!({ "main": { "file.txt": "" } }));
+        let root = temp_root.path().canonicalize().unwrap();
+        let main_checkout = root.join("main");
+        let linked_checkout = root.join("linked");
+        run_git(&main_checkout, &["init", "--quiet"]);
+        run_git(&main_checkout, &["add", "."]);
+        run_git(&main_checkout, &["commit", "--quiet", "-m", "first"]);
+        run_git(
+            &main_checkout,
+            &["worktree", "add", "--quiet", "-b", "feature", "../linked"],
+        );
+        if has_link {
+            std::os::unix::fs::symlink("../main", linked_checkout.join("main")).unwrap();
+        }
+
+        let fs = RealFs::new(None, cx.executor());
+        let tree = scanned_worktree(&linked_checkout, fs, cx).await;
+        tree.flush_fs_events(cx).await;
+        let updated_checkouts = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let updated_checkouts = updated_checkouts.clone();
+            cx.subscribe(&tree, move |_, event, _| {
+                if let Event::UpdatedGitRepositories(repositories) = event {
+                    updated_checkouts.borrow_mut().extend(
+                        repositories.iter().filter_map(|repository| {
+                            repository.new_work_directory_abs_path.clone()
+                        }),
+                    );
+                }
+            })
+            .detach();
+        });
+
+        run_git(
+            &linked_checkout,
+            &["commit", "--quiet", "--allow-empty", "-m", "second"],
+        );
+        tree.flush_fs_events(cx).await;
+        cx.run_until_parked();
+
+        assert!(
+            updated_checkouts
+                .borrow()
+                .iter()
+                .any(|checkout| **checkout == *linked_checkout),
+            "the commit was not noticed, with a link: {has_link}"
+        );
+    }
+}
+
+fn run_git(directory: &Path, arguments: &[&str]) {
+    #[allow(clippy::disallowed_methods)]
+    let output = std::process::Command::new("git")
+        .current_dir(directory)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {arguments:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn test_link_appears_when_its_target_is_created(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    init_test(cx);
+    let temp_root = TempTree::new(json!({ "docs": {} }));
+    let root = temp_root.path().canonicalize().unwrap();
+    let link = |target: &str, name: &str| {
+        std::os::unix::fs::symlink(target, root.join(name)).unwrap();
+    };
+    link("AGENTS.md", "CLAUDE.md");
+    link("../AGENTS.md", "docs/rules.md");
+    link("guides", "manual");
+
+    let fs = RealFs::new(None, cx.executor());
+    let tree = scanned_worktree(&root, fs, cx).await;
+    tree.flush_fs_events(cx).await;
+    link("AGENTS.md", "GEMINI.md");
+    tree.flush_fs_events(cx).await;
+
+    std::fs::write(root.join("AGENTS.md"), "rules").unwrap();
+    std::fs::create_dir(root.join("guides")).unwrap();
+    std::fs::write(root.join("guides/first.md"), "guide").unwrap();
+    tree.flush_fs_events(cx).await;
+
+    let missing = tree.read_with(cx, |tree, _| {
+        ["CLAUDE.md", "GEMINI.md", "docs/rules.md", "manual/first.md"]
+            .into_iter()
+            .filter(|path| tree.entry_for_path(rel_path(path)).is_none())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(missing, Vec::<&str>::new());
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn test_unreadable_folder_reports_why(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    cx.executor().allow_parking();
+    init_test(cx);
+    let temp_root = TempTree::new(json!({ "locked": { "a.txt": "" }, "empty": {} }));
+    let root = temp_root.path().canonicalize().unwrap();
+    let locked = root.join("locked");
+    let set_mode = |mode| {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o000);
+    // Root may read every folder.
+    if std::fs::read_dir(&locked).is_ok() {
+        set_mode(0o755);
+        return;
+    }
+
+    let fs = RealFs::new(None, cx.executor());
+    let tree = scanned_worktree(&root, fs, cx).await;
+    tree.flush_fs_events(cx).await;
+    let read_error = |cx: &mut TestAppContext, path: &str| {
+        tree.read_with(cx, |tree, _| {
+            tree.entry_for_path(rel_path(path)).unwrap().read_error
+        })
+    };
+    let error_while_locked = read_error(cx, "locked");
+    let error_of_empty_folder = read_error(cx, "empty");
+
+    // Unlock it before asserting, so that a failure doesn't leave a folder that can't be removed.
+    set_mode(0o755);
+    assert_eq!(
+        error_while_locked,
+        Some(std::io::ErrorKind::PermissionDenied)
+    );
+    assert_eq!(error_of_empty_folder, None);
+
+    tree.flush_fs_events(cx).await;
+    assert_eq!(read_error(cx, "locked"), None);
+    tree.read_with(cx, |tree, _| {
+        assert!(tree.entry_for_path(rel_path("locked/a.txt")).is_some());
+    });
+}
+
+#[gpui::test]
+async fn test_links_receive_events_only_for_their_target(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(
+        "/root",
+        json!({
+            "project": { "target": { "a.txt": "" }, "other": { "b.txt": "" } },
+            "outside": { "c.txt": "" },
+        }),
+    )
+    .await;
+    for (link, target) in [("inner", "target"), ("outer", "../outside")] {
+        fs.create_symlink(&Path::new("/root/project").join(link), target.into())
+            .await
+            .unwrap();
+    }
+    let tree = scanned_worktree("/root/project", fs.clone(), cx).await;
+    // A link that leads outside is followed once it is expanded.
+    tree.read_with(cx, |tree, _| {
+        tree.as_local()
+            .unwrap()
+            .refresh_entries_for_paths(vec![rel_path("outer").into()])
+    })
+    .recv()
+    .await;
+
+    let changed_paths = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        let changed_paths = changed_paths.clone();
+        cx.subscribe(&tree, move |_, event, _| {
+            if let Event::UpdatedEntries(changes) = event {
+                changed_paths.borrow_mut().extend(
+                    changes
+                        .iter()
+                        .map(|(path, _, _)| path.as_unix_str().to_string()),
+                );
+            }
+        })
+        .detach();
+    });
+    for (file, expected) in [
+        (
+            "/root/project/target/a.txt",
+            vec!["inner/a.txt", "target/a.txt"],
+        ),
+        ("/root/project/other/b.txt", vec!["other/b.txt"]),
+        ("/root/outside/c.txt", vec!["outer/c.txt"]),
+    ] {
+        fs.write(file.as_ref(), b"changed").await.unwrap();
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        let mut changed = changed_paths.take();
+        changed.sort();
+        assert_eq!(changed, expected, "{file} was written");
+    }
+}
+
 #[gpui::test]
 async fn test_gitignore_applies_when_a_line_cannot_be_read(cx: &mut TestAppContext) {
     init_test(cx);
@@ -1808,7 +2021,7 @@ async fn test_gitignore_applies_when_a_line_cannot_be_read(cx: &mut TestAppConte
 
 async fn scanned_worktree(
     path: impl AsRef<Path>,
-    fs: Arc<FakeFs>,
+    fs: Arc<dyn Fs>,
     cx: &mut TestAppContext,
 ) -> Entity<Worktree> {
     let tree = Worktree::local(

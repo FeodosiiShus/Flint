@@ -34,6 +34,7 @@ fn load_linux_repo_snapshot() -> Vec<GitEntry> {
                 is_hidden: false,
                 char_bag: Default::default(),
                 is_fifo: false,
+                read_error: None,
             };
             Some(GitEntry {
                 entry,

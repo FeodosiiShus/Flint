@@ -62,7 +62,7 @@ use std::{
     ffi::OsStr,
     fmt,
     future::Future,
-    io::{Read, Seek as _},
+    io::{self, Read, Seek as _},
     mem::{self},
     ops::{Bound, Deref, DerefMut, Range},
     path::{Path, PathBuf},
@@ -4347,6 +4347,9 @@ pub struct Entry {
     pub size: u64,
     pub char_bag: CharBag,
     pub is_fifo: bool,
+    /// Why the contents of this directory could not be read. Without it an unreadable
+    /// directory looks like an empty one.
+    pub read_error: Option<io::ErrorKind>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4507,6 +4510,7 @@ impl Entry {
             is_private: false,
             char_bag,
             is_fifo: metadata.is_fifo,
+            read_error: None,
         }
     }
 
@@ -7550,6 +7554,7 @@ impl TryFrom<(&CharBag, &PathMatcher, proto::Entry)> for Entry {
             is_private: false,
             char_bag,
             is_fifo: entry.is_fifo,
+            read_error: None,
         })
     }
 }
