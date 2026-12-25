@@ -59,7 +59,9 @@ use crate::{
     text_style::{AgentText, text_field},
     thread::{
         AgentThread, OptionCategory, PendingPermission, PlanItem, ThreadEvent, ThreadOption,
-        ThreadStatus, keywords,
+        ThreadStatus,
+        elicitation::ElicitationResponse,
+        keywords,
         kiro::{self, KiroTab},
         mentions::FileIndex,
         message_queue::UserMessage,
@@ -219,6 +221,7 @@ pub(crate) struct ComposerArea {
     pub(super) composer: Entity<Editor>,
     width: Rc<Cell<Pixels>>,
     placeholder_shortened: bool,
+    placeholder_shown: &'static str,
     pub(super) settled_plan: Vec<PlanItem>,
     branch: Option<SharedString>,
     is_linked_worktree: bool,
@@ -233,6 +236,7 @@ pub(crate) struct ComposerArea {
     pub(super) effort_menu: PopoverMenuHandle<ContextMenu>,
     pub(super) model_hub: Option<(Entity<ModelHub>, Subscription)>,
     pub(super) pasted_images: Vec<PastedImage>,
+    pub(super) prefill_draft: Option<ComposerDraft>,
     /// The tab of Kiro's panel that is open, if any.
     pub(super) kiro_tab: Option<KiroTab>,
     pub(super) omp_tab: Option<OmpTab>,
@@ -322,14 +326,26 @@ impl ComposerArea {
                 cx.notify();
             }),
             cx.subscribe(&thread, |this, _, event, cx| this.follow_thread(event, cx)),
-            cx.subscribe(&composer, |this, _, event: &EditorEvent, cx| match event {
-                EditorEvent::BufferEdited => {
-                    this.paint_keywords(cx);
-                    this.update_suggestions(cx);
-                }
-                EditorEvent::SelectionsChanged { .. } => this.update_suggestions(cx),
-                _ => {}
-            }),
+            cx.subscribe_in(
+                &composer,
+                window,
+                |this, _, event: &EditorEvent, window, cx| match event {
+                    EditorEvent::BufferEdited => {
+                        if this.prefill_draft.is_some()
+                            && this.composer.read(cx).text(cx).is_empty()
+                        {
+                            let draft = this.prefill_draft.take().unwrap_or_default();
+                            cx.defer_in(window, move |this, window, cx| {
+                                this.restore_draft(draft, window, cx);
+                            });
+                        }
+                        this.paint_keywords(cx);
+                        this.update_suggestions(cx);
+                    }
+                    EditorEvent::SelectionsChanged { .. } => this.update_suggestions(cx),
+                    _ => {}
+                },
+            ),
             cx.observe(&usage, |_, _, cx| cx.notify()),
             cx.observe(&permission_prompts, |_, _, cx| cx.notify()),
         ];
@@ -338,6 +354,7 @@ impl ComposerArea {
             composer,
             width,
             placeholder_shortened: false,
+            placeholder_shown: placeholder,
             settled_plan: Vec::new(),
             branch,
             is_linked_worktree,
@@ -349,6 +366,7 @@ impl ComposerArea {
             effort_menu: PopoverMenuHandle::default(),
             model_hub: None,
             pasted_images: Vec::new(),
+            prefill_draft: None,
             kiro_tab: None,
             omp_tab: None,
             harness_panel: None,
@@ -415,14 +433,20 @@ impl ComposerArea {
         let Some(column) = self.column_width(window) else {
             return;
         };
-        let full = placeholder(self.thread.read(cx).harness);
+        let full = {
+            let thread = self.thread.read(cx);
+            thread
+                .message_placeholder()
+                .unwrap_or_else(|| placeholder(thread.harness))
+        };
         let room = column - rems(1.5).to_pixels(window.rem_size());
         let is_cut = text_width(SharedString::new_static(full), AgentText::Body, window, cx) > room;
-        if is_cut == self.placeholder_shortened {
+        let shown = if is_cut { SHORT_PLACEHOLDER } else { full };
+        if is_cut == self.placeholder_shortened && shown == self.placeholder_shown {
             return;
         }
         self.placeholder_shortened = is_cut;
-        let shown = if is_cut { SHORT_PLACEHOLDER } else { full };
+        self.placeholder_shown = shown;
         self.composer.update(cx, |editor, cx| {
             editor.set_placeholder_text(shown, window, cx)
         });
@@ -478,6 +502,7 @@ impl ComposerArea {
             editor.set_text(draft.text, window, cx);
             editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
         });
+        cx.notify();
     }
 
     /// Draws the composer again for what the thread only tells with an event: at once for what it
@@ -562,6 +587,24 @@ impl ComposerArea {
         self.send_composer_text(window, cx);
     }
 
+    pub(super) fn pick_option_number(
+        &self,
+        digit: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(card) = self.elicitation_cards.first().cloned() else {
+            return false;
+        };
+        card.update(cx, |card, cx| card.choose_number(digit, window, cx))
+    }
+
+    fn press_enter_on_card(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(card) = self.elicitation_cards.first().cloned() {
+            card.update(cx, |card, cx| card.press_enter(window, cx));
+        }
+    }
+
     fn send_composer_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_send(cx) {
             return;
@@ -569,14 +612,55 @@ impl ComposerArea {
         self.suggestions = None;
         let text = self.composer.read(cx).text(cx);
         if text.trim().is_empty() {
+            self.press_enter_on_card(window, cx);
             return;
         }
         if self.run_chooser_command(&text, window, cx) {
-            self.clear_composer(window, cx);
+            self.finish_send(window, cx);
             return;
         }
         let consumed = self.run_kiro_view_command(&text, window, cx)
             || self.run_flint_command(&text, window, cx);
+        if !consumed {
+            let answer = {
+                let thread = self.thread.read(cx);
+                if thread.message_refuses_request() {
+                    None
+                } else {
+                    thread.message_text_answer(&text)
+                }
+            };
+            if let Some((request_id, answer)) = answer {
+                match answer {
+                    Ok(content) => {
+                        self.pasted_images.clear();
+                        self.thread.update(cx, |thread, cx| {
+                            thread.answer_elicitation(
+                                &request_id,
+                                ElicitationResponse::Accept(content),
+                                cx,
+                            )
+                        });
+                        self.finish_send(window, cx);
+                        cx.emit(ComposerEvent::Sent);
+                    }
+                    Err(error) => {
+                        let card = self
+                            .elicitation_cards
+                            .iter()
+                            .find(|card| card.read(cx).request_id() == &request_id)
+                            .cloned();
+                        if let Some(card) = card {
+                            card.update(cx, |card, cx| {
+                                card.error = Some(error.into());
+                                cx.notify();
+                            });
+                        }
+                    }
+                }
+                return;
+            }
+        }
         if consumed {
             self.pasted_images.clear();
         } else {
@@ -586,8 +670,16 @@ impl ComposerArea {
                 thread.send(text, cx)
             });
         }
-        self.clear_composer(window, cx);
+        self.finish_send(window, cx);
         cx.emit(ComposerEvent::Sent);
+    }
+
+    fn finish_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = self.prefill_draft.take() {
+            self.restore_draft(draft, window, cx);
+        } else {
+            self.clear_composer(window, cx);
+        }
     }
 
     pub(super) fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1192,6 +1284,39 @@ impl ComposerArea {
         } else {
             None
         };
+        let stale: Option<(SharedString, Option<SharedString>)> = if thread.harness == Harness::Omp
+        {
+            thread.quota_reports_stale.then(|| {
+                (
+                    usage::stale_text(thread.quota_reports_time, chrono::Local::now()).into(),
+                    None,
+                )
+            })
+        } else if thread.features.quota == Some(true) {
+            thread
+                .agent_quota
+                .as_ref()
+                .filter(|quota| quota.is_stale)
+                .map(|_| {
+                    (
+                        usage::stale_text(thread.agent_quota_time, chrono::Local::now()).into(),
+                        None,
+                    )
+                })
+        } else if let UsageState::Stale { reason, .. } = self.usage.read(cx).state(thread.harness) {
+            Some((
+                usage::stale_text(
+                    self.usage.read(cx).answered_at(thread.harness),
+                    chrono::Local::now(),
+                )
+                .into(),
+                Some(reason.clone()),
+            ))
+        } else {
+            None
+        };
+        let stale_text = stale.as_ref().map(|(text, _)| text.clone());
+        let stale_tooltip = stale.as_ref().and_then(|(_, reason)| reason.clone());
         let mut leading = |rank, selector, icon, text: SharedString, color| {
             parts.push(FooterPart {
                 rank,
@@ -1202,7 +1327,12 @@ impl ComposerArea {
                 is_trailing: false,
                 tooltip: usage_problem
                     .clone()
-                    .filter(|_| selector == USAGE_PROBLEM_SELECTOR),
+                    .filter(|_| selector == USAGE_PROBLEM_SELECTOR)
+                    .or_else(|| {
+                        stale_tooltip
+                            .clone()
+                            .filter(|_| selector == "footer-usage-stale")
+                    }),
             })
         };
         leading(
@@ -1243,12 +1373,12 @@ impl ComposerArea {
                     Color::Muted,
                 );
             }
-            if agent_quota.is_some_and(|quota| quota.is_stale) {
+            if let Some(stale_text) = stale_text {
                 leading(
                     FooterRank::Quota,
                     "footer-usage-stale",
                     None,
-                    usage::stale_text(thread.agent_quota_time, chrono::Local::now()).into(),
+                    stale_text,
                     Color::Muted,
                 );
             }

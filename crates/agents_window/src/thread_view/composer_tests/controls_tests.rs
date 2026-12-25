@@ -1,5 +1,7 @@
 //! Every control of the conversation, used the way a person does: by clicking it or by its key.
 
+use std::collections::HashMap;
+
 use agent_client_protocol_schema::v1::PermissionOptionId;
 use futures::future::BoxFuture;
 use gpui::Modifiers;
@@ -17,6 +19,7 @@ use crate::{
     inspector::Inspector,
     thread::{ThreadStatus, omp::OmpCli},
     thread_view::{
+        attachments::PastedImage,
         elicitation_card::{ApprovalDetails, ArgumentValue, ElicitationSubject},
         omp_panel::OmpTab,
     },
@@ -181,6 +184,110 @@ async fn permission_keys_answer_from_the_transcript(cx: &mut TestAppContext) {
     assert_eq!(chosen(&launcher), [json!("yes")]);
 }
 
+/// An agent that asks for these permissions, each with its id, the kind of its tool and its
+/// options, on the first prompt, and takes messages into the running turn.
+fn asking_permission(requests: Vec<(&'static str, &'static str, Value)>) -> Arc<FakeLauncher> {
+    let has_asked = Mutex::new(false);
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "_meta": {"steering": {"supported": true}}}),
+            ),
+            Some("session/new") => {
+                agent.respond(id, json!({"sessionId": "session-1"}));
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "available_commands_update",
+                        "availableCommands": named_commands(&["compact"])}),
+                );
+            }
+            Some("session/prompt") if !std::mem::replace(&mut *has_asked.lock(), true) => {
+                for (request_id, kind, options) in &requests {
+                    agent.ask(
+                        request_id,
+                        "session/request_permission",
+                        json!({
+                            "sessionId": "session-1",
+                            "toolCall": {"toolCallId": format!("tool-{request_id}"),
+                                "title": "rm -rf target", "kind": kind, "status": "pending"},
+                            "options": options,
+                        }),
+                    );
+                }
+            }
+            Some("_session/steering") => agent.respond(id, json!({"outcome": "injected"})),
+            Some("_session/steer") => agent.respond(id, json!({"queued": true})),
+            _ => {}
+        }
+    }))
+}
+
+#[gpui::test]
+async fn an_approval_key_answers_only_the_request_that_shows_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = asking_permission(vec![
+        (
+            "ask-1",
+            "execute",
+            json!([
+                {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+            ]),
+        ),
+        ("ask-2", "execute", permission_options()),
+    ]);
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["go"]);
+    let pending = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| view.thread.read(cx).permissions.len())
+    };
+    assert_eq!(pending(&view, cx), 2);
+
+    cx.simulate_keystrokes("cmd-alt-y");
+    cx.run_until_parked();
+    assert_eq!(answers_to(&launcher, "ask-1"), Vec::<Value>::new());
+    assert_eq!(
+        answers_to(&launcher, "ask-2"),
+        Vec::<Value>::new(),
+        "the card of this request shows no key"
+    );
+
+    cx.simulate_keystrokes("cmd-y");
+    cx.run_until_parked();
+    assert_eq!(chosen(&launcher), [json!("yes")]);
+    cx.simulate_keystrokes("cmd-alt-y");
+    cx.run_until_parked();
+    assert_eq!(
+        answers_to(&launcher, "ask-2")[0]["outcome"]["optionId"],
+        json!("always"),
+        "the next request has the keys once the first is answered"
+    );
+}
+
+#[gpui::test]
+async fn a_request_that_starts_with_no_shows_its_refusal_first(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = asking_permission(vec![(
+        "ask-1",
+        "execute",
+        json!([
+            {"optionId": "no", "name": "No", "kind": "reject_once"},
+            {"optionId": "yes", "name": "Yes", "kind": "allow_once"},
+        ]),
+    )]);
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["go"]);
+    draw(cx);
+    let refusing = assert_bounds(cx, "permission-option-0-0");
+    let accepting = assert_bounds(cx, "permission-option-0-1");
+    assert!(refusing.right() < accepting.left());
+    cx.simulate_keystrokes("cmd-y");
+    cx.run_until_parked();
+    assert_eq!(chosen(&launcher), [json!("yes")]);
+}
+
 #[gpui::test]
 async fn a_permission_scrolled_out_of_sight_floats_and_leads_back(cx: &mut TestAppContext) {
     let app_state = init(cx);
@@ -309,8 +416,10 @@ async fn the_activity_bar_opens_and_closes_its_parts(cx: &mut TestAppContext) {
         assert!(part.left() >= bar.left() && part.right() <= bar.right());
         assert!(part.top() >= bar.top() && part.bottom() <= bar.bottom());
     }
+    // The second message refused what the agent asked for, so the plan doesn't make room anymore.
+    assert_eq!(chosen(&launcher), [json!("no")]);
     for (header, row, is_open) in [
-        ("thread-plan-header", "thread-plan-item-1", false),
+        ("thread-plan-header", "thread-plan-item-1", true),
         ("thread-edits-header", "thread-edit-1", false),
         ("thread-queue-header", "thread-queue-item-0", true),
     ] {
@@ -3234,6 +3343,31 @@ async fn approval_buttons_answer_with_the_option_they_name(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn the_approval_keys_answer_what_omp_asks(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let options = ["Approve File", "Approve Once", "Deny"];
+    for (keys, answer) in [
+        ("cmd-y", "Approve Once"),
+        ("cmd-alt-y", "Approve File"),
+        ("cmd-alt-z", "Deny"),
+    ] {
+        let (launcher, _view, cx) = open_asking(approval_request("", &options), &app_state, cx);
+        let refusing = assert_bounds(cx, "elicitation-pick-2");
+        assert!(
+            refusing.contains(&assert_bounds(cx, "KEY_BINDING-z").center()),
+            "the buttons show their keys"
+        );
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert_eq!(
+            answers_to(&launcher, "ask-1"),
+            [json!({"action": "accept", "content": {"value": answer}})],
+            "{keys}"
+        );
+    }
+}
+
+#[gpui::test]
 async fn a_form_shows_what_its_options_mean_and_sends_what_was_picked(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let mut request = form(json!({
@@ -3270,6 +3404,198 @@ async fn a_form_shows_what_its_options_mean_and_sends_what_was_picked(cx: &mut T
         [json!({"action": "accept", "content":
             {"database": "sqlite", "extras": ["cache", "queue"], "name": "demo"}})]
     );
+}
+
+/// A question with options that also takes an answer of the user's own, as omp's `ask` sends it.
+fn database_form() -> Value {
+    form(json!({
+        "db": {"type": "string", "title": "Which database?", "default": "pg", "oneOf": [
+            {"const": "pg", "title": "Postgres"}, {"const": "sqlite", "title": "SQLite"}]},
+        "db__other": {"type": "string", "title": "Which database? (Other)"},
+    }))
+}
+
+#[gpui::test]
+async fn a_single_choice_sends_an_option_or_an_own_answer(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (launcher, _view, cx) = open_asking(database_form(), &app_state, cx);
+    click_at(cx, "elicitation-option-0-1");
+    click_at(cx, "elicitation-other-0");
+    cx.simulate_input("DuckDB");
+    click_at(cx, "elicitation-submit");
+    assert_eq!(
+        answers_to(&launcher, "ask-1"),
+        [json!({"action": "accept", "content": {"db__other": "DuckDB"}})],
+        "typing takes the place of the option"
+    );
+
+    let (launcher, _view, cx) = open_asking(database_form(), &app_state, cx);
+    click_at(cx, "elicitation-other-0");
+    cx.simulate_input("DuckDB");
+    click_at(cx, "elicitation-option-0-1");
+    click_at(cx, "elicitation-submit");
+    assert_eq!(
+        answers_to(&launcher, "ask-1"),
+        [json!({"action": "accept", "content": {"db": "sqlite"}})],
+        "an option takes the place of what was typed"
+    );
+}
+
+#[gpui::test]
+async fn several_choices_go_with_an_own_answer(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let request = form(json!({
+        "extras": {"type": "array", "title": "Extras",
+            "items": {"type": "string", "enum": ["cache", "queue"]}},
+        "extras__other": {"type": "string", "title": "Extras (Other)"},
+    }));
+    let (launcher, _view, cx) = open_asking(request, &app_state, cx);
+    click_at(cx, "elicitation-option-0-0");
+    click_at(cx, "elicitation-other-0");
+    cx.simulate_input("search");
+    click_at(cx, "elicitation-option-0-1");
+    click_at(cx, "elicitation-submit");
+    assert_eq!(
+        answers_to(&launcher, "ask-1"),
+        [json!({"action": "accept",
+            "content": {"extras": ["cache", "queue"], "extras__other": "search"}})]
+    );
+}
+
+#[gpui::test]
+async fn digits_answer_the_question_while_the_message_field_is_empty(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let request = form(json!({
+        "database": {"type": "string", "title": "Database", "enum": ["pg", "sqlite"]},
+        "extras": {"type": "array", "title": "Extras",
+            "items": {"type": "string", "enum": ["cache", "queue"]}},
+        "tests": {"type": "boolean", "title": "Tests"},
+    }));
+    let (launcher, view, cx) = open_asking(request, &app_state, cx);
+    let numbered = |cx: &mut VisualTestContext| {
+        draw(cx);
+        let mut rows = cx
+            .debug_bounds_with_prefix("elicitation-number-")
+            .into_iter()
+            .map(|(selector, _)| selector)
+            .collect::<Vec<_>>();
+        rows.sort();
+        rows
+    };
+    assert_eq!(
+        numbered(cx),
+        ["elicitation-number-0-1", "elicitation-number-0-2"],
+        "the options of the first question have numbers"
+    );
+    cx.simulate_keystrokes("2");
+    assert_eq!(
+        numbered(cx),
+        ["elicitation-number-1-1", "elicitation-number-1-2"],
+        "the next question has them now"
+    );
+    cx.simulate_keystrokes("1 2");
+    assert_eq!(
+        numbered(cx),
+        ["elicitation-number-1-1", "elicitation-number-1-2"],
+        "several options of this question can be picked"
+    );
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        numbered(cx),
+        ["elicitation-number-2-1", "elicitation-number-2-2"],
+        "Enter goes on to the next question"
+    );
+    assert!(answers_to(&launcher, "ask-1").is_empty());
+    cx.simulate_keystrokes("1 enter");
+    cx.run_until_parked();
+    assert_eq!(
+        answers_to(&launcher, "ask-1"),
+        [json!({"action": "accept",
+            "content": {"database": "sqlite", "extras": ["cache", "queue"], "tests": true}})]
+    );
+    assert_eq!(composer_text(&view, cx), "");
+}
+
+#[gpui::test]
+async fn a_digit_answers_a_question_of_one_pick_at_once(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let request = form(json!({"value": {"type": "string",
+        "enum": ["Approve and execute", "Refine plan"]}}));
+    let (launcher, view, cx) = open_asking(request, &app_state, cx);
+    cx.simulate_keystrokes("3");
+    assert_eq!(
+        composer_text(&view, cx),
+        "3",
+        "a digit without an option is typed"
+    );
+    assert!(answers_to(&launcher, "ask-1").is_empty());
+    cx.simulate_input(" plans, ");
+    cx.simulate_keystrokes("1");
+    assert_eq!(
+        composer_text(&view, cx),
+        "3 plans, 1",
+        "a digit in a message is typed"
+    );
+    assert!(answers_to(&launcher, "ask-1").is_empty());
+
+    cx.simulate_keystrokes("alt-2");
+    cx.run_until_parked();
+    assert_eq!(
+        answers_to(&launcher, "ask-1"),
+        [json!({"action": "accept", "content": {"value": "Refine plan"}})]
+    );
+    assert_eq!(composer_text(&view, cx), "3 plans, 1", "the message stays");
+}
+
+#[gpui::test]
+async fn alt_digits_answer_the_question_whose_answer_is_typed(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (launcher, _view, cx) = open_asking(database_form(), &app_state, cx);
+    click_at(cx, "elicitation-other-0");
+    cx.simulate_input("MySQL ");
+    cx.simulate_keystrokes("8");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        answers_to(&launcher, "ask-1"),
+        [json!({"action": "accept", "content": {"db__other": "MySQL 8"}})],
+        "a digit in the answer is typed"
+    );
+
+    let (launcher, _view, cx) = open_asking(database_form(), &app_state, cx);
+    click_at(cx, "elicitation-other-0");
+    cx.simulate_input("MySQL");
+    cx.simulate_keystrokes("alt-2 enter");
+    cx.run_until_parked();
+    assert_eq!(
+        answers_to(&launcher, "ask-1"),
+        [json!({"action": "accept", "content": {"db": "sqlite"}})]
+    );
+}
+
+#[gpui::test]
+async fn escape_leaves_the_question_open_and_a_second_one_stops(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (launcher, view, cx) = open_asking(database_form(), &app_state, cx);
+    click_at(cx, "elicitation-other-0");
+    cx.simulate_input("DuckDB");
+    let composer_is_focused = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+        view.update_in(cx, |view, window, cx| {
+            view.composer.focus_handle(cx).is_focused(window)
+        })
+    };
+    assert!(!composer_is_focused(&view, cx));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(composer_is_focused(&view, cx));
+    assert!(answers_to(&launcher, "ask-1").is_empty());
+    assert!(requests(&launcher, "session/cancel").is_empty());
+    draw(cx);
+    assert_bounds(cx, "elicitation-submit");
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/cancel").len(), 1);
 }
 
 #[gpui::test]
@@ -3505,6 +3831,308 @@ async fn a_page_the_agent_asks_for_opens_in_the_browser(cx: &mut TestAppContext)
         Some("https://example.com/login")
     );
     assert_eq!(answers_to(&launcher, "ask-1").len(), 1);
+}
+
+#[gpui::test]
+async fn a_page_the_agent_asks_for_shows_its_address(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, view, cx) = open_asking(
+        json!({"mode": "url", "sessionId": "session-1", "message": "Open this",
+            "url": "https://example.com/login?next=%2Fhome", "elicitationId": "page-1"}),
+        &app_state,
+        cx,
+    );
+    let address = assert_bounds(cx, "elicitation-url");
+    assert!(assert_bounds(cx, "elicitation-message").bottom() <= address.top());
+    assert!(address.bottom() <= assert_bounds(cx, "elicitation-open").top());
+    click_at(cx, "elicitation-open");
+    let notices = notices(&view, cx);
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.contains("https://example.com/login?next=%2Fhome")),
+        "the address can be used again: {notices:?}"
+    );
+}
+
+#[gpui::test]
+async fn only_web_pages_are_opened_for_an_agent(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    for url in ["file:///Applications/Calculator.app", "x-app:run", "login"] {
+        let (launcher, view, cx) = open_asking(
+            json!({"mode": "url", "sessionId": "session-1", "message": "Open this", "url": url}),
+            &app_state,
+            cx,
+        );
+        assert!(!has_bounds(cx, "elicitation-open"), "{url}");
+        let refused = launcher
+            .agent()
+            .received
+            .lock()
+            .iter()
+            .any(|message| message["id"] == "ask-1" && message.get("error").is_some());
+        assert!(refused, "{url}: the agent learns that it was not asked");
+        assert!(
+            notices(&view, cx).iter().any(|notice| notice.contains(url)),
+            "{url}"
+        );
+        assert_eq!(cx.opened_url(), None);
+    }
+}
+
+// A message while the agent waits for an answer
+
+/// What the agent got: the answers to its requests and the messages, in order.
+fn heard(launcher: &Arc<FakeLauncher>) -> Vec<String> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter_map(|message| {
+            let params = &message["params"];
+            match method(message) {
+                Some("session/prompt") => {
+                    Some(format!("prompt: {}", text(&params["prompt"][0]["text"])))
+                }
+                Some("_session/steering") => {
+                    Some(format!("message: {}", text(&params["prompt"][0]["text"])))
+                }
+                Some("_session/steer") => Some(format!("message: {}", text(&params["message"]))),
+                Some(_) => None,
+                None => {
+                    let result = &message["result"];
+                    let content = &result["content"];
+                    let answer = [
+                        &result["outcome"]["optionId"],
+                        &content["value"],
+                        &content["db__other"],
+                        &content["name"],
+                    ]
+                    .into_iter()
+                    .find_map(Value::as_str);
+                    Some(format!(
+                        "{}: {}",
+                        text(&message["id"]),
+                        answer.unwrap_or("nothing")
+                    ))
+                }
+            }
+        })
+        .collect()
+}
+
+fn shown_placeholder(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> String {
+    draw(cx);
+    let composer = view.read_with(cx, |view, _| view.composer.clone());
+    composer
+        .update(cx, |composer, cx| composer.placeholder_text(cx))
+        .unwrap_or_default()
+}
+
+const REFUSING_PLACEHOLDER: &str = "Send a message to refuse and say what to do instead";
+const ANSWERING_PLACEHOLDER: &str = "Type your answer…";
+
+#[gpui::test]
+async fn a_message_refuses_what_the_agent_asks_and_says_why(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let codex_options = json!([
+        {"optionId": "allow_once", "name": "Yes, proceed", "kind": "allow_once"},
+        {"optionId": "no", "name": "No, continue without running it", "kind": "reject_once"},
+        {"optionId": "cancel", "name": "No, and tell Codex what to do differently",
+            "kind": "reject_once"},
+    ]);
+    for (harness, options) in [
+        (Harness::ClaudeCode, permission_options()),
+        (Harness::Codex, codex_options),
+        (Harness::KiroCli, permission_options()),
+    ] {
+        let launcher = asking_permission(vec![
+            ("ask-1", "execute", options.clone()),
+            ("ask-2", "execute", options),
+        ]);
+        let (view, cx) = open(harness, &launcher, &app_state, cx);
+        let usual = shown_placeholder(&view, cx);
+        type_and_send(cx, &["go"]);
+        assert_eq!(shown_placeholder(&view, cx), REFUSING_PLACEHOLDER);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(heard(&launcher), ["prompt: go"], "nothing was typed");
+
+        type_and_send(cx, &["use pnpm"]);
+        assert_eq!(
+            heard(&launcher),
+            ["prompt: go", "ask-1: no", "message: use pnpm"],
+            "{harness:?}: the first request is refused and the message follows"
+        );
+        assert_eq!(sent_messages(&view, cx), ["go", "use pnpm"]);
+        assert_eq!(composer_text(&view, cx), "");
+        view.update(cx, |view, cx| {
+            view.thread.update(cx, |thread, cx| {
+                assert_eq!(thread.permissions.len(), 1);
+                thread.answer_permission(&json!("ask-2"), Some("no".into()), cx);
+            })
+        });
+        assert_eq!(shown_placeholder(&view, cx), usual);
+    }
+}
+
+#[gpui::test]
+async fn a_message_follows_a_refusal_that_ends_the_turn(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let plan = json!([
+        {"optionId": "default", "name": "Yes, and approve edits", "kind": "allow_once"},
+        {"optionId": "no", "name": "No, keep planning", "kind": "reject_once"},
+    ]);
+    let edit = json!([
+        {"optionId": "allow_once", "name": "Yes, proceed", "kind": "allow_once"},
+        {"optionId": "cancel", "name": "No, and tell Codex what to do differently",
+            "kind": "reject_once"},
+    ]);
+    for (harness, kind, options, refusal) in [
+        (Harness::ClaudeCode, "switch_mode", plan, "ask-1: no"),
+        (Harness::Codex, "edit", edit, "ask-1: cancel"),
+    ] {
+        let launcher = asking_permission(vec![("ask-1", kind, options)]);
+        let (view, cx) = open(harness, &launcher, &app_state, cx);
+        type_and_send(cx, &["go", "/compact"]);
+        assert_eq!(
+            heard(&launcher),
+            ["prompt: go"],
+            "a command waits and answers nothing"
+        );
+        type_and_send(cx, &["use pnpm"]);
+        assert_eq!(
+            heard(&launcher),
+            ["prompt: go", refusal],
+            "{harness:?}: the message would be lost in a turn that ends"
+        );
+        assert_eq!(queued_messages(&view, cx), ["use pnpm", "/compact"]);
+
+        end_turn(&launcher, "cancelled", cx);
+        assert_eq!(
+            heard(&launcher),
+            ["prompt: go", refusal, "prompt: use pnpm"],
+            "{harness:?}"
+        );
+        assert_eq!(sent_messages(&view, cx), ["go", "use pnpm"]);
+        assert_eq!(queued_messages(&view, cx), ["/compact"]);
+    }
+}
+
+/// An omp that asks `request` on the first prompt and takes messages into the running turn.
+fn open_asking_omp<'a>(
+    request: Value,
+    app_state: &Arc<AppState>,
+    cx: &'a mut TestAppContext,
+) -> (
+    Arc<FakeLauncher>,
+    Entity<ThreadView>,
+    &'a mut VisualTestContext,
+) {
+    let launcher = Arc::new(FakeLauncher::new(
+        move |message: &Value, agent: &FakeAgentHandle| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(
+                    id,
+                    json!({"protocolVersion": 1, "_meta": {"steering": {"supported": true}}}),
+                ),
+                Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+                Some("session/prompt") => agent.ask("ask-1", "elicitation/create", request.clone()),
+                Some("_session/steering") => agent.respond(id, json!({"outcome": "injected"})),
+                _ => {}
+            }
+        },
+    ));
+    let (view, cx) = open(Harness::Omp, &launcher, app_state, cx);
+    ask_before_commands(&view, cx);
+    type_and_send(cx, &["go"]);
+    draw(cx);
+    (launcher, view, cx)
+}
+
+#[gpui::test]
+async fn a_message_refuses_what_omp_asks_and_says_why(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let mut plan = form(json!({"value": {"type": "string",
+        "enum": ["Approve and execute", "Refine plan"]}}));
+    plan["message"] = json!("Approve plan \"Cache\" and start implementation?");
+    let tool = approval_request("", &["Approve File", "Approve Once", "Deny"]);
+    for (request, refusal) in [(tool, "ask-1: Deny"), (plan, "ask-1: Refine plan")] {
+        let (launcher, view, cx) = open_asking_omp(request, &app_state, cx);
+        assert_eq!(shown_placeholder(&view, cx), REFUSING_PLACEHOLDER);
+        type_and_send(cx, &["use pnpm"]);
+        assert_eq!(
+            heard(&launcher),
+            ["prompt: go", refusal, "message: use pnpm"]
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_message_answers_a_question_that_takes_text(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (launcher, view, cx) = open_asking_omp(database_form(), &app_state, cx);
+    assert_eq!(shown_placeholder(&view, cx), ANSWERING_PLACEHOLDER);
+    type_and_send(cx, &["DuckDB"]);
+    assert_eq!(
+        heard(&launcher),
+        ["prompt: go", "ask-1: DuckDB"],
+        "the message is the answer and is not sent again"
+    );
+    assert_eq!(
+        answers_to(&launcher, "ask-1"),
+        [json!({"action": "accept", "content": {"db__other": "DuckDB"}})]
+    );
+    assert_eq!(composer_text(&view, cx), "");
+
+    let name = form(json!({"name": {"type": "string", "title": "Name", "minLength": 3}}));
+    let (launcher, view, cx) = open_asking_omp(name, &app_state, cx);
+    type_and_send(cx, &["ab"]);
+    draw(cx);
+    assert_bounds(cx, "elicitation-error");
+    assert_eq!(heard(&launcher), ["prompt: go"]);
+    assert_eq!(
+        composer_text(&view, cx),
+        "ab",
+        "an answer that is turned down is not lost"
+    );
+    type_and_send(cx, &["c"]);
+    assert_eq!(heard(&launcher), ["prompt: go", "ask-1: abc"]);
+}
+
+#[gpui::test]
+async fn a_message_leaves_other_questions_open(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let choice = form(json!({"value": {"type": "string", "enum": ["pg", "sqlite"]}}));
+    let two = form(json!({
+        "name": {"type": "string", "title": "Name"},
+        "owner": {"type": "string", "title": "Owner"},
+    }));
+    for request in [choice, two] {
+        let (launcher, view, cx) = open_asking_omp(request, &app_state, cx);
+        assert!(shown_placeholder(&view, cx).starts_with("Send follow-up…"));
+        type_and_send(cx, &["use pnpm"]);
+        assert_eq!(heard(&launcher), ["prompt: go", "message: use pnpm"]);
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.thread.read(cx).elicitations.len(), 1)
+        });
+    }
+}
+
+#[gpui::test]
+async fn a_command_answers_nothing(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = asking_permission(vec![("ask-1", "execute", permission_options())]);
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    type_and_send(cx, &["go", "/compact", "/help"]);
+    assert_eq!(heard(&launcher), ["prompt: go"]);
+
+    let (launcher, _view, cx) = open_asking_omp(database_form(), &app_state, cx);
+    type_and_send(cx, &["/model"]);
+    assert_eq!(heard(&launcher), ["prompt: go"]);
 }
 
 // Kiro's panel
@@ -3788,6 +4416,56 @@ async fn kiros_context_tab_changes_the_context(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_command_of_kiros_panel_gives_the_message_back(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = kiro();
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    let pictures = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.composer_area.read(cx).pasted_images.len()
+        })
+    };
+    open_kiro(KiroTab::Context, cx);
+    view.update_in(cx, |view, window, cx| {
+        window.focus(&view.composer.focus_handle(cx), cx)
+    });
+    cx.simulate_input("fix the build [Image #1]");
+    let area = view.read_with(cx, |view, _| view.composer_area.clone());
+    area.update(cx, |area, _| {
+        area.pasted_images.push(PastedImage {
+            number: 1,
+            image: Arc::new(gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                b"shot".to_vec(),
+            )),
+        })
+    });
+
+    click_at(cx, "kiro-context-add");
+    assert_eq!(composer_text(&view, cx), "/context add ");
+    assert_eq!(pictures(&view, cx), 0, "a command takes no pictures");
+    cx.simulate_input("src");
+    click_at(cx, "kiro-context-compact-with");
+    assert_eq!(composer_text(&view, cx), "/compact ");
+    cx.simulate_input("keep the plan");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "_kiro/session/compact").len(), 1);
+    assert_eq!(composer_text(&view, cx), "fix the build [Image #1]");
+    assert_eq!(pictures(&view, cx), 1);
+
+    click_at(cx, "kiro-context-add");
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.run_until_parked();
+    assert_eq!(
+        composer_text(&view, cx),
+        "fix the build [Image #1]",
+        "it comes back when the command is given up, too"
+    );
+    assert_eq!(pictures(&view, cx), 1);
+}
+
+#[gpui::test]
 async fn kiros_mcp_tab_opens_and_dismisses_pages(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (view, cx) = open(Harness::KiroCli, &kiro(), &app_state, cx);
@@ -3807,6 +4485,27 @@ async fn kiros_mcp_tab_opens_and_dismisses_pages(cx: &mut TestAppContext) {
     click_at(cx, "kiro-open-url-0");
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/one"));
     assert_eq!(pages(&view, cx), 0);
+}
+
+#[gpui::test]
+async fn kiros_mcp_tab_opens_only_web_pages(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = kiro();
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    open_kiro(KiroTab::Mcp, cx);
+    let before = notices(&view, cx).len();
+    launcher.agent().ask(
+        "url-3",
+        "_kiro/openExternalUrl",
+        json!({"url": "file:///Applications/Calculator.app", "serverName": "docs"}),
+    );
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "kiro-open-url-1");
+    assert!(!has_bounds(cx, "kiro-open-url-2"));
+    let notices = notices(&view, cx);
+    assert_eq!(notices.len(), before + 1);
+    assert!(notices[before].contains("file:///Applications/Calculator.app"));
 }
 
 #[gpui::test]
@@ -3966,6 +4665,8 @@ struct RecordingCli {
     terminals: Mutex<Vec<(PathBuf, Vec<String>)>>,
     written: Mutex<Vec<(String, Value)>>,
     reads: Mutex<usize>,
+    /// Settings that another session or omp's terminal has changed.
+    changed_elsewhere: Mutex<HashMap<String, Value>>,
 }
 
 impl OmpCli for RecordingCli {
@@ -3979,7 +4680,9 @@ impl OmpCli for RecordingCli {
             Value::Null
         } else {
             *self.reads.lock() += 1;
+            let changed = self.changed_elsewhere.lock().get(&argument(2)).cloned();
             match argument(2).as_str() {
+                _ if changed.is_some() => changed.unwrap_or_default(),
                 "modelRoles" => json!({"smol": "anthropic/claude-haiku-4-5"}),
                 "task.agentModelOverrides" => json!({"scout": "anthropic/claude-haiku-4-5"}),
                 "task.disabledAgents" => json!([]),
@@ -4247,6 +4950,58 @@ async fn omps_agents_are_switched_and_overridden(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn omps_agents_keep_what_was_changed_elsewhere(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, cli, _view, cx) = open_omp(&app_state, cx);
+    cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+    open_popover(cx, "omp-menu");
+    click_at(cx, "MENU_ITEM-Task agents");
+    draw(cx);
+    cli.changed_elsewhere.lock().extend([
+        ("task.disabledAgents".to_string(), json!(["reviewer"])),
+        (
+            "task.agentModelOverrides".to_string(),
+            json!({"reviewer": "openai-codex/gpt-6.3-astra", "scout": "anthropic/claude-haiku-4-5"}),
+        ),
+    ]);
+    click_at(cx, "omp-agent-enabled-0");
+    click_at(cx, "omp-agent-clear-0");
+    assert_eq!(
+        *cli.written.lock(),
+        [
+            (
+                "task.disabledAgents".to_string(),
+                json!(["reviewer", "scout"])
+            ),
+            (
+                "task.agentModelOverrides".to_string(),
+                json!({"reviewer": "openai-codex/gpt-6.3-astra"})
+            ),
+        ]
+    );
+}
+
+#[gpui::test]
+async fn omps_panel_reads_the_settings_each_time_it_opens(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, cli, _view, cx) = open_omp(&app_state, cx);
+    cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+    open_popover(cx, "omp-menu");
+    click_at(cx, "MENU_ITEM-Model roles");
+    draw(cx);
+    assert_bounds(cx, "omp-role-clear-smol");
+    click_at(cx, "omp-panel-close");
+
+    cli.changed_elsewhere
+        .lock()
+        .insert("modelRoles".into(), json!({}));
+    open_popover(cx, "omp-menu");
+    click_at(cx, "MENU_ITEM-Model roles");
+    draw(cx);
+    assert!(!has_bounds(cx, "omp-role-clear-smol"));
+}
+
+#[gpui::test]
 async fn omps_extensions_are_switched_by_provider(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (launcher, _cli, _view, cx) = open_omp(&app_state, cx);
@@ -4283,6 +5038,27 @@ async fn omps_tree_goes_to_the_clicked_entry(cx: &mut TestAppContext) {
         sent.contains("/flint-navigate") && sent.contains(r#"\"id\":\"a\""#),
         "{sent}"
     );
+}
+
+#[gpui::test]
+async fn the_text_of_a_tree_entry_goes_below_the_message(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, _cli, view, cx) = open_omp(&app_state, cx);
+    let hand_over = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.thread.update(cx, |thread, cx| {
+                thread.omp.extension.composer_text = Some("First".into());
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    };
+    hand_over(cx);
+    assert_eq!(composer_text(&view, cx), "First");
+    clear(&view, cx);
+    cx.simulate_input("fix the build");
+    hand_over(cx);
+    assert_eq!(composer_text(&view, cx), "fix the build\n\nFirst");
 }
 
 #[gpui::test]

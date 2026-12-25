@@ -584,7 +584,7 @@ impl AgentThread {
             || self.is_omp_local_command(text)
     }
 
-    fn is_command(&self, text: &str) -> bool {
+    pub(super) fn is_command(&self, text: &str) -> bool {
         text.strip_prefix('/')
             .and_then(|text| text.split_whitespace().next())
             .is_some_and(|name| self.commands.iter().any(|command| command.name == name))

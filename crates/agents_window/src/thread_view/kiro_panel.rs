@@ -107,11 +107,16 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.prefill_draft.is_none() {
+            self.prefill_draft = Some(self.draft(cx));
+        }
+        self.pasted_images.clear();
         self.composer.update(cx, |editor, cx| {
             editor.set_text(text, window, cx);
             editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
         });
         window.focus(&self.composer.focus_handle(cx), cx);
+        cx.notify();
     }
 
     pub(super) fn render_kiro_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

@@ -1210,6 +1210,37 @@ async fn a_row_chosen_before_the_harnesses_are_known_loads_once_they_are(cx: &mu
 }
 
 #[gpui::test]
+async fn a_session_shows_what_was_said_before_the_harnesses_are_known(cx: &mut TestAppContext) {
+    let launcher = agent(Harness::Codex, |_, _| false);
+    let (mut window, id) = restarted(Harness::Codex, launcher.clone(), cx).await;
+    window.view.update(&mut window.cx, |this, _| {
+        this.harnesses_detected = false;
+        for (_, command) in &mut this.installed {
+            *command = None;
+        }
+    });
+    window.click(&row(id));
+    assert_eq!(
+        shown(&window),
+        ["user: fix the build", "agent: It builds again."],
+        "the end of the conversation is there before any agent is looked for"
+    );
+    assert_eq!(status(&window), Some(ThreadStatus::Starting));
+    assert_eq!(launch_count(&launcher), 0);
+
+    window
+        .view
+        .update(&mut window.cx, |this, cx| this.detect_harnesses(cx));
+    window.draw();
+    window.expect_bounds("thread-failure");
+    assert_eq!(launch_count(&launcher), 0);
+    assert_eq!(
+        shown(&window),
+        ["user: fix the build", "agent: It builds again."]
+    );
+}
+
+#[gpui::test]
 async fn closing_a_working_session_asks_and_moves_it_to_the_history(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
     let launcher = silent_agent();
@@ -2903,6 +2934,62 @@ async fn omp_offers_the_models_of_three_providers(cx: &mut TestAppContext) {
     window.type_text("^gpt");
     assert!(window.bounds("suggestion-1").is_some());
     assert_eq!(window.bounds("suggestion-2"), None, "azure/gpt is left out");
+}
+
+#[gpui::test]
+async fn the_start_page_keeps_the_offered_model_of_omp(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent_with_models(Harness::Omp, &["anthropic/claude", "openai/gpt"]);
+    let mut window = open(app_state, launcher, cx);
+    window.click("harness-pill-omp");
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    window.click("model-choice-openai/gpt");
+    assert_eq!(start_label(&window), "Model openai/gpt");
+    add_session(&window.view, Harness::Omp, "fix the build", &mut window.cx);
+
+    let switch = |window: &mut TestWindow, model: &'static str| {
+        window.view.update(&mut window.cx, |this, cx| {
+            let session = this.active_session().expect("the session is shown");
+            session.thread.update(cx, |thread, cx| {
+                thread.set_option("model", model.into(), cx)
+            });
+        });
+        window.cx.run_until_parked();
+        window.stored(&crate::model_key(Harness::Omp))
+    };
+    // As omp's own `/model openrouter/x` does it.
+    assert_eq!(
+        switch(&mut window, "openrouter/x").as_deref(),
+        Some("openai/gpt"),
+        "a model Flint does not offer is only this session's"
+    );
+    assert_eq!(
+        switch(&mut window, "anthropic/claude").as_deref(),
+        Some("anthropic/claude")
+    );
+}
+
+#[gpui::test]
+async fn the_start_page_names_no_model_omp_would_not_get(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::Omp, |message, agent| {
+        let fails = method(message) == Some("session/new");
+        if fails {
+            agent.fail(&message["id"], "try again");
+        }
+        fails
+    });
+    let mut window = open(app_state, launcher, cx);
+    window.view.update(&mut window.cx, |this, _| {
+        this.remembered_models
+            .insert(Harness::Omp, "openrouter/x".into());
+    });
+    window.click("harness-pill-omp");
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    assert_eq!(listed_models(&mut window), Vec::<String>::new());
+    assert_eq!(start_label(&window), "Default");
 }
 
 fn ask_to_run_tests(launcher: &FakeLauncher, request: &str, session: &str) {

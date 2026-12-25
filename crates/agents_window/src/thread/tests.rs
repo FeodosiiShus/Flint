@@ -196,6 +196,20 @@ fn streaming_turn(message: &Value, agent: &FakeAgentHandle) {
 }
 
 #[gpui::test]
+async fn an_agent_process_is_started_in_the_background(cx: &mut TestAppContext) {
+    let launcher = agent(|message, agent| {
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let _thread = start(&launcher, None, None, cx);
+    assert!(
+        launcher.launched.lock().is_empty(),
+        "starting a thread does not make the process on the foreground"
+    );
+    cx.run_until_parked();
+    assert_eq!(launcher.launched.lock().len(), 1);
+}
+
+#[gpui::test]
 async fn a_turn_streams_into_the_thread(cx: &mut TestAppContext) {
     let launcher = agent(streaming_turn);
     let thread = start(&launcher, Some("use each customer's currency"), None, cx);
@@ -1274,7 +1288,7 @@ fn command_names(thread: &AgentThread) -> Vec<String> {
 #[gpui::test]
 async fn flint_offers_to_show_notices(cx: &mut TestAppContext) {
     let launcher = agent(|_, _| {});
-    start(&launcher, None, None, cx);
+    let _thread = start(&launcher, None, None, cx);
     cx.run_until_parked();
     let initialize = requests(&launcher, "initialize");
     let capabilities = &initialize[0]["params"]["clientCapabilities"];

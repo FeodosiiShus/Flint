@@ -132,9 +132,7 @@ impl Focusable for ModelHub {
 impl ModelHub {
     fn new(thread: Entity<AgentThread>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         thread.update(cx, |thread, cx| {
-            if thread.omp.config.is_none() && !thread.omp.loading {
-                thread.refresh_omp_config(cx);
-            }
+            thread.refresh_omp_config(cx);
             thread.load_omp_catalog(cx);
         });
         let search = cx.new(|cx| {
