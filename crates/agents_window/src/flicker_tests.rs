@@ -6,15 +6,16 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use chrono::{Duration as Age, Utc};
 use gpui::{
-    Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
-    TestAppContext, VisualTestContext, Window, div, px, size,
+    ClipboardItem, Context, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, ScrollDelta, ScrollWheelEvent, Styled as _, TestAppContext,
+    VisualTestContext, Window, div, point, px, size,
 };
 use serde_json::{Value, json};
 
 use crate::{
     acp::tests::{FakeAgentHandle, FakeLauncher, method},
     harness::Harness,
-    saved_sessions_tests::{agent, app, open, restart, row, say},
+    saved_sessions_tests::{agent, app, open, requests, restart, row, say},
     sidebar::tests::{TestWindow, end_turn, scroll_list, silent_agent},
     tests::window::{add_session, init},
     thread_store::{ThreadId, ThreadMetadata},
@@ -22,12 +23,14 @@ use crate::{
 
 mod frames;
 
-use frames::{Frame, Recording, click, press, record, run, run_moving};
+use frames::{Frame, Recording, click, point_at, press, record, run, run_moving};
 
 /// Longer than the pauses that answer typing, such as the search for files.
 const QUIET: Duration = Duration::from_millis(120);
 /// Longer than the numbers under the composer wait while an answer streams.
 const LONG_QUIET: Duration = Duration::from_millis(400);
+/// Longer than a tooltip waits for the mouse to rest.
+const TOOLTIP_QUIET: Duration = Duration::from_millis(700);
 const SEEDS: std::ops::Range<u64> = 0..4;
 
 /// A square that a background task takes away and puts back.
@@ -555,6 +558,85 @@ fn keys_in_the_composer_go_straight_to_their_result() {
 }
 
 #[test]
+fn the_caret_goes_with_the_letters() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        stream(&window, "Done.");
+        end_turn(&window.launcher.agent());
+        settle(&mut window);
+        press(&mut window.cx, "a");
+        settle(&mut window);
+        for keystroke in [
+            "h",
+            "i",
+            "space",
+            "y",
+            "left",
+            "right",
+            "backspace",
+            "cmd-a",
+        ] {
+            let recording = record(&mut window.cx, QUIET, |cx| press(cx, keystroke));
+            recording.assert_fills_direct(keystroke);
+            let carets = recording
+                .0
+                .iter()
+                .map(|frame| frame.caret_in("thread-composer"))
+                .collect::<Vec<_>>();
+            assert!(
+                carets.iter().all(Option::is_some),
+                "{keystroke}: the caret is always there: {carets:?}"
+            );
+            assert!(
+                recording.0.len() <= 2,
+                "{keystroke}: the letters and the caret change in one frame: {carets:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn what_is_under_the_mouse_is_marked_in_one_step() {
+    run(SEEDS, async |cx| {
+        let mut window = with_a_change(1900., cx).await;
+        let first = window.active().expect("a session");
+        let second = add_session(
+            &window.view,
+            Harness::ClaudeCode,
+            "other work",
+            &mut window.cx,
+        );
+        end_turn(&window.launcher.agent());
+        window.draw();
+        settle(&mut window);
+        click(&mut window.cx, &row(first));
+        settle(&mut window);
+        click(&mut window.cx, "toggle-review");
+        settle(&mut window);
+        for name in [
+            &row(first),
+            &row(second),
+            "agents-session-header",
+            "toggle-review",
+            "browse-session-files",
+            "open-session-folder",
+            "CLOSE_BUTTON-close-session",
+            "inspector-changes-tab",
+            "inspector-change-0",
+            "inspector-change-name-0",
+            "thread-composer",
+        ] {
+            // From a place without a tooltip, which would go before the next one comes.
+            point_at(&mut window.cx, "agents-window-content");
+            record(&mut window.cx, TOOLTIP_QUIET, |_| {});
+            let recording = record(&mut window.cx, TOOLTIP_QUIET, |cx| point_at(cx, name));
+            recording.assert_direct(&format!("the mouse on {name}"));
+            recording.assert_fills_direct(&format!("the mouse on {name}"));
+        }
+    });
+}
+
+#[test]
 fn a_long_word_wraps_in_the_composer_without_a_detour() {
     run(0..1, async |cx| {
         let mut window = working(Harness::ClaudeCode, cx).await;
@@ -712,6 +794,231 @@ fn a_stored_session_opens_without_an_empty_page() {
                 .contains("Thecachewasstale."),
             "the end of the conversation shows before the agent has loaded it"
         );
+    });
+}
+
+#[test]
+fn the_buttons_of_a_session_stay_while_a_stored_one_opens() {
+    run(SEEDS, async |cx| {
+        let loads = Arc::default();
+        let (mut window, id) = with_stored_session(&loads, cx).await;
+        let recording = record(&mut window.cx, LONG_QUIET, |cx| click(cx, &row(id)));
+        for button in [
+            "toggle-review",
+            "browse-session-files",
+            "open-session-folder",
+            "CLOSE_BUTTON-close-session",
+        ] {
+            let is_shown = recording
+                .0
+                .iter()
+                .map(|frame| frame.place(button).is_some())
+                .collect::<Vec<_>>();
+            assert!(
+                !is_shown.contains(&false),
+                "frames with {button}: {is_shown:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn stepping_to_a_stored_session_shows_no_empty_page() {
+    run(SEEDS, async |cx| {
+        let loads = Arc::default();
+        let (mut window, id) = with_stored_session(&loads, cx).await;
+        let recording = record(&mut window.cx, LONG_QUIET, |cx| press(cx, "cmd-}"));
+        assert_eq!(window.active(), Some(id));
+        let is_blank = recording
+            .0
+            .iter()
+            .map(|frame| frame.text_in("agents-window-content").is_empty())
+            .collect::<Vec<_>>();
+        assert!(
+            !is_blank.contains(&true),
+            "frames without a session: {is_blank:?}"
+        );
+        let last = recording.0.last().expect("a frame");
+        assert!(
+            last.text_in("agents-window-content")
+                .contains("Thecachewasstale."),
+            "the session the user rests on is read"
+        );
+    });
+}
+
+#[test]
+fn the_conversation_left_on_screen_takes_no_input() {
+    run(0..1, async |cx| {
+        let loads = Arc::default();
+        let (mut window, id) = with_stored_session(&loads, cx).await;
+        let previous = window.active().expect("a session");
+        let old_agent = window.launcher.agent();
+        let session_id = requests(&window.launcher, "session/prompt")
+            .last()
+            .map(|prompt| prompt["sessionId"].clone())
+            .expect("the session was prompted");
+        old_agent.ask(
+            "ask-1",
+            "session/request_permission",
+            json!({"sessionId": session_id, "toolCall": {"toolCallId": "edit"}, "options": [
+                {"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}),
+        );
+        settle(&mut window);
+        let received = old_agent.received.lock().len();
+
+        window.press("cmd-}");
+        assert_eq!(window.active(), Some(id));
+        let is_held = |window: &mut TestWindow| {
+            Frame::take(&mut window.cx)
+                .place("permission-option-0-0")
+                .is_some()
+        };
+        assert!(is_held(&mut window), "the last conversation is on screen");
+        for keystrokes in ["cmd-y", "cmd-.", "escape"] {
+            window.press(keystrokes);
+        }
+        for button in [
+            "permission-option-0-0",
+            "toggle-review",
+            "browse-session-files",
+            "thread-composer",
+        ] {
+            click(&mut window.cx, button);
+            window.draw();
+            assert_eq!(
+                old_agent.received.lock().len(),
+                received,
+                "a click on {button} reached the agent of the last session"
+            );
+        }
+        assert!(is_held(&mut window), "all of it came before the session");
+        window.press("h i enter");
+
+        assert_eq!(
+            old_agent.received.lock().len(),
+            received,
+            "nothing reached the agent of the last session"
+        );
+        window.view.read_with(&window.cx, |this, cx| {
+            let view = this.session(previous).expect("it still runs").view.read(cx);
+            assert!(!view.review_open);
+            assert_eq!(view.composer().read(cx).text(cx), "");
+        });
+    });
+}
+
+/// The text of the last prompt an agent got, and what is in the shown composer.
+fn sent_and_written(window: &TestWindow) -> (Option<String>, String) {
+    let sent = requests(&window.launcher, "session/prompt")
+        .last()
+        .and_then(|prompt| Some(prompt["prompt"][0]["text"].as_str()?.to_string()));
+    let written = window.view.read_with(&window.cx, |this, cx| {
+        let session = this.active_session().expect("the session is shown");
+        session.view.read(cx).composer().read(cx).text(cx)
+    });
+    (sent, written)
+}
+
+#[test]
+fn what_is_typed_while_a_session_opens_is_written_there() {
+    for opens in ["cmd-}", "a click"] {
+        run(SEEDS, async |cx| {
+            let loads = Arc::default();
+            let (mut window, id) = with_stored_session(&loads, cx).await;
+            // Nothing runs between the keys, so the session has no composer for any of them.
+            if opens == "cmd-}" {
+                press(&mut window.cx, opens);
+            } else {
+                click(&mut window.cx, &row(id));
+            }
+            for keystroke in ["h", "o", "backspace", "i"] {
+                press(&mut window.cx, keystroke);
+            }
+            settle(&mut window);
+            assert_eq!(window.active(), Some(id));
+            assert_eq!(
+                sent_and_written(&window),
+                (Some("other work".into()), "hi".into()),
+                "after {opens}"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_message_sent_while_a_session_opens_waits_for_it() {
+    run(SEEDS, async |cx| {
+        let loads = Arc::default();
+        let (mut window, _) = with_stored_session(&loads, cx).await;
+        press(&mut window.cx, "cmd-}");
+        for keystroke in ["h", "i", "enter", "y", "o"] {
+            press(&mut window.cx, keystroke);
+        }
+        settle(&mut window);
+        assert_eq!(
+            sent_and_written(&window),
+            (Some("other work".into()), "yo".into()),
+            "the session is not there yet"
+        );
+        finish_load(&loads);
+        settle(&mut window);
+        assert_eq!(sent_and_written(&window), (Some("hi".into()), "yo".into()));
+    });
+}
+
+#[test]
+fn what_is_pasted_while_a_session_opens_goes_with_the_message() {
+    run(SEEDS, async |cx| {
+        let loads = Arc::default();
+        let (mut window, _) = with_stored_session(&loads, cx).await;
+        window
+            .cx
+            .write_to_clipboard(ClipboardItem::new_string("a long text".into()));
+        for keystroke in ["cmd-}", "cmd-v", "space"] {
+            press(&mut window.cx, keystroke);
+        }
+        let image = Image::from_bytes(ImageFormat::Png, b"a screenshot".to_vec());
+        window
+            .cx
+            .write_to_clipboard(ClipboardItem::new_image(&image));
+        for keystroke in ["cmd-v", "enter"] {
+            press(&mut window.cx, keystroke);
+        }
+        settle(&mut window);
+        finish_load(&loads);
+        settle(&mut window);
+        let prompts = requests(&window.launcher, "session/prompt");
+        let content = prompts
+            .last()
+            .and_then(|prompt| prompt["prompt"].as_array())
+            .expect("the message was sent");
+        assert!(
+            content
+                .iter()
+                .any(|block| block["text"] == "a long text [Image #1]"),
+            "{content:?}"
+        );
+        assert!(
+            content.iter().any(|block| block["type"] == "image"),
+            "{content:?}"
+        );
+    });
+}
+
+#[test]
+fn what_is_typed_in_a_session_the_user_leaves_is_kept_there() {
+    run(0..1, async |cx| {
+        let loads = Arc::default();
+        let (mut window, id) = with_stored_session(&loads, cx).await;
+        for keystroke in ["cmd-}", "h", "i", "cmd-}"] {
+            press(&mut window.cx, keystroke);
+        }
+        settle(&mut window);
+        assert_ne!(window.active(), Some(id));
+        click(&mut window.cx, &row(id));
+        settle(&mut window);
+        assert_eq!(sent_and_written(&window).1, "hi");
     });
 }
 
@@ -893,16 +1200,6 @@ fn an_opening_panel_leaves_no_hole_in_the_window() {
         let opened = record(&mut window.cx, QUIET, |cx| click(cx, "toggle-review"));
         assert!(opened.0.len() > 3, "the panel comes in over several frames");
         assert_has_an_island(&opened, "review-slot");
-        for frame in opened
-            .0
-            .iter()
-            .filter(|frame| frame.place("review-slot").is_some())
-        {
-            assert!(
-                frame.place("inspector-tree-README.md").is_some(),
-                "the tree has its files from the first frame on"
-            );
-        }
         record(&mut window.cx, QUIET, |cx| press(cx, "cmd-shift-r"));
         let reopened = record(&mut window.cx, QUIET, |cx| press(cx, "cmd-shift-r"));
         assert_has_an_island(&reopened, "review-slot");
@@ -915,6 +1212,51 @@ fn an_opening_panel_leaves_no_hole_in_the_window() {
         );
         assert_has_an_island(&sidebar, "agents-window-sidebar");
     });
+}
+
+#[test]
+fn an_opening_panel_has_its_files_from_the_first_frame_on() {
+    run(SEEDS, async |cx| {
+        let mut window = with_a_change(1900., cx).await;
+        let opened = record(&mut window.cx, QUIET, |cx| click(cx, "toggle-review"));
+        let has_files = opened
+            .0
+            .iter()
+            .filter(|frame| frame.place("review-slot").is_some())
+            .map(|frame| frame.place("inspector-tree-README.md").is_some())
+            .collect::<Vec<_>>();
+        assert!(
+            !has_files.is_empty() && !has_files.contains(&false),
+            "frames with the files: {has_files:?}"
+        );
+    });
+}
+
+/// Tests draw again at once when a frame turns out to be out of date, so a recording has only
+/// the second one. On screen both would show.
+#[test]
+fn the_panel_has_its_width_the_first_time_it_is_drawn() {
+    for width in [900., 1020.] {
+        run(0..1, async |cx| {
+            let mut window = with_a_change(width, cx).await;
+            let view = window.view.read_with(&window.cx, |this, _| {
+                this.active_session().expect("a session").view.clone()
+            });
+            for keystroke in ["cmd-shift-r", "cmd-alt-j", "cmd-alt-j"] {
+                view.update(&mut window.cx, |view, _| view.placements.clear());
+                press(&mut window.cx, keystroke);
+                settle(&mut window);
+                let placements = view.read_with(&window.cx, |view, _| view.placements.clone());
+                assert!(!placements.is_empty(), "{keystroke} at {width} draws it");
+                assert!(
+                    placements
+                        .iter()
+                        .all(|placement| Some(placement) == placements.last()),
+                    "{keystroke} at {width}: {placements:?}"
+                );
+            }
+        });
+    }
 }
 
 #[test]
@@ -1000,5 +1342,43 @@ fn a_file_the_agent_changes_stays_in_its_place_in_the_panel() {
         recording.assert_steady("the open file is written");
         let last = recording.0.last().expect("a frame");
         assert!(last.text_in("inspector-file-body").contains("line7"));
+    });
+}
+
+#[test]
+fn a_file_the_agent_changes_stays_where_the_user_scrolled_it() {
+    run(SEEDS, async |cx| {
+        let mut window = with_a_change(1900., cx).await;
+        let fs = window.app_state.fs.clone();
+        let write = async |count: usize| {
+            fs.as_fake()
+                .insert_file("/code/app/src/main.rs", lines(0..count).into_bytes())
+                .await;
+        };
+        write(300).await;
+        click(&mut window.cx, "toggle-review");
+        settle(&mut window);
+        click(&mut window.cx, "inspector-change-name-0");
+        settle(&mut window);
+        let first = Frame::take(&mut window.cx).text_in("inspector-file-body");
+        let position = window.expect_bounds("inspector-file-body").center();
+        window.cx.simulate_event(ScrollWheelEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+            ..Default::default()
+        });
+        settle(&mut window);
+        let before = Frame::take(&mut window.cx).text_in("inspector-file-body");
+        assert_ne!(before, first, "it is scrolled");
+        write(302).await;
+        let recording = record(&mut window.cx, LONG_QUIET, |_| {
+            window
+                .launcher
+                .agent()
+                .update("s", edit("edit", &lines(0..300), &lines(0..302)));
+        });
+        for frame in &recording.0 {
+            assert_eq!(frame.text_in("inspector-file-body"), before);
+        }
     });
 }

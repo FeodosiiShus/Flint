@@ -506,7 +506,9 @@ impl GitToolWindow {
         let dropdown = self.dropdown_state(cx);
         HeaderSnapshot {
             tabs,
-            active: self.focus_handle.contains_focused(window, cx),
+            // In the tool window's first frame `contains_focused` doesn't know its elements yet.
+            active: self.focus_handle.contains_focused(window, cx)
+                || Focusable::focus_handle(self, cx).is_focused(window),
             focus_handle: self.focus_handle.clone(),
             header_height: ui::panel_header_height(cx),
             can_open_log_tab: self.has_repositories(cx),

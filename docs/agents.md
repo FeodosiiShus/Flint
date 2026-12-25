@@ -22,6 +22,8 @@ Agents use the login of their own CLI. If you aren't signed in, the session show
 
 If Flint says that Claude Code or Codex was not found although it is installed, check that `npx` or the adapter is on your `PATH` too.
 
+After Flint starts, the agents wait until your login shell has run, for ten seconds at most. You can read the conversation and write a message meanwhile.
+
 ## Start a session
 
 1. Choose the agent, the model and the folder. The folder is filled in with the project you came from in the editor, or else with the one you used last.
