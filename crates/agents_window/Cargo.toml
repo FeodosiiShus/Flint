@@ -37,6 +37,7 @@ http_client.workspace = true
 language.workspace = true
 log.workspace = true
 markdown.workspace = true
+memchr.workspace = true
 menu.workspace = true
 node_runtime.workspace = true
 parking_lot.workspace = true
