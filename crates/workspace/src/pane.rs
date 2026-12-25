@@ -475,6 +475,18 @@ pub struct Pane {
     welcome_page: Option<Entity<crate::welcome::WelcomePage>>,
 
     pub in_center_group: bool,
+    /// In the order of their tabs.
+    pub(crate) unopened_tabs: Vec<UnopenedTab>,
+}
+
+/// A tab of the last session whose file couldn't be opened. It isn't shown, but stored with the
+/// others, so that the next launch tries again.
+pub(crate) struct UnopenedTab {
+    pub(crate) index: usize,
+    pub(crate) pinned: bool,
+    pub(crate) kind: Arc<str>,
+    pub(crate) item_id: crate::ItemId,
+    pub(crate) item: crate::item::UnopenedItem,
 }
 
 pub struct ActivationHistoryEntry {
@@ -651,6 +663,7 @@ impl Pane {
             project_item_restoration_data: HashMap::default(),
             welcome_page: None,
             in_center_group: false,
+            unopened_tabs: Vec::new(),
         }
     }
 

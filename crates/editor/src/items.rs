@@ -55,7 +55,7 @@ use util::{
     paths::{PathExt, UrlExt as _},
     rel_path::RelPath,
 };
-use workspace::item::{Dedup, ItemSettings, SerializableItem, TabContentParams};
+use workspace::item::{Dedup, ItemSettings, SerializableItem, TabContentParams, UnopenedItem};
 use workspace::{
     CollaboratorId, ItemId, ItemNavHistory, OpenOptions, OpenVisible, ToolbarItemLocation, ViewId,
     Workspace, WorkspaceId,
@@ -1440,7 +1440,30 @@ impl SerializableItem for Editor {
                                 .log_err();
                             buffer
                         }
-                        (buffer, None) => buffer?,
+                        (Ok(buffer), None) => buffer,
+                        (Err(error), None) => {
+                            let fs = project.read_with(cx, |project, _| project.fs().clone());
+                            // A file that was deleted loses its tab.
+                            if matches!(fs.metadata(&abs_path).await, Ok(None)) {
+                                return Err(error);
+                            }
+                            return Err(UnopenedItem {
+                                abs_path: abs_path.clone(),
+                                error: error.root_cause().to_string().into(),
+                                save: Arc::new(move |item_id, workspace_id, cx| {
+                                    let db = EditorDb::global(cx);
+                                    let editor = SerializedEditor {
+                                        abs_path: Some(abs_path.clone()),
+                                        ..Default::default()
+                                    };
+                                    cx.background_spawn(async move {
+                                        db.save_serialized_editor(item_id, workspace_id, editor)
+                                            .await
+                                    })
+                                }),
+                            }
+                            .into());
+                        }
                     };
 
                     cx.update(|window, cx| {
