@@ -80,6 +80,25 @@ actions!(
         ScrollToPreviousPrompt,
         /// Scrolls to the next message you sent.
         ScrollToNextPrompt,
+        PickOption1,
+        PickOption2,
+        PickOption3,
+        PickOption4,
+        PickOption5,
+        PickOption6,
+        PickOption7,
+        PickOption8,
+        PickOption9,
+        AltPickOption1,
+        AltPickOption2,
+        AltPickOption3,
+        AltPickOption4,
+        AltPickOption5,
+        AltPickOption6,
+        AltPickOption7,
+        AltPickOption8,
+        AltPickOption9,
+        DismissElicitation,
     ]
 );
 
@@ -383,6 +402,25 @@ impl ThreadView {
         }
     }
 
+    fn pick_option_number(
+        &mut self,
+        digit: usize,
+        plain: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if plain && !self.composer.read(cx).text(cx).trim().is_empty() {
+            cx.propagate();
+            return;
+        }
+        let picked = self
+            .composer_area
+            .update(cx, |area, cx| area.pick_option_number(digit, window, cx));
+        if !picked {
+            cx.propagate();
+        }
+    }
+
     /// Listens to the keys that scroll the transcript.
     fn with_scroll_actions(&self, element: Div) -> Div {
         fn scrolls<A: gpui::Action>(
@@ -646,6 +684,63 @@ impl Render for ThreadView {
             }))
             .on_action(cx.listener(|this, _: &RejectOnce, _, cx| {
                 this.answer_permission(PermissionOptionKind::RejectOnce, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DismissElicitation, window, cx| {
+                window.focus(&this.composer.focus_handle(cx), cx);
+            }))
+            .on_action(cx.listener(|this, _: &PickOption1, window, cx| {
+                this.pick_option_number(1, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PickOption2, window, cx| {
+                this.pick_option_number(2, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PickOption3, window, cx| {
+                this.pick_option_number(3, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PickOption4, window, cx| {
+                this.pick_option_number(4, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PickOption5, window, cx| {
+                this.pick_option_number(5, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PickOption6, window, cx| {
+                this.pick_option_number(6, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PickOption7, window, cx| {
+                this.pick_option_number(7, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PickOption8, window, cx| {
+                this.pick_option_number(8, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PickOption9, window, cx| {
+                this.pick_option_number(9, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption1, window, cx| {
+                this.pick_option_number(1, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption2, window, cx| {
+                this.pick_option_number(2, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption3, window, cx| {
+                this.pick_option_number(3, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption4, window, cx| {
+                this.pick_option_number(4, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption5, window, cx| {
+                this.pick_option_number(5, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption6, window, cx| {
+                this.pick_option_number(6, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption7, window, cx| {
+                this.pick_option_number(7, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption8, window, cx| {
+                this.pick_option_number(8, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption9, window, cx| {
+                this.pick_option_number(9, false, window, cx)
             }))
             .relative()
             .size_full()

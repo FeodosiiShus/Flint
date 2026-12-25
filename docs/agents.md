@@ -38,7 +38,7 @@ Flint remembers the agent, and the model and the effort you chose for each agent
 
 Flint keeps the list of models of each agent, so it shows at once. It fetches the lists of all installed agents the first time you open this page, so only the very first list takes as long as the agent needs to start. After that it updates the list of the chosen agent in the background, at most once an hour while you are on this page, and sooner if you open an older list, installed another version of the agent, or signed in to Codex or omp again. If you have the list open, you see the new models the next time you open it. If the agent doesn't answer, the old list stays, and Retry at the bottom of the list tries again.
 
-For omp, Flint offers the models of Anthropic, OpenAI and OpenCode Go. OpenAI (ChatGPT) are the models of a ChatGPT subscription. An old session with a model of another provider goes on with it.
+For omp, Flint offers the models of Anthropic, OpenAI and OpenCode Go. OpenAI (ChatGPT) are the models of a ChatGPT subscription. An old session with a model of another provider goes on with it, and the start page never chooses such a model for a new session.
 
 Kiro CLI loads its models from its service, so its list can take some seconds, also in a session that has just started. If the models don't come, or Kiro doesn't offer the one you chose, the session says so. `kiro-cli chat --list-models` in a terminal shows what Kiro itself gets.
 
@@ -88,7 +88,7 @@ When an agent asks, its question appears as a card in the conversation, and the 
 
 ## Usage limits
 
-The line under the message field shows how much of your subscription is used and when each limit resets. Current versions of the Claude Code and Codex adapters report this themselves. If they have no numbers yet, it says "No usage data", and "Not up to date, from 14:05" means that they are more than a few minutes old and when they came.
+The line under the message field shows how much of your subscription is used and when each limit resets. Current versions of the Claude Code and Codex adapters report this themselves. If they have no numbers yet, it says "No usage data". If they could not be read again, for Kiro CLI and omp too, the last numbers stay and "Not up to date, from 14:05" says when they came.
 
 With an older adapter, Flint reads the numbers with the agent's own login. For Claude Code, macOS may then ask you to allow access to the Keychain. To avoid that, update the adapter with the command from [What to install](#what-to-install).
 
@@ -100,8 +100,11 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 - `↑` in the first line of the message field brings back your earlier prompts, without their pictures. `↓` in the last line goes the other way, and ends at the text you haven't sent.
 - The plus button attaches any files. You can also paste them, copied in Finder, or drop them on the message field. PNG, JPEG, GIF and WebP pictures go along as images and show above the text, where you can remove them. Any other file is mentioned with its path, and the agent reads it from there.
 - Paste a screenshot or a copied picture to attach it.
-- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, move, remove or send a waiting message at once. Click the conversation and press `Tab` to reach the buttons that move it. While you edit a message, you can paste more pictures into it or remove those it has. An agent's command, such as `/compact`, always waits for the end of the turn. If you stop the agent, waiting messages stay there until you send them, also when the agent is started again. A message you type after that goes out before them.
+- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, move, remove or send a waiting message at once. Click the conversation and press `Tab` to reach the buttons that move it. While you edit a message, you can paste more pictures into it or remove those it has. An agent's command, such as `/compact`, always waits for the end of the turn, and so does a message with a keyword such as `ultrathink` or `orchestrate`, because the agent acts on keywords only at the start of a turn. If you stop the agent, waiting messages stay there until you send them, also when the agent is started again. A message you type after that goes out before them.
 - If an agent no longer has the session, for example because Claude Code's process ended, Flint loads it again and sends your message once more. If that fails, the session says why and offers Retry.
+- A message you send while the agent waits for an approval refuses that request and tells it what you wrote instead; while it waits for a question that takes a typed answer, your message is the answer. In a question with several fields, Enter goes to the next unanswered one, a single choice takes either an option or your own answer, and the Submit button says how many questions are still unanswered.
+- A command that a panel puts in the message field puts your draft back when you send it or clear the field.
+- A page request shows its address, opens only web pages, and leaves the address in the conversation to open it again.
 
 The files and pictures also work on the page where you start a session. The lists behind `/`, `@`, `$` and `^` need a running agent.
 
@@ -166,6 +169,11 @@ To copy the address of a link in an answer, right-click it and choose Copy Link.
 | `⇧Enter`          | Start a new line                        |
 | `⇧Tab`            | Change the mode                         |
 | `↑`, `↓`          | Earlier prompts, in the first or last line of the message |
+| `⌘Y`, `⌘⌥Y`       | Allow the first waiting approval once, or always |
+| `⌘⌥Z`             | Refuse the first waiting approval       |
+| `1`–`9`           | Pick an option of the open question while the message field is empty |
+| `⌥1`–`⌥9`         | Pick an option of the open question anywhere |
+| `Esc` in a question | Return to the message field          |
 | `Esc`, `⌘.`       | Stop the agent                          |
 | `⇧⌘R`             | Review the changes                      |
 

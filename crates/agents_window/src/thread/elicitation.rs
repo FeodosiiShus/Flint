@@ -9,6 +9,7 @@
 //! `<question>_custom` property that names its question in `_meta`, or by its
 //! key when the marker is absent, and gives its options a preview there.
 
+use agent_client_protocol_schema::v1::PermissionOptionKind;
 use gpui::{Context, SharedString};
 use serde_json::{Map, Value};
 use util::ResultExt as _;
@@ -26,7 +27,18 @@ const TOOL_APPROVAL_PREFIX: &str = "Allow tool: ";
 const TOOL_APPROVAL_FIELD: &str = "value";
 const APPROVE_ONCE_VALUES: [&str; 2] = ["Approve", "Approve Once"];
 const DENY_VALUE: &str = "Deny";
+const PLAN_APPROVE_VALUE: &str = "Approve and execute";
+const PLAN_REFINE_VALUE: &str = "Refine plan";
 const UNNAMED_OMP_FORM: &str = "Fill in the form";
+
+pub(crate) fn is_web_address(address: &str) -> bool {
+    let lower = address.trim().to_ascii_lowercase();
+    ["http://", "https://"].iter().any(|scheme| {
+        lower
+            .strip_prefix(scheme)
+            .is_some_and(|rest| !rest.trim().is_empty() && !rest.starts_with('/'))
+    })
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolApproval {
@@ -169,11 +181,17 @@ impl Elicitation {
                 .and_then(Value::as_str)
                 .filter(|url| !url.trim().is_empty())
                 .ok_or_else(|| "the elicitation has no url".to_string())?;
+            let url = url.trim();
+            if !is_web_address(url) {
+                return Err(format!(
+                    "Flint only opens http and https addresses, not {url}"
+                ));
+            }
             return Ok(Self {
                 request_id,
                 message: message.into(),
                 kind: ElicitationKind::Url {
-                    url: url.trim().to_string().into(),
+                    url: url.to_string().into(),
                     elicitation_id: id_of("elicitationId"),
                 },
                 session_id,
@@ -231,6 +249,80 @@ impl Elicitation {
             details: details.trim().to_string().into(),
             approval: Map::from_iter([(field.key.clone(), Value::String(approve.value.clone()))]),
         })
+    }
+
+    pub fn approval_option(
+        &self,
+        kind: PermissionOptionKind,
+    ) -> Option<(&ElicitationField, &ChoiceOption)> {
+        self.tool_approval()?;
+        let (field, options) = self.single_pick()?;
+        let option = match kind {
+            PermissionOptionKind::AllowOnce => options
+                .iter()
+                .find(|option| APPROVE_ONCE_VALUES.contains(&option.value.as_str())),
+            PermissionOptionKind::AllowAlways => options.iter().find(|option| {
+                !APPROVE_ONCE_VALUES.contains(&option.value.as_str()) && option.value != DENY_VALUE
+            }),
+            PermissionOptionKind::RejectOnce => {
+                options.iter().find(|option| option.value == DENY_VALUE)
+            }
+            _ => None,
+        }?;
+        Some((field, option))
+    }
+
+    pub fn refusal_option(&self) -> Option<(&ElicitationField, &ChoiceOption)> {
+        if self.tool_approval().is_some() {
+            self.approval_option(PermissionOptionKind::RejectOnce)
+        } else {
+            let (field, options) = self.single_pick()?;
+            options
+                .iter()
+                .find(|option| option.value == PLAN_APPROVE_VALUE)?;
+            let option = options
+                .iter()
+                .find(|option| option.value == PLAN_REFINE_VALUE)?;
+            Some((field, option))
+        }
+    }
+
+    pub fn refusal_content(&self) -> Option<Map<String, Value>> {
+        let (field, option) = self.refusal_option()?;
+        Some(Map::from_iter([(
+            field.key.clone(),
+            Value::String(option.value.clone()),
+        )]))
+    }
+
+    pub fn takes_text_answer(&self) -> bool {
+        let [field] = self.fields() else {
+            return false;
+        };
+        match &field.input {
+            FieldInput::Text { .. } | FieldInput::Number { .. } => true,
+            FieldInput::Choice { .. } | FieldInput::MultiChoice { .. } => field.other_key.is_some(),
+            FieldInput::Boolean { .. } => false,
+        }
+    }
+
+    pub fn text_answer(&self, text: &str) -> Result<Map<String, Value>, String> {
+        let [field] = self.fields() else {
+            return Err("the form asks more than one question".to_string());
+        };
+        let (values, other) = match &field.input {
+            FieldInput::Text { .. } | FieldInput::Number { .. } => {
+                (vec![FieldValue::Text(text.to_string())], String::new())
+            }
+            FieldInput::Choice { .. } if field.other_key.is_some() => {
+                (vec![FieldValue::Choice(None)], text.to_string())
+            }
+            FieldInput::MultiChoice { .. } if field.other_key.is_some() => {
+                (vec![FieldValue::MultiChoice(Vec::new())], text.to_string())
+            }
+            _ => return Err("the question cannot be answered with text".to_string()),
+        };
+        self.content(&values, &[other])
     }
 
     /// A form that is one yes-or-no question, such as an extension's

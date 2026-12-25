@@ -1093,7 +1093,7 @@ fn offered_provider(model: &str) -> Option<&'static str> {
 }
 
 /// Whether `model`, a `provider/id`, is offered. A session that runs another one goes on with it.
-pub(super) fn is_offered_model(model: &str) -> bool {
+pub(crate) fn is_offered_model(model: &str) -> bool {
     !model.contains('/') || offered_provider(model).is_some()
 }
 
@@ -1121,9 +1121,73 @@ pub struct OmpState {
     pub extension: extension::ExtensionState,
     pub scheduling: scheduling::SchedulingState,
     /// Settings that still have to be written, oldest first.
-    unsaved_settings: Vec<(&'static str, Value)>,
+    unsaved_settings: Vec<OmpSettingChange>,
     saves_settings: bool,
     _load: Option<Task<()>>,
+}
+
+#[derive(Debug, Clone)]
+struct OmpSettingChange {
+    key: &'static str,
+    entry: String,
+    value: Option<Value>,
+}
+
+impl OmpSettingChange {
+    fn apply(&self, current: Value) -> Value {
+        match self.key {
+            MODEL_ROLES_KEY | AGENT_MODELS_KEY => {
+                let mut entries = current.as_object().cloned().unwrap_or_default();
+                match &self.value {
+                    Some(value) => {
+                        entries.insert(self.entry.clone(), value.clone());
+                    }
+                    None => {
+                        entries.remove(&self.entry);
+                    }
+                }
+                Value::Object(entries)
+            }
+            DISABLED_AGENTS_KEY => {
+                let enabled = self.value.as_ref().and_then(Value::as_bool).unwrap_or(true);
+                let mut agents = current
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|agent| *agent != self.entry)
+                    .map(ToOwned::to_owned)
+                    .collect::<Vec<_>>();
+                if !enabled {
+                    agents.push(self.entry.clone());
+                }
+                json!(agents)
+            }
+            _ => Value::Null,
+        }
+    }
+}
+
+async fn write_omp_change(cli: Arc<dyn OmpCli>, change: OmpSettingChange) -> Result<()> {
+    let current = cli
+        .run(vec![
+            "config".into(),
+            "get".into(),
+            change.key.into(),
+            "--json".into(),
+        ])
+        .await?;
+    let current = config_value(&current)?;
+    let value = change.apply(current);
+    cli.run(vec![
+        "config".into(),
+        "set".into(),
+        change.key.into(),
+        value.to_string(),
+        "--json".into(),
+    ])
+    .await?;
+    Ok(())
 }
 
 impl OmpState {
@@ -1884,14 +1948,14 @@ impl AgentThread {
     /// Saves a setting. omp rewrites its whole settings file each time, so
     /// one write waits for the other, and only the newest value of a setting
     /// is written.
-    fn write_omp_setting(&mut self, key: &'static str, value: Value, cx: &mut Context<Self>) {
+    fn write_omp_setting(&mut self, change: OmpSettingChange, cx: &mut Context<Self>) {
         let Some(cli) = self.omp.cli.clone() else {
             return;
         };
         self.omp
             .unsaved_settings
-            .retain(|(unsaved, _)| *unsaved != key);
-        self.omp.unsaved_settings.push((key, value));
+            .retain(|queued| queued.key != change.key || queued.entry != change.entry);
+        self.omp.unsaved_settings.push(change);
         if self.omp.saves_settings {
             return;
         }
@@ -1913,19 +1977,11 @@ impl AgentThread {
                     cx.notify();
                     None
                 });
-                let Ok(Some((key, value))) = next else {
+                let Ok(Some(change)) = next else {
                     return;
                 };
-                let result = cli
-                    .run(vec![
-                        "config".into(),
-                        "set".into(),
-                        key.into(),
-                        value.to_string(),
-                        "--json".into(),
-                    ])
-                    .await;
-                if let Err(error) = result {
+                let key = change.key;
+                if let Err(error) = write_omp_change(cli.clone(), change).await {
                     failure = Some(format!("Could not save {key}: {error:#}").into());
                 }
             }
@@ -1950,8 +2006,14 @@ impl AgentThread {
                 config.roles.remove(role);
             }
         }
-        let roles = Value::Object(config.roles.clone());
-        self.write_omp_setting(MODEL_ROLES_KEY, roles, cx);
+        self.write_omp_setting(
+            OmpSettingChange {
+                key: MODEL_ROLES_KEY,
+                entry: role.to_string(),
+                value: model.clone().map(Value::String),
+            },
+            cx,
+        );
         if role == "default"
             && let Some(model) = model
         {
@@ -1970,18 +2032,24 @@ impl AgentThread {
         let Some(config) = self.omp.config.as_mut() else {
             return;
         };
-        match model {
+        match &model {
             Some(model) => {
                 config
                     .agent_models
-                    .insert(agent.to_string(), Value::String(model));
+                    .insert(agent.to_string(), Value::String(model.clone()));
             }
             None => {
                 config.agent_models.remove(agent);
             }
         }
-        let overrides = Value::Object(config.agent_models.clone());
-        self.write_omp_setting(AGENT_MODELS_KEY, overrides, cx);
+        self.write_omp_setting(
+            OmpSettingChange {
+                key: AGENT_MODELS_KEY,
+                entry: agent.to_string(),
+                value: model.map(Value::String),
+            },
+            cx,
+        );
         cx.notify();
     }
 
@@ -1993,8 +2061,14 @@ impl AgentThread {
         if !enabled {
             config.disabled_agents.push(agent.to_string());
         }
-        let disabled = json!(config.disabled_agents);
-        self.write_omp_setting(DISABLED_AGENTS_KEY, disabled, cx);
+        self.write_omp_setting(
+            OmpSettingChange {
+                key: DISABLED_AGENTS_KEY,
+                entry: agent.to_string(),
+                value: Some(Value::Bool(enabled)),
+            },
+            cx,
+        );
         cx.notify();
     }
 
@@ -2155,6 +2229,7 @@ impl AgentThread {
     /// Picks the session back up after it went on in the terminal: omp
     /// replays it, with what was done there.
     pub fn pick_up_from_terminal(&mut self, cx: &mut Context<Self>) {
+        self.refresh_omp_config(cx);
         let Some(session_id) = self.session_id.clone() else {
             return;
         };

@@ -2396,6 +2396,18 @@ impl AgentThread {
                 .log_err();
             return true;
         };
+        if !crate::thread::elicitation::is_web_address(&url) {
+            let reason = format!("Flint only opens http and https addresses, not {url}");
+            self.push_notice(
+                format!("Kiro asked to open a page Flint cannot show: {url}"),
+                true,
+            );
+            connection
+                .respond_error(request_id, -32602, &reason)
+                .log_err();
+            cx.notify();
+            return true;
+        }
         let server = text(params, "serverName");
         if let Some(kiro) = self.kiro.as_mut()
             && !kiro.external_urls.iter().any(|known| known.url == url)

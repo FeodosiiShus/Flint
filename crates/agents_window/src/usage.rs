@@ -187,6 +187,7 @@ pub struct UsageMonitor {
     fetches: u64,
     /// The latest fetch each harness has answered.
     answered_fetches: HashMap<Harness, u64>,
+    answered_at: HashMap<Harness, DateTime<Utc>>,
     sources: Arc<UsageSources>,
     _refresh: Task<()>,
 }
@@ -219,6 +220,7 @@ impl UsageMonitor {
             read_from_sign_in: HashSet::default(),
             fetches: 0,
             answered_fetches: HashMap::default(),
+            answered_at: HashMap::default(),
             sources: Arc::new(sources),
             _refresh: refresh,
         }
@@ -226,6 +228,10 @@ impl UsageMonitor {
 
     pub fn state(&self, harness: Harness) -> &UsageState {
         self.states.get(&harness).unwrap_or(&UsageState::Loading)
+    }
+
+    pub fn answered_at(&self, harness: Harness) -> Option<DateTime<Utc>> {
+        self.answered_at.get(&harness).copied()
     }
 
     /// Polls exactly these harnesses from now on, fetching the new ones now.
@@ -309,7 +315,10 @@ impl UsageMonitor {
         }
         *answered = fetch;
         let state = match result {
-            Ok(report) => UsageState::Ready(report),
+            Ok(report) => {
+                self.answered_at.insert(harness, Utc::now());
+                UsageState::Ready(report)
+            }
             Err(error) => {
                 if matches!(error, UsageError::NeedsUser(_)) {
                     self.waiting_for_user.insert(harness);
