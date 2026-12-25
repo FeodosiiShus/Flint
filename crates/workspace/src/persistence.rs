@@ -2103,6 +2103,14 @@ impl WorkspaceDb {
         ))?(pane_id)
     }
 
+    /// The IDs of all items that the stored panes of a workspace name.
+    pub(crate) fn stored_item_ids(&self, workspace_id: WorkspaceId) -> Result<HashSet<ItemId>> {
+        let item_ids = self.select_bound(sql!(
+            SELECT item_id FROM items WHERE workspace_id = ?
+        ))?(workspace_id)?;
+        Ok(item_ids.into_iter().collect())
+    }
+
     fn save_items(
         conn: &Connection,
         workspace_id: WorkspaceId,
