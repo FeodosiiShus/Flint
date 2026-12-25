@@ -298,7 +298,9 @@ impl EditorconfigStore {
         cx.spawn(async move |this, cx| {
             let _watcher_task = watcher_task;
             while let Some(content) = config_rx.next().await {
-                let content = Some(content).filter(|c| !c.is_empty());
+                // A deleted config counts as an empty one. Reporting it as removed would drop
+                // this watcher, and the config would be ignored when it comes back.
+                let content = Some(content);
                 let dir_path = dir_path.clone();
                 this.update(cx, |this, cx| {
                     let affected_worktree_ids: Vec<WorktreeId> = this

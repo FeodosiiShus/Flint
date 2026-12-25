@@ -3,7 +3,11 @@ use collections::HashSet;
 use fs::{Fs, PathEventKind};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, BackgroundExecutor, ReadGlobal};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 #[cfg(test)]
 mod tests {
@@ -12,7 +16,6 @@ mod tests {
 
     use gpui::TestAppContext;
     use serde_json::json;
-    use std::path::Path;
 
     #[gpui::test]
     async fn test_watch_config_dir_reloads_tracked_file_on_rescan(cx: &mut TestAppContext) {
@@ -218,13 +221,20 @@ pub fn test_settings() -> &'static str {
     &CACHED
 }
 
+/// How long a config file may be missing before it counts as deleted. Some programs save a file by
+/// deleting it and writing it again, and that shouldn't reset the config for a moment.
+const DELETED_CONFIG_FILE_DELAY: Duration = Duration::from_millis(200);
+
+/// Sends the contents of a config file now and after every change. A deleted file is sent as empty.
 pub fn watch_config_file(
     executor: &BackgroundExecutor,
     fs: Arc<dyn Fs>,
     path: PathBuf,
 ) -> (mpsc::UnboundedReceiver<String>, gpui::Task<()>) {
     let (tx, rx) = mpsc::unbounded();
+    let timer_executor = executor.clone();
     let task = executor.spawn(async move {
+        let is_missing = async |path: &Path| matches!(fs.metadata(path).await, Ok(None));
         let path = fs.canonicalize(&path).await.unwrap_or_else(|_| path);
         let (events, _) = fs.watch(&path, Duration::from_millis(100)).await;
         futures::pin_mut!(events);
@@ -239,9 +249,18 @@ pub fn watch_config_file(
                 break;
             }
 
-            if let Ok(contents) = fs.load(&path).await
-                && tx.unbounded_send(contents).is_err()
-            {
+            if is_missing(&path).await {
+                timer_executor.timer(DELETED_CONFIG_FILE_DELAY).await;
+            }
+            let contents = match fs.load(&path).await {
+                Ok(contents) => contents,
+                Err(_) if is_missing(&path).await => String::new(),
+                Err(error) => {
+                    log::error!("Failed to read {path:?}, keeping its last contents: {error:#}");
+                    continue;
+                }
+            };
+            if tx.unbounded_send(contents).is_err() {
                 break;
             }
         }
