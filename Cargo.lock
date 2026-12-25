@@ -8072,6 +8072,7 @@ version = "0.1.0"
 dependencies = [
  "editor",
  "file_icons",
+ "fs",
  "futures",
  "fuzzy",
  "gpui",
