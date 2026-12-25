@@ -802,17 +802,48 @@ impl BufferDiffSnapshot {
     }
 
     /// Returns the edits that replace the given hunks with the base text.
-    ///
-    /// The hunks may be older than the buffer: text that was changed since the diff was computed
-    /// and that touches a hunk is replaced together with it, as if it were part of the hunk.
     pub fn edits_to_restore(
         &self,
         hunks: impl IntoIterator<Item = Range<Anchor>>,
         buffer: &text::BufferSnapshot,
     ) -> Vec<(Range<usize>, String)> {
+        self.current_ranges(hunks, buffer)
+            .into_iter()
+            .filter_map(|(range, base_range)| {
+                let base_text = self.base_text.text_for_range(base_range);
+                let base_text = base_text.collect::<String>();
+                let buffer_text = buffer.text_for_range(range.clone()).collect::<String>();
+                (base_text != buffer_text).then_some((range, base_text))
+            })
+            .collect()
+    }
+
+    /// Returns the edits that replace the base text of the given hunks with the buffer text.
+    pub fn edits_to_stage(
+        &self,
+        hunks: impl IntoIterator<Item = Range<Anchor>>,
+        buffer: &text::BufferSnapshot,
+    ) -> Vec<(Range<usize>, Arc<str>)> {
+        self.current_ranges(hunks, buffer)
+            .into_iter()
+            .map(|(range, base_range)| {
+                let buffer_text = buffer.text_for_range(range).collect::<String>();
+                (base_range, Arc::from(buffer_text))
+            })
+            .collect()
+    }
+
+    /// Returns the ranges that the given hunks have in the buffer and in the base text by now.
+    ///
+    /// The hunks may be older than the buffer: text that was changed since the diff was computed
+    /// and that touches a hunk counts as part of the hunk.
+    fn current_ranges(
+        &self,
+        hunks: impl IntoIterator<Item = Range<Anchor>>,
+        buffer: &text::BufferSnapshot,
+    ) -> Vec<(Range<usize>, Range<usize>)> {
         let patch = self.patch_for_buffer_range(Point::zero()..=buffer.max_point(), buffer);
-        let base_text = self.base_text();
-        let mut regions = hunks
+        let mut ranges = hunks
             .into_iter()
             .map(|hunk| {
                 let range = hunk.to_point(buffer);
@@ -821,10 +852,10 @@ impl BufferDiffSnapshot {
                 (start.old.start..end.old.end, start.new.start..end.new.end)
             })
             .collect::<Vec<_>>();
-        regions.sort_by_key(|(range, _)| (range.start, range.end));
+        ranges.sort_by_key(|(range, _)| (range.start, range.end));
 
         // Several outdated hunks can belong to the same change by now.
-        regions.dedup_by(|(range, base_range), (last_range, last_base_range)| {
+        ranges.dedup_by(|(range, base_range), (last_range, last_base_range)| {
             let touches = range.start <= last_range.end;
             if touches {
                 last_range.end = last_range.end.max(range.end);
@@ -833,14 +864,16 @@ impl BufferDiffSnapshot {
             touches
         });
 
-        regions
+        let max_base_point = self.base_text.max_point();
+        ranges
             .into_iter()
-            .filter_map(|(range, base_range)| {
-                let base_range = base_range.start.min(base_text.max_point())
-                    ..base_range.end.min(base_text.max_point());
-                let base_text = base_text.text_for_range(base_range).collect::<String>();
-                let buffer_text = buffer.text_for_range(range.clone()).collect::<String>();
-                (base_text != buffer_text).then(|| (range.to_offset(buffer), base_text))
+            .map(|(range, base_range)| {
+                let base_range =
+                    base_range.start.min(max_base_point)..base_range.end.min(max_base_point);
+                (
+                    range.to_offset(buffer),
+                    base_range.to_offset(&self.base_text),
+                )
             })
             .collect()
     }
