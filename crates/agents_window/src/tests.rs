@@ -1258,7 +1258,9 @@ pub(crate) mod window {
         );
         restarted_cx.run_until_parked();
         restarted.read_with(&restarted_cx, |this, _| {
-            assert!(!this.model_catalogs.contains_key(&Harness::KiroCli));
+            let models = this.model_catalogs.get(&Harness::KiroCli);
+            assert!(models.is_some(), "the list is kept too");
+            assert_eq!(this.start_model_label(Harness::KiroCli, models), "Sonnet");
             assert_eq!(this.start_model_label(Harness::KiroCli, None), "Sonnet");
         });
     }
