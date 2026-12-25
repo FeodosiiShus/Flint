@@ -352,6 +352,9 @@ impl Inspector {
                 content: FileContent::Loading,
                 _load: load,
             });
+            if self.shown_before.is_none() {
+                self.shown_before = Some(self.active_file.clone());
+            }
         } else {
             self.shown_before = None;
         }
@@ -546,7 +549,8 @@ impl Inspector {
                 .flatten();
             if let Some(buffer) = shown {
                 // Only what changed is replaced, so the rest keeps its colors and its place.
-                buffer.update(cx, |buffer, cx| buffer.set_text(text, cx));
+                let diff = buffer.update(cx, |buffer, cx| buffer.diff(text, cx)).await;
+                buffer.update(cx, |buffer, cx| buffer.apply_diff(diff, cx));
                 return;
             }
 
