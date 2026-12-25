@@ -172,144 +172,6 @@ pub fn text_diff(old_text: &str, new_text: &str) -> Vec<(Range<usize>, Arc<str>)
     text_diff_with_options(old_text, new_text, DiffOptions::default())
 }
 
-/// The most edits that [`text_diff_keeping_rows`] replaces the large hunks of a text with, because
-/// language servers apply the edits of a change one by one.
-const MAX_ROW_EDITS: usize = 1000;
-
-/// Like [`text_diff`], but replaces large hunks row by row instead of as a whole.
-///
-/// Positions inside a replaced range move to its end. If a rewritten function or a file with new
-/// indentation were one edit, the cursor and the scroll position would leave their rows.
-pub fn text_diff_keeping_rows(old_text: &str, new_text: &str) -> Vec<(Range<usize>, Arc<str>)> {
-    let options = DiffOptions::default();
-    let input = InternedInput::new(lines(old_text), lines(new_text));
-    let mut hunks = Vec::new();
-    let mut row_edit_count = 0;
-    diff_internal(&input, &mut |old_bytes, new_bytes, old_rows, new_rows| {
-        let row_edits = if old_bytes.is_empty()
-            || new_bytes.is_empty()
-            || should_perform_word_diff_within_hunk(
-                &old_rows, &old_bytes, &new_rows, &new_bytes, &options,
-            ) {
-            None
-        } else {
-            let edits = row_edits(old_text, new_text, old_bytes.clone(), new_bytes.clone());
-            row_edit_count += edits.len();
-            Some(edits)
-        };
-        hunks.push((old_bytes, new_bytes, row_edits));
-    });
-
-    let rows_per_edit = row_edit_count.div_ceil(MAX_ROW_EDITS).max(1);
-    let mut edits = Vec::new();
-    for (old_bytes, new_bytes, row_edits) in hunks {
-        if let Some(row_edits) = row_edits {
-            edits.extend(row_edits.chunks(rows_per_edit).filter_map(|chunk| {
-                let (first_old, first_new) = chunk.first()?;
-                let (last_old, last_new) = chunk.last()?;
-                Some((
-                    first_old.start..last_old.end,
-                    new_text[first_new.start..last_new.end].into(),
-                ))
-            }));
-        } else {
-            let old_start = old_bytes.start;
-            edits.extend(
-                text_diff(&old_text[old_bytes], &new_text[new_bytes])
-                    .into_iter()
-                    .map(|(range, text)| (old_start + range.start..old_start + range.end, text)),
-            );
-        }
-    }
-    edits
-}
-
-/// The ranges to replace in both texts to turn one hunk into the other. Rows that differ only in
-/// the whitespace around them are matched first, the others in their order.
-fn row_edits(
-    old_text: &str,
-    new_text: &str,
-    old_bytes: Range<usize>,
-    new_bytes: Range<usize>,
-) -> Vec<(Range<usize>, Range<usize>)> {
-    let old_rows = row_ranges(old_text, old_bytes.clone());
-    let new_rows = row_ranges(new_text, new_bytes.clone());
-    let mut input = InternedInput::default();
-    input.update_before(old_rows.iter().map(|row| old_text[row.clone()].trim()));
-    input.update_after(new_rows.iter().map(|row| new_text[row.clone()].trim()));
-    let diff = Diff::compute(Algorithm::Histogram, &input);
-
-    let mut edits = Vec::new();
-    let mut push = |old: Range<usize>, new: Range<usize>| {
-        if old_text[old.clone()] != new_text[new.clone()] {
-            edits.push((old, new));
-        }
-    };
-    let mut old_row = 0;
-    let mut new_row = 0;
-    let end = old_rows.len() as u32..old_rows.len() as u32;
-    let new_end = new_rows.len() as u32..new_rows.len() as u32;
-    for (old_hunk, new_hunk) in diff
-        .hunks()
-        .map(|hunk| (hunk.before, hunk.after))
-        .chain([(end, new_end)])
-    {
-        for (old, new) in old_rows[old_row..old_hunk.start as usize]
-            .iter()
-            .zip(&new_rows[new_row..new_hunk.start as usize])
-        {
-            let (old_start, old_end) = trimmed_bounds(old_text, old);
-            let (new_start, new_end) = trimmed_bounds(new_text, new);
-            push(old.start..old_start, new.start..new_start);
-            push(old_end..old.end, new_end..new.end);
-        }
-        old_row = old_hunk.end as usize;
-        new_row = new_hunk.end as usize;
-
-        let old_hunk = &old_rows[old_hunk.start as usize..old_row];
-        let new_hunk = &new_rows[new_hunk.start as usize..new_row];
-        for (old, new) in old_hunk.iter().zip(new_hunk) {
-            if old_text[old.clone()].ends_with('\n') && new_text[new.clone()].ends_with('\n') {
-                push(old.start..old.end - 1, new.start..new.end - 1);
-            } else {
-                push(old.clone(), new.clone());
-            }
-        }
-        let paired = old_hunk.len().min(new_hunk.len());
-        let rest = |rows: &[Range<usize>], next_row: usize, all: &[Range<usize>], end: usize| {
-            let end = all.get(next_row).map_or(end, |row| row.start);
-            rows.get(paired).map_or(end, |row| row.start)..end
-        };
-        push(
-            rest(old_hunk, old_row, &old_rows, old_bytes.end),
-            rest(new_hunk, new_row, &new_rows, new_bytes.end),
-        );
-    }
-    edits
-}
-
-fn row_ranges(text: &str, bytes: Range<usize>) -> Vec<Range<usize>> {
-    let mut start = bytes.start;
-    text[bytes]
-        .split_inclusive('\n')
-        .map(|row| {
-            let range = start..start + row.len();
-            start = range.end;
-            range
-        })
-        .collect()
-}
-
-/// The start and the end of the text in a row, without the whitespace around it. The start of a
-/// blank row is in front of its line break.
-fn trimmed_bounds(text: &str, row: &Range<usize>) -> (usize, usize) {
-    let line = &text[row.clone()];
-    let without_break = line.strip_suffix('\n').unwrap_or(line);
-    let start = row.start + without_break.len() - without_break.trim_start().len();
-    let end = row.start + without_break.trim_end().len();
-    (start, end.max(start))
-}
-
 /// Computes word-level diff ranges between two strings.
 ///
 /// Returns a tuple of (old_ranges, new_ranges) where each vector contains
@@ -556,7 +418,6 @@ fn token_len(input: &InternedInput<&str>, tokens: &[Token]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::prelude::*;
 
     #[test]
     fn test_tokenize() {
@@ -589,53 +450,6 @@ mod tests {
             tokenize(text, None).collect::<Vec<_>>(),
             vec!["   ", "one", "\n ", "two", " ", "three"]
         );
-    }
-
-    fn apply(old_text: &str, edits: &[(Range<usize>, Arc<str>)]) -> String {
-        let mut text = String::new();
-        let mut end = 0;
-        for (range, replacement) in edits {
-            assert!(range.start >= end, "the edits are in order: {edits:?}");
-            text.push_str(&old_text[end..range.start]);
-            text.push_str(replacement);
-            end = range.end;
-        }
-        text.push_str(&old_text[end..]);
-        text
-    }
-
-    #[gpui::test(iterations = 300)]
-    fn test_text_diff_keeping_rows_makes_the_new_text(mut rng: StdRng) {
-        let mut random_text = |rows: usize| {
-            let mut text = String::new();
-            for _ in 0..rng.random_range(0..=rows) {
-                let indent = " ".repeat(rng.random_range(0..4));
-                let word = ["", "}", "é = 1", "call();", "a b"][rng.random_range(0..5)];
-                let trailing = ["", " ", "\u{a0}"][rng.random_range(0..3)];
-                text.push_str(&format!("{indent}{word}{trailing}\n"));
-            }
-            if rng.random_bool(0.3) {
-                text.pop();
-            }
-            text
-        };
-        let old_text = random_text(40);
-        let new_text = random_text(40);
-        let edits = text_diff_keeping_rows(&old_text, &new_text);
-        assert_eq!(apply(&old_text, &edits), new_text);
-    }
-
-    #[test]
-    fn test_text_diff_keeping_rows_limits_the_edits_of_large_hunks() {
-        let old_text = (0..5000)
-            .map(|row| format!("row {row}\n"))
-            .collect::<String>();
-        let new_text = (0..5000)
-            .map(|row| format!("  row {row}\n"))
-            .collect::<String>();
-        let edits = text_diff_keeping_rows(&old_text, &new_text);
-        assert_eq!(edits.len(), MAX_ROW_EDITS);
-        assert_eq!(apply(&old_text, &edits), new_text);
     }
 
     #[test]
