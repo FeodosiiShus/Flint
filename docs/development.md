@@ -23,7 +23,27 @@ cargo run -p zed
 
 The first build also downloads and compiles FFmpeg, which takes a few minutes. On Linux this needs `nasm`, `libclang` and the ALSA headers (`nasm`, `libclang-dev` and `libasound2-dev` on Ubuntu).
 
-`target/` grows quickly. If [cargo-sweep](https://github.com/holmgr/cargo-sweep) is installed, the test script keeps it under 100 GB; `cargo sweep --maxsize 100GB .` does the same by hand.
+### Limit the disk space
+
+Cargo never deletes old build files, so they can take hundreds of gigabytes. To set a hard limit, keep them on a volume of their own with a quota. It shares the free space of the disk and takes only what is stored on it:
+
+```sh
+diskutil apfs addVolume "$(diskutil info -plist / | plutil -extract APFSContainerReference raw -)" APFS RustBuild -quota 60g
+```
+
+Then add this to `~/.cargo/config.toml`:
+
+```toml
+[build]
+build-dir = "/Volumes/RustBuild/{workspace-path-hash}"
+incremental = false
+```
+
+It applies to every Rust project on the Mac. Finished programs and the DMG are still in `target/`.
+
+Most of the space goes to incremental compilation. Without it, compiling a crate again after a change takes longer. `script/local-ci-tests` never uses it.
+
+When the volume is full, builds stop with "No space left on device". `cargo clean` deletes the build files of the repository it runs in.
 
 ## Test
 
