@@ -1,10 +1,13 @@
-use std::{path::Path, rc::Rc, sync::Arc};
+use std::{io::Cursor, path::Path, rc::Rc, sync::Arc};
 
+use anyhow::Result;
 use gpui::{
     Entity, EntityId, EventEmitter, FocusHandle, Focusable, ObjectFit, RenderImage, Subscription,
-    Task, img,
+    SvgRenderer, Task, img,
 };
+use image::{AnimationDecoder as _, Frame, codecs::gif::GifDecoder};
 use project::{ImageItem, Project, image_store::ImageItemEvent};
+use smallvec::SmallVec;
 use ui::prelude::*;
 use util::{ResultExt as _, truncate_and_trailoff};
 use workspace::{
@@ -14,6 +17,43 @@ use workspace::{
 };
 
 use crate::MediaViewerEvent;
+
+/// All frames of an animation are kept decoded. One that needs more memory shows its first frame.
+const MAX_ANIMATION_BYTES: usize = 512 * 1024 * 1024;
+
+pub(crate) fn decode(
+    source: &gpui::Image,
+    svg_renderer: SvgRenderer,
+    max_animation_bytes: usize,
+) -> Result<Arc<RenderImage>> {
+    if source.format() != gpui::ImageFormat::Gif {
+        return source.to_image_data(svg_renderer);
+    }
+    let mut frames = SmallVec::<[Frame; 1]>::new();
+    let mut decoded_bytes = 0;
+    for frame in GifDecoder::new(Cursor::new(source.bytes()))?.into_frames() {
+        let mut frame = match frame {
+            Ok(frame) => frame,
+            Err(error) if frames.is_empty() => return Err(error.into()),
+            Err(error) => {
+                log::warn!("the rest of an animation is damaged: {error}");
+                break;
+            }
+        };
+        decoded_bytes += frame.buffer().len();
+        if decoded_bytes > max_animation_bytes && !frames.is_empty() {
+            frames.truncate(1);
+            break;
+        }
+        // GPUI draws BGRA.
+        for pixel in frame.buffer_mut().chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        frames.push(frame);
+    }
+    anyhow::ensure!(!frames.is_empty(), "the GIF has no frames");
+    Ok(Arc::new(RenderImage::new(frames)))
+}
 
 pub struct ImageView {
     image: Entity<ImageItem>,
@@ -84,7 +124,8 @@ impl ImageView {
             return;
         }
         let svg_renderer = cx.svg_renderer();
-        let decoded = cx.background_spawn(async move { source.to_image_data(svg_renderer) });
+        let decoded =
+            cx.background_spawn(async move { decode(&source, svg_renderer, MAX_ANIMATION_BYTES) });
         self.decode_task = cx.spawn(async move |this, cx| {
             let result = decoded.await.map_err(|error| {
                 log::error!("failed to decode an image: {error:#}");
@@ -129,12 +170,22 @@ impl Render for ImageView {
         self.decode_if_changed(cx);
         self.release_replaced_images(window);
         let content = self.decoded.as_ref().map(|decoded| match &decoded.result {
+            // An image without an ID stays on the first frame of its animation.
             Ok(image) => img(image.clone())
                 .size_full()
                 .object_fit(ObjectFit::Contain)
+                .id("image")
                 .debug_selector(|| "image-preview".into())
                 .into_any_element(),
-            Err(_) => div().into_any_element(),
+            Err(error) => div()
+                .p_4()
+                .debug_selector(|| "image-error".into())
+                .child(
+                    Label::new(format!("Could not show this image: {error}"))
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .into_any_element(),
         });
         v_flex()
             .size_full()
