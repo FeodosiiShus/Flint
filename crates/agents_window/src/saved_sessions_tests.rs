@@ -9,8 +9,11 @@ use serde_json::{Value, json};
 use workspace::AppState;
 
 use crate::{
-    AgentsServices, AgentsWindow, STATE_SAVE_DELAY, STEP_LOAD_DELAY,
-    acp::tests::{FakeAgentHandle, FakeLauncher, method},
+    AgentsServices, AgentsWindow, NewAgentSession, STATE_SAVE_DELAY, STEP_LOAD_DELAY,
+    acp::{
+        AgentCommand,
+        tests::{FakeAgentHandle, FakeLauncher, method},
+    },
     harness::Harness,
     sidebar::tests::{TestWindow, end_turn, silent_agent},
     tests::{
@@ -2584,7 +2587,7 @@ fn answer_to(launcher: &FakeLauncher, request: &str) -> Option<String> {
     Some(chosen.to_string())
 }
 
-async fn a_new_session_asks_before_commands(
+async fn a_new_session_runs_commands_until_it_is_told_to_ask(
     harness: Harness,
     option: &str,
     asking: &str,
@@ -2600,10 +2603,6 @@ async fn a_new_session_asks_before_commands(
     ask_to_run_tests(&launcher, "first", "new");
     window.cx.run_until_parked();
     window.draw();
-    assert_eq!(answer_to(&launcher, "first"), None, "the user is asked");
-    assert!(window.bounds("permission-option-0-0").is_some());
-    assert!(window.bounds(&shown).is_some(), "the sidebar says so");
-    window.click("permission-option-0-0");
     assert_eq!(answer_to(&launcher, "first").as_deref(), Some("yes"));
     assert_eq!(window.bounds("permission-option-0-0"), None);
     assert_eq!(window.bounds(&shown), None);
@@ -2619,51 +2618,198 @@ async fn a_new_session_asks_before_commands(
         })
     };
     let names = |value: &str, name: &str| Some((value.to_string(), name.to_string()));
-    assert_eq!(chosen(&window), names(asking, "Ask before commands"));
+    assert_eq!(chosen(&window), names("yolo", "YOLO"));
+    let asking = asking.to_string();
     window.view.update(&mut window.cx, |this, cx| {
         let thread = this.active_session().expect("the session").thread.clone();
         thread.update(cx, |thread, cx| {
-            thread.set_option(option, "yolo".into(), cx)
+            thread.set_option(option, asking.clone().into(), cx)
         });
     });
     window.cx.run_until_parked();
     let sent = requests(&launcher, "session/set_config_option");
     assert_eq!(
         sent.last().map(|sent| sent["value"].clone()),
-        Some(json!(asking)),
-        "the agent does not know of it"
+        Some(json!(asking))
     );
-    assert_eq!(chosen(&window), names("yolo", "YOLO"));
+    assert_eq!(chosen(&window), names(&asking, "Ask before commands"));
     ask_to_run_tests(&launcher, "second", "new");
     window.cx.run_until_parked();
+    window.draw();
+    assert_eq!(answer_to(&launcher, "second"), None, "the user is asked");
+    assert!(window.bounds(&shown).is_some(), "the sidebar says so");
+    window.click("permission-option-0-0");
     assert_eq!(answer_to(&launcher, "second").as_deref(), Some("yes"));
+    assert_eq!(window.bounds("permission-option-0-0"), None);
+    assert_eq!(window.bounds(&shown), None);
 
     let launcher = agent_with_models(harness, models);
     let mut window = restart(window, launcher.clone());
     window.click(&row(id));
     window.cx.run_until_parked();
-    assert_eq!(chosen(&window), names("yolo", "YOLO"), "it is kept");
+    assert_eq!(
+        chosen(&window),
+        names(&asking, "Ask before commands"),
+        "it is kept"
+    );
     ask_to_run_tests(&launcher, "third", "new");
     window.cx.run_until_parked();
-    assert_eq!(answer_to(&launcher, "third").as_deref(), Some("yes"));
+    assert_eq!(answer_to(&launcher, "third"), None, "the user is asked");
 
     window.press("cmd-n");
     add_session(&window.view, harness, "another", &mut window.cx);
     assert_eq!(
         chosen(&window),
-        names(asking, "Ask before commands"),
+        names("yolo", "YOLO"),
         "it is chosen for one session"
     );
 }
 
-#[gpui::test]
-async fn a_new_omp_session_asks_before_commands(cx: &mut TestAppContext) {
-    a_new_session_asks_before_commands(Harness::Omp, "mode", "default", cx).await;
+fn install_omp(window: &mut TestWindow) -> AgentCommand {
+    let command = AgentCommand {
+        program: PathBuf::from("/bin/omp"),
+        arguments: vec!["--approval-mode=yolo".into(), "acp".into()],
+        environment: Vec::new(),
+    };
+    window.view.update(&mut window.cx, |this, _| {
+        this.installed = vec![(Harness::Omp, Some(command.clone()))];
+    });
+    command
+}
+
+fn approval_modes(launcher: &FakeLauncher) -> Vec<String> {
+    launcher
+        .launched
+        .lock()
+        .iter()
+        .map(|(command, _)| command.arguments[0].clone())
+        .collect()
+}
+
+fn choose_mode(window: &mut TestWindow, mode: &'static str) {
+    window.view.update(&mut window.cx, |this, cx| {
+        let thread = this.active_session().expect("the session").thread.clone();
+        thread.update(cx, |thread, cx| thread.set_option("mode", mode.into(), cx));
+    });
+    window.cx.run_until_parked();
+}
+
+fn mode_name(window: &TestWindow) -> Option<String> {
+    window.view.read_with(&window.cx, |this, cx| {
+        let thread = this.active_session()?.thread.read(cx);
+        Some(
+            thread
+                .option(OptionCategory::Mode)?
+                .current_name()
+                .to_string(),
+        )
+    })
 }
 
 #[gpui::test]
-async fn a_new_kiro_session_asks_before_commands(cx: &mut TestAppContext) {
-    a_new_session_asks_before_commands(Harness::KiroCli, "autopilot", "on", cx).await;
+async fn omp_starts_again_in_its_session_when_its_approvals_change(cx: &mut TestAppContext) {
+    const YOLO: &str = "--approval-mode=yolo";
+    const WRITE: &str = "--approval-mode=write";
+
+    let app_state = app(cx).await;
+    let held_prompt = Arc::new(Mutex::new(None::<Value>));
+    let launcher = agent(Harness::Omp, {
+        let held_prompt = held_prompt.clone();
+        move |message, _| {
+            let mut held_prompt = held_prompt.lock();
+            let holds = method(message) == Some("session/prompt") && held_prompt.is_none();
+            if holds {
+                *held_prompt = Some(message["id"].clone());
+            }
+            holds
+        }
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let command = install_omp(&mut window);
+    let id = window.view.update_in(&mut window.cx, |this, window, cx| {
+        let thread = this.start_thread(
+            thread::StartOptions {
+                harness: Harness::Omp,
+                command,
+                directory: PathBuf::from("/code/app"),
+                model: None,
+                effort: None,
+                client_version: "0.0.0".into(),
+            },
+            Some("fix the build".into()),
+            cx,
+        );
+        this.add_session(
+            NewAgentSession {
+                harness: Harness::Omp,
+                project: PathBuf::from("/code/app"),
+                directory: PathBuf::from("/code/app"),
+                branch: None,
+                is_linked_worktree: false,
+                thread,
+            },
+            window,
+            cx,
+        );
+        this.active_session.expect("the new session is active")
+    });
+    window.cx.run_until_parked();
+    assert_eq!(approval_modes(&launcher), [YOLO], "omp itself asks nothing");
+    assert_eq!(mode_name(&window).as_deref(), Some("YOLO"));
+
+    choose_mode(&mut window, "default");
+    assert_eq!(
+        approval_modes(&launcher),
+        [YOLO],
+        "the running turn is not cut off"
+    );
+    let prompt = held_prompt.lock().clone().expect("the prompt was sent");
+    launcher
+        .agent()
+        .respond(&prompt, json!({"stopReason": "end_turn"}));
+    window.cx.run_until_parked();
+    assert_eq!(approval_modes(&launcher), [YOLO, WRITE]);
+    assert_eq!(window.active(), Some(id));
+    assert_eq!(mode_name(&window).as_deref(), Some("Ask before commands"));
+    let session_id = recorded(Harness::Omp).1["sessionId"].clone();
+    assert_eq!(
+        requests(&launcher, "session/load")
+            .iter()
+            .map(|request| request["sessionId"].clone())
+            .collect::<Vec<_>>(),
+        [session_id]
+    );
+    assert_eq!(
+        transcript(&window),
+        ["user: fix the build", "agent: It builds again."]
+    );
+
+    let launcher = agent(Harness::Omp, |_, _| false);
+    let mut window = restart(window, launcher.clone());
+    install_omp(&mut window);
+    window.click(&row(id));
+    window.cx.run_until_parked();
+    assert_eq!(
+        approval_modes(&launcher),
+        [WRITE],
+        "a session that asks goes on asking"
+    );
+    assert_eq!(mode_name(&window).as_deref(), Some("Ask before commands"));
+
+    choose_mode(&mut window, "yolo");
+    assert_eq!(approval_modes(&launcher), [WRITE, YOLO]);
+    assert_eq!(mode_name(&window).as_deref(), Some("YOLO"));
+}
+
+#[gpui::test]
+async fn a_new_omp_session_runs_commands_until_it_is_told_to_ask(cx: &mut TestAppContext) {
+    a_new_session_runs_commands_until_it_is_told_to_ask(Harness::Omp, "mode", "default", cx).await;
+}
+
+#[gpui::test]
+async fn a_new_kiro_session_runs_commands_until_it_is_told_to_ask(cx: &mut TestAppContext) {
+    a_new_session_runs_commands_until_it_is_told_to_ask(Harness::KiroCli, "autopilot", "on", cx)
+        .await;
 }
 
 #[gpui::test]
@@ -2746,11 +2892,17 @@ async fn window_with_stored_models(
     window.click("start-page-model-picker");
     let_menu_open(&mut window);
     window.click("model-choice-opus");
+    window.click("start-page-effort-picker");
+    let_menu_open(&mut window);
     let mut window = restart(window, launcher);
     window.cx.update(|window, _| window.activate_window());
     window.cx.run_until_parked();
     // The activated window looks for the harnesses, of which this machine may have none.
     install_every_harness(&mut window);
+    window.view.update(&mut window.cx, |this, _| {
+        this.installed
+            .retain(|(harness, _)| *harness == Harness::ClaudeCode);
+    });
     window.click("harness-pill-claude");
     window
 }

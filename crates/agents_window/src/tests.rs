@@ -194,6 +194,7 @@ pub(crate) mod window {
                     command: kiro_command(),
                     directory: PathBuf::from("/code/app"),
                     model: None,
+                    effort: None,
                     client_version: "0.0.0".to_string(),
                 },
                 Some(prompt.to_string()),
@@ -507,6 +508,256 @@ pub(crate) mod window {
         });
     }
 
+    fn attaching_agent() -> Arc<FakeLauncher> {
+        Arc::new(FakeLauncher::new(
+            |message: &Value, agent: &FakeAgentHandle| {
+                let id = &message["id"];
+                match method(message) {
+                    Some("initialize") => agent.respond(
+                        id,
+                        json!({"protocolVersion": 1, "agentCapabilities": {
+                            "promptCapabilities": {"image": true, "embeddedContext": true}}}),
+                    ),
+                    Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+                    Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+                    _ => {}
+                }
+            },
+        ))
+    }
+
+    fn sent_prompts(launcher: &Arc<FakeLauncher>) -> Vec<Value> {
+        launcher
+            .agent()
+            .received
+            .lock()
+            .iter()
+            .filter(|message| method(message) == Some("session/prompt"))
+            .map(|message| message["params"]["prompt"].clone())
+            .collect()
+    }
+
+    fn block_types(prompt: &Value) -> Vec<String> {
+        prompt
+            .as_array()
+            .expect("the prompt has blocks")
+            .iter()
+            .filter_map(|block| block["type"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    fn choose_harness(view: &Entity<AgentsWindow>, harness: Harness, cx: &mut VisualTestContext) {
+        view.update(cx, |this, cx| {
+            this.installed = Harness::ALL
+                .iter()
+                .map(|harness| (*harness, Some(kiro_command())))
+                .collect();
+            this.selected_harness = harness;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn prompt_text(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) -> String {
+        view.read_with(cx, |this, cx| this.prompt_editor.read(cx).text(cx))
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn painted(cx: &mut VisualTestContext, selector: &str) -> bool {
+        draw(cx);
+        cx.debug_bounds_with_prefix(selector)
+            .into_iter()
+            .any(|(name, _)| name.as_str() == selector)
+    }
+
+    fn external_paths(paths: &[&str]) -> gpui::ExternalPaths {
+        gpui::ExternalPaths(paths.iter().map(PathBuf::from).collect())
+    }
+
+    fn copied_files(paths: &[&str]) -> gpui::ClipboardItem {
+        gpui::ClipboardItem {
+            entries: vec![
+                gpui::ClipboardEntry::ExternalPaths(external_paths(paths)),
+                gpui::ClipboardEntry::String(gpui::ClipboardString::new("file name".to_string())),
+            ],
+        }
+    }
+
+    #[gpui::test]
+    async fn the_start_page_sends_pictures_and_mentioned_files_to_every_agent(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/code/app", json!({"notes.txt": "notes"}))
+            .await;
+        let launcher = attaching_agent();
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+
+        for harness in Harness::ALL {
+            choose_harness(&view, harness, &mut cx);
+            cx.simulate_input("Compare ");
+            cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                b"png".to_vec(),
+            )));
+            cx.simulate_keystrokes("cmd-v");
+            cx.write_to_clipboard(copied_files(&["/code/app/notes.txt"]));
+            cx.simulate_keystrokes("cmd-v");
+            cx.run_until_parked();
+            assert_eq!(
+                prompt_text(&view, &mut cx),
+                "Compare [Image #1] @notes.txt ",
+                "{harness:?}"
+            );
+            assert!(painted(&mut cx, "attached-image-1"));
+            cx.simulate_keystrokes("cmd-enter");
+            cx.run_until_parked();
+
+            let sent = sent_prompts(&launcher);
+            assert_eq!(sent.len(), 1, "{harness:?}");
+            assert_eq!(
+                sent[0][0],
+                json!({"type": "text", "text": "Compare [Image #1] @notes.txt "})
+            );
+            let expected: &[&str] = if harness == Harness::Omp {
+                &["text", "image"]
+            } else {
+                &["text", "resource", "image"]
+            };
+            assert_eq!(block_types(&sent[0]), expected, "{harness:?}");
+            let shown_images = view.read_with(&cx, |this, cx| {
+                this.active_session()
+                    .expect("a session is active")
+                    .thread
+                    .read(cx)
+                    .entries
+                    .user_images(0)
+                    .map(<[_]>::len)
+            });
+            assert_eq!(shown_images, Some(1), "{harness:?}");
+
+            cx.dispatch_action(NewSession);
+            cx.run_until_parked();
+            assert_eq!(prompt_text(&view, &mut cx), "");
+            assert!(!painted(&mut cx, "attached-image-1"));
+        }
+    }
+
+    #[gpui::test]
+    async fn files_dropped_or_picked_on_the_start_page_join_the_first_message(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree("/code/app", json!({"docs": {"a b.txt": "notes"}}))
+            .await;
+        fs.insert_tree(
+            "/outside",
+            json!({"report.txt": "report", "shot.png": "png"}),
+        )
+        .await;
+        let launcher = attaching_agent();
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+        choose_harness(&view, Harness::Codex, &mut cx);
+        cx.simulate_input("Read ");
+
+        draw(&mut cx);
+        let start_button = cx
+            .debug_bounds("start-agent-session")
+            .expect("the card is painted");
+        let position = gpui::point(start_button.left() - gpui::px(40.), start_button.center().y);
+        cx.simulate_event(gpui::FileDropEvent::Entered {
+            position,
+            paths: external_paths(&["/code/app/docs/a b.txt", "/outside/shot.png"]),
+        });
+        draw(&mut cx);
+        cx.simulate_event(gpui::FileDropEvent::Submit { position });
+        cx.run_until_parked();
+        assert_eq!(
+            prompt_text(&view, &mut cx),
+            "Read @\"docs/a b.txt\" [Image #1] "
+        );
+
+        click_painted("attach-files", &mut cx);
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && options.multiple && !options.directories);
+            Some(vec!["/outside/report.txt".into()])
+        });
+        cx.run_until_parked();
+
+        let mut tiff = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(2, 2)
+            .write_to(&mut tiff, image::ImageFormat::Tiff)
+            .expect("a picture encodes");
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Tiff,
+            tiff.into_inner(),
+        )));
+        cx.simulate_keystrokes("cmd-v");
+        cx.run_until_parked();
+        assert_eq!(
+            prompt_text(&view, &mut cx),
+            "Read @\"docs/a b.txt\" [Image #1] @/outside/report.txt [Image #2] "
+        );
+
+        click_painted("remove-attached-image-1", &mut cx);
+        assert!(!painted(&mut cx, "attached-image-1"));
+        assert!(painted(&mut cx, "attached-image-2"));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("thanks".to_string()));
+        cx.simulate_keystrokes("cmd-v");
+        assert_eq!(
+            prompt_text(&view, &mut cx),
+            "Read @\"docs/a b.txt\" @/outside/report.txt [Image #2] thanks"
+        );
+        cx.simulate_keystrokes("cmd-enter");
+        cx.run_until_parked();
+
+        let sent = sent_prompts(&launcher);
+        assert_eq!(
+            block_types(&sent[0]),
+            ["text", "resource", "resource", "image"]
+        );
+        assert_eq!(
+            sent[0][1]["resource"]["uri"],
+            json!("file:///code/app/docs/a%20b.txt")
+        );
+        assert_eq!(
+            sent[0][2]["resource"]["uri"],
+            json!("file:///outside/report.txt")
+        );
+        assert_eq!(sent[0][3]["mimeType"], json!("image/png"));
+        assert!(
+            sent[0][3]["data"]
+                .as_str()
+                .is_some_and(|data| data.starts_with("iVBORw0KGgo")),
+            "a TIFF arrives as PNG"
+        );
+    }
+
     #[gpui::test]
     async fn send_path_accepts_open_command_suggestion_instead_of_sending_partial_text(
         cx: &mut TestAppContext,
@@ -616,6 +867,7 @@ pub(crate) mod window {
                     command: kiro_command(),
                     directory: PathBuf::from("/code/app"),
                     model: None,
+                    effort: None,
                     client_version: "0.0.0".to_string(),
                 },
                 None,
@@ -717,6 +969,172 @@ pub(crate) mod window {
         view.read_with(&cx, |this, _| assert_eq!(this.active_session, None));
         cx.dispatch_action(NextSession);
         view.read_with(&cx, |this, _| assert_eq!(this.active_session, Some(second)));
+    }
+
+    #[gpui::test]
+    async fn committed_files_leave_the_changes(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.clone();
+        let fake_fs = fs.as_fake();
+        let dot_git = Path::new("/code/app/.git");
+        fake_fs
+            .insert_tree(
+                "/code/app",
+                json!({".git": {}, ".gitignore": "log.txt\n",
+                    "a.rs": "one\ntwo\n", "new.rs": "new\n", "log.txt": "log\n"}),
+            )
+            .await;
+        fake_fs.set_head_and_index_for_repo(dot_git, &[("a.rs", "one\n".to_string())]);
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
+        let id = add_session(&view, Harness::ClaudeCode, "edit", &mut cx);
+        let agent = launcher.agent();
+        let edit = |call: &str, path: &str, old_text: &str, new_text: &str| {
+            agent.update(
+                "s",
+                json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Edit",
+                    "kind": "edit", "status": "completed",
+                    "content": [{"type": "diff", "path": path,
+                        "oldText": old_text, "newText": new_text}]}),
+            )
+        };
+        let run_command = |call: &str| {
+            agent.update(
+                "s",
+                json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "git commit",
+                    "kind": "execute", "status": "in_progress"}),
+            );
+            agent.update(
+                "s",
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": call,
+                    "status": "completed"}),
+            );
+        };
+        let changed = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_secs(4));
+            cx.run_until_parked();
+            view.read_with(cx, |this, cx| {
+                let session = this.session(id).expect("the session is there");
+                session
+                    .thread
+                    .read(cx)
+                    .changed_files()
+                    .into_iter()
+                    .map(|file| (file.path.display().to_string(), file.old_text))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let file = |path: &str, old_text: &str| (path.to_string(), Some(old_text.to_string()));
+
+        edit("a", "/code/app/a.rs", "one\n", "one\ntwo\n");
+        edit("new", "/code/app/new.rs", "", "new\n");
+        edit("log", "/code/app/log.txt", "", "log\n");
+        edit("outside", "/elsewhere/c.rs", "", "c\n");
+        run_command("test");
+        let others = [
+            file("/code/app/new.rs", ""),
+            file("/code/app/log.txt", ""),
+            file("/elsewhere/c.rs", ""),
+        ];
+        let mut all = vec![file("/code/app/a.rs", "one\n")];
+        all.extend(others.clone());
+        assert_eq!(changed(&mut cx), all);
+
+        fake_fs.set_head_and_index_for_repo(dot_git, &[("a.rs", "one\ntwo\n".to_string())]);
+        run_command("commit");
+        assert_eq!(changed(&mut cx), others);
+
+        fake_fs
+            .insert_file("/code/app/a.rs", b"one\ntwo\nthree\n".to_vec())
+            .await;
+        edit("again", "/code/app/a.rs", "one\ntwo\n", "one\ntwo\nthree\n");
+        crate::sidebar::tests::end_turn(&agent);
+        let mut left = others.to_vec();
+        left.push(file("/code/app/a.rs", "one\ntwo\n"));
+        let mut shown = changed(&mut cx);
+        shown.sort();
+        left.sort();
+        assert_eq!(shown, left);
+    }
+
+    #[gpui::test]
+    async fn closing_in_the_changes_panel_takes_its_tab_before_the_session(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+        let session = add_session(&view, Harness::ClaudeCode, "first", &mut cx);
+        let session_view = view.read_with(&cx, |this, _| {
+            this.session(session)
+                .map(|session| session.view.clone())
+                .expect("the session was just added")
+        });
+        session_view.update_in(&mut cx, |view, window, cx| {
+            view.toggle_review(&ToggleReview, window, cx);
+        });
+        draw(&mut cx);
+        settle_motion(&mut cx);
+        draw(&mut cx);
+        let panel = cx
+            .debug_bounds("agents-inspector")
+            .expect("the panel is open");
+        cx.simulate_click(panel.center(), gpui::Modifiers::none());
+
+        cx.dispatch_action(CloseSession);
+        draw(&mut cx);
+        settle_motion(&mut cx);
+        draw(&mut cx);
+        assert_eq!(cx.debug_bounds("agents-inspector"), None);
+        assert_eq!(titles(&view, &mut cx), ["first"]);
+
+        cx.dispatch_action(CloseSession);
+        assert!(titles(&view, &mut cx).is_empty());
+    }
+
+    #[gpui::test]
+    async fn the_title_names_the_folder_and_the_branch_it_is_on_now(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.clone();
+        fs.as_fake()
+            .insert_tree("/code/app", json!({".git": {}, "a.rs": ""}))
+            .await;
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
+        let id = add_session(&view, Harness::ClaudeCode, "refactor", &mut cx);
+        let branches = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |this, cx| {
+                let session = this.active_session().expect("a session is active");
+                let stored = this.store.read(cx).entry(id).expect("it is stored");
+                (
+                    session.branch.as_ref().map(ToString::to_string),
+                    stored.branch.as_ref().map(ToString::to_string),
+                )
+            })
+        };
+        let both = |branch: &str| (Some(branch.to_string()), Some(branch.to_string()));
+        assert_eq!(branches(&mut cx), both("main"));
+
+        draw(&mut cx);
+        let folder = cx
+            .debug_bounds("agents-session-folder")
+            .expect("the folder shows");
+        let branch = cx
+            .debug_bounds("agents-session-branch")
+            .expect("the branch shows");
+        assert!(folder.right() < branch.left(), "{folder:?} {branch:?}");
+
+        fs.as_fake()
+            .set_branch_name(Path::new("/code/app/.git"), Some("feature/next"));
+        crate::sidebar::tests::end_turn(&launcher.agent());
+        cx.run_until_parked();
+        assert_eq!(branches(&mut cx), both("feature/next"));
+        draw(&mut cx);
+        let longer = cx
+            .debug_bounds("agents-session-branch")
+            .expect("the branch shows");
+        assert!(longer.size.width > branch.size.width);
     }
 
     #[gpui::test]
@@ -990,11 +1408,11 @@ pub(crate) mod window {
                 window.simulate_next_frame(cx);
             });
             cx.run_until_parked();
-            if view.read_with(&*cx, |this, _| this.probing_model_harness.is_none())
-                && view.update_in(&mut *cx, |this, window, cx| {
-                    this.model_menu.is_focused(window, cx)
-                })
-            {
+            if view.read_with(&*cx, |this, _| {
+                !this.model_probes.contains_key(&this.selected_harness)
+            }) && view.update_in(&mut *cx, |this, window, cx| {
+                this.model_menu.is_focused(window, cx)
+            }) {
                 break;
             }
         }
@@ -1313,6 +1731,418 @@ pub(crate) mod window {
             assert!(models.is_some(), "the list is kept too");
             assert_eq!(this.start_model_label(Harness::KiroCli, models), "Sonnet");
             assert_eq!(this.start_model_label(Harness::KiroCli, None), "Sonnet");
+        });
+    }
+
+    #[derive(Default)]
+    struct Holds {
+        sessions: std::sync::atomic::AtomicBool,
+        model_changes: std::sync::atomic::AtomicBool,
+        answers: parking_lot::Mutex<Vec<(FakeAgentHandle, Value, Value)>>,
+    }
+
+    fn options_with_levels(effort_option: &str, model: &str, level: &str) -> Value {
+        let levels = if model == "beta" {
+            json!([{"value": "medium", "name": "Medium"}, {"value": "max", "name": "Max"}])
+        } else {
+            json!([{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}])
+        };
+        json!([
+            {
+                "id": "model", "name": "Model", "category": "model", "type": "select",
+                "currentValue": model,
+                "options": [{"value": "alpha", "name": "Alpha"}, {"value": "beta", "name": "Beta"}],
+            },
+            {
+                "id": effort_option, "name": "Effort", "category": "thought_level",
+                "type": "select", "currentValue": level, "options": levels,
+            },
+        ])
+    }
+
+    fn agent_with_levels(effort_option: &'static str, holds: Arc<Holds>) -> Arc<FakeLauncher> {
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let model = parking_lot::Mutex::new("alpha".to_string());
+        Arc::new(FakeLauncher::new(
+            move |message: &Value, agent: &FakeAgentHandle| {
+                let id = &message["id"];
+                match method(message) {
+                    Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                    Some("session/new") => {
+                        *model.lock() = "alpha".to_string();
+                        if !holds.sessions.load(SeqCst) {
+                            let options = options_with_levels(effort_option, "alpha", "medium");
+                            agent.respond(id, json!({"sessionId": "s", "configOptions": options}));
+                        }
+                    }
+                    Some("session/set_config_option") => {
+                        let value = message["params"]["value"].as_str().unwrap_or_default();
+                        let changes_model = message["params"]["configId"] == "model";
+                        let mut model = model.lock();
+                        if changes_model {
+                            *model = value.to_string();
+                        }
+                        let level = if changes_model { "medium" } else { value };
+                        let answer = json!({
+                            "configOptions": options_with_levels(effort_option, &model, level),
+                        });
+                        if changes_model && holds.model_changes.load(SeqCst) {
+                            holds
+                                .answers
+                                .lock()
+                                .push((agent.clone(), id.clone(), answer));
+                        } else {
+                            agent.respond(id, answer);
+                        }
+                    }
+                    Some("session/prompt") => {
+                        agent.respond(id, json!({"stopReason": "end_turn"}));
+                    }
+                    _ => {}
+                }
+            },
+        ))
+    }
+
+    fn open_new_session_page(
+        app_state: Arc<AppState>,
+        launcher: Arc<FakeLauncher>,
+        harness: Harness,
+        cx: &mut TestAppContext,
+    ) -> (Entity<AgentsWindow>, VisualTestContext) {
+        let (view, mut cx) = open(app_state, vec![PathBuf::from("/code/app")], launcher, cx);
+        cx.run_until_parked();
+        view.update(&mut cx, |this, cx| {
+            this.installed = vec![(harness, Some(kiro_command()))];
+            this.select_harness(harness, cx);
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    fn pick_start_model(view: &Entity<AgentsWindow>, name: &str, cx: &mut VisualTestContext) {
+        open_start_model_picker(view, cx);
+        cx.simulate_input(name);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+
+    fn click_painted(selector: &'static str, cx: &mut VisualTestContext) {
+        draw_agents_window(cx);
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        draw_agents_window(cx);
+    }
+
+    fn close_start_effort_menu(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) {
+        view.update(cx, |this, cx| this.effort_menu.hide(cx));
+        cx.run_until_parked();
+        draw_agents_window(cx);
+    }
+
+    fn focus_start_prompt(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) {
+        view.update_in(cx, |this, window, cx| {
+            window.focus(&this.prompt_editor.focus_handle(cx), cx)
+        });
+        draw_agents_window(cx);
+    }
+
+    fn start_with_enter(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) {
+        focus_start_prompt(view, cx);
+        cx.simulate_input("do it");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+
+    fn effort_label(
+        view: &Entity<AgentsWindow>,
+        harness: Harness,
+        cx: &mut VisualTestContext,
+    ) -> Option<String> {
+        view.read_with(cx, |this, cx| {
+            this.start_effort(harness, cx)
+                .map(|effort| effort.label.to_string())
+        })
+    }
+
+    #[gpui::test]
+    async fn enter_in_the_new_session_prompt_starts_it_and_shift_enter_adds_a_line(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        let launcher = echo_agent();
+        let (view, mut cx) =
+            open_new_session_page(app_state, launcher.clone(), Harness::ClaudeCode, cx);
+        focus_start_prompt(&view, &mut cx);
+        cx.simulate_input("line one");
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("line two");
+        view.read_with(&cx, |this, cx| {
+            assert_eq!(this.prompt_editor.read(cx).text(cx), "line one\nline two");
+            assert!(this.sessions.is_empty(), "Shift+Enter starts nothing");
+        });
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        view.read_with(&cx, |this, _| assert_eq!(this.sessions.len(), 1));
+        let prompts = launcher
+            .agent()
+            .received
+            .lock()
+            .iter()
+            .filter(|message| method(message) == Some("session/prompt"))
+            .map(|message| message["params"]["prompt"][0]["text"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(prompts, [json!("line one\nline two")]);
+    }
+
+    #[gpui::test]
+    async fn the_picked_effort_reaches_every_agent_after_the_model_and_before_the_prompt(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        for (harness, effort_option) in [
+            (Harness::Omp, "thinking"),
+            (Harness::ClaudeCode, "effort"),
+            (Harness::Codex, "reasoning_effort"),
+        ] {
+            let launcher = agent_with_levels(effort_option, Arc::default());
+            let (view, mut cx) =
+                open_new_session_page(app_state.clone(), launcher.clone(), harness, cx);
+            pick_start_model(&view, "Beta", &mut cx);
+            click_painted("start-page-effort-picker", &mut cx);
+            click_painted("MENU_ITEM-Max", &mut cx);
+            assert_eq!(
+                effort_label(&view, harness, &mut cx).as_deref(),
+                Some("Max")
+            );
+
+            start_with_enter(&view, &mut cx);
+
+            let agent = launcher.agent();
+            assert_eq!(
+                chosen_models(&agent),
+                ["model=beta".to_string(), format!("{effort_option}=max")]
+            );
+            let methods = agent.received_methods();
+            let last_change = methods
+                .iter()
+                .rposition(|method| method == "session/set_config_option");
+            let prompt = methods.iter().position(|method| method == "session/prompt");
+            assert!(prompt.is_some() && last_change < prompt, "{methods:?}");
+        }
+    }
+
+    #[gpui::test]
+    async fn the_effort_menu_follows_the_picked_model_and_sends_no_level_it_lacks(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        let launcher = agent_with_levels("effort", Arc::default());
+        let (view, mut cx) =
+            open_new_session_page(app_state, launcher.clone(), Harness::ClaudeCode, cx);
+        pick_start_model(&view, "Beta", &mut cx);
+        click_painted("start-page-effort-picker", &mut cx);
+        assert!(cx.debug_bounds("MENU_ITEM-Low").is_none());
+        click_painted("MENU_ITEM-Max", &mut cx);
+
+        pick_start_model(&view, "Alpha", &mut cx);
+        click_painted("start-page-effort-picker", &mut cx);
+        assert!(cx.debug_bounds("MENU_ITEM-Low").is_some());
+        assert!(cx.debug_bounds("MENU_ITEM-Max").is_none());
+        close_start_effort_menu(&view, &mut cx);
+        assert_eq!(
+            effort_label(&view, Harness::ClaudeCode, &mut cx).as_deref(),
+            Some("Medium")
+        );
+
+        start_with_enter(&view, &mut cx);
+
+        assert_eq!(chosen_models(&launcher.agent()), Vec::<String>::new());
+    }
+
+    #[gpui::test]
+    async fn the_open_effort_menu_shows_the_levels_once_the_agent_answers(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let holds = Arc::new(Holds::default());
+        let launcher = agent_with_levels("effort", holds.clone());
+        let (view, mut cx) = open_new_session_page(app_state, launcher, Harness::ClaudeCode, cx);
+        pick_start_model(&view, "Beta", &mut cx);
+        holds
+            .model_changes
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        click_painted("start-page-effort-picker", &mut cx);
+        assert!(cx.debug_bounds("MENU_ITEM-Loading levels…").is_some());
+
+        for (agent, id, answer) in holds.answers.lock().drain(..) {
+            agent.respond(&id, answer);
+        }
+        cx.run_until_parked();
+        draw_agents_window(&mut cx);
+
+        assert!(cx.debug_bounds("MENU_ITEM-Max").is_some());
+        assert!(cx.debug_bounds("MENU_ITEM-Loading levels…").is_none());
+    }
+
+    #[gpui::test]
+    async fn the_picked_effort_and_the_levels_come_back_with_the_window(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let (view, mut cx) = open_new_session_page(
+            app_state.clone(),
+            agent_with_levels("thinking", Arc::default()),
+            Harness::Omp,
+            cx,
+        );
+        pick_start_model(&view, "Beta", &mut cx);
+        click_painted("start-page-effort-picker", &mut cx);
+        click_painted("MENU_ITEM-Max", &mut cx);
+        assert_eq!(
+            stored(&effort_key(Harness::Omp), &mut cx).as_deref(),
+            Some("max")
+        );
+        crate::thread_store::tests::restart(&mut cx);
+
+        let launcher = agent_with_levels("thinking", Arc::default());
+        let (view, mut cx) =
+            open_new_session_page(app_state, launcher.clone(), Harness::Omp, &mut cx);
+        assert_eq!(
+            effort_label(&view, Harness::Omp, &mut cx).as_deref(),
+            Some("Max")
+        );
+        click_painted("start-page-effort-picker", &mut cx);
+        assert!(cx.debug_bounds("MENU_ITEM-Max").is_some());
+        assert!(
+            launcher.launched.lock().is_empty(),
+            "the levels were stored"
+        );
+        close_start_effort_menu(&view, &mut cx);
+
+        start_with_enter(&view, &mut cx);
+
+        assert_eq!(
+            chosen_models(&launcher.agent()),
+            ["model=beta", "thinking=max"]
+        );
+    }
+
+    #[gpui::test]
+    async fn a_new_session_names_the_chosen_model_while_its_agent_starts(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let holds = Arc::new(Holds::default());
+        let launcher = agent_with_levels("effort", holds.clone());
+        let (view, mut cx) = open_new_session_page(app_state, launcher, Harness::ClaudeCode, cx);
+        pick_start_model(&view, "Beta", &mut cx);
+        holds
+            .sessions
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        start_with_enter(&view, &mut cx);
+        draw_agents_window(&mut cx);
+
+        assert!(cx.debug_bounds("stored-model").is_some());
+        view.read_with(&cx, |this, cx| {
+            let session = this.active_session().expect("a session is active");
+            let model = session.thread.read(cx).stored_model();
+            assert_eq!(
+                model.map(|model| model.current_name().to_string()),
+                Some("Beta".to_string())
+            );
+        });
+    }
+
+    fn open_in_front(
+        app_state: Arc<AppState>,
+        launcher: Arc<FakeLauncher>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<AgentsWindow>, VisualTestContext) {
+        let (view, mut cx) = open(app_state, vec![PathBuf::from("/code/app")], launcher, cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        view.update(&mut cx, |this, cx| {
+            this.installed = Harness::ALL
+                .iter()
+                .map(|harness| (*harness, Some(kiro_command())))
+                .collect();
+            this.select_harness(Harness::KiroCli, cx);
+        });
+        cx.executor().advance_clock(CLOCK_TICK);
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    #[gpui::test]
+    async fn the_models_of_every_installed_agent_are_listed_ahead(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let launcher = agent_with_levels("thinking", Arc::default());
+        let (view, mut cx) = open_in_front(app_state, launcher.clone(), cx);
+        assert_eq!(launcher.launched.lock().len(), Harness::ALL.len());
+
+        for selector in [
+            "harness-pill-omp",
+            "harness-pill-claude",
+            "harness-pill-codex",
+        ] {
+            click_painted(selector, &mut cx);
+            open_start_model_picker(&view, &mut cx);
+            assert!(cx.debug_bounds("model-choice-beta").is_some(), "{selector}");
+            close_start_model_picker(&view, &mut cx);
+        }
+        assert_eq!(launcher.launched.lock().len(), Harness::ALL.len());
+
+        pick_start_model(&view, "Beta", &mut cx);
+        assert_eq!(launcher.launched.lock().len(), Harness::ALL.len() + 1);
+        click_painted("start-page-effort-picker", &mut cx);
+        assert!(cx.debug_bounds("MENU_ITEM-Max").is_some());
+    }
+
+    #[gpui::test]
+    async fn an_agent_that_fails_to_list_its_models_does_not_stop_the_others(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        let sessions = parking_lot::Mutex::new(0usize);
+        let launcher = Arc::new(FakeLauncher::new(
+            move |message: &Value, agent: &FakeAgentHandle| {
+                let id = &message["id"];
+                match method(message) {
+                    Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                    Some("session/new") => {
+                        let mut sessions = sessions.lock();
+                        *sessions += 1;
+                        if *sessions <= 2 {
+                            agent.fail(id, "no models here");
+                        } else {
+                            agent.respond(
+                                id,
+                                json!({
+                                    "sessionId": "s",
+                                    "configOptions": start_page_model_options("auto"),
+                                }),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            },
+        ));
+        let (view, cx) = open_in_front(app_state, launcher.clone(), cx);
+
+        for _ in 0..3 {
+            cx.executor().advance_clock(CLOCK_TICK);
+            cx.run_until_parked();
+        }
+
+        assert_eq!(launcher.launched.lock().len(), Harness::ALL.len());
+        view.read_with(&cx, |this, _| {
+            assert_eq!(this.model_catalogs.len(), 2);
+            assert_eq!(this.failed_model_probes.len(), 2);
+            assert!(this.failed_model_probes.contains_key(&Harness::KiroCli));
         });
     }
 
@@ -1768,7 +2598,8 @@ pub(crate) mod window {
         cx.simulate_input("fix ");
         open_start_model_picker(&view, &mut cx);
         assert!(view.update_in(&mut cx, |this, window, cx| {
-            this.probing_model_harness.is_some() && this.model_menu.is_focused(window, cx)
+            this.model_probes.contains_key(&Harness::KiroCli)
+                && this.model_menu.is_focused(window, cx)
         }));
         view.update(&mut cx, |this, _| {
             this.remembered_models

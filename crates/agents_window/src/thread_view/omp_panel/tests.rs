@@ -73,6 +73,7 @@ fn open<'a>(
                     },
                     directory: PathBuf::from("/code/app"),
                     model: None,
+                    effort: None,
                     client_version: "0.0.0".into(),
                 },
                 None,
@@ -266,7 +267,7 @@ async fn omps_tools_draw_their_own_bodies(cx: &mut TestAppContext) {
             })
             .map(|tool| tool.label.to_string())
             .collect::<Vec<_>>();
-        assert_eq!(labels, ["Planned 2 tasks", "$ ls"]);
+        assert_eq!(labels, ["Planned 2 tasks", "Listed files"]);
     });
 }
 

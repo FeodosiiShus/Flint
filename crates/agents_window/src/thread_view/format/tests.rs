@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::thread::{FileDiff, SubagentStatus};
+use crate::thread::{FileDiff, MessageSpeed, SubagentStatus};
 
 #[test]
 fn token_counts_read_like_omp() {
@@ -58,6 +58,8 @@ fn a_turn_line_shows_time_tokens_rate_and_cost() {
         total_tokens: Some(18_376),
         cost: Some(0.21),
         credits: None,
+        generating: None,
+        estimated_output_tokens: None,
     };
     assert_eq!(
         turn_summary(&stats),
@@ -417,6 +419,43 @@ fn running_and_finished_file_tools_name_their_files() {
     assert_eq!(tool_label(&fileless).as_ref(), "Agent title");
     let search = labelled_tool(ToolKind::Search, ToolCallStatus::Completed, &["/a/x.rs"]);
     assert_eq!(tool_label(&search).as_ref(), "Agent title");
+}
+
+#[test]
+fn a_thought_preview_is_its_first_line_without_markdown_marks() {
+    let preview = |text: &str| thought_preview(text).map(|preview| preview.to_string());
+    assert_eq!(
+        preview("\n  ## **Plan** for `omp.rs`\nmore").as_deref(),
+        Some("Plan for omp.rs")
+    );
+    assert_eq!(
+        preview("```rust\nlet a = 1;").as_deref(),
+        Some("let a = 1;")
+    );
+    assert_eq!(preview("#12 is broken").as_deref(), Some("#12 is broken"));
+    assert_eq!(preview("**\n\n  "), None);
+    assert_eq!(preview(""), None);
+}
+
+#[test]
+fn a_command_is_read_in_plain_words_unless_the_title_says_more() {
+    let mut tool = labelled_tool(ToolKind::Execute, ToolCallStatus::Completed, &[]);
+    tool.raw_input = Some(serde_json::json!({"command": "cat src/a.rs"}));
+    for title in [
+        "cat src/a.rs",
+        "`cat src/a.rs`",
+        "Terminal",
+        "$ cat src/a.rs",
+    ] {
+        tool.title = title.into();
+        assert_eq!(tool_label(&tool).as_ref(), "Read a.rs", "{title}");
+    }
+    tool.title = "Show the module".into();
+    assert_eq!(tool_label(&tool).as_ref(), "Ran Show the module");
+    tool.raw_input =
+        Some(serde_json::json!({"command": ["bash", "-lc", "cargo check\ncargo test"]}));
+    tool.title = "bash -lc 'cargo check\ncargo test'".into();
+    assert_eq!(tool_label(&tool).as_ref(), "$ cargo check +1 more");
 }
 
 #[test]
@@ -835,6 +874,36 @@ fn live_rate_label_uses_compact_kilo_suffix() {
 #[test]
 fn live_rate_label_uses_compact_mega_suffix() {
     assert_eq!(live_rate_label(1_000_000.0), "~1M tok/s");
+}
+
+#[test]
+fn a_message_line_marks_an_estimate() {
+    let speed = |tokens: f64, milliseconds: u64, is_exact: bool| MessageSpeed {
+        tokens,
+        generating: Duration::from_millis(milliseconds),
+        is_exact,
+    };
+    assert_eq!(
+        message_speed_label(speed(130., 3_100, false)).as_deref(),
+        Some("~41.9 tok/s · 3.1s")
+    );
+    assert_eq!(
+        message_speed_label(speed(130., 3_100, true)).as_deref(),
+        Some("41.9 tok/s · 3.1s")
+    );
+    assert_eq!(message_speed_label(speed(130., 249, true)), None);
+    assert_eq!(message_speed_label(speed(7., 3_100, true)), None);
+}
+
+#[test]
+fn a_turn_without_token_counts_shows_the_estimated_rate() {
+    let stats = TurnStats {
+        duration: Duration::from_secs(32),
+        generating: Some(Duration::from_secs(2)),
+        estimated_output_tokens: Some(20),
+        ..TurnStats::default()
+    };
+    assert_eq!(turn_summary(&stats), "32.0s · ~10.0 tok/s");
 }
 
 #[test]

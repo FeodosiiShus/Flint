@@ -7,7 +7,7 @@
 //! background tasks do, so none of them stands in for another.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -21,8 +21,10 @@ use super::{
     ToolCallStatus, TranscriptState, UNTITLED,
     claude::{self, ReplayedText, WorkSign},
     elicitation::{Elicitation, ElicitationResponse},
+    live_token_rate,
     message_queue::{MessageQueue, UserMessage},
     text_of,
+    transcript::{MIN_GENERATING, MessageSpeed, Transcript},
 };
 use crate::{acp, harness::Harness};
 
@@ -38,6 +40,215 @@ const COMPACTED_NOTICE: &str = "Compacted the conversation.";
 const KIRO_CANCEL_HOLD: Duration = Duration::from_secs(2);
 
 const UNPROMPTED_QUIET: Duration = Duration::from_secs(3);
+
+const ASCII_CHARS_PER_TOKEN: f64 = 4.;
+const OTHER_CHARS_PER_TOKEN: f64 = 2.;
+const UTF8_LEADING_BYTE: u8 = 0xC0;
+
+pub(super) fn estimated_tokens(text: &str) -> f64 {
+    let (ascii, other) = text
+        .bytes()
+        .fold((0_usize, 0_usize), |(ascii, other), byte| {
+            if byte.is_ascii() {
+                (ascii + 1, other)
+            } else if byte >= UTF8_LEADING_BYTE {
+                (ascii, other + 1)
+            } else {
+                (ascii, other)
+            }
+        });
+    ascii as f64 / ASCII_CHARS_PER_TOKEN + other as f64 / OTHER_CHARS_PER_TOKEN
+}
+
+pub(super) fn estimated_argument_tokens(argument: &Value) -> f64 {
+    match argument {
+        Value::String(text) => estimated_tokens(text),
+        Value::Array(items) => items.iter().map(estimated_argument_tokens).sum(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| estimated_tokens(name) + estimated_argument_tokens(value))
+            .sum(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => 0.,
+    }
+}
+
+struct ModelResponse {
+    id: u64,
+    began: Instant,
+    ended: Instant,
+    tokens: f64,
+    has_message: bool,
+}
+
+impl ModelResponse {
+    fn generating(&self) -> Duration {
+        self.ended.saturating_duration_since(self.began)
+    }
+}
+
+struct StepTool {
+    input_tokens: f64,
+    is_open: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Generation {
+    began: Option<Instant>,
+    response: Option<ModelResponse>,
+    tools: HashMap<SharedString, StepTool>,
+    first_response: Option<u64>,
+    tokens: f64,
+    time: Duration,
+    live_rate: Option<f64>,
+}
+
+pub(super) struct Generated {
+    pub time: Duration,
+    pub tokens: f64,
+}
+
+impl Generation {
+    pub(super) fn begin(&mut self, now: Instant) {
+        self.began = Some(now);
+    }
+
+    pub(super) fn live_rate(&self) -> Option<f64> {
+        self.live_rate
+    }
+
+    pub(super) fn add_output(
+        &mut self,
+        tokens: f64,
+        now: Instant,
+        transcript: &mut Transcript,
+    ) -> u64 {
+        let began = *self.began.get_or_insert(now);
+        let response = self.response.get_or_insert_with(|| ModelResponse {
+            id: transcript.next_response_id(),
+            began,
+            ended: now,
+            tokens: 0.,
+            has_message: false,
+        });
+        response.ended = now;
+        response.tokens += tokens;
+        self.first_response.get_or_insert(response.id);
+        if let Some(rate) = live_token_rate(response.generating(), response.tokens) {
+            self.live_rate = Some(rate);
+        }
+        response.id
+    }
+
+    pub(super) fn add_message(
+        &mut self,
+        tokens: f64,
+        entry: usize,
+        starts_message: bool,
+        now: Instant,
+        transcript: &mut Transcript,
+    ) {
+        if starts_message
+            && self
+                .response
+                .as_ref()
+                .is_some_and(|response| response.has_message)
+        {
+            self.end_step(now, transcript);
+        }
+        let id = self.add_output(tokens, now, transcript);
+        if let Some(response) = &mut self.response {
+            response.has_message = true;
+        }
+        transcript.measure_message(entry, id);
+    }
+
+    pub(super) fn note_tool(
+        &mut self,
+        id: &str,
+        input_tokens: f64,
+        status: Option<ToolCallStatus>,
+        is_new_call: bool,
+        now: Instant,
+        transcript: &mut Transcript,
+    ) {
+        let known = self
+            .tools
+            .get(id)
+            .map(|tool| (tool.input_tokens, tool.is_open));
+        if known.is_none() && !is_new_call {
+            return;
+        }
+        let (counted, was_open) = known.unwrap_or((0., true));
+        let added = (input_tokens - counted).max(0.);
+        let is_finished = matches!(
+            status,
+            Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+        );
+        let tool = StepTool {
+            input_tokens: counted + added,
+            is_open: was_open && !is_finished,
+        };
+        let has_ended = was_open && !tool.is_open;
+        match self.tools.get_mut(id) {
+            Some(known_tool) => *known_tool = tool,
+            None => {
+                self.tools.insert(id.to_string().into(), tool);
+            }
+        }
+        if known.is_none() || was_open && added > 0. {
+            self.add_output(added, now, transcript);
+            self.publish(transcript);
+        }
+        if has_ended && !self.tools.values().any(|tool| tool.is_open) {
+            self.end_step(now, transcript);
+        }
+    }
+
+    fn publish(&self, transcript: &mut Transcript) {
+        if let Some(response) = &self.response
+            && response.generating() >= MIN_GENERATING
+        {
+            transcript.set_response_speed(
+                response.id,
+                MessageSpeed {
+                    tokens: response.tokens,
+                    generating: response.generating(),
+                    is_exact: false,
+                },
+            );
+        }
+    }
+
+    fn close_response(&mut self, transcript: &mut Transcript) {
+        self.publish(transcript);
+        if let Some(response) = self.response.take() {
+            self.tokens += response.tokens;
+            self.time += response.generating();
+        }
+    }
+
+    fn end_step(&mut self, now: Instant, transcript: &mut Transcript) {
+        self.close_response(transcript);
+        self.began = Some(now);
+    }
+
+    pub(super) fn finish(
+        mut self,
+        exact_output_tokens: Option<u64>,
+        transcript: &mut Transcript,
+    ) -> Generated {
+        self.close_response(transcript);
+        if let (Some(exact), Some(first_response)) = (exact_output_tokens, self.first_response)
+            && self.tokens > 0.
+        {
+            transcript.make_speeds_exact(first_response, exact as f64 / self.tokens);
+        }
+        Generated {
+            time: self.time,
+            tokens: self.tokens,
+        }
+    }
+}
 
 struct UnpromptedWork {
     tools: Vec<schema::ToolCallId>,
@@ -56,6 +267,7 @@ pub(super) struct RunningTurn {
     pub asked_before: Vec<Value>,
     pub waiting: Duration,
     pub waiting_since: Option<Instant>,
+    pub generation: Generation,
     stop: StopRequest,
     unprompted: Option<UnpromptedWork>,
     /// Whether the agent showed that it works on the prompt.
@@ -100,6 +312,7 @@ impl RunningTurn {
             asked_before: Vec::new(),
             waiting: Duration::ZERO,
             waiting_since: None,
+            generation: Generation::default(),
             stop: StopRequest::None,
             unprompted: None,
             has_started: false,
@@ -238,7 +451,14 @@ impl AgentThread {
                 .any(|request_id| !turn.asked_before.contains(request_id))
         });
         if let Some(turn) = self.turn.as_mut() {
+            let was_waiting = turn.waiting_since.is_some();
             turn.set_waiting(waiting, Instant::now());
+            if waiting && !was_waiting {
+                turn.generation.publish(&mut self.entries);
+            } else if was_waiting && !waiting {
+                turn.generation
+                    .end_step(cx.background_executor().now(), &mut self.entries);
+            }
         }
         let status = self.derived_status();
         if self.status != status {
@@ -435,8 +655,74 @@ impl AgentThread {
         });
         self.turn = Some(turn);
         self.last_turn_failed = false;
-        self.streamed_output_chars = 0;
         self.settle_status(cx);
+    }
+
+    pub(super) fn measure_generation(
+        &mut self,
+        cx: &Context<Self>,
+        measure: impl FnOnce(&mut Generation, Instant, &mut Transcript),
+    ) {
+        if self.loading.is_some() {
+            return;
+        }
+        if let Some(turn) = &mut self.turn {
+            measure(
+                &mut turn.generation,
+                cx.background_executor().now(),
+                &mut self.entries,
+            );
+        }
+    }
+
+    pub(super) fn measure_message_output(
+        &mut self,
+        text: &str,
+        starts_message: bool,
+        cx: &Context<Self>,
+    ) {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .rposition(|entry| matches!(entry, ThreadEntry::Assistant { .. }))
+        else {
+            return;
+        };
+        let tokens = estimated_tokens(text);
+        self.measure_generation(cx, |generation, now, transcript| {
+            generation.add_message(tokens, entry, starts_message, now, transcript);
+        });
+    }
+
+    pub(super) fn measure_tool_update(
+        &mut self,
+        update: &schema::ToolCallUpdate,
+        is_new_call: bool,
+        cx: &Context<Self>,
+    ) {
+        let input_tokens = update
+            .fields
+            .raw_input
+            .as_ref()
+            .map_or(0., estimated_argument_tokens);
+        self.measure_generation(cx, |generation, now, transcript| {
+            generation.note_tool(
+                &update.tool_call_id.0,
+                input_tokens,
+                update.fields.status,
+                is_new_call,
+                now,
+                transcript,
+            );
+        });
+    }
+
+    pub(super) fn is_kiro_child_tool(&self, id: &str, meta: Option<&schema::Meta>) -> bool {
+        self.kiro.as_ref().is_some_and(|kiro| {
+            super::kiro::tool_subtask_id(meta).is_some()
+                && !super::kiro::tool_is_subtask_spawn(meta)
+                && !kiro.subtask_tools.contains_key(id)
+        })
     }
 
     fn end_quiet_work(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
@@ -472,11 +758,12 @@ impl AgentThread {
     }
 
     fn finish_unprompted_work(&mut self, cx: &mut Context<Self>) {
-        let Some(turn) = self.turn.take_if(|turn| turn.unprompted.is_some()) else {
+        let Some(mut turn) = self.turn.take_if(|turn| turn.unprompted.is_some()) else {
             return;
         };
         self.flush_streamed_text(cx);
         self.end_thoughts();
+        std::mem::take(&mut turn.generation).finish(None, &mut self.entries);
         if turn.is_stopping() {
             let children = self.children.cancel_running(cx.background_executor().now());
             self.note_child_updates(children);
@@ -517,6 +804,7 @@ impl AgentThread {
                 || text_of(&chunk.content).is_some_and(|text| self.reports_omp_job(&text)));
         if is_background_report {
             if let Some(text) = text_of(&chunk.content) {
+                self.settle_reported_subagents(&text);
                 self.push_notice(text.trim().to_string(), false);
             }
             return;
@@ -596,6 +884,7 @@ impl AgentThread {
             true
         });
         self.stopped_on_restore = stopped;
+        self.stop_unfinished_subagents();
         let children = self.children.cancel_open_tools();
         self.note_child_updates(children);
         self.changed_files_are_stale = true;
@@ -854,7 +1143,9 @@ impl AgentThread {
             Some(Loading::First | Loading::Fork) | None => {}
         }
         self.loading_id += 1;
-        self.turn = None;
+        if let Some(turn) = self.turn.take() {
+            turn.generation.finish(None, &mut self.entries);
+        }
         self.show_held_kiro_text(cx);
         self.sent_messages.clear();
         self.effort_raise = None;

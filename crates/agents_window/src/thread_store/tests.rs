@@ -356,6 +356,7 @@ async fn models_come_back_and_broken_ones_are_left_out(cx: &mut TestAppContext) 
             }],
             source: crate::thread::OptionSource::ConfigOption,
         },
+        efforts: std::collections::BTreeMap::from([("opus".into(), None)]),
         agent_version: "/bin/claude@1".to_string(),
         directory: PathBuf::from("/code/app"),
         fetched_at: Utc::now(),
@@ -388,5 +389,57 @@ async fn models_come_back_and_broken_ones_are_left_out(cx: &mut TestAppContext) 
             assert_eq!(store.model_catalog(harness), None, "{harness:?}");
         }
         assert_eq!(store.entries().count(), 1, "the sessions are still listed");
+    });
+}
+
+#[gpui::test]
+async fn models_stored_without_readable_levels_are_still_listed(cx: &mut TestAppContext) {
+    let models = ThreadOption {
+        id: "model".into(),
+        name: "Model".into(),
+        category: crate::thread::OptionCategory::Model,
+        current: "opus".into(),
+        choices: vec![crate::thread::OptionChoice {
+            value: "opus".into(),
+            name: "Opus".into(),
+            description: None,
+            group: None,
+        }],
+        source: crate::thread::OptionSource::ConfigOption,
+    };
+    let catalog = ModelCatalog {
+        models: models.clone(),
+        efforts: std::collections::BTreeMap::from([("opus".into(), Some(models.clone()))]),
+        agent_version: "/bin/claude@1".to_string(),
+        directory: PathBuf::from("/code/app"),
+        fetched_at: Utc::now(),
+    };
+    let store = open(cx);
+    store.update(cx, |store, _| {
+        store.save_model_catalog(Harness::ClaudeCode, catalog.clone());
+        store.save_model_catalog(Harness::Codex, catalog.clone());
+        store.save_model_catalog(Harness::Omp, catalog.clone());
+    });
+    flush(cx);
+    let database = cx.update(|cx| ThreadDatabase::global(cx));
+    futures::executor::block_on(database.write(|connection| {
+        for query in [
+            "UPDATE agents_window_models SET efforts = NULL WHERE harness = 'claude'",
+            "UPDATE agents_window_models SET efforts = '{' WHERE harness = 'codex'",
+        ] {
+            connection
+                .exec(query)
+                .and_then(|mut update| update())
+                .expect("the row is changed");
+        }
+    }));
+    let store = restart(cx);
+    store.read_with(cx, |store, _| {
+        for harness in [Harness::ClaudeCode, Harness::Codex] {
+            let stored = store.model_catalog(harness).expect("the models are listed");
+            assert_eq!(stored.models, models, "{harness:?}");
+            assert!(stored.efforts.is_empty(), "{harness:?}");
+        }
+        assert_eq!(store.model_catalog(Harness::Omp), Some(&catalog));
     });
 }

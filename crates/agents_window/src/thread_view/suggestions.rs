@@ -345,6 +345,28 @@ impl ComposerArea {
         }
     }
 
+    pub(super) fn choose_selected_suggestion(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(selected) = self
+            .suggestions
+            .as_ref()
+            .map(|suggestions| suggestions.selected)
+        {
+            self.choose_suggestion(selected, window, cx);
+        }
+    }
+
+    fn choose_suggestion(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.accept_suggestion(index, window, cx);
+        let text = self.composer.read(cx).text(cx);
+        if self.can_send(cx) && self.run_chooser_command(&text, window, cx) {
+            self.clear_composer(window, cx);
+        }
+    }
+
     pub(crate) fn accept_suggestion(
         &mut self,
         index: usize,
@@ -553,7 +575,7 @@ fn render_suggestion(
                 }),
         )
         .on_click(
-            cx.listener(move |this, _, window, cx| this.accept_suggestion(index, window, cx)),
+            cx.listener(move |this, _, window, cx| this.choose_suggestion(index, window, cx)),
         );
     div()
         .debug_selector(move || format!("suggestion-{index}"))

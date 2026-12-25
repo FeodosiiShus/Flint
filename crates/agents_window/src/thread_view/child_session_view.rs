@@ -1,27 +1,418 @@
-//! Subagents that run as child sessions, shown the way Claude Code's terminal
-//! shows its Task tool: the subagent's name and role, its latest tool uses
-//! while it works, `Done (12 tool uses · 45s)` once it ends, and its whole
-//! transcript on demand.
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
-use std::time::Duration;
-
-use gpui::{AnyElement, Context, SharedString, Window};
-use ui::{Tooltip, prelude::*};
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, FollowMode, FontWeight, ListAlignment,
+    ListState, SharedString, Subscription, Task, Window, list, px,
+};
+use markdown::Markdown;
+use theme::ActiveTheme as _;
+use ui::{GLASS_RADIUS_SMALL, Tooltip, prelude::*};
 
 use super::{
-    format::format_duration,
+    TIMELINE_WIDTH,
+    format::{format_duration, subagent_model_line, subagent_stats},
     named,
-    timeline::{CardPart, EntryKey, Timeline, activity_line, tool_detail},
+    timeline::{
+        CardPart, EntryKey, TIMELINE_OVERDRAW, Timeline, TimelineEvent, activity_line, tool_detail,
+    },
     tool_body::{ToolLook, render_sections},
 };
-use crate::thread::{
-    ToolEntry,
-    child_sessions::{ChildEntry, ChildSession, ChildState},
+use crate::{
+    StopTurn,
+    thread::{
+        AgentThread, Subagent, SubagentStatus, ThreadEntry, ToolEntry,
+        child_sessions::{ChildEntry, ChildSession, ChildState},
+        omp::subagent_transcript::{SubagentTranscript, TranscriptFile, TranscriptRead},
+    },
 };
 
-/// How many of its latest tool uses a working subagent shows, as Claude Code
-/// does.
-const RECENT_TOOLS: usize = 3;
+const TRANSCRIPT_POLL: Duration = Duration::from_secs(1);
+const TASK_ROW: usize = 0;
+const ROWS_BESIDE_ENTRIES: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SubagentState {
+    Pending,
+    Running,
+    NeedsInput,
+    Completed,
+    Failed,
+    Stopped,
+}
+
+impl SubagentState {
+    pub(super) fn of_subagent(status: SubagentStatus) -> Self {
+        match status {
+            SubagentStatus::Pending => Self::Pending,
+            SubagentStatus::Running => Self::Running,
+            SubagentStatus::Completed => Self::Completed,
+            SubagentStatus::Failed => Self::Failed,
+            SubagentStatus::Aborted => Self::Stopped,
+        }
+    }
+
+    fn of_child(thread: &AgentThread, child: &ChildSession) -> Self {
+        let waits_for_answer =
+            || {
+                thread.permissions.iter().any(|permission| {
+                    permission.child_session.as_deref() == Some(child.id.as_ref())
+                }) || thread
+                    .elicitations
+                    .iter()
+                    .any(|elicitation| elicitation.session_id.as_deref() == Some(child.id.as_ref()))
+            };
+        if child.failed() {
+            Self::Failed
+        } else if child.is_running() {
+            if child.state == ChildState::NeedsInput || waits_for_answer() {
+                Self::NeedsInput
+            } else {
+                Self::Running
+            }
+        } else if child.cancelled() || child.state == ChildState::Unknown {
+            Self::Stopped
+        } else {
+            Self::Completed
+        }
+    }
+
+    pub(super) fn is_running(self) -> bool {
+        match self {
+            Self::Pending | Self::Running | Self::NeedsInput => true,
+            Self::Completed | Self::Failed | Self::Stopped => false,
+        }
+    }
+
+    pub(super) fn icon(self) -> (IconName, Color) {
+        match self {
+            Self::Pending => (IconName::Circle, Color::Muted),
+            Self::Running => (IconName::ArrowCircle, Color::Accent),
+            Self::NeedsInput => (IconName::Warning, Color::Warning),
+            Self::Completed => (IconName::Check, Color::Success),
+            Self::Failed => (IconName::XCircle, Color::Error),
+            Self::Stopped => (IconName::Dash, Color::Muted),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct SubagentClocks(Rc<RefCell<HashMap<EntryKey, Instant>>>);
+
+impl SubagentClocks {
+    pub(super) fn running_for(&self, key: &EntryKey, now: Instant) -> Duration {
+        let since = *self.0.borrow_mut().entry(key.clone()).or_insert(now);
+        now.saturating_duration_since(since)
+    }
+
+    fn time_of(&self, key: &EntryKey, subagent: &Subagent, now: Instant) -> Option<Duration> {
+        subagent.duration.or_else(|| {
+            (subagent.status == SubagentStatus::Running)
+                .then(|| self.running_for(key, now))
+                .filter(|running_for| running_for.as_secs() > 0)
+        })
+    }
+}
+
+pub(super) fn subagent_name(subagent: &Subagent) -> SharedString {
+    if subagent.id.trim().is_empty() {
+        subagent.agent.clone()
+    } else {
+        subagent.id.clone()
+    }
+}
+
+fn subagent_role(subagent: &Subagent) -> Option<SharedString> {
+    (!subagent.agent.trim().is_empty()
+        && !subagent_name(subagent).eq_ignore_ascii_case(&subagent.agent))
+    .then(|| subagent.agent.clone())
+}
+
+/// The model id without its provider, as omp's badge shows it.
+fn model_badge(subagent: &Subagent) -> Option<SharedString> {
+    subagent.model.as_ref().map(|model| {
+        model
+            .rsplit_once('/')
+            .map_or_else(|| model.clone(), |(_, id)| id.to_string().into())
+    })
+}
+
+fn child_role(child: &ChildSession) -> Option<SharedString> {
+    child
+        .description
+        .clone()
+        .filter(|role| Some(role) != child.title.as_ref() && *role != child.label())
+}
+
+fn child_time(child: &ChildSession, now: Instant) -> Option<Duration> {
+    child.duration.or_else(|| {
+        child
+            .timed
+            .then(|| now.saturating_duration_since(child.started))
+    })
+}
+
+fn family<'a>(thread: &'a AgentThread, id: &str) -> Vec<(usize, &'a ChildSession)> {
+    fn gather<'a>(
+        thread: &'a AgentThread,
+        id: &str,
+        depth: usize,
+        found: &mut Vec<(usize, &'a ChildSession)>,
+    ) {
+        let Some(child) = thread.children.get(id) else {
+            return;
+        };
+        if found.iter().any(|(_, seen)| seen.id == child.id) {
+            return;
+        }
+        found.push((depth, child));
+        for entry in &child.entries {
+            if let ChildEntry::Child(id) = entry {
+                gather(thread, id, depth + 1, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    gather(thread, id, 0, &mut found);
+    found
+}
+
+pub(super) struct ListedSubagent {
+    pub(super) key: EntryKey,
+    pub(super) id: SharedString,
+    pub(super) depth: usize,
+    pub(super) state: SubagentState,
+    pub(super) name: SharedString,
+    pub(super) role: Option<SharedString>,
+    pub(super) model: Option<SharedString>,
+    pub(super) doing: Option<SharedString>,
+    pub(super) numbers: String,
+}
+
+fn numbers(tool_count: u64, time: Option<Duration>) -> String {
+    let tools = match tool_count {
+        0 => None,
+        1 => Some("1 tool".to_string()),
+        count => Some(format!("{count} tools")),
+    };
+    tools
+        .into_iter()
+        .chain(time.map(format_duration))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn holds_running_subagent(thread: &AgentThread, entry: &ThreadEntry) -> bool {
+    match entry {
+        ThreadEntry::Tool(tool) => tool
+            .reading(ToolEntry::subagents)
+            .iter()
+            .any(|subagent| SubagentState::of_subagent(subagent.status).is_running()),
+        ThreadEntry::Subagent(id) => family(thread, id)
+            .iter()
+            .any(|(_, child)| child.is_running()),
+        ThreadEntry::User { .. }
+        | ThreadEntry::Assistant { .. }
+        | ThreadEntry::Thought { .. }
+        | ThreadEntry::Notice { .. }
+        | ThreadEntry::TurnEnd(_) => false,
+    }
+}
+
+pub(super) fn listed_subagents(
+    thread: &AgentThread,
+    clocks: &SubagentClocks,
+    now: Instant,
+) -> Vec<ListedSubagent> {
+    let rows = thread.rows_with_subagents();
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let entries = thread.shown_entries();
+    let is_message = |entry: &ThreadEntry| matches!(entry, ThreadEntry::User { .. });
+    let last_message = entries.iter().rposition(is_message);
+    let first_running = rows.iter().copied().find(|row| {
+        entries
+            .get(*row)
+            .is_some_and(|entry| holds_running_subagent(thread, entry))
+    });
+    let start = match first_running.zip(last_message) {
+        Some((running, message)) if running < message => entries
+            .get(..running)
+            .and_then(|before| before.iter().rposition(is_message)),
+        Some(_) | None => last_message,
+    }
+    .unwrap_or(0);
+    let mut listed = Vec::new();
+    for entry in rows
+        .into_iter()
+        .filter(|row| *row >= start)
+        .filter_map(|row| entries.get(row))
+    {
+        match entry {
+            ThreadEntry::Tool(tool) => {
+                for subagent in tool.reading(ToolEntry::subagents).iter() {
+                    let key = EntryKey::Subagent {
+                        tool: tool.id.clone(),
+                        subagent: subagent.id.clone(),
+                    };
+                    let state = SubagentState::of_subagent(subagent.status);
+                    let time = clocks.time_of(&key, subagent, now);
+                    listed.push(ListedSubagent {
+                        key,
+                        id: subagent.id.clone(),
+                        depth: 0,
+                        state,
+                        name: subagent_name(subagent),
+                        role: subagent_role(subagent),
+                        model: model_badge(subagent),
+                        doing: state
+                            .is_running()
+                            .then(|| {
+                                subagent
+                                    .activity
+                                    .clone()
+                                    .or_else(|| subagent.recent_tools.first().cloned())
+                            })
+                            .flatten(),
+                        numbers: numbers(subagent.tool_count, time),
+                    });
+                }
+            }
+            ThreadEntry::Subagent(id) => {
+                for (depth, child) in family(thread, id) {
+                    let state = SubagentState::of_child(thread, child);
+                    listed.push(ListedSubagent {
+                        key: EntryKey::ChildSession(child.id.clone()),
+                        id: child.id.clone(),
+                        depth,
+                        state,
+                        name: child.label(),
+                        role: child_role(child),
+                        model: None,
+                        doing: state
+                            .is_running()
+                            .then(|| {
+                                child.tools().last().map(|tool| {
+                                    SharedString::clone(&tool.reading(super::format::tool_label))
+                                })
+                            })
+                            .flatten(),
+                        numbers: numbers(child.tool_count() as u64, child_time(child, now)),
+                    });
+                }
+            }
+            ThreadEntry::User { .. }
+            | ThreadEntry::Assistant { .. }
+            | ThreadEntry::Thought { .. }
+            | ThreadEntry::Notice { .. }
+            | ThreadEntry::TurnEnd(_) => {}
+        }
+    }
+    listed
+}
+
+enum Subject<'a> {
+    Child(&'a ChildSession),
+    Task {
+        subagents: Rc<Vec<Subagent>>,
+        index: usize,
+    },
+}
+
+impl<'a> Subject<'a> {
+    fn find(thread: &'a AgentThread, key: &EntryKey) -> Option<Self> {
+        match key {
+            EntryKey::ChildSession(id) => thread.children.get(id).map(Self::Child),
+            EntryKey::Subagent { tool, subagent } => {
+                let tool = match thread.stored_tail() {
+                    Some(tail) => tail
+                        .iter()
+                        .filter_map(|entry| {
+                            if let ThreadEntry::Tool(tool) = entry {
+                                Some(tool)
+                            } else {
+                                None
+                            }
+                        })
+                        .find(|entry| entry.id == *tool),
+                    None => thread.tool(tool),
+                }?;
+                let subagents = tool.reading(ToolEntry::subagents);
+                let index = subagents.iter().position(|found| found.id == *subagent)?;
+                Some(Self::Task { subagents, index })
+            }
+            EntryKey::Tool(_) | EntryKey::Thought { .. } => None,
+        }
+    }
+
+    fn subagent(&self) -> Option<&Subagent> {
+        match self {
+            Self::Child(_) => None,
+            Self::Task { subagents, index } => subagents.get(*index),
+        }
+    }
+
+    fn state(&self, thread: &AgentThread) -> SubagentState {
+        match self {
+            Self::Child(child) => SubagentState::of_child(thread, child),
+            Self::Task { .. } => self.subagent().map_or(SubagentState::Stopped, |subagent| {
+                SubagentState::of_subagent(subagent.status)
+            }),
+        }
+    }
+
+    fn entries<'b>(&'b self, transcript: &'b SubagentTranscript) -> &'b [ChildEntry] {
+        match self {
+            Self::Child(child) => &child.entries,
+            Self::Task { .. } => &transcript.entries,
+        }
+    }
+
+    fn task<'b>(&'b self, transcript: &'b SubagentTranscript) -> Option<&'b str> {
+        match self {
+            Self::Child(child) => child.task.as_deref(),
+            Self::Task { .. } => self
+                .subagent()
+                .map(|subagent| &*subagent.task)
+                .filter(|task| !task.trim().is_empty())
+                .or(transcript.prompt.as_deref()),
+        }
+    }
+
+    fn report(&self, transcript: &SubagentTranscript) -> Option<&str> {
+        match self {
+            Self::Child(child) => child.answer.as_deref(),
+            Self::Task { .. } => self
+                .subagent()
+                .filter(|subagent| {
+                    transcript.entries.is_empty()
+                        || !SubagentState::of_subagent(subagent.status).is_running()
+                })
+                .and_then(|subagent| subagent.output.as_deref())
+                .filter(|output| !output.trim().is_empty()),
+        }
+    }
+}
+
+struct OpenedText {
+    markdown: Entity<Markdown>,
+    _parsed: Subscription,
+}
+
+pub(super) struct OpenedSubagent {
+    key: EntryKey,
+    pub(super) list: ListState,
+    entry_count: usize,
+    texts: HashMap<CardPart, OpenedText>,
+    transcript: SubagentTranscript,
+    read_error: Option<SharedString>,
+    _read: Task<()>,
+}
 
 /// `Done (12 tool uses · 45s)`, Claude Code's line for a finished subagent.
 pub(crate) fn child_summary(child: &ChildSession, elapsed: Duration) -> String {
@@ -49,11 +440,28 @@ pub(crate) fn child_summary(child: &ChildSession, elapsed: Duration) -> String {
 }
 
 impl Timeline {
+    fn state_icon(&self, state: SubagentState, cx: &Context<Self>) -> AnyElement {
+        let (icon, color) = state.icon();
+        match state {
+            SubagentState::Running => self
+                .pulses
+                .icon(icon, IconSize::Small, color, cx)
+                .into_any_element(),
+            SubagentState::Pending
+            | SubagentState::NeedsInput
+            | SubagentState::Completed
+            | SubagentState::Failed
+            | SubagentState::Stopped => div()
+                .flex_none()
+                .child(Icon::new(icon).size(IconSize::Small).color(color))
+                .into_any_element(),
+        }
+    }
+
     pub(super) fn render_child_session(
         &self,
         index: usize,
         session_id: &SharedString,
-        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let thread = self.thread.read(cx);
@@ -61,209 +469,597 @@ impl Timeline {
             return div().into_any_element();
         };
         let key = EntryKey::ChildSession(child.id.clone());
-        let expanded = self.is_expanded(&key, false);
-        let running = child.is_running();
-        let (icon, icon_color) = if child.failed() {
-            (IconName::XCircle, Color::Error)
-        } else if child.state == ChildState::NeedsInput {
-            (IconName::Warning, Color::Warning)
-        } else if running {
-            (IconName::ArrowCircle, Color::Accent)
-        } else if child.cancelled() || child.state == ChildState::Unknown {
-            (IconName::Dash, Color::Muted)
-        } else {
-            (IconName::Check, Color::Success)
-        };
         let now = cx.background_executor().now();
         let summary = child_summary(child, now.saturating_duration_since(child.started));
-        let stop = (running && child.can_cancel).then(|| {
-            let weak_thread = self.thread.downgrade();
-            let child_id = child.id.clone();
-            named(
-                format!("stop-subagent-{child_id}"),
-                IconButton::new(
-                    SharedString::from(format!("stop-subagent-{child_id}")),
-                    IconName::Stop,
-                )
-                .icon_size(IconSize::XSmall)
-                .icon_color(Color::Error)
-                .tooltip(Tooltip::text("Stop this subagent"))
-                .on_click(move |_, _, cx| {
-                    weak_thread
-                        .update(cx, |thread, cx| thread.cancel_child(&child_id, cx))
-                        .ok();
-                }),
-            )
-        });
-        let header_selector = format!("thread-child-header-{index}-{}", child.id);
-        let header = v_flex()
-            .id(SharedString::from(format!("subagent-header-{}", child.id)))
-            .debug_selector(move || header_selector)
+        let selector = format!("thread-child-{index}-{}", child.id);
+        h_flex()
+            .id(SharedString::from(format!("subagent-line-{}", child.id)))
+            .debug_selector(move || selector)
             .w_full()
             .min_w_0()
-            .gap_1()
+            .py_1()
+            .gap_2()
+            .rounded(GLASS_RADIUS_SMALL)
             .cursor_pointer()
+            .hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
+            .child(self.state_icon(SubagentState::of_child(thread, child), cx))
             .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_2()
-                    .items_center()
-                    .child(Icon::new(icon).size(IconSize::Small).color(icon_color))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .flex_wrap()
-                            .gap_1()
-                            .items_center()
-                            .child(
-                                Label::new(child.label())
-                                    .size(LabelSize::Default)
-                                    .weight(gpui::FontWeight::SEMIBOLD)
-                                    .truncate(),
-                            )
-                            .when_some(
-                                child
-                                    .description
-                                    .clone()
-                                    .filter(|role| Some(role) != child.title.as_ref()),
-                                |this, role| {
-                                    this.child(
-                                        Label::new(role)
-                                            .size(LabelSize::Small)
-                                            .color(Color::Accent)
-                                            .truncate(),
-                                    )
-                                },
-                            ),
-                    )
-                    .children(stop)
-                    .child(
-                        Icon::new(if expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size(IconSize::Small)
-                        .color(Color::Placeholder),
-                    ),
-            )
-            .child(
-                div().w_full().min_w_0().child(
-                    Label::new(summary)
-                        .size(LabelSize::Small)
-                        .color(Color::Placeholder)
+                div().min_w_0().child(
+                    Label::new(child.label())
+                        .size(LabelSize::Default)
                         .truncate(),
                 ),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, expanded, cx)));
-        let body = if expanded {
-            let selector = format!("thread-child-body-{index}-{}", child.id);
-            Some(
-                div()
-                    .debug_selector(move || selector)
-                    .w_full()
-                    .min_w_0()
-                    .child(self.render_child_transcript(index, child, window, cx))
-                    .into_any_element(),
-            )
-        } else if running {
-            let selector = format!("thread-child-recent-{index}-{}", child.id);
-            Some(
-                div()
-                    .debug_selector(move || selector)
-                    .w_full()
-                    .min_w_0()
-                    .child(self.render_recent_tools(index, child, window, cx))
-                    .into_any_element(),
-            )
-        } else {
-            child.error.clone().map(|error| {
-                let selector = format!("thread-child-error-{index}-{}", child.id);
-                div()
-                    .pl(px(24.))
-                    .min_w_0()
-                    .debug_selector(move || selector)
-                    .child(
-                        Label::new(error)
-                            .size(LabelSize::Default)
-                            .color(Color::Error),
-                    )
-                    .into_any_element()
+            .when_some(child_role(child), |this, role| {
+                this.child(
+                    div().min_w_0().child(
+                        Label::new(role)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+                )
             })
-        };
-        let card_selector = format!("thread-child-{index}-{}", child.id);
-        ui::flat_card(ui::GLASS_RADIUS_MEDIUM, cx)
-            .v_flex()
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .debug_selector(move || card_selector)
-            .my_1()
-            .px_3()
-            .py_2()
-            .gap_1p5()
-            .child(header)
-            .children(body)
+            .child(div().flex_1())
+            .child(tool_detail(summary.into()))
+            .child(
+                Icon::new(IconName::ChevronRight)
+                    .size(IconSize::Small)
+                    .color(Color::Placeholder),
+            )
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.open_subagent(key.clone(), window, cx)),
+            )
             .into_any_element()
     }
 
-    fn render_child_transcript(
-        &self,
-        index: usize,
-        child: &ChildSession,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn opened_subagent_is_running(&self, cx: &App) -> bool {
         let thread = self.thread.read(cx);
-        let now = cx.background_executor().now();
-        let card = EntryKey::ChildSession(child.id.clone());
-        let said = |part| {
-            let text = self.card_text(card.clone(), part, cx)?;
-            let selector = format!("thread-child-said-{index}-{}-{part:?}", child.id);
-            Some(
-                div()
-                    .debug_selector(move || selector)
-                    .w_full()
-                    .min_w_0()
-                    .child(text)
-                    .into_any_element(),
-            )
+        self.opened
+            .as_ref()
+            .and_then(|opened| Subject::find(thread, &opened.key))
+            .is_some_and(|subject| subject.state(thread).is_running())
+    }
+
+    pub(super) fn toggle_subagent(
+        &mut self,
+        key: EntryKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.opened.as_ref().is_some_and(|opened| opened.key == key) {
+            self.close_subagent(cx);
+        } else {
+            self.open_subagent(key, window, cx);
+        }
+    }
+
+    pub(super) fn open_subagent(
+        &mut self,
+        key: EntryKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (is_running, file) = {
+            let thread = self.thread.read(cx);
+            let Some(subject) = Subject::find(thread, &key) else {
+                return;
+            };
+            let file = match &key {
+                EntryKey::Subagent { subagent, .. } => thread.omp_transcript_file(subagent),
+                EntryKey::ChildSession(_) | EntryKey::Tool(_) | EntryKey::Thought { .. } => None,
+            };
+            (subject.state(thread).is_running(), file)
         };
-        let rows = child
-            .entries
-            .iter()
-            .enumerate()
-            .filter_map(|(row, entry)| match entry {
-                ChildEntry::Message(_) => said(CardPart::Message(row)),
-                ChildEntry::Thought(_) => said(CardPart::Thought(row)),
-                ChildEntry::Received(text) => Some(
+        let list = ListState::new(
+            ROWS_BESIDE_ENTRIES,
+            ListAlignment::Top,
+            px(TIMELINE_OVERDRAW),
+        );
+        if is_running {
+            list.set_follow_mode(FollowMode::Tail);
+        }
+        let read = match file {
+            Some(file) => self.read_transcript(file, cx),
+            None => Task::ready(()),
+        };
+        self.opened = Some(OpenedSubagent {
+            key: key.clone(),
+            list,
+            entry_count: 0,
+            texts: HashMap::default(),
+            transcript: SubagentTranscript::default(),
+            read_error: None,
+            _read: read,
+        });
+        self.sync_opened_subagent(cx);
+        window.focus(&self.subagent_focus, cx);
+        cx.emit(TimelineEvent::OpenedSubagent(Some(key)));
+        cx.notify();
+    }
+
+    pub(super) fn close_subagent(&mut self, cx: &mut Context<Self>) {
+        if self.opened.take().is_some() {
+            cx.emit(TimelineEvent::OpenedSubagent(None));
+            cx.notify();
+        }
+    }
+
+    fn read_transcript(&self, file: TranscriptFile, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let mut file = file;
+            loop {
+                let Ok(is_running) =
+                    this.read_with(cx, |this, cx| this.opened_subagent_is_running(cx))
+                else {
+                    return;
+                };
+                let (returned, read) = cx
+                    .background_spawn(async move {
+                        let read = file.read_appended().await;
+                        (file, read)
+                    })
+                    .await;
+                file = returned;
+                if this
+                    .update(cx, |this, cx| this.apply_transcript(read, cx))
+                    .is_err()
+                    || !is_running
+                {
+                    return;
+                }
+                cx.background_executor().timer(TRANSCRIPT_POLL).await;
+            }
+        })
+    }
+
+    fn apply_transcript(
+        &mut self,
+        read: anyhow::Result<Option<TranscriptRead>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(opened) = &mut self.opened else {
+            return;
+        };
+        match read {
+            Ok(Some(read)) => {
+                opened.read_error = None;
+                opened.transcript.apply(read);
+            }
+            Ok(None) => return,
+            Err(error) => {
+                log::error!("reading a subagent's transcript: {error:#}");
+                opened.read_error =
+                    Some(format!("Could not read what this subagent did: {error}").into());
+            }
+        }
+        self.sync_opened_subagent(cx);
+        cx.notify();
+    }
+
+    pub(super) fn sync_opened_subagent(&mut self, cx: &mut Context<Self>) {
+        let Some(opened) = &self.opened else {
+            return;
+        };
+        let thread = self.thread.read(cx);
+        let Some(subject) = Subject::find(thread, &opened.key) else {
+            self.close_subagent(cx);
+            return;
+        };
+        let entries = subject.entries(&opened.transcript);
+        let entry_count = entries.len();
+        let changed = |part: CardPart, text: &str| {
+            opened
+                .texts
+                .get(&part)
+                .is_none_or(|shown| shown.markdown.read(cx).source().as_ref() != text)
+                .then(|| (part, SharedString::from(text.to_string())))
+        };
+        let texts = subject
+            .task(&opened.transcript)
+            .and_then(|task| changed(CardPart::Task, task))
+            .into_iter()
+            .chain(
+                subject
+                    .report(&opened.transcript)
+                    .and_then(|report| changed(CardPart::Reply, report)),
+            )
+            .chain(
+                entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(place, entry)| match entry {
+                        ChildEntry::Message(text) => changed(CardPart::Message(place), text),
+                        ChildEntry::Thought(text) => changed(CardPart::Thought(place), text),
+                        ChildEntry::Tool(_) | ChildEntry::Child(_) | ChildEntry::Received(_) => {
+                            None
+                        }
+                    }),
+            )
+            .collect::<Vec<_>>();
+        let Some(opened) = &mut self.opened else {
+            return;
+        };
+        for (part, text) in texts {
+            match opened.texts.get(&part) {
+                Some(shown) => shown
+                    .markdown
+                    .update(cx, |markdown, cx| markdown.replace(text, cx)),
+                None => {
+                    let markdown = cx.new(|cx| Markdown::new(text, None, None, cx));
+                    let parsed = cx.observe(&markdown, |this, _, cx| {
+                        if let Some(opened) = &this.opened {
+                            opened.list.remeasure_items(0..opened.list.item_count());
+                        }
+                        cx.notify();
+                    });
+                    opened.texts.insert(
+                        part,
+                        OpenedText {
+                            markdown,
+                            _parsed: parsed,
+                        },
+                    );
+                }
+            }
+        }
+        let shown_count = opened.entry_count;
+        let first_entry_row = TASK_ROW + 1;
+        if entry_count > shown_count {
+            let end = first_entry_row + shown_count;
+            opened.list.splice(end..end, entry_count - shown_count);
+        } else if entry_count < shown_count {
+            opened.list.splice(
+                first_entry_row + entry_count..first_entry_row + shown_count,
+                0,
+            );
+        }
+        opened.entry_count = entry_count;
+        opened.list.remeasure_items(0..opened.list.item_count());
+    }
+
+    pub(super) fn render_opened_subagent(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let opened = self.opened.as_ref()?;
+        let list_state = opened.list.clone();
+        let header = self.render_subagent_header(opened, cx)?;
+        let scrollbar = self.render_scrollbar("subagent-scrollbar", list_state.clone(), window, cx);
+        Some(
+            v_flex()
+                .id("subagent-view")
+                .debug_selector(|| "subagent-view".into())
+                .key_context("AgentSubagent")
+                .track_focus(&self.subagent_focus)
+                .on_action(cx.listener(|this, _: &StopTurn, _, cx| this.close_subagent(cx)))
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .child(header)
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .w_full()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(
+                            list(
+                                list_state,
+                                cx.processor(|this, row, window, cx| {
+                                    this.render_subagent_row(row, window, cx)
+                                }),
+                            )
+                            .size_full()
+                            .min_w_0()
+                            .min_h_0()
+                            .pb(self.bottom_inset.get()),
+                        )
+                        .child(scrollbar),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_subagent_header(
+        &self,
+        opened: &OpenedSubagent,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let thread = self.thread.read(cx);
+        let subject = Subject::find(thread, &opened.key)?;
+        let now = cx.background_executor().now();
+        let state = subject.state(thread);
+        let (name, role, model, numbers, model_line, is_fallback, stop) = match &subject {
+            Subject::Child(child) => {
+                let stop = (child.is_running() && child.can_cancel).then(|| {
+                    let weak_thread = self.thread.downgrade();
+                    let child_id = child.id.clone();
+                    named(
+                        format!("stop-subagent-{child_id}"),
+                        IconButton::new(
+                            SharedString::from(format!("stop-subagent-{child_id}")),
+                            IconName::Stop,
+                        )
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Error)
+                        .aria_label("Stop this subagent")
+                        .tooltip(Tooltip::text("Stop this subagent"))
+                        .on_click(move |_, _, cx| {
+                            weak_thread
+                                .update(cx, |thread, cx| thread.cancel_child(&child_id, cx))
+                                .ok();
+                        }),
+                    )
+                });
+                (
+                    child.label(),
+                    child_role(child),
+                    None,
+                    child_summary(child, now.saturating_duration_since(child.started)),
+                    None,
+                    false,
+                    stop,
+                )
+            }
+            Subject::Task { .. } => {
+                let subagent = subject.subagent()?;
+                let mut timed = subagent.clone();
+                timed.duration = self.clocks.time_of(&opened.key, subagent, now);
+                (
+                    subagent_name(subagent),
+                    subagent_role(subagent),
+                    model_badge(subagent),
+                    subagent_stats(&timed),
+                    subagent_model_line(subagent),
+                    subagent.model_is_fallback,
+                    None,
+                )
+            }
+        };
+        let part = |selector: &'static str, text: SharedString, color: Color| {
+            div()
+                .min_w_0()
+                .debug_selector(move || selector.into())
+                .child(
+                    Label::new(text)
+                        .size(LabelSize::Small)
+                        .color(color)
+                        .truncate(),
+                )
+        };
+        let back = named(
+            "subagent-back",
+            IconButton::new("subagent-back", IconName::ArrowLeft)
+                .icon_size(IconSize::Small)
+                .aria_label("Back")
+                .tooltip(Tooltip::text("Back to the conversation"))
+                .on_click(cx.listener(|this, _, _, cx| this.close_subagent(cx))),
+        );
+        Some(
+            v_flex()
+                .flex_none()
+                .mx_auto()
+                .w_full()
+                .min_w_0()
+                .max_w(px(TIMELINE_WIDTH))
+                .px_4()
+                .py_2()
+                .gap_1()
+                .border_b_1()
+                .border_color(cx.theme().colors().border_variant)
+                .debug_selector(|| "subagent-header".into())
+                .child(
                     h_flex()
                         .w_full()
                         .min_w_0()
+                        .flex_wrap()
                         .gap_2()
-                        .items_start()
+                        .items_center()
+                        .child(back)
+                        .child(self.state_icon(state, cx))
                         .child(
-                            Icon::new(IconName::ArrowRight)
-                                .size(IconSize::Small)
-                                .color(Color::Placeholder),
+                            div()
+                                .min_w_0()
+                                .debug_selector(|| "subagent-name".into())
+                                .child(
+                                    Label::new(name)
+                                        .size(LabelSize::Default)
+                                        .weight(FontWeight::SEMIBOLD)
+                                        .truncate(),
+                                ),
                         )
-                        .child(
-                            Label::new(text.clone())
-                                .flex_1()
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .into_any_element(),
-                ),
-                ChildEntry::Tool(tool) => {
-                    Some(self.render_child_tool(index, &child.id, row, tool, true, window, cx))
+                        .children(role.map(|role| part("subagent-role", role, Color::Accent)))
+                        .children(model.map(|model| {
+                            part(
+                                "subagent-model",
+                                model,
+                                if is_fallback {
+                                    Color::Warning
+                                } else {
+                                    Color::Accent
+                                },
+                            )
+                        }))
+                        .child(div().flex_1())
+                        .when(!numbers.is_empty(), |this| {
+                            this.child(part("subagent-stats", numbers.into(), Color::Placeholder))
+                        })
+                        .children(stop),
+                )
+                .children(model_line.map(|line| {
+                    part(
+                        "subagent-model-line",
+                        line.into(),
+                        if is_fallback {
+                            Color::Warning
+                        } else {
+                            Color::Placeholder
+                        },
+                    )
+                }))
+                .into_any_element(),
+        )
+    }
+
+    fn render_subagent_row(
+        &self,
+        row: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(opened) = &self.opened else {
+            return div().into_any_element();
+        };
+        let entry_count = opened.entry_count;
+        let part = match row.checked_sub(TASK_ROW + 1) {
+            None => Some(CardPart::Task),
+            Some(place) if place < entry_count => {
+                if opened.texts.contains_key(&CardPart::Message(place)) {
+                    Some(CardPart::Message(place))
+                } else {
+                    Some(CardPart::Thought(place))
                 }
-                ChildEntry::Child(id) => {
+            }
+            Some(place) => (place == entry_count + 1).then_some(CardPart::Reply),
+        };
+        if let Some(text) = part.and_then(|part| opened.texts.get(&part))
+            && text.markdown.read(cx).is_parsing()
+        {
+            text.markdown
+                .update(cx, |markdown, cx| markdown.parse_before_first_draw(cx));
+        }
+        let content = self.render_subagent_content(opened, row, window, cx);
+        div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .child(
+                v_flex()
+                    .mx_auto()
+                    .w_full()
+                    .min_w_0()
+                    .max_w(px(TIMELINE_WIDTH))
+                    .px_4()
+                    .children(content),
+            )
+            .into_any_element()
+    }
+
+    fn render_subagent_content(
+        &self,
+        opened: &OpenedSubagent,
+        row: usize,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let thread = self.thread.read(cx);
+        let subject = Subject::find(thread, &opened.key)?;
+        let (id, cache_key, look) = match &opened.key {
+            EntryKey::ChildSession(id) => {
+                let look = match ToolLook::of(thread.harness) {
+                    ToolLook::Kiro => ToolLook::Kiro,
+                    ToolLook::Plain | ToolLook::Omp => ToolLook::Plain,
+                };
+                (id.clone(), id.clone(), look)
+            }
+            EntryKey::Subagent { tool, subagent } => (
+                subagent.clone(),
+                SharedString::from(format!("{tool}/{subagent}")),
+                ToolLook::Omp,
+            ),
+            EntryKey::Tool(_) | EntryKey::Thought { .. } => return None,
+        };
+        let entries = subject.entries(&opened.transcript);
+        let text_of = |part: CardPart, copy_id: Option<String>| {
+            opened
+                .texts
+                .get(&part)
+                .map(|text| self.markdown_block(&text.markdown, part, copy_id, cx))
+        };
+        let labelled =
+            |label: &'static str, selector: String, text_selector: String, text: AnyElement| {
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .py_1()
+                    .gap_0p5()
+                    .debug_selector(move || selector)
+                    .child(
+                        Label::new(label)
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || text_selector)
+                            .w_full()
+                            .min_w_0()
+                            .child(text),
+                    )
+                    .into_any_element()
+            };
+        let Some(place) = row.checked_sub(TASK_ROW + 1) else {
+            return text_of(CardPart::Task, None).map(|task| {
+                labelled(
+                    "Task",
+                    format!("thread-child-task-{id}"),
+                    format!("thread-child-task-text-{id}"),
+                    task,
+                )
+            });
+        };
+        if let Some(entry) = entries.get(place) {
+            let said = |part: CardPart| {
+                let selector = format!("thread-child-said-{id}-{part:?}");
+                text_of(part, None).map(|text| {
+                    div()
+                        .debug_selector(move || selector)
+                        .w_full()
+                        .min_w_0()
+                        .py_1()
+                        .child(text)
+                        .into_any_element()
+                })
+            };
+            return match entry {
+                ChildEntry::Message(_) => said(CardPart::Message(place)),
+                ChildEntry::Thought(_) => said(CardPart::Thought(place)),
+                ChildEntry::Received(text) => {
+                    let selector = format!("thread-child-received-{id}-{place}");
+                    Some(
+                        h_flex()
+                            .debug_selector(move || selector)
+                            .w_full()
+                            .min_w_0()
+                            .py_1()
+                            .gap_2()
+                            .items_start()
+                            .child(
+                                Icon::new(IconName::ArrowRight)
+                                    .size(IconSize::Small)
+                                    .color(Color::Placeholder),
+                            )
+                            .child(
+                                Label::new(text.clone())
+                                    .flex_1()
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            )
+                            .into_any_element(),
+                    )
+                }
+                ChildEntry::Tool(tool) => {
+                    Some(self.render_child_tool(&id, &cache_key, place, tool, look, window, cx))
+                }
+                ChildEntry::Child(child) => {
+                    let now = cx.background_executor().now();
                     let label = thread
                         .children
-                        .get(id)
+                        .get(child)
                         .map(|grandchild| {
                             format!(
                                 "{} · {}",
@@ -274,10 +1070,10 @@ impl Timeline {
                                 )
                             )
                         })
-                        .unwrap_or_else(|| id.to_string());
+                        .unwrap_or_else(|| child.to_string());
                     Some(
                         activity_line(
-                            SharedString::from(format!("subagent-{}-{row}", child.id)),
+                            SharedString::from(format!("subagent-{id}-{place}")),
                             Icon::new(IconName::UserGroup)
                                 .size(IconSize::Small)
                                 .color(Color::Muted)
@@ -290,121 +1086,62 @@ impl Timeline {
                         .into_any_element(),
                     )
                 }
-            });
-        let task_selector = format!("thread-child-task-{index}-{}", child.id);
-        let task_text_selector = format!("thread-child-task-text-{index}-{}", child.id);
-        let report_selector = format!("thread-child-report-{index}-{}", child.id);
-        let report_text_selector = format!("thread-child-report-text-{index}-{}", child.id);
-        let error_selector = format!("thread-child-transcript-error-{index}-{}", child.id);
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .pl(px(24.))
-            .pb_1()
-            .gap_2()
-            .when_some(
-                self.card_text(card.clone(), CardPart::Task, cx),
-                |this, task| {
-                    this.child(
-                        v_flex()
-                            .gap_0p5()
-                            .min_w_0()
-                            .debug_selector(move || task_selector)
-                            .child(
-                                Label::new("Task")
-                                    .size(LabelSize::Small)
-                                    .color(Color::Placeholder),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(move || task_text_selector)
-                                    .w_full()
-                                    .min_w_0()
-                                    .child(task),
-                            ),
-                    )
-                },
-            )
-            .children(rows)
-            .when_some(
-                self.card_text(card.clone(), CardPart::Reply, cx),
-                |this, answer| {
-                    this.child(
-                        v_flex()
-                            .gap_1()
-                            .min_w_0()
-                            .debug_selector(move || report_selector)
-                            .child(
-                                Label::new("Report")
-                                    .size(LabelSize::Small)
-                                    .color(Color::Placeholder),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(move || report_text_selector)
-                                    .w_full()
-                                    .min_w_0()
-                                    .child(answer),
-                            ),
-                    )
-                },
-            )
-            .when_some(child.error.clone(), |this, error| {
-                this.child(
-                    div().debug_selector(move || error_selector).child(
-                        Label::new(error)
-                            .size(LabelSize::Default)
-                            .color(Color::Error),
-                    ),
+            };
+        }
+        match place - entries.len() {
+            0 => subject
+                .subagent()
+                .filter(|_| entries.is_empty())
+                .and_then(|subagent| render_progress(&id, subagent)),
+            1 => text_of(CardPart::Reply, Some(format!("report-{id}"))).map(|report| {
+                let label = if subject.state(thread).is_running() {
+                    "Output"
+                } else {
+                    "Report"
+                };
+                labelled(
+                    label,
+                    format!("thread-child-report-{id}"),
+                    format!("thread-child-report-text-{id}"),
+                    report,
                 )
-            })
-            .into_any_element()
-    }
-
-    fn render_recent_tools(
-        &self,
-        index: usize,
-        child: &ChildSession,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let tools = child.tools().collect::<Vec<_>>();
-        let hidden = tools.len().saturating_sub(RECENT_TOOLS);
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .gap_0p5()
-            .pl(px(24.))
-            .children(tools.iter().enumerate().skip(hidden).map(|(row, tool)| {
-                self.render_child_tool(index, &child.id, row, tool, false, window, cx)
-            }))
-            .when(hidden > 0, |this| {
-                this.child(
-                    Label::new(format!("+{hidden} more tool uses"))
-                        .size(LabelSize::Small)
-                        .color(Color::Placeholder),
+            }),
+            _ => {
+                let error = match &subject {
+                    Subject::Child(child) => child.error.clone(),
+                    Subject::Task { .. } => opened.read_error.clone(),
+                }?;
+                let selector = format!("thread-child-transcript-error-{id}");
+                Some(
+                    div()
+                        .debug_selector(move || selector)
+                        .w_full()
+                        .min_w_0()
+                        .py_1()
+                        .child(
+                            Label::new(error)
+                                .size(LabelSize::Default)
+                                .color(Color::Error),
+                        )
+                        .into_any_element(),
                 )
-            })
-            .into_any_element()
+            }
+        }
     }
 
     fn render_child_tool(
         &self,
-        index: usize,
         child_id: &SharedString,
+        cache_key: &SharedString,
         row: usize,
         tool: &ToolEntry,
-        with_body: bool,
+        look: ToolLook,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let look = match ToolLook::of(self.thread.read(cx).harness) {
-            ToolLook::Kiro => ToolLook::Kiro,
-            ToolLook::Plain | ToolLook::Omp => ToolLook::Plain,
-        };
-        let prepared = self.tools.prepare(Some(child_id), look, tool, with_body);
+        let prepared = self.tools.prepare(Some(cache_key), look, tool, true);
         let line = activity_line(
-            SharedString::from(format!("subagent-tool-{child_id}-{}", tool.id)),
+            SharedString::from(format!("subagent-tool-{cache_key}-{}", tool.id)),
             self.tool_status_icon(tool, cx),
             prepared.summary.label.clone(),
             prepared.summary.detail.clone().map(tool_detail),
@@ -422,14 +1159,14 @@ impl Timeline {
                     .pl(px(24.))
                     .gap_2()
                     .children(render_sections(
-                        &format!("child-{child_id}-{}", tool.id),
+                        &format!("child-{cache_key}-{}", tool.id),
                         sections,
                         &self.thread.read(cx).directory,
                         window,
                         cx,
                     ))
             });
-        let row_selector = format!("thread-child-tool-{index}-{child_id}-{row}");
+        let row_selector = format!("thread-child-tool-{child_id}-{row}");
         v_flex()
             .w_full()
             .min_w_0()
@@ -438,6 +1175,60 @@ impl Timeline {
             .children(details)
             .into_any_element()
     }
+}
+
+fn render_progress(id: &SharedString, subagent: &Subagent) -> Option<AnyElement> {
+    let activity = subagent
+        .activity
+        .clone()
+        .filter(|activity| !activity.trim().is_empty());
+    if activity.is_none() && subagent.recent_tools.is_empty() {
+        return None;
+    }
+    let selector = format!("subagent-progress-{id}");
+    Some(
+        v_flex()
+            .debug_selector(move || selector)
+            .w_full()
+            .min_w_0()
+            .py_1()
+            .gap_0p5()
+            .children(activity.map(|activity| {
+                let selector = format!("subagent-progress-activity-{id}");
+                div().debug_selector(move || selector).min_w_0().child(
+                    Label::new(activity)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+            }))
+            .children(
+                subagent
+                    .recent_tools
+                    .iter()
+                    .enumerate()
+                    .map(|(place, tool)| {
+                        let selector = format!("subagent-progress-tool-{id}-{place}");
+                        h_flex()
+                            .debug_selector(move || selector)
+                            .w_full()
+                            .min_w_0()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::ToolHammer)
+                                    .size(IconSize::Small)
+                                    .color(Color::Placeholder),
+                            )
+                            .child(
+                                Label::new(tool.clone())
+                                    .flex_1()
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            )
+                    }),
+            )
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]

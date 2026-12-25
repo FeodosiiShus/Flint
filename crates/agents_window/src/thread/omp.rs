@@ -17,11 +17,73 @@ use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, FileDiff, OptionCategory, ThreadEntry, ThreadOption, ToolCallStatus, ToolEntry,
+    AgentThread, FileDiff, OptionCategory, ThreadEntry, ThreadOption, ThreadStatus, ToolCallStatus,
+    ToolEntry,
     activity::{Loading, LoadingEnd},
+    command_summary::{command_label, cut_to, first_line, name_list},
     sessions::{AgentFeatures, SignIn, shell_quote},
 };
-use crate::acp::AgentCommand;
+use crate::{acp::AgentCommand, harness::Harness};
+
+pub(crate) mod catalog;
+pub(crate) mod change_log;
+pub(crate) mod session_file;
+mod settled_subagents;
+pub(crate) mod subagent_transcript;
+
+const APPROVAL_MODE_FLAG: &str = "--approval-mode=";
+const ASKING_APPROVAL_MODE: &str = "--approval-mode=write";
+pub(crate) const YOLO_APPROVAL_MODE: &str = "--approval-mode=yolo";
+
+fn asks_before_commands(command: &AgentCommand) -> Option<bool> {
+    command
+        .arguments
+        .iter()
+        .find(|argument| argument.starts_with(APPROVAL_MODE_FLAG))
+        .map(|argument| argument == ASKING_APPROVAL_MODE)
+}
+
+pub(super) fn starts_in_yolo(command: &AgentCommand) -> bool {
+    asks_before_commands(command) != Some(true)
+}
+
+pub(crate) fn set_approval_mode(command: &mut AgentCommand, approves_all_tools: bool) {
+    let mode = if approves_all_tools {
+        YOLO_APPROVAL_MODE
+    } else {
+        ASKING_APPROVAL_MODE
+    };
+    for argument in &mut command.arguments {
+        if argument.starts_with(APPROVAL_MODE_FLAG) {
+            *argument = mode.to_string();
+        }
+    }
+}
+
+impl AgentThread {
+    fn runs_in_other_approval_mode(&self) -> bool {
+        self.harness == Harness::Omp
+            && self.connection.is_some()
+            && !self.omp.in_terminal
+            && asks_before_commands(&self.agent_command) == Some(self.approves_all_tools)
+    }
+
+    pub(crate) fn should_restart_for_approvals(&self) -> bool {
+        self.runs_in_other_approval_mode()
+            && self.status == ThreadStatus::Idle
+            && self.loading.is_none()
+            && !self.has_unfinished_subagents()
+    }
+
+    pub(super) fn note_later_approval_mode(&mut self) {
+        if self.runs_in_other_approval_mode()
+            && !self.approves_all_tools
+            && !self.should_restart_for_approvals()
+        {
+            self.push_notice("omp asks before commands once this work is done.", false);
+        }
+    }
+}
 
 /// How one of omp's tools reads, as its terminal shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -147,7 +209,7 @@ fn string_at<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> {
     value?.get(key)?.as_str()
 }
 
-fn file_name(path: &str) -> &str {
+pub(super) fn file_name(path: &str) -> &str {
     path.trim_end_matches('/')
         .rsplit(['/', '\\'])
         .next()
@@ -210,6 +272,72 @@ fn split_range(path: &str) -> (&str, Option<&str>) {
     }
 }
 
+const MAX_JOB_NAME_CHARS: usize = 60;
+
+fn job_name(job: &Value) -> Option<String> {
+    let name = [string_at(Some(job), "label"), string_at(Some(job), "id")]
+        .into_iter()
+        .flatten()
+        .map(first_line)
+        .find(|name| !name.is_empty())?;
+    Some(cut_to(name.to_string(), MAX_JOB_NAME_CHARS))
+}
+
+fn job_outcome(job: &Value) -> Option<String> {
+    let outcome = match string_at(Some(job), "status")? {
+        "completed" => "finished",
+        "failed" => "failed",
+        "cancelled" => "cancelled",
+        _ => return None,
+    };
+    Some(format!("{} {outcome}", job_name(job)?))
+}
+
+fn waited_view(details: Option<&Value>, done: bool) -> (String, Option<String>) {
+    let jobs = details
+        .and_then(|details| details.get("jobs"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let names = jobs.iter().filter_map(job_name).collect::<Vec<_>>();
+    let verb = if done { "Waited" } else { "Waiting" };
+    if names.is_empty() {
+        return (verb.to_string(), None);
+    }
+    let outcome = done.then(|| {
+        let settled = jobs.iter().filter_map(job_outcome).collect::<Vec<_>>();
+        if settled.is_empty() {
+            "still running".to_string()
+        } else {
+            name_list(&settled)
+        }
+    });
+    (format!("{verb} for {}", name_list(&names)), outcome)
+}
+
+fn eval_view(tool: &ToolEntry, done: bool) -> Option<OmpTool> {
+    let input = tool.raw_input.as_ref();
+    let code = string_at(input, "code")?.trim_end();
+    let title = string_at(input, "title")
+        .map(first_line)
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| first_line(code));
+    let language = match string_at(input, "language") {
+        Some("py") => Some("Python"),
+        Some("js") => Some("JavaScript"),
+        _ => None,
+    };
+    let verb = if done { "Ran" } else { "Running" };
+    Some(OmpTool {
+        label: format!("{verb} {title}").into(),
+        summary: language.map(Into::into),
+        body: OmpToolBody::Command {
+            command: code.to_string().into(),
+            output: result_text(tool).map(Into::into),
+        },
+    })
+}
+
 /// Reads one of omp's tool calls the way its terminal shows it. Tools Flint
 /// knows nothing special about, and `edit` and `task`, whose diffs and
 /// subagents already show, read as every other agent's.
@@ -254,15 +382,22 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                 .filter(|code| *code != 0)
                 .map(|code| format!("exit {code}"));
             let summary = [took, exit].into_iter().flatten().collect::<Vec<_>>();
-            let first_line = command.lines().next().unwrap_or_default();
-            Some(view(
-                format!("$ {first_line}"),
-                (!summary.is_empty()).then(|| summary.join(" · ")),
-                OmpToolBody::Command {
-                    command: command.clone().into(),
+            Some(OmpTool {
+                label: command_label(&command, done).into(),
+                summary: (!summary.is_empty()).then(|| summary.join(" · ").into()),
+                body: OmpToolBody::Command {
+                    command: command.into(),
                     output: result_text(tool).map(Into::into),
                 },
-            ))
+            })
+        }
+        "eval" => eval_view(tool, done),
+        "edit" if failed && &*tool.title == name => {
+            Some(view("Edit failed".into(), None, OmpToolBody::Default))
+        }
+        "wait" => {
+            let (label, outcome) = waited_view(details, done);
+            Some(view(label, outcome, OmpToolBody::Default))
         }
         "read" => {
             let path = string_at(input, "path")?;
@@ -658,7 +793,9 @@ const DISABLED_AGENTS_KEY: &str = "task.disabledAgents";
 /// `:level` for the thinking it runs at.
 pub fn split_thinking(model: &str) -> (&str, Option<&str>) {
     match model.rsplit_once(':') {
-        Some((model, level)) if ROLE_THINKING_LEVELS.contains(&level) || level == "auto" => {
+        Some((model, level))
+            if ROLE_THINKING_LEVELS.contains(&level) || level == "auto" || level == "max" =>
+        {
             (model, Some(level))
         }
         _ => (model, None),
@@ -699,6 +836,12 @@ impl OmpConfig {
 
     pub fn agent_override(&self, agent: &str) -> Option<&str> {
         self.agent_models.get(agent).and_then(Value::as_str)
+    }
+
+    pub fn follows_task_role(&self, agent: &TaskAgent) -> bool {
+        self.agent_override(&agent.name)
+            .or_else(|| agent.models.first().map(|model| model.as_ref()))
+            .is_some_and(|model| matches!(split_thinking(model).0, "@task" | "pi/task"))
     }
 
     /// The model an agent runs on: its override, else the first model its
@@ -954,6 +1097,10 @@ pub(super) fn is_offered_model(model: &str) -> bool {
     !model.contains('/') || offered_provider(model).is_some()
 }
 
+pub(crate) fn offered_provider_names() -> impl Iterator<Item = &'static str> {
+    OFFERED_PROVIDERS.iter().map(|(_, name)| *name)
+}
+
 /// The roles panel's view of omp's settings, and the work that keeps it.
 #[derive(Default)]
 pub struct OmpState {
@@ -967,6 +1114,9 @@ pub struct OmpState {
     /// open the terminal for.
     pub wants_terminal: Option<SharedString>,
     pub extensions: Option<Vec<OmpExtension>>,
+    pub catalog: Option<Arc<[catalog::CatalogModel]>>,
+    pub catalog_error: Option<SharedString>,
+    catalog_loading: bool,
     /// What Flint's extension for omp read and left for the view.
     pub extension: extension::ExtensionState,
     pub scheduling: scheduling::SchedulingState,
@@ -1135,6 +1285,8 @@ pub struct OmpAction {
     pub command: &'static str,
 }
 
+pub(crate) const MODELS_COMMAND: &str = "/model";
+
 /// omp's builtin commands, grouped as the session menu lists them. Each runs
 /// in omp itself, the same as typing it.
 pub const SESSION_ACTIONS: &[(&str, &[OmpAction])] = &[
@@ -1220,8 +1372,8 @@ pub const SESSION_ACTIONS: &[(&str, &[OmpAction])] = &[
         "Model",
         &[
             OmpAction {
-                label: "Current model",
-                command: "/model",
+                label: "Models…",
+                command: MODELS_COMMAND,
             },
             OmpAction {
                 label: "Model presets",
@@ -1311,6 +1463,16 @@ pub const TERMINAL_ONLY_COMMANDS: &[(&str, &str)] = &[
     ("cleanse", "Fix the project's diagnostics with subagents"),
 ];
 
+pub(crate) const FLINT_CHOOSER_COMMANDS: &[&str] = &["agents", "extensions"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OmpChooser {
+    Models,
+    Agents,
+    Extensions,
+    Effort,
+}
+
 /// The terminal's session commands Flint runs itself over ACP. The tree
 /// ones and `/btw` need Flint's extension, and go to the terminal without
 /// it.
@@ -1389,11 +1551,14 @@ pub fn local_commands() -> Vec<super::SlashCommand> {
     FLINT_RUN_COMMANDS
         .iter()
         .map(|(name, description)| (*name, (*description).to_string()))
-        .chain(
-            TERMINAL_ONLY_COMMANDS
-                .iter()
-                .map(|(name, description)| (*name, format!("{description} (in omp's terminal)"))),
-        )
+        .chain(TERMINAL_ONLY_COMMANDS.iter().map(|(name, description)| {
+            let description = if FLINT_CHOOSER_COMMANDS.contains(name) {
+                (*description).to_string()
+            } else {
+                format!("{description} (in omp's terminal)")
+            };
+            (*name, description)
+        }))
         .map(|(name, description)| super::SlashCommand {
             name: name.into(),
             description: description.into(),
@@ -1564,6 +1729,28 @@ pub fn terminal_command(
 }
 
 impl AgentThread {
+    pub(crate) fn agent_lists_command(&self, name: &str) -> bool {
+        self.agent_commands
+            .iter()
+            .any(|command| command.name == name)
+    }
+
+    pub(crate) fn omp_chooser(&self, text: &str) -> Option<OmpChooser> {
+        let (typed, arguments) = parse_command(text)?;
+        if self.harness != Harness::Omp || !arguments.is_empty() {
+            return None;
+        }
+        let name = canonical_name(typed);
+        match name {
+            "model" | "models" => Some(OmpChooser::Models),
+            "effort" => Some(OmpChooser::Effort),
+            _ if self.agent_lists_command(typed) || self.agent_lists_command(name) => None,
+            "agents" => Some(OmpChooser::Agents),
+            "extensions" => Some(OmpChooser::Extensions),
+            _ => None,
+        }
+    }
+
     /// Runs a command of omp's terminal that its ACP server leaves out.
     /// Returns whether `text` was one.
     pub(super) fn run_omp_local_command(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
@@ -1982,4 +2169,4 @@ pub mod extension;
 pub(crate) mod fixtures;
 pub mod scheduling;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

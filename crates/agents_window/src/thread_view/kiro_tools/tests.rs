@@ -442,41 +442,6 @@ fn kiro_file_name_empty_is_empty() {
 }
 
 #[test]
-fn kiro_truncate_short_text_unchanged() {
-    assert_eq!(kiro_truncate("hello", 10), "hello");
-}
-
-#[test]
-fn kiro_truncate_exact_length_unchanged() {
-    assert_eq!(kiro_truncate("hello", 5), "hello");
-}
-
-#[test]
-fn kiro_truncate_long_text_adds_ellipsis() {
-    assert_eq!(kiro_truncate("hello world", 5), "hell…");
-}
-
-#[test]
-fn kiro_truncate_one_char_limit() {
-    assert_eq!(kiro_truncate("hello", 1), "…");
-}
-
-#[test]
-fn kiro_truncate_zero_limit_still_yields_ellipsis() {
-    assert_eq!(kiro_truncate("hello", 0), "…");
-}
-
-#[test]
-fn kiro_truncate_counts_unicode_chars() {
-    assert_eq!(kiro_truncate("привет мир", 6), "приве…");
-}
-
-#[test]
-fn kiro_truncate_emoji_not_split() {
-    assert_eq!(kiro_truncate("a🎉b🎉c", 3), "a🎉…");
-}
-
-#[test]
 fn kiro_range_summary_offset_and_limit() {
     assert_eq!(
         kiro_range_summary(&json!({"offset": 10, "limit": 5})).as_deref(),
@@ -555,7 +520,7 @@ fn kiro_tool_view_reads_simple_command() {
     let tool = kiro_tool_input(json!({"command": "ls -la"}));
     let view = kiro_tool_view(&tool).expect("a command view");
     assert_eq!(view.kind, KiroToolKind::Command);
-    assert_eq!(view.label.as_ref(), "$ ls -la");
+    assert_eq!(view.label.as_ref(), "Listed files");
     assert_eq!(view.command.as_deref(), Some("ls -la"));
     assert_eq!(view.summary, None);
 }
@@ -564,7 +529,7 @@ fn kiro_tool_view_reads_simple_command() {
 fn kiro_tool_view_command_label_uses_first_line() {
     let tool = kiro_tool_input(json!({"command": "first\nsecond"}));
     let view = kiro_tool_view(&tool).expect("a command view");
-    assert_eq!(view.label.as_ref(), "$ first");
+    assert_eq!(view.label.as_ref(), "$ first +1 more");
     assert_eq!(view.command.as_deref(), Some("first\nsecond"));
 }
 

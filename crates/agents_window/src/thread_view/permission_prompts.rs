@@ -9,11 +9,13 @@ use std::{
 };
 
 use agent_client_protocol_schema::v1::PermissionOptionKind;
-use gpui::{Action, AnyElement, App, Bounds, Context, Entity, Pixels, actions, canvas};
+use gpui::{
+    Action, AnyElement, App, Bounds, Context, Entity, Pixels, ScrollHandle, actions, canvas,
+};
 use theme::ActiveTheme as _;
-use ui::{KeyBinding, Tooltip, prelude::*};
+use ui::{KeyBinding, TintColor, Tooltip, prelude::*};
 
-use super::named;
+use super::{elicitation_card::request_actions, named};
 use crate::thread::{AgentThread, PendingPermission, kiro::ConsentScope};
 
 actions!(
@@ -36,6 +38,7 @@ pub(crate) struct PermissionPrompts {
     placed: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// The requests whose answers were nowhere to be seen in the transcript.
     out_of_sight: HashSet<String>,
+    details_scrolls: RefCell<HashMap<String, ScrollHandle>>,
 }
 
 fn request_key(permission: &PendingPermission) -> String {
@@ -55,7 +58,27 @@ impl PermissionPrompts {
             consent_scope: ConsentScope::Session,
             placed: Rc::default(),
             out_of_sight: HashSet::default(),
+            details_scrolls: RefCell::default(),
         }
+    }
+
+    pub(super) fn details_scroll(&self, permission: &PendingPermission) -> ScrollHandle {
+        self.details_scrolls
+            .borrow_mut()
+            .entry(request_key(permission))
+            .or_default()
+            .clone()
+    }
+
+    pub(super) fn asked_by(thread: &AgentThread, permission: &PendingPermission) -> SharedString {
+        let asker: SharedString = match &permission.child_session {
+            None => thread.harness.name().into(),
+            Some(child_session) => thread.children.get(child_session).map_or_else(
+                || "A subagent asks".into(),
+                |child| format!("Asked by the {} subagent", child.label()).into(),
+            ),
+        };
+        format!("{asker} · Permission").into()
     }
 
     /// Forgets where the answers were before the transcript draws them again.
@@ -152,7 +175,7 @@ impl PermissionPrompts {
             .into_any_element()
     }
 
-    /// One flat button per answer, with its key where the key would give this answer.
+    /// One button per answer, with its key where the key would give this answer.
     pub(super) fn render_answers(
         this: &Entity<Self>,
         index: usize,
@@ -160,65 +183,83 @@ impl PermissionPrompts {
         cx: &App,
     ) -> AnyElement {
         let mut kinds_with_key = Vec::new();
-        let buttons = permission
-            .options
-            .iter()
-            .enumerate()
-            .map(|(option_index, option)| {
-                let (icon, icon_color, action): (_, _, Option<&dyn Action>) = match option.kind {
-                    PermissionOptionKind::AllowOnce => {
-                        (IconName::Check, Color::Success, Some(&AllowOnce))
-                    }
-                    PermissionOptionKind::AllowAlways => {
-                        (IconName::CheckDouble, Color::Success, Some(&AllowAlways))
-                    }
-                    PermissionOptionKind::RejectOnce => {
-                        (IconName::Close, Color::Error, Some(&RejectOnce))
-                    }
-                    _ => (IconName::Close, Color::Error, None),
-                };
-                let has_key = index == 0 && !kinds_with_key.contains(&option.kind);
-                kinds_with_key.push(option.kind);
-                let request_id = permission.request_id.clone();
-                let option_id = option.option_id.clone();
-                let prompts = this.downgrade();
-                let id = permission_option_id(index, option_index);
-                let button = Button::new(id.clone(), option.name.clone())
-                    .label_size(LabelSize::Small)
-                    .start_icon(Icon::new(icon).size(IconSize::Small).color(icon_color))
-                    .key_binding(
-                        action
-                            .filter(|_| has_key)
-                            .map(|action| KeyBinding::for_action(action, cx).size(rems(0.75))),
-                    )
-                    .on_click(move |_, _, cx| {
-                        prompts
-                            .update(cx, |this, cx| {
-                                let scope = this.consent_scope;
-                                this.thread.update(cx, |thread, cx| {
-                                    thread.answer_permission_in_scope(
-                                        &request_id,
-                                        option_id.clone(),
-                                        scope,
-                                        cx,
-                                    )
-                                });
-                            })
-                            .ok();
-                    });
-                named(id, button)
-            })
-            .collect::<Vec<_>>();
+        let position_of = |kind: PermissionOptionKind| {
+            permission
+                .options
+                .iter()
+                .position(|option| option.kind == kind)
+        };
+        let primary = position_of(PermissionOptionKind::AllowOnce)
+            .or_else(|| position_of(PermissionOptionKind::AllowAlways));
+        let mut accepting = Vec::new();
+        let mut refusing = Vec::new();
+        for (option_index, option) in permission.options.iter().enumerate() {
+            let action: Option<&dyn Action> = match option.kind {
+                PermissionOptionKind::AllowOnce => Some(&AllowOnce),
+                PermissionOptionKind::AllowAlways => Some(&AllowAlways),
+                PermissionOptionKind::RejectOnce => Some(&RejectOnce),
+                _ => None,
+            };
+            let is_primary = primary == Some(option_index);
+            let is_refusing = !matches!(
+                option.kind,
+                PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways
+            );
+            let has_key = index == 0 && !kinds_with_key.contains(&option.kind);
+            kinds_with_key.push(option.kind);
+            let request_id = permission.request_id.clone();
+            let option_id = option.option_id.clone();
+            let prompts = this.downgrade();
+            let id = permission_option_id(index, option_index);
+            let button = Button::new(id.clone(), option.name.clone())
+                .style(if is_primary {
+                    ButtonStyle::Tinted(TintColor::Accent)
+                } else if is_refusing {
+                    ButtonStyle::OutlinedGhost
+                } else {
+                    ButtonStyle::Outlined
+                })
+                .size(ButtonSize::Medium)
+                .truncate(true)
+                .key_binding(
+                    action
+                        .filter(|_| has_key)
+                        .map(|action| KeyBinding::for_action(action, cx).size(rems(0.75))),
+                )
+                .on_click(move |_, _, cx| {
+                    prompts
+                        .update(cx, |this, cx| {
+                            let scope = this.consent_scope;
+                            this.thread.update(cx, |thread, cx| {
+                                thread.answer_permission_in_scope(
+                                    &request_id,
+                                    option_id.clone(),
+                                    scope,
+                                    cx,
+                                )
+                            });
+                        })
+                        .ok();
+                });
+            let button = named(id, button).max_w_full();
+            if is_refusing {
+                let is_first_refusal = refusing.is_empty();
+                refusing.push(button.when(is_first_refusal, |button| button.ml_3()));
+            } else if is_primary {
+                accepting.insert(0, button);
+            } else {
+                accepting.push(button);
+            }
+        }
         v_flex()
             .w_full()
             .min_w_0()
-            .p_1()
-            .gap_0p5()
-            .items_start()
+            .p_2p5()
+            .gap_2()
             .border_t_1()
             .border_color(cx.theme().colors().border_variant.opacity(0.6))
             .children(Self::render_consent(this, index, permission, cx))
-            .children(buttons)
+            .child(request_actions().children(accepting).children(refusing))
             .into_any_element()
     }
 

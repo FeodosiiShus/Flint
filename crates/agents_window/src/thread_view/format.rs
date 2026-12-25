@@ -5,7 +5,12 @@ use std::{path::Path, time::Duration};
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use ui::prelude::*;
 
-use crate::thread::{ComputedDiff, DiffLine, DiffState, Subagent, ToolEntry, TurnStats};
+use crate::thread::{
+    ComputedDiff, DiffLine, DiffState, MessageSpeed, Subagent, ToolEntry, TurnStats,
+    command_summary::{command_label, first_line, untitled_command},
+};
+
+const MAX_THOUGHT_PREVIEW_CHARS: usize = 200;
 
 pub(crate) fn line_counts(added: usize, removed: usize) -> AnyElement {
     h_flex()
@@ -118,11 +123,47 @@ pub(crate) fn tool_icon(kind: ToolKind) -> IconName {
     }
 }
 
+pub(super) fn one_line(label: SharedString) -> SharedString {
+    if label.contains('\n') {
+        first_line(&label).to_string().into()
+    } else {
+        label
+    }
+}
+
+pub(super) fn thought_preview(text: &str) -> Option<SharedString> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("```"))
+        .find_map(|line| {
+            let heading = line.trim_start_matches('#');
+            let line = if heading.is_empty() || heading.starts_with(' ') {
+                heading
+            } else {
+                line
+            };
+            let end = line
+                .char_indices()
+                .nth(MAX_THOUGHT_PREVIEW_CHARS)
+                .map_or(line.len(), |(end, _)| end);
+            let plain = line.split_at(end).0.replace("**", "").replace('`', "");
+            let plain = plain.trim();
+            (!plain.is_empty()).then(|| plain.to_string().into())
+        })
+}
+
 /// Reads like Grok Build's activity lines: a past-tense verb once the step is
-/// done, a present-tense one while it runs on a file, and the agent's own
-/// title otherwise.
+/// done, a present-tense one while it runs on a file or a command that reads in
+/// plain words, and the agent's own title otherwise.
 pub(crate) fn tool_label(tool: &ToolEntry) -> SharedString {
     let done = tool.status == ToolCallStatus::Completed;
+    let running = matches!(
+        tool.status,
+        ToolCallStatus::Pending | ToolCallStatus::InProgress
+    );
+    if let Some(command) = untitled_command(tool) {
+        return command_label(command, !running).into();
+    }
     let files = tool
         .paths
         .iter()
@@ -135,10 +176,6 @@ pub(crate) fn tool_label(tool: &ToolEntry) -> SharedString {
             }
             names
         });
-    let running = matches!(
-        tool.status,
-        ToolCallStatus::Pending | ToolCallStatus::InProgress
-    );
     let verb = match tool.kind {
         ToolKind::Read if done => Some("Read"),
         ToolKind::Read if running => Some("Reading"),
@@ -150,11 +187,11 @@ pub(crate) fn tool_label(tool: &ToolEntry) -> SharedString {
         ToolKind::Move if running => Some("Moving"),
         _ => None,
     };
-    match verb {
+    one_line(match verb {
         Some(verb) if !files.is_empty() => format!("{verb} {}", files.join(", ")).into(),
         _ if done && tool.kind == ToolKind::Execute => format!("Ran {}", tool.title).into(),
         _ => tool.title.clone(),
-    }
+    })
 }
 
 pub(crate) fn format_rate(rate: f64) -> String {
@@ -172,6 +209,23 @@ pub(crate) fn format_rate(rate: f64) -> String {
 
 pub(super) fn live_rate_label(rate: f64) -> String {
     format!("~{}", format_rate(rate))
+}
+
+pub(super) fn turn_rate_label(stats: &TurnStats) -> Option<String> {
+    stats
+        .tokens_per_second()
+        .map(format_rate)
+        .or_else(|| stats.estimated_tokens_per_second().map(live_rate_label))
+}
+
+pub(super) fn message_speed_label(speed: MessageSpeed) -> Option<String> {
+    let rate = speed.rate()?;
+    let rate = if speed.is_exact {
+        format_rate(rate)
+    } else {
+        live_rate_label(rate)
+    };
+    Some(format!("{rate} · {:.1}s", speed.generating.as_secs_f64()))
 }
 
 /// Token counts the way omp prints them: `70`, `3.1K`, `18K`, `1.2M`.
@@ -246,8 +300,8 @@ pub(crate) fn turn_summary(stats: &TurnStats) -> String {
     if let Some(cached) = stats.cached_read_tokens.filter(|tokens| *tokens > 0) {
         parts.push(format!("{} cached", format_tokens(cached)));
     }
-    if let Some(rate) = stats.tokens_per_second() {
-        parts.push(format_rate(rate));
+    if let Some(rate) = turn_rate_label(stats) {
+        parts.push(rate);
     }
     if let Some(cost) = stats.cost.filter(|cost| *cost > 0.) {
         parts.push(format!("{} this turn", format_cost(cost)));

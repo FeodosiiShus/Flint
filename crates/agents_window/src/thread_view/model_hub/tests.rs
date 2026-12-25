@@ -1,0 +1,694 @@
+use std::path::PathBuf;
+
+use futures::future::BoxFuture;
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use settings::KeymapFileLoadResult;
+use workspace::AppState;
+
+use super::*;
+use crate::{
+    acp::{
+        AgentCommand,
+        tests::{FakeLauncher, method},
+    },
+    thread::{
+        StartOptions, ThreadEntry,
+        omp::{OmpCli, catalog::parse_models},
+    },
+    thread_view::ThreadView,
+    usage::{UsageEnvironment, UsageMonitor, UsageSources, tests::FakeCommands},
+};
+
+const OPUS: &str = "anthropic/claude-opus-5";
+const SONNET: &str = "anthropic/claude-sonnet-5";
+const CODEX: &str = "openai-codex/gpt-5.6";
+const KIMI: &str = "opencode-go/kimi-k2";
+const UNOFFERED: &str = "openrouter/other";
+
+fn init(cx: &mut TestAppContext) -> Arc<AppState> {
+    cx.update(|cx| {
+        let app_state = AppState::test(cx);
+        editor::init(cx);
+        AppState::set_global(app_state.clone(), cx);
+        let bindings = match settings::KeymapFile::load(
+            include_str!("../../../../../assets/keymaps/default-macos.json"),
+            cx,
+        ) {
+            KeymapFileLoadResult::Success { key_bindings }
+            | KeymapFileLoadResult::SomeFailedToLoad { key_bindings, .. } => key_bindings,
+            KeymapFileLoadResult::JsonParseFailure { error } => {
+                panic!("the default keymap does not parse: {error}")
+            }
+        };
+        cx.bind_keys(bindings);
+        app_state
+    })
+}
+
+fn config_options(model: &str) -> Value {
+    json!([
+        {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model,
+         "options": [
+            {"value": SONNET, "name": "Claude Sonnet 5"},
+            {"value": OPUS, "name": "Claude Opus 5"},
+            {"value": CODEX, "name": "GPT-5.6"},
+            {"value": KIMI, "name": "Kimi K2"},
+            {"value": UNOFFERED, "name": "Other"},
+         ]},
+        {"id": "thinking", "name": "Thinking", "category": "thought_level", "type": "select",
+         "currentValue": "high",
+         "options": [{"value": "off", "name": "off"}, {"value": "low", "name": "low"},
+            {"value": "high", "name": "high"}]},
+    ])
+}
+
+fn agent(commands: &'static [&'static str]) -> Arc<FakeLauncher> {
+    let model = Mutex::new(SONNET.to_string());
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => {
+                agent.respond(
+                    id,
+                    json!({"sessionId": "session-1", "configOptions": config_options(SONNET)}),
+                );
+                let commands = commands
+                    .iter()
+                    .map(|name| json!({"name": name, "description": name}))
+                    .collect::<Vec<_>>();
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "available_commands_update",
+                        "availableCommands": commands}),
+                );
+            }
+            Some("session/set_config_option") => {
+                let mut model = model.lock();
+                if message["params"]["configId"] == json!("model")
+                    && let Some(value) = message["params"]["value"].as_str()
+                {
+                    *model = value.to_string();
+                }
+                agent.respond(id, json!({"configOptions": config_options(&model)}));
+            }
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            _ => {}
+        }
+    }))
+}
+
+fn omp_agent() -> Arc<FakeLauncher> {
+    agent(&["model", "switch", "effort", "modelpreset", "flint-tree"])
+}
+
+fn listing() -> Value {
+    let model = |selector: &str, name: &str| {
+        json!({"selector": selector, "name": name, "kind": "chat", "contextWindow": 1_000_000,
+            "maxTokens": 128_000, "reasoning": true, "input": ["text", "image"],
+            "cost": {"input": 4, "output": 20}})
+    };
+    json!({"models": [
+        model(OPUS, "Claude Opus 5"),
+        model(SONNET, "Claude Sonnet 5"),
+        model(CODEX, "GPT-5.6"),
+        model(KIMI, "Kimi K2"),
+        model(UNOFFERED, "Other"),
+    ]})
+}
+
+struct HubCli {
+    listing: Option<Value>,
+    written: Mutex<Vec<(String, Value)>>,
+}
+
+impl HubCli {
+    fn new(listing: Option<Value>) -> Arc<Self> {
+        Arc::new(Self {
+            listing,
+            written: Mutex::default(),
+        })
+    }
+
+    fn saved_roles(&self) -> Vec<Value> {
+        self.written
+            .lock()
+            .iter()
+            .map(|(key, value)| {
+                assert_eq!(key, "modelRoles");
+                value.clone()
+            })
+            .collect()
+    }
+}
+
+impl OmpCli for HubCli {
+    fn run(&self, arguments: Vec<String>) -> BoxFuture<'static, anyhow::Result<String>> {
+        let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
+        let result = match arguments.as_slice() {
+            ["models", "--json"] => self
+                .listing
+                .as_ref()
+                .map(Value::to_string)
+                .ok_or_else(|| anyhow::anyhow!("unknown command models")),
+            ["config", "get", key, "--json"] => {
+                let value = match *key {
+                    "modelRoles" => json!({"default": SONNET, "task": format!("{SONNET}:low")}),
+                    "task.agentModelOverrides" => json!({}),
+                    _ => json!([]),
+                };
+                Ok(json!({ "value": value }).to_string())
+            }
+            ["config", "set", key, value, "--json"] => {
+                self.written.lock().push((
+                    key.to_string(),
+                    serde_json::from_str(value).unwrap_or(Value::Null),
+                ));
+                Ok("{}".to_string())
+            }
+            _ => Ok("{}".to_string()),
+        };
+        Box::pin(async move { result })
+    }
+
+    fn read_agent_files(
+        &self,
+        directories: Vec<PathBuf>,
+    ) -> BoxFuture<'static, Vec<(PathBuf, String, String)>> {
+        let directory = directories.into_iter().next().unwrap_or_default();
+        Box::pin(async move {
+            ["scout:@smol", "task:@task"]
+                .into_iter()
+                .filter_map(|agent| agent.split_once(':'))
+                .map(|(name, model)| {
+                    (
+                        directory.clone(),
+                        format!("{name}.md"),
+                        format!("---\nname: {name}\nmodel: \"{model}\"\n---\n"),
+                    )
+                })
+                .collect()
+        })
+    }
+
+    fn open_terminal(&self, _: PathBuf, _: Vec<String>) -> BoxFuture<'static, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct ChatWindow(Entity<ThreadView>);
+
+impl Render for ChatWindow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .key_context("AgentsWindow")
+            .size_full()
+            .child(self.0.clone())
+    }
+}
+
+fn open<'a>(
+    harness: Harness,
+    launcher: &Arc<FakeLauncher>,
+    cli: &Arc<HubCli>,
+    app_state: &Arc<AppState>,
+    cx: &'a mut TestAppContext,
+) -> (Entity<ThreadView>, &'a mut VisualTestContext) {
+    let launcher = launcher.clone();
+    let app_state = app_state.clone();
+    let (chat, cx) = cx.add_window_view(move |window, cx| {
+        let thread = cx.new(|cx| {
+            AgentThread::start(
+                StartOptions {
+                    harness,
+                    command: AgentCommand {
+                        program: PathBuf::from("agent"),
+                        arguments: Vec::new(),
+                        environment: Vec::new(),
+                    },
+                    directory: PathBuf::from("/code/app"),
+                    model: None,
+                    effort: None,
+                    client_version: "0.0.0".into(),
+                },
+                None,
+                launcher,
+                None,
+                cx,
+            )
+        });
+        let usage = cx.new(|cx| {
+            UsageMonitor::new(
+                UsageSources::new(
+                    app_state.client.http_client(),
+                    app_state.fs.clone(),
+                    FakeCommands::new([]),
+                    UsageEnvironment {
+                        home: PathBuf::from("/home/nobody"),
+                        claude_config_dir: None,
+                        codex_home: None,
+                        data_home: None,
+                        use_keychain: false,
+                    },
+                ),
+                cx,
+            )
+        });
+        ChatWindow(cx.new(|cx| ThreadView::new(thread, None, false, usage, window, cx)))
+    });
+    let view = chat.read_with(cx, |chat, _| chat.0.clone());
+    view.update_in(cx, |view, window, cx| {
+        view.thread
+            .update(cx, |thread, _| thread.set_omp_cli(cli.clone()));
+        window.focus(&view.focus_handle(cx), cx)
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn run_command(command: &str, cx: &mut VisualTestContext) {
+    cx.simulate_input(command);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+}
+
+fn draw_next_frames(cx: &mut VisualTestContext) {
+    for _ in 0..2 {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+}
+
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    draw(cx);
+    let bounds = cx.debug_bounds(selector).expect(selector);
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    draw(cx);
+    cx.debug_bounds(selector).is_some()
+}
+
+fn is_open(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> bool {
+    view.read_with(cx, |view, cx| {
+        view.composer_area.read(cx).model_hub.is_some()
+    })
+}
+
+fn read_hub<R>(
+    view: &Entity<ThreadView>,
+    cx: &mut VisualTestContext,
+    read: impl FnOnce(&ModelHub, &App) -> R,
+) -> R {
+    view.read_with(cx, |view, cx| {
+        let (hub, _) = view
+            .composer_area
+            .read(cx)
+            .model_hub
+            .as_ref()
+            .expect("the card is open");
+        read(hub.read(cx), cx)
+    })
+}
+
+fn row_name(hub: &ModelHub, row: usize) -> String {
+    hub.choice_at(row)
+        .map_or_else(|| "inherit".to_string(), |choice| choice.value.to_string())
+}
+
+fn listed(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<String> {
+    read_hub(view, cx, |hub, _| {
+        (0..hub.row_count()).map(|row| row_name(hub, row)).collect()
+    })
+}
+
+fn selected(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> String {
+    read_hub(view, cx, |hub, _| row_name(hub, hub.selected))
+}
+
+fn provider(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Option<&'static str> {
+    read_hub(view, cx, |hub, _| hub.provider)
+}
+
+fn composer_text(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> String {
+    view.read_with(cx, |view, cx| view.composer.read(cx).text(cx))
+}
+
+fn composer_is_focused(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> bool {
+    view.update_in(cx, |view, window, cx| {
+        view.composer.focus_handle(cx).is_focused(window)
+    })
+}
+
+fn params(launcher: &Arc<FakeLauncher>, name: &str) -> Vec<Value> {
+    launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter(|message| method(message) == Some(name))
+        .map(|message| message["params"].clone())
+        .collect()
+}
+
+fn prompt_texts(launcher: &Arc<FakeLauncher>) -> Vec<String> {
+    params(launcher, "session/prompt")
+        .iter()
+        .filter_map(|params| params["prompt"][0]["text"].as_str().map(ToOwned::to_owned))
+        .collect()
+}
+
+fn switched_models(launcher: &Arc<FakeLauncher>) -> Vec<Value> {
+    params(launcher, "session/set_config_option")
+        .iter()
+        .map(|params| params["value"].clone())
+        .collect()
+}
+
+fn has_messages(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> bool {
+    view.read_with(cx, |view, cx| {
+        view.thread
+            .read(cx)
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, ThreadEntry::User { .. }))
+    })
+}
+
+#[gpui::test]
+async fn the_model_command_opens_the_card_and_sends_nothing(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    for command in ["/model", "/models"] {
+        let launcher = omp_agent();
+        let cli = HubCli::new(Some(listing()));
+        let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+        run_command(command, cx);
+
+        assert!(is_open(&view, cx), "{command}");
+        assert_eq!(composer_text(&view, cx), "");
+        assert!(prompt_texts(&launcher).is_empty());
+        assert!(!has_messages(&view, cx));
+        assert_eq!(listed(&view, cx), [OPUS, SONNET, CODEX, KIMI]);
+        assert_eq!(selected(&view, cx), SONNET);
+        read_hub(&view, cx, |hub, _| {
+            assert_eq!(
+                hub.providers,
+                [
+                    ("Anthropic", 2),
+                    ("OpenAI (ChatGPT)", 1),
+                    ("OpenCode Go", 1)
+                ]
+            );
+        });
+        assert!(is_drawn("model-hub-current-anthropic/claude-sonnet-5", cx));
+        assert!(!is_drawn("model-hub-current-anthropic/claude-opus-5", cx));
+    }
+}
+
+#[gpui::test]
+async fn the_model_command_taken_from_the_list_opens_the_card(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/mo", cx);
+
+    assert!(is_open(&view, cx));
+    assert_eq!(composer_text(&view, cx), "");
+    assert!(prompt_texts(&launcher).is_empty());
+}
+
+#[gpui::test]
+async fn typing_filters_and_arrows_change_the_provider(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+
+    cx.simulate_keystrokes("right");
+    assert_eq!(provider(&view, cx), Some("Anthropic"));
+    assert_eq!(listed(&view, cx), [OPUS, SONNET]);
+    cx.simulate_keystrokes("right");
+    assert_eq!(listed(&view, cx), [CODEX]);
+    cx.simulate_keystrokes("left left");
+    assert_eq!(provider(&view, cx), None);
+    cx.simulate_keystrokes("end");
+    assert_eq!(selected(&view, cx), KIMI);
+    cx.simulate_keystrokes("home down");
+    assert_eq!(selected(&view, cx), SONNET);
+
+    cx.simulate_input("kimi");
+    cx.run_until_parked();
+    assert_eq!(listed(&view, cx), [KIMI]);
+    cx.simulate_keystrokes("left");
+    cx.simulate_input("z");
+    cx.run_until_parked();
+    assert_eq!(provider(&view, cx), None, "the arrow moved the caret");
+    read_hub(&view, cx, |hub, cx| assert_eq!(hub.query(cx), "kimzi"));
+
+    click("model-hub-provider-OpenCode Go", cx);
+    assert_eq!(provider(&view, cx), Some("OpenCode Go"));
+}
+
+#[gpui::test]
+async fn enter_switches_the_main_model_and_saves_the_default_role(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+    cx.simulate_input("opus");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(!is_open(&view, cx));
+    assert!(composer_is_focused(&view, cx));
+    assert_eq!(switched_models(&launcher), [json!(OPUS)]);
+    assert_eq!(
+        cli.saved_roles(),
+        [json!({"default": OPUS, "task": format!("{SONNET}:low")})]
+    );
+}
+
+#[gpui::test]
+async fn the_subagents_tab_writes_only_the_task_role(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    cx.simulate_input("opus");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(!is_open(&view, cx));
+    assert!(switched_models(&launcher).is_empty());
+    assert_eq!(
+        cli.saved_roles(),
+        [json!({"default": SONNET, "task": format!("{OPUS}:low")})]
+    );
+}
+
+#[gpui::test]
+async fn subagents_can_follow_the_main_model_again(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+    cx.simulate_keystrokes("tab");
+    assert_eq!(listed(&view, cx), ["inherit", OPUS, SONNET, CODEX, KIMI]);
+    assert_eq!(selected(&view, cx), SONNET);
+    cx.simulate_keystrokes("home enter");
+    cx.run_until_parked();
+
+    assert!(!is_open(&view, cx));
+    assert_eq!(cli.saved_roles(), [json!({"default": SONNET})]);
+}
+
+#[gpui::test]
+async fn agents_with_their_own_model_lead_to_the_task_agents_tab(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+    assert!(!is_drawn("model-hub-agents-apart", cx));
+    click("model-hub-tab-subagents", cx);
+    assert!(is_drawn("model-hub-agents-apart", cx));
+    click("model-hub-task-agents", cx);
+
+    assert!(!is_open(&view, cx));
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.composer_area.read(cx).omp_tab, Some(OmpTab::Agents));
+    });
+}
+
+#[gpui::test]
+async fn escape_keeps_the_draft_and_returns_the_focus(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    cx.simulate_input("draft");
+    click("omp-menu", cx);
+    draw_next_frames(cx);
+    click("MENU_ITEM-Models…", cx);
+    draw_next_frames(cx);
+    assert!(is_open(&view, cx));
+    cx.simulate_input("op");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    assert!(!is_open(&view, cx));
+    assert_eq!(composer_text(&view, cx), "draft");
+    assert!(composer_is_focused(&view, cx));
+    assert!(cli.saved_roles().is_empty());
+}
+
+#[gpui::test]
+async fn a_model_command_with_arguments_goes_to_omp(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    for command in ["/model opus", "/switch"] {
+        let launcher = omp_agent();
+        let cli = HubCli::new(Some(listing()));
+        let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+        run_command(command, cx);
+
+        assert!(!is_open(&view, cx));
+        assert_eq!(prompt_texts(&launcher), [command]);
+    }
+}
+
+#[gpui::test]
+async fn a_failed_listing_shows_the_sessions_models_and_says_why(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(None);
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+
+    assert_eq!(listed(&view, cx), [SONNET, OPUS, CODEX, KIMI]);
+    assert!(is_drawn("model-hub-error", cx));
+    view.read_with(cx, |view, cx| {
+        assert_eq!(
+            view.thread.read(cx).omp.catalog_error.as_deref(),
+            Some("Could not list omp's models: unknown command models")
+        );
+    });
+}
+
+#[gpui::test]
+async fn other_choosers_open_from_their_commands(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    let tab = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| view.composer_area.read(cx).omp_tab)
+    };
+
+    run_command("/agents", cx);
+    assert_eq!(tab(&view, cx), Some(OmpTab::Agents));
+    run_command("/extensions", cx);
+    assert_eq!(tab(&view, cx), Some(OmpTab::Extensions));
+    assert!(prompt_texts(&launcher).is_empty());
+
+    run_command("/effort", cx);
+    draw_next_frames(cx);
+    assert!(is_drawn("MENU_ITEM-low", cx));
+    assert!(prompt_texts(&launcher).is_empty());
+    assert_eq!(composer_text(&view, cx), "");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    run_command("/tree", cx);
+    assert_eq!(tab(&view, cx), Some(OmpTab::Tree));
+    assert!(!has_messages(&view, cx));
+}
+
+#[gpui::test]
+async fn the_model_command_of_another_agent_opens_its_model_menu(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(&[]);
+    let cli = HubCli::new(None);
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+    draw_next_frames(cx);
+
+    assert!(is_drawn("model-choice-anthropic/claude-opus-5", cx));
+    assert!(!is_open(&view, cx));
+    assert!(prompt_texts(&launcher).is_empty());
+    assert_eq!(composer_text(&view, cx), "");
+}
+
+#[gpui::test]
+async fn an_agents_own_model_command_is_sent_to_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(&["model"]);
+    let cli = HubCli::new(None);
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+
+    assert_eq!(prompt_texts(&launcher), ["/model"]);
+}
+
+#[test]
+fn omps_model_list_is_read_with_unknown_and_missing_keys() {
+    let models = parse_models(
+        &json!({"models": [
+            {"provider": "anthropic", "id": "claude-bare", "surprise": {"nested": true}},
+            {"selector": "openai/gpt", "name": "GPT", "kind": "chat", "contextWindow": 200_000,
+             "maxTokens": null, "reasoning": false, "input": ["text"],
+             "cost": {"input": 0.2, "output": 1.2}},
+            {"selector": "opencode-go/free", "pricingStatus": "unknown",
+             "cost": {"input": 0, "output": 0}},
+            {"selector": "openai/painter", "kind": "image"},
+            {"selector": "openrouter/other"},
+            {"name": "no selector"},
+        ]})
+        .to_string(),
+    )
+    .expect("a list");
+
+    let selectors = models
+        .iter()
+        .map(|model| model.selector.as_ref())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        selectors,
+        ["anthropic/claude-bare", "openai/gpt", "opencode-go/free"]
+    );
+    assert_eq!(models[0].name.as_ref(), "claude-bare");
+    assert_eq!(models[0].provider, "Anthropic");
+    assert_eq!(models[0].context_window, None);
+    assert_eq!(models[0].input_price, None);
+    assert_eq!(models[1].context_window, Some(200_000));
+    assert_eq!(models[1].max_tokens, None);
+    assert_eq!(models[1].vision, Some(false));
+    assert_eq!(models[1].output_price, Some(1.2));
+    assert_eq!(models[2].input_price, None);
+    assert!(parse_models("{}").is_err());
+    assert!(parse_models("not json").is_err());
+}

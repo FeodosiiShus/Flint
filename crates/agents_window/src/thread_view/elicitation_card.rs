@@ -3,9 +3,16 @@
 //! sign-in pages.
 
 use editor::Editor;
-use gpui::{Entity, FocusHandle, Focusable, WeakEntity};
+use gpui::{
+    Entity, FocusHandle, Focusable, FontWeight, MouseButton, Role, ScrollHandle, Stateful, Toggled,
+    WeakEntity,
+};
 use markdown::{Markdown, MarkdownElement};
-use ui::{Tooltip, prelude::*};
+use serde_json::{Map, Value};
+use ui::{
+    CloseButton, CloseButtonSize, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL,
+    TintColor, Tooltip, prelude::*,
+};
 use util::ResultExt as _;
 
 use super::{links, named};
@@ -15,21 +22,299 @@ use crate::{
     thread::{
         AgentThread,
         elicitation::{
-            ChoiceOption, Elicitation, ElicitationKind, ElicitationResponse, FieldInput, FieldValue,
+            ChoiceOption, Elicitation, ElicitationField, ElicitationKind, ElicitationResponse,
+            FieldInput, FieldValue, ToolApproval,
         },
     },
 };
 
+const MAX_INSET_HEIGHT: Pixels = px(240.);
+const DENY_OPTION: &str = "Deny";
+const COMMAND_ARGUMENT: &str = "command";
+const ARGUMENTS_HEADING: &str = "Arguments:";
+const ARGUMENTS_LINE: &str = "\nArguments:";
+
+pub(super) enum ElicitationSubject {
+    Question(Entity<Markdown>),
+    Approval(Approval),
+}
+
+pub(super) struct Approval {
+    pub(super) title: SharedString,
+    pub(super) details: Option<ApprovalDetails>,
+    approving: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum ApprovalDetails {
+    Arguments {
+        notes: SharedString,
+        arguments: Vec<(SharedString, ArgumentValue)>,
+    },
+    Preformatted(SharedString),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum ArgumentValue {
+    Text(SharedString),
+    Command(SharedString),
+}
+
+#[derive(Clone, Copy)]
+enum OptionMark {
+    Radio,
+    Checkbox,
+}
+
+impl Approval {
+    fn new(asked: ToolApproval) -> Self {
+        Self {
+            title: format!("Allow {}?", asked.tool).into(),
+            details: approval_details(&asked.details),
+            approving: asked
+                .approval
+                .values()
+                .find_map(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        }
+    }
+}
+
+fn approval_details(details: &str) -> Option<ApprovalDetails> {
+    if details.is_empty() {
+        return None;
+    }
+    let parts = match details.strip_prefix(ARGUMENTS_HEADING) {
+        Some(arguments) => Some(("", arguments)),
+        None => details.split_once(ARGUMENTS_LINE),
+    };
+    let parsed = parts.and_then(|(notes, arguments)| {
+        serde_json::from_str::<Map<String, Value>>(arguments.trim())
+            .ok()
+            .map(|arguments| (notes, arguments))
+    });
+    Some(match parsed {
+        Some((notes, arguments)) => ApprovalDetails::Arguments {
+            notes: notes.trim().to_string().into(),
+            arguments: arguments
+                .into_iter()
+                .map(|(name, value)| {
+                    let value = argument_value(&name, value);
+                    (name.into(), value)
+                })
+                .collect(),
+        },
+        None => ApprovalDetails::Preformatted(details.to_string().into()),
+    })
+}
+
+fn argument_value(name: &str, value: Value) -> ArgumentValue {
+    match value {
+        Value::String(command) if name == COMMAND_ARGUMENT => {
+            ArgumentValue::Command(command.into())
+        }
+        value => ArgumentValue::Text(argument_text(value).into()),
+    }
+}
+
+fn argument_text(value: Value) -> String {
+    match value {
+        Value::String(text) if text.is_empty() => "(empty)".to_string(),
+        Value::String(text) => text,
+        Value::Array(items) if items.is_empty() => "(none)".to_string(),
+        Value::Array(items) => items
+            .into_iter()
+            .map(|item| match item {
+                Value::String(text) => text,
+                item => format!("{item:#}"),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        value => format!("{value:#}"),
+    }
+}
+
+pub(super) fn request_header(
+    icon: IconName,
+    tint: Color,
+    title: impl IntoElement,
+    asked_by: SharedString,
+    trailing: Option<AnyElement>,
+    cx: &App,
+) -> Div {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .gap_2p5()
+        .child(
+            h_flex()
+                .flex_none()
+                .size_7()
+                .justify_center()
+                .rounded(GLASS_RADIUS_MEDIUM)
+                .bg(tint.color(cx).opacity(0.14))
+                .child(Icon::new(icon).size(IconSize::Small).color(tint)),
+        )
+        .child(
+            v_flex().flex_1().min_w_0().child(title).child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .debug_selector(|| "request-asked-by".into())
+                    .child(
+                        Label::new(asked_by)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+            ),
+        )
+        .children(trailing)
+}
+
+fn scrolls_inside(element: Stateful<Div>, scroll: &ScrollHandle) -> Stateful<Div> {
+    let handle = scroll.clone();
+    element
+        .max_h(MAX_INSET_HEIGHT)
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .on_scroll_wheel(move |_, _, cx| {
+            if handle.max_offset().y > px(0.) {
+                cx.stop_propagation();
+            }
+        })
+}
+
+pub(super) fn request_inset(
+    id: impl Into<ElementId>,
+    scroll: &ScrollHandle,
+    cx: &App,
+) -> Stateful<Div> {
+    let inset = v_flex()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .p_2p5()
+        .gap_2()
+        .rounded(GLASS_RADIUS_MEDIUM)
+        .bg(ui::flat_card_fill(cx))
+        .agent_text(AgentText::Code, cx);
+    scrolls_inside(inset, scroll)
+}
+
+pub(super) fn request_actions() -> Div {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .flex_wrap()
+        .justify_end()
+        .gap_2()
+}
+
+fn option_mark(mark: OptionMark, selected: bool, cx: &App) -> Div {
+    let colors = cx.theme().colors();
+    let frame = h_flex()
+        .flex_none()
+        .mt_0p5()
+        .size_3p5()
+        .justify_center()
+        .border_1()
+        .border_color(if selected {
+            colors.text_accent
+        } else {
+            colors.border
+        });
+    match mark {
+        OptionMark::Radio => frame.rounded_full().when(selected, |frame| {
+            frame.child(div().size_1p5().rounded_full().bg(colors.text_accent))
+        }),
+        OptionMark::Checkbox => frame.rounded(GLASS_RADIUS_XSMALL).when(selected, |frame| {
+            frame.child(
+                Icon::new(IconName::Check)
+                    .size(IconSize::XSmall)
+                    .color(Color::Accent),
+            )
+        }),
+    }
+}
+
+fn option_row(
+    selector: String,
+    mark: OptionMark,
+    selected: bool,
+    title: SharedString,
+    description: Option<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let colors = cx.theme().colors();
+    let accent = colors.text_accent;
+    let hover_background = colors.ghost_element_hover;
+    let description_selector = format!("{selector}-description");
+    let role = match mark {
+        OptionMark::Radio => Role::RadioButton,
+        OptionMark::Checkbox => Role::CheckBox,
+    };
+    h_flex()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .role(role)
+        .aria_label(title.clone())
+        .aria_toggled(if selected {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .gap_2p5()
+        .px_2p5()
+        .py_2()
+        .rounded(GLASS_RADIUS_MEDIUM)
+        .border_1()
+        .border_color(if selected {
+            accent
+        } else {
+            colors.border_variant
+        })
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .when(selected, |row| row.bg(accent.opacity(0.08)))
+        .when(!selected, |row| {
+            row.hover(move |style| style.bg(hover_background).border_color(accent.opacity(0.5)))
+        })
+        .child(option_mark(mark, selected, cx))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(Label::new(title))
+                .children(description.map(|description| {
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .debug_selector(move || description_selector)
+                        .child(
+                            Label::new(description)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                })),
+        )
+}
+
 pub struct ElicitationCard {
     thread: WeakEntity<AgentThread>,
     elicitation: Elicitation,
-    message: Entity<Markdown>,
+    pub(super) subject: ElicitationSubject,
     pub(super) values: Vec<FieldValue>,
     /// The editor of each text or number field.
     pub(super) text_editors: Vec<Option<Entity<Editor>>>,
     /// The editor for the typed answer of each choice that takes one.
     other_editors: Vec<Option<Entity<Editor>>>,
     pub(super) error: Option<SharedString>,
+    scroll: ScrollHandle,
     focus_handle: FocusHandle,
 }
 
@@ -72,20 +357,22 @@ impl ElicitationCard {
                 })
             }));
         }
-        let message = if elicitation.message.is_empty() {
-            SharedString::from("The agent asks")
-        } else {
-            elicitation.message.clone()
+        let subject = match elicitation.tool_approval() {
+            Some(asked) => ElicitationSubject::Approval(Approval::new(asked)),
+            None => {
+                let question = elicitation.question();
+                ElicitationSubject::Question(cx.new(|cx| Markdown::new(question, None, None, cx)))
+            }
         };
-        let message = cx.new(|cx| Markdown::new(message, None, None, cx));
         Self {
             thread,
             elicitation,
-            message,
+            subject,
             values,
             text_editors,
             other_editors,
             error: None,
+            scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         }
     }
@@ -152,6 +439,12 @@ impl ElicitationCard {
             .log_err();
     }
 
+    fn accept_one(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
+        let mut content = Map::new();
+        content.insert(key.to_string(), value);
+        self.respond(ElicitationResponse::Accept(content), cx);
+    }
+
     pub(super) fn submit(&mut self, cx: &mut Context<Self>) {
         let mut values = self.values.clone();
         for (value, editor) in values.iter_mut().zip(&self.text_editors) {
@@ -203,12 +496,128 @@ impl ElicitationCard {
         cx.notify();
     }
 
+    fn asker(&self, cx: &App) -> &'static str {
+        let Some(thread) = self.thread.upgrade() else {
+            return "The agent";
+        };
+        let thread = thread.read(cx);
+        let from_subagent = self.elicitation.session_id.as_ref().is_some_and(|session| {
+            thread
+                .session_id()
+                .is_some_and(|own| own != session.as_ref())
+        });
+        if from_subagent {
+            "A subagent asks"
+        } else {
+            thread.harness.name()
+        }
+    }
+
+    fn render_message(
+        &self,
+        message: &Entity<Markdown>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        message.update(cx, |message, cx| message.parse_before_first_draw(cx));
+        let mut style = markdown_style(AgentText::Body, window, cx);
+        if !self.elicitation.question().contains('\n') {
+            style.base_text_style.font_weight = FontWeight::MEDIUM;
+        }
+        let thread = self.thread.clone();
+        let message =
+            MarkdownElement::new(message.clone(), style).on_url_click(move |url, window, cx| {
+                if let Some(thread) = thread.upgrade() {
+                    let directory = thread.read(cx).directory.clone();
+                    links::open(&url, &directory, window, cx);
+                }
+            });
+        scrolls_inside(
+            v_flex().id("elicitation-message").w_full().min_w_0(),
+            &self.scroll,
+        )
+        .child(
+            div()
+                .debug_selector(|| "elicitation-message".into())
+                .flex_none()
+                .w_full()
+                .min_w_0()
+                .child(message),
+        )
+        .into_any_element()
+    }
+
+    fn render_details(&self, details: &ApprovalDetails, cx: &App) -> AnyElement {
+        let inset = request_inset("approval-details", &self.scroll, cx)
+            .debug_selector(|| "approval-details".into());
+        let preformatted = |text: &SharedString| {
+            div()
+                .flex_none()
+                .w_full()
+                .min_w_0()
+                .whitespace_normal()
+                .child(text.clone())
+        };
+        match details {
+            ApprovalDetails::Preformatted(text) => {
+                inset.child(preformatted(text)).into_any_element()
+            }
+            ApprovalDetails::Arguments { notes, arguments } => inset
+                .when(!notes.is_empty(), |inset| {
+                    inset.child(preformatted(notes).text_color(cx.theme().colors().text_muted))
+                })
+                .children(
+                    arguments
+                        .iter()
+                        .map(|(name, value)| self.render_argument(name, value, cx)),
+                )
+                .into_any_element(),
+        }
+    }
+
+    fn render_argument(&self, name: &SharedString, value: &ArgumentValue, cx: &App) -> Div {
+        let colors = cx.theme().colors();
+        let selector = format!("approval-argument-{name}");
+        let value = match value {
+            ArgumentValue::Text(text) => div()
+                .w_full()
+                .min_w_0()
+                .whitespace_normal()
+                .child(text.clone()),
+            ArgumentValue::Command(command) => h_flex()
+                .debug_selector(|| "approval-command".into())
+                .w_full()
+                .min_w_0()
+                .items_start()
+                .gap_1()
+                .p_2()
+                .rounded(GLASS_RADIUS_SMALL)
+                .bg(ui::flat_card_fill(cx))
+                .child(div().flex_none().text_color(colors.text_accent).child("$"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .child(command.clone()),
+                ),
+        };
+        v_flex()
+            .debug_selector(move || selector)
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .child(div().text_color(colors.text_muted).child(name.clone()))
+            .child(value)
+    }
+
     fn render_options(
         &self,
         field_index: usize,
         options: &[ChoiceOption],
+        mark: OptionMark,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Div {
         let selected = |value: &str| match self.values.get(field_index) {
             Some(FieldValue::Choice(choice)) => choice.as_deref() == Some(value),
             Some(FieldValue::MultiChoice(choices)) => choices.iter().any(|choice| choice == value),
@@ -218,35 +627,28 @@ impl ElicitationCard {
             .iter()
             .find(|option| selected(&option.value))
             .and_then(|option| option.preview.clone());
-        let buttons = options.iter().enumerate().map(|(option_index, option)| {
+        let rows = options.iter().enumerate().map(|(option_index, option)| {
             let value = option.value.clone();
-            let is_selected = selected(&option.value);
-            named(
+            option_row(
                 format!("elicitation-option-{field_index}-{option_index}"),
-                Button::new(
-                    SharedString::from(format!("elicitation-option-{field_index}-{option_index}")),
-                    option.title.clone(),
-                )
-                .style(if is_selected {
-                    ButtonStyle::Filled
-                } else {
-                    ButtonStyle::Outlined
-                })
-                .toggle_state(is_selected)
-                .when_some(option.description.clone(), |button, description| {
-                    button.tooltip(Tooltip::text(description))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| this.pick(field_index, &value, cx))),
+                mark,
+                selected(&option.value),
+                option.title.clone(),
+                option.description.clone(),
+                cx,
             )
+            .on_click(cx.listener(move |this, _, _, cx| this.pick(field_index, &value, cx)))
         });
         v_flex()
-            .gap_1()
-            .child(h_flex().gap_1().flex_wrap().children(buttons))
+            .w_full()
+            .min_w_0()
+            .gap_1p5()
+            .children(rows)
             .when_some(preview, |this, preview| {
                 this.child(
                     div()
                         .p_2()
-                        .rounded(ui::GLASS_RADIUS_MEDIUM)
+                        .rounded(GLASS_RADIUS_MEDIUM)
                         .bg(ui::flat_card_fill(cx))
                         .agent_text(AgentText::Code, cx)
                         .child(preview),
@@ -254,60 +656,66 @@ impl ElicitationCard {
             })
     }
 
+    fn render_yes_no(&self, field_index: usize, cx: &mut Context<Self>) -> Div {
+        let answer = match self.values.get(field_index) {
+            Some(FieldValue::Boolean(answer)) => *answer,
+            _ => None,
+        };
+        v_flex().w_full().min_w_0().gap_1p5().children(
+            [(true, "true", "Yes"), (false, "false", "No")]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (picked, value, title))| {
+                    option_row(
+                        format!("elicitation-bool-{}", field_index * 2 + index),
+                        OptionMark::Radio,
+                        answer == Some(picked),
+                        title.into(),
+                        None,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(field_index, value, cx)))
+                }),
+        )
+    }
+
+    fn render_field_title(&self, field_index: usize, field: &ElicitationField) -> Option<Div> {
+        self.elicitation.needs_title(field).then(|| {
+            h_flex()
+                .debug_selector(move || format!("elicitation-field-title-{field_index}"))
+                .w_full()
+                .min_w_0()
+                .items_start()
+                .gap_1()
+                .child(
+                    div()
+                        .min_w_0()
+                        .child(Label::new(field.title.clone()).weight(FontWeight::MEDIUM)),
+                )
+                .when(field.required, |this| {
+                    this.child(Label::new("*").color(Color::Error))
+                })
+        })
+    }
+
     fn render_field(&self, field_index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let field = self.elicitation.fields().get(field_index)?;
         let input = match &field.input {
-            FieldInput::Choice { options, .. } | FieldInput::MultiChoice { options, .. } => self
-                .render_options(field_index, options, cx)
+            FieldInput::Choice { options, .. } => self
+                .render_options(field_index, options, OptionMark::Radio, cx)
                 .into_any_element(),
-            FieldInput::Boolean { .. } => {
-                let yes_no = [
-                    ChoiceOption {
-                        value: "true".into(),
-                        title: "Yes".into(),
-                        description: None,
-                        preview: None,
-                    },
-                    ChoiceOption {
-                        value: "false".into(),
-                        title: "No".into(),
-                        description: None,
-                        preview: None,
-                    },
-                ];
-                let answer = match self.values.get(field_index) {
-                    Some(FieldValue::Boolean(answer)) => *answer,
-                    _ => None,
-                };
-                h_flex()
-                    .gap_1()
-                    .children(yes_no.into_iter().enumerate().map(|(index, option)| {
-                        let picked = option.value == "true";
-                        let value = option.value.clone();
-                        named(
-                            format!("elicitation-bool-{}", field_index * 2 + index),
-                            Button::new(
-                                ("elicitation-bool", field_index * 2 + index),
-                                option.title,
-                            )
-                            .style(if answer == Some(picked) {
-                                ButtonStyle::Filled
-                            } else {
-                                ButtonStyle::Outlined
-                            })
-                            .toggle_state(answer == Some(picked))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.pick(field_index, &value, cx)
-                                }),
-                            ),
-                        )
-                    }))
-                    .into_any_element()
-            }
+            FieldInput::MultiChoice { options, .. } => self
+                .render_options(field_index, options, OptionMark::Checkbox, cx)
+                .into_any_element(),
+            FieldInput::Boolean { .. } => self.render_yes_no(field_index, cx).into_any_element(),
             FieldInput::Text { .. } | FieldInput::Number { .. } => {
                 let editor = self.text_editors.get(field_index).cloned().flatten()?;
-                text_box(editor, cx).into_any_element()
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .debug_selector(move || format!("elicitation-text-{field_index}"))
+                    .child(text_box(editor, cx))
+                    .into_any_element()
             }
         };
         let other = self
@@ -316,23 +724,17 @@ impl ElicitationCard {
             .cloned()
             .flatten()
             .map(|editor| text_box(editor, cx));
-        let shows_title =
-            self.elicitation.fields().len() > 1 || self.elicitation.message.is_empty();
         Some(
             v_flex()
-                .gap_1()
-                .when(shows_title, |this| {
-                    this.child(
-                        h_flex()
-                            .gap_1()
-                            .child(Label::new(field.title.clone()).size(LabelSize::Small))
-                            .when(field.required, |this| {
-                                this.child(
-                                    Label::new("*").size(LabelSize::Small).color(Color::Error),
-                                )
-                            }),
-                    )
+                .w_full()
+                .min_w_0()
+                .gap_1p5()
+                .when(field_index > 0, |this| {
+                    this.pt_3()
+                        .border_t_1()
+                        .border_color(cx.theme().colors().border_variant)
                 })
+                .children(self.render_field_title(field_index, field))
                 .when_some(
                     field
                         .description
@@ -350,6 +752,152 @@ impl ElicitationCard {
                 .children(other)
                 .into_any_element(),
         )
+    }
+
+    fn render_approval_buttons(
+        &self,
+        approval: &Approval,
+        key: &str,
+        options: &[ChoiceOption],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut accepting = Vec::new();
+        let mut refusing = Vec::new();
+        for (index, option) in options.iter().enumerate() {
+            let is_primary = option.value == approval.approving;
+            let is_refusing = option.value == DENY_OPTION;
+            let key = key.to_string();
+            let value = option.value.clone();
+            let button = Button::new(("elicitation-pick", index), option.title.clone())
+                .style(if is_primary {
+                    ButtonStyle::Tinted(TintColor::Accent)
+                } else if is_refusing {
+                    ButtonStyle::OutlinedGhost
+                } else {
+                    ButtonStyle::Outlined
+                })
+                .size(ButtonSize::Medium)
+                .truncate(true)
+                .when_some(option.description.clone(), |button, description| {
+                    button.tooltip(Tooltip::text(description))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.accept_one(&key, Value::String(value.clone()), cx)
+                }));
+            let button = named(format!("elicitation-pick-{index}"), button).max_w_full();
+            if is_refusing {
+                let is_first_refusal = refusing.is_empty();
+                refusing.push(button.when(is_first_refusal, |button| button.ml_3()));
+            } else if is_primary {
+                accepting.insert(0, button);
+            } else {
+                accepting.push(button);
+            }
+        }
+        request_actions().children(accepting).children(refusing)
+    }
+
+    fn render_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let ElicitationKind::Url { url, .. } = &self.elicitation.kind {
+            let url = url.clone();
+            return request_actions()
+                .child(named(
+                    "elicitation-open",
+                    Button::new("elicitation-open", "Open")
+                        .style(ButtonStyle::Tinted(TintColor::Accent))
+                        .size(ButtonSize::Medium)
+                        .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
+                        .tooltip(Tooltip::text(url.clone()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.open_url(&url);
+                            this.respond(ElicitationResponse::Opened, cx);
+                        })),
+                ))
+                .into_any_element();
+        }
+        if let Some((field, options)) = self.elicitation.single_pick() {
+            return match &self.subject {
+                ElicitationSubject::Approval(approval) => self
+                    .render_approval_buttons(approval, &field.key, options, cx)
+                    .into_any_element(),
+                // Each option answers at once, as omp's plan approval does in
+                // its terminal.
+                ElicitationSubject::Question(_) => v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1p5()
+                    .children(self.render_field_title(0, field))
+                    .children(options.iter().enumerate().map(|(index, option)| {
+                        let key = field.key.clone();
+                        let value = option.value.clone();
+                        option_row(
+                            format!("elicitation-pick-{index}"),
+                            OptionMark::Radio,
+                            false,
+                            option.title.clone(),
+                            option.description.clone(),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.accept_one(&key, Value::String(value.clone()), cx)
+                        }))
+                    }))
+                    .into_any_element(),
+            };
+        }
+        if let Some(field) = self.elicitation.single_confirmation() {
+            return request_actions()
+                .children(
+                    [(true, "Yes"), (false, "No")]
+                        .into_iter()
+                        .map(|(answer, title)| {
+                            let key = field.key.clone();
+                            named(
+                                format!("elicitation-confirm-{answer}"),
+                                Button::new(("elicitation-confirm", answer as usize), title)
+                                    .style(if answer {
+                                        ButtonStyle::Tinted(TintColor::Accent)
+                                    } else {
+                                        ButtonStyle::Outlined
+                                    })
+                                    .size(ButtonSize::Medium)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.accept_one(&key, Value::Bool(answer), cx)
+                                    })),
+                            )
+                        }),
+                )
+                .into_any_element();
+        }
+        let fields = (0..self.elicitation.fields().len())
+            .filter_map(|index| self.render_field(index, cx))
+            .collect::<Vec<_>>();
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_3()
+            .children(fields)
+            .child(
+                request_actions()
+                    .when_some(self.error.clone(), |this, error| {
+                        this.child(
+                            div()
+                                .min_w_0()
+                                .debug_selector(|| "elicitation-error".into())
+                                .child(
+                                    Label::new(error).size(LabelSize::Small).color(Color::Error),
+                                ),
+                        )
+                    })
+                    .child(named(
+                        "elicitation-submit",
+                        Button::new("elicitation-submit", "Submit")
+                            .style(ButtonStyle::Tinted(TintColor::Accent))
+                            .size(ButtonSize::Medium)
+                            .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                    )),
+            )
+            .into_any_element()
     }
 }
 
@@ -372,140 +920,55 @@ fn text_box(editor: Entity<Editor>, cx: &App) -> impl IntoElement {
 
 impl Render for ElicitationCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let thread = self.thread.clone();
-        self.message
-            .update(cx, |message, cx| message.parse_before_first_draw(cx));
-        let message = MarkdownElement::new(
-            self.message.clone(),
-            markdown_style(AgentText::Body, window, cx),
-        )
-        .on_url_click(move |url, window, cx| {
-            if let Some(thread) = thread.upgrade() {
-                let directory = thread.read(cx).directory.clone();
-                links::open(&url, &directory, window, cx);
-            }
-        });
-        let from_subagent = self
-            .elicitation
-            .session_id
-            .as_ref()
-            .zip(self.thread.upgrade())
-            .is_some_and(|(session, thread)| {
-                thread
-                    .read(cx)
-                    .session_id()
-                    .is_some_and(|own| own != session.as_ref())
-            });
         let decline = named(
             "elicitation-decline",
-            Button::new("elicitation-decline", "Dismiss")
-                .style(ButtonStyle::Subtle)
+            CloseButton::new("elicitation-decline", CloseButtonSize::Header)
+                .aria_label("Dismiss")
                 .tooltip(Tooltip::text(
                     "Answer nothing; the agent goes on without it",
                 ))
                 .on_click(
                     cx.listener(|this, _, _, cx| this.respond(ElicitationResponse::Decline, cx)),
                 ),
-        );
-
-        let actions = if let ElicitationKind::Url { url, .. } = &self.elicitation.kind {
-            let url = url.clone();
-            h_flex()
-                .gap_1()
-                .child(named(
-                    "elicitation-open",
-                    Button::new("elicitation-open", "Open")
-                        .style(ButtonStyle::Filled)
-                        .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
-                        .tooltip(Tooltip::text(url.clone()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.open_url(&url);
-                            this.respond(ElicitationResponse::Opened, cx);
-                        })),
-                ))
-                .child(decline)
-                .into_any_element()
-        } else if let Some((field, options)) = self.elicitation.single_pick() {
-            // Each option answers at once, as omp's plan approval does in
-            // its terminal.
-            let key = field.key.clone();
-            h_flex()
-                .gap_1()
-                .flex_wrap()
-                .children(options.iter().enumerate().map(|(index, option)| {
-                    let key = key.clone();
-                    let value = option.value.clone();
-                    let button = Button::new(("elicitation-pick", index), option.title.clone())
-                        .style(if index == 0 {
-                            ButtonStyle::Filled
-                        } else {
-                            ButtonStyle::Outlined
-                        })
-                        .when_some(option.description.clone(), |button, description| {
-                            button.tooltip(Tooltip::text(description))
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut content = serde_json::Map::new();
-                            content.insert(key.clone(), serde_json::Value::String(value.clone()));
-                            this.respond(ElicitationResponse::Accept(content), cx);
-                        }));
-                    named(format!("elicitation-pick-{index}"), button)
-                }))
-                .child(decline)
-                .into_any_element()
-        } else if let Some(field) = self.elicitation.single_confirmation() {
-            let key = field.key.clone();
-            h_flex()
-                .gap_1()
-                .children(
-                    [(true, "Yes"), (false, "No")]
-                        .into_iter()
-                        .map(|(answer, title)| {
-                            let key = key.clone();
-                            named(
-                                format!("elicitation-confirm-{answer}"),
-                                Button::new(("elicitation-confirm", answer as usize), title)
-                                    .style(if answer {
-                                        ButtonStyle::Filled
-                                    } else {
-                                        ButtonStyle::Outlined
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let mut content = serde_json::Map::new();
-                                        content
-                                            .insert(key.clone(), serde_json::Value::Bool(answer));
-                                        this.respond(ElicitationResponse::Accept(content), cx);
-                                    })),
-                            )
-                        }),
-                )
-                .child(decline)
-                .into_any_element()
-        } else {
-            let fields = (0..self.elicitation.fields().len())
-                .filter_map(|index| self.render_field(index, cx))
-                .collect::<Vec<_>>();
-            v_flex()
-                .gap_3()
-                .children(fields)
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .child(named(
-                            "elicitation-submit",
-                            Button::new("elicitation-submit", "Submit")
-                                .style(ButtonStyle::Filled)
-                                .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                        ))
-                        .child(decline)
-                        .when_some(self.error.clone(), |this, error| {
-                            this.child(Label::new(error).size(LabelSize::Small).color(Color::Error))
-                        }),
-                )
-                .into_any_element()
+        )
+        .into_any_element();
+        let (icon, tint, title, details, purpose): (_, _, _, _, SharedString) = match &self.subject
+        {
+            ElicitationSubject::Approval(approval) => (
+                IconName::Warning,
+                Color::Warning,
+                div()
+                    .debug_selector(|| "elicitation-title".into())
+                    .w_full()
+                    .min_w_0()
+                    .child(Label::new(approval.title.clone()).weight(FontWeight::MEDIUM))
+                    .into_any_element(),
+                approval
+                    .details
+                    .as_ref()
+                    .map(|details| self.render_details(details, cx)),
+                "Tool approval".into(),
+            ),
+            ElicitationSubject::Question(message) => (
+                IconName::Chat,
+                Color::Accent,
+                self.render_message(message, window, cx),
+                None,
+                match &self.elicitation.kind {
+                    ElicitationKind::Url { .. } => "Open a page".into(),
+                    ElicitationKind::Form(fields) if fields.len() > 1 => {
+                        format!("{} questions", fields.len()).into()
+                    }
+                    ElicitationKind::Form(_) => "Question".into(),
+                },
+            ),
         };
+        let asked_by = format!("{} · {purpose}", self.asker(cx)).into();
+        let is_approval = matches!(self.subject, ElicitationSubject::Approval(_));
+        let actions = self.render_actions(cx);
 
         composer_card(cx)
+            .debug_selector(|| "elicitation-card".into())
             .key_context("Elicitation")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::confirm))
@@ -515,40 +978,20 @@ impl Render for ElicitationCard {
             .on_action(cx.listener(|this, _: &menu::SelectPrevious, window, cx| {
                 this.move_focus(false, window, cx)
             }))
-            .gap_2()
+            .when(is_approval, |card| {
+                card.border_color(cx.theme().status().warning_border)
+            })
+            .gap_3()
             .p_3()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_start()
-                    .child(
-                        Icon::new(IconName::Chat)
-                            .size(IconSize::Small)
-                            .color(Color::Accent),
-                    )
-                    .child(
-                        v_flex()
-                            .id("elicitation-message")
-                            .flex_1()
-                            .min_w_0()
-                            .max_h(px(240.))
-                            .overflow_y_scroll()
-                            .when(from_subagent, |this| {
-                                this.child(
-                                    Label::new("A subagent asks")
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .debug_selector(|| "elicitation-message".into())
-                                    .w_full()
-                                    .min_w_0()
-                                    .child(message),
-                            ),
-                    ),
-            )
+            .child(request_header(
+                icon,
+                tint,
+                title,
+                asked_by,
+                Some(decline),
+                cx,
+            ))
+            .children(details)
             .child(actions)
     }
 }

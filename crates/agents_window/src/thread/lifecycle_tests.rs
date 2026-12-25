@@ -111,6 +111,7 @@ fn options_for(harness: Harness, model: Option<&str>) -> StartOptions {
         },
         directory: PathBuf::from("/code/app"),
         model: model.map(|model| SharedString::from(model.to_string())),
+        effort: None,
         client_version: "0.0.0".into(),
     }
 }
@@ -1723,7 +1724,7 @@ async fn kiros_new_session_keeps_autopilot_off(cx: &mut TestAppContext) {
     let thread = start_with(Harness::KiroCli, None, None, &launcher, cx);
     cx.run_until_parked();
     let autopilot = |thread: &AgentThread| thread.options[0].current.to_string();
-    thread.read_with(cx, |thread, _| assert_eq!(autopilot(thread), "on"));
+    thread.read_with(cx, |thread, _| assert_eq!(autopilot(thread), "yolo"));
     choose(&thread, "autopilot", "off", cx);
     thread.update(cx, |thread, cx| thread.new_conversation(cx));
     cx.run_until_parked();

@@ -37,8 +37,8 @@ use git_ui_core::worktree_dialog::{
 };
 use gpui::{
     Anchor, AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, AsyncApp,
-    BorrowAppContext as _, ClipboardEntry, Context, Corners, DragMoveEvent, Empty, Entity,
-    EntityId, EventEmitter, FocusHandle, Focusable, Global, KeyContext, KeyDownEvent, Modifiers,
+    BorrowAppContext as _, Context, Corners, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
+    ExternalPaths, FocusHandle, Focusable, Global, KeyContext, KeyDownEvent, Modifiers,
     MouseButton, MouseUpEvent, PathPromptOptions, Pixels, PromptLevel, Render, SharedString,
     StyleRefinement, Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds,
     WindowControlArea, WindowHandle, WindowId, WindowOptions, actions, deferred, point, px, size,
@@ -47,9 +47,9 @@ use picker::Picker;
 use theme::ActiveTheme as _;
 use ui::{
     ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize, ContextMenu,
-    GLASS_RADIUS_MEDIUM, Indicator, IslandMetrics, KeyBinding, PanelEdge, PopoverMenu,
-    PopoverMenuHandle, SurfaceMotion, SurfacePresence, ToolbarWidgetColors, Tooltip, prelude::*,
-    utils::TRAFFIC_LIGHT_PADDING,
+    ContextMenuEntry, GLASS_RADIUS_MEDIUM, Indicator, IslandMetrics, KeyBinding, PanelEdge,
+    PopoverMenu, PopoverMenuHandle, SurfaceMotion, SurfacePresence, ToolbarWidgetColors, Tooltip,
+    prelude::*, utils::TRAFFIC_LIGHT_PADDING,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -74,13 +74,16 @@ use sidebar::{
 };
 use text_style::{AgentText, text_field};
 use thread::{
-    AgentThread, OptionCategory, OptionChoice, SessionChange, StartOptions, ThreadEvent,
-    ThreadOption, ThreadStatus, message_queue::UserMessage, sessions::PastSession,
+    AgentOffer, AgentThread, OptionCategory, OptionChoice, SessionChange, StartOptions,
+    ThreadEvent, ThreadOption, ThreadStatus, message_queue::UserMessage, sessions::PastSession,
     transcript_tail::TranscriptTail,
 };
 use thread_store::{ModelCatalog, ThreadId, ThreadMetadata, ThreadStore, WindowState};
+use thread_view::attachments::{
+    Attachment, Incoming, PastedImage, accept_file_drops, append_written, attach, attach_button,
+    attached_images_strip, images_still_marked, insert_written, pick_files, written_attachments,
+};
 use thread_view::composer::ComposerDraft;
-use thread_view::image_paste::{PastedImage, image_marker, next_image_number};
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
 use thread_view::{KnownCounts, ThreadView};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
@@ -149,6 +152,7 @@ const STEP_LOAD_DELAY: Duration = Duration::from_millis(300);
 const CONTENT_HOLD: Duration = Duration::from_millis(100);
 /// How often timers of working agents update.
 const CLOCK_TICK: Duration = Duration::from_secs(1);
+const CHECKOUT_MAX_AGE: Duration = Duration::from_secs(3);
 /// How old the stored models of the chosen agent get before the start page fetches them again.
 /// That starts the agent for a moment, so it is not done more often than needed.
 const MODELS_MAX_AGE: Duration = Duration::from_secs(60 * 60);
@@ -166,6 +170,7 @@ const DEFAULT_MODEL_VALUE: &str = "";
 const LAST_HARNESS_KEY: &str = "agents_window_last_harness";
 const LAST_MODEL_KEY_PREFIX: &str = "agents_window_last_model_";
 const LAST_MODEL_LABEL_KEY_PREFIX: &str = "agents_window_last_model_label_";
+const LAST_EFFORT_KEY_PREFIX: &str = "agents_window_last_effort_";
 const SIDEBAR_WIDTH_KEY: &str = "agents_window_sidebar_width";
 const SIDEBAR_HIDDEN_KEY: &str = "agents_window_sidebar_hidden";
 
@@ -533,7 +538,13 @@ struct AgentSession {
     model: Option<SharedString>,
     /// The stored session the agent opened last.
     opened_session: Option<SharedString>,
+    checkout_read: Option<CheckoutRead>,
     _subscriptions: Vec<Subscription>,
+}
+
+struct CheckoutRead {
+    due: std::time::Instant,
+    _task: Task<()>,
 }
 
 impl AgentSession {
@@ -703,6 +714,7 @@ struct RememberedChoices {
     harness: Option<Harness>,
     models: HashMap<Harness, SharedString>,
     model_labels: HashMap<Harness, SharedString>,
+    efforts: HashMap<Harness, SharedString>,
 }
 
 fn model_key(harness: Harness) -> String {
@@ -711,6 +723,10 @@ fn model_key(harness: Harness) -> String {
 
 fn model_label_key(harness: Harness) -> String {
     format!("{LAST_MODEL_LABEL_KEY_PREFIX}{}", harness.program())
+}
+
+fn effort_key(harness: Harness) -> String {
+    format!("{LAST_EFFORT_KEY_PREFIX}{}", harness.program())
 }
 
 fn load_remembered_choices(cx: &App) -> RememberedChoices {
@@ -733,6 +749,7 @@ fn load_remembered_choices(cx: &App) -> RememberedChoices {
         harness,
         models: read_per_harness(model_key),
         model_labels: read_per_harness(model_label_key),
+        efforts: read_per_harness(effort_key),
     }
 }
 
@@ -779,6 +796,7 @@ pub struct AgentsWindow {
     focus_handle: FocusHandle,
     sidebar: Entity<AgentsSidebar>,
     content: Entity<AgentsContent>,
+    title_row: Entity<AgentsTitleRow>,
     /// The width the user dragged the sidebar to, or `None` for the default.
     sidebar_width: Option<Pixels>,
     sidebar_hidden: bool,
@@ -829,8 +847,12 @@ pub struct AgentsWindow {
     model_catalogs: HashMap<Harness, ThreadOption>,
     model_menu: PopoverMenuHandle<Picker<ModelPickerDelegate>>,
     is_model_menu_refreshing: Rc<Cell<bool>>,
+    remembered_efforts: HashMap<Harness, SharedString>,
+    effort_menu: PopoverMenuHandle<ContextMenu>,
+    is_effort_menu_refreshing: Rc<Cell<bool>>,
     probed_model_harnesses: HashSet<Harness>,
-    probing_model_harness: Option<Harness>,
+    model_probes: HashMap<Harness, ModelProbe>,
+    unanswered_efforts: HashSet<(Harness, SharedString)>,
     failed_model_probes: HashMap<Harness, FailedModelProbe>,
     /// Whether the open list shows what the agent answers, as after the user pressed Retry.
     is_model_menu_waiting: bool,
@@ -841,6 +863,7 @@ pub struct AgentsWindow {
     checkout_mode: CheckoutMode,
     selected_worktree: Option<PathBuf>,
     prompt_editor: Entity<Editor>,
+    prompt_images: Vec<PastedImage>,
     /// Made the first time New worktree is chosen, then kept so its fields survive
     /// switching back and forth.
     worktree_form: Option<Entity<NewWorktreeForm>>,
@@ -859,13 +882,22 @@ pub struct AgentsWindow {
     is_quitting: bool,
     _refresh_checkouts: Task<()>,
     _detect_harnesses: Task<()>,
-    _probe_models: Task<()>,
     _clock: Task<()>,
     _save_sidebar_width: Task<()>,
     _save_state: Task<()>,
     _restore_folder: Task<()>,
     _worktree_form_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
+}
+
+struct ModelProbe {
+    lists_models: bool,
+    _task: Task<()>,
+}
+
+struct StartEffort {
+    label: SharedString,
+    levels: Option<ThreadOption>,
 }
 
 /// How the last tries to list the models of an agent went.
@@ -948,6 +980,7 @@ impl AgentsWindow {
         let store = ThreadStore::global(cx);
         let agents_window = cx.entity();
         let content = cx.new(|cx| AgentsContent::new(&agents_window, cx));
+        let title_row = cx.new(|cx| AgentsTitleRow::new(&agents_window, cx));
         // A harness installed while the window was open is picked up when the
         // user comes back to it.
         let subscriptions = vec![
@@ -968,6 +1001,9 @@ impl AgentsWindow {
                 if window.is_window_active() {
                     this.detect_harnesses(cx);
                     this.visit_watched_session(window, cx);
+                    if let Some(id) = this.active_session {
+                        this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
+                    }
                 }
             }),
             cx.observe_window_visibility(window, |this, _, window, cx| {
@@ -1011,6 +1047,7 @@ impl AgentsWindow {
             focus_handle: cx.focus_handle(),
             sidebar,
             content,
+            title_row,
             sidebar_width: remembered_sidebar.width,
             sidebar_hidden: remembered_sidebar.hidden,
             sidebar_presence: SurfacePresence::new(),
@@ -1049,8 +1086,12 @@ impl AgentsWindow {
             model_catalogs: HashMap::new(),
             model_menu: PopoverMenuHandle::default(),
             is_model_menu_refreshing: Rc::default(),
+            remembered_efforts: remembered.efforts,
+            effort_menu: PopoverMenuHandle::default(),
+            is_effort_menu_refreshing: Rc::default(),
             probed_model_harnesses: HashSet::new(),
-            probing_model_harness: None,
+            model_probes: HashMap::new(),
+            unanswered_efforts: HashSet::new(),
             failed_model_probes: HashMap::new(),
             is_model_menu_waiting: false,
             sign_ins_changed_at: HashMap::new(),
@@ -1058,6 +1099,7 @@ impl AgentsWindow {
             checkout_mode: CheckoutMode::Local,
             selected_worktree: None,
             prompt_editor,
+            prompt_images: Vec::new(),
             worktree_form: None,
             window_handle: window.window_handle(),
             folder_menu: PopoverMenuHandle::default(),
@@ -1073,7 +1115,6 @@ impl AgentsWindow {
             is_quitting: false,
             _refresh_checkouts: Task::ready(()),
             _detect_harnesses: Task::ready(()),
-            _probe_models: Task::ready(()),
             _clock: Task::ready(()),
             _save_sidebar_width: Task::ready(()),
             _save_state: Task::ready(()),
@@ -1417,14 +1458,13 @@ impl AgentsWindow {
             self.selected_worktree = None;
             self.checkouts = FolderCheckouts::default();
             self.checkouts_folder = None;
-            if self.probing_model_harness.is_some() {
-                self.probing_model_harness = None;
-                self._probe_models = Task::ready(());
-            }
+            self.model_probes.clear();
             self.probed_model_harnesses.clear();
+            self.unanswered_efforts.clear();
         }
         self.selected_folder = Some(folder.clone());
         self.schedule_state_save(cx);
+        self.fetch_effort_unasked(cx);
         let fs = self.app_state.fs.clone();
         let git_binary = self.services.git_binary.clone();
         self._refresh_checkouts = cx.spawn(async move |this, cx| {
@@ -1675,8 +1715,8 @@ impl AgentsWindow {
                     }
                     let selected_changed = this.selected_harness != previous_harness;
                     if selected_changed {
-                        this.cancel_model_probe(previous_harness);
-                        this.cancel_model_probe(this.selected_harness);
+                        this.forget_model_probe(previous_harness);
+                        this.forget_model_probe(this.selected_harness);
                     }
                     if installed_changed || selected_changed {
                         cx.notify();
@@ -1732,8 +1772,8 @@ impl AgentsWindow {
 
     fn select_harness(&mut self, harness: Harness, cx: &mut Context<Self>) {
         if self.selected_harness != harness {
-            self.cancel_model_probe(self.selected_harness);
-            self.cancel_model_probe(harness);
+            self.forget_model_probe(self.selected_harness);
+            self.forget_model_probe(harness);
         }
         self.selected_harness = harness;
         self.new_session_follows = None;
@@ -1745,6 +1785,7 @@ impl AgentsWindow {
             harness.program().to_string(),
             cx,
         );
+        self.fetch_effort_unasked(cx);
         cx.notify();
     }
 
@@ -1797,7 +1838,191 @@ impl AgentsWindow {
         } else {
             self.remember_model(harness, value, cx);
         }
+        self.refresh_open_effort_menu(cx);
+        self.fetch_effort_unasked(cx);
         cx.notify();
+    }
+
+    fn choose_start_effort(
+        &mut self,
+        harness: Harness,
+        value: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        self.forget_failed_fetch();
+        remember(effort_key(harness), value.to_string(), cx);
+        self.remembered_efforts.insert(harness, value);
+        cx.notify();
+    }
+
+    fn selected_model(&self, harness: Harness) -> Option<SharedString> {
+        let catalog = self.model_catalogs.get(&harness);
+        self.start_model(harness, catalog)
+            .cloned()
+            .or_else(|| catalog.map(|catalog| catalog.current.clone()))
+    }
+
+    fn chosen_model_option(&self, harness: Harness) -> Option<ThreadOption> {
+        let catalog = self.model_catalogs.get(&harness)?;
+        let chosen = self.remembered_models.get(&harness)?;
+        let choice = catalog
+            .choices
+            .iter()
+            .find(|choice| choice.value == *chosen || choice.name == *chosen)?;
+        Some(ThreadOption {
+            current: choice.value.clone(),
+            ..catalog.clone()
+        })
+    }
+
+    fn known_effort<'a>(
+        &self,
+        harness: Harness,
+        model: &SharedString,
+        cx: &'a App,
+    ) -> Option<&'a Option<ThreadOption>> {
+        self.store
+            .read(cx)
+            .model_catalog(harness)?
+            .efforts
+            .get(model)
+    }
+
+    fn level_name(&self, harness: Harness, level: &SharedString, cx: &App) -> SharedString {
+        self.store
+            .read(cx)
+            .model_catalog(harness)
+            .into_iter()
+            .flat_map(|catalog| catalog.efforts.values().flatten())
+            .flat_map(|levels| &levels.choices)
+            .find(|choice| choice.value == *level)
+            .map_or_else(|| level.clone(), |choice| choice.name.clone())
+    }
+
+    fn start_effort(&self, harness: Harness, cx: &App) -> Option<StartEffort> {
+        if self.harnesses_detected && !self.is_installed(harness) {
+            return None;
+        }
+        let picked = self.remembered_efforts.get(&harness);
+        let known = self
+            .selected_model(harness)
+            .and_then(|model| self.known_effort(harness, &model, cx));
+        let Some(levels) = known else {
+            let label = picked.map_or_else(
+                || "Effort".into(),
+                |picked| self.level_name(harness, picked, cx),
+            );
+            return Some(StartEffort {
+                label,
+                levels: None,
+            });
+        };
+        let mut levels = levels.clone()?;
+        if let Some(picked) = picked
+            && levels.choices.iter().any(|choice| choice.value == *picked)
+        {
+            levels.current = picked.clone();
+        }
+        Some(StartEffort {
+            label: levels.current_name(),
+            levels: Some(levels),
+        })
+    }
+
+    fn effort_status(&self, harness: Harness) -> &'static str {
+        let has_failed = self.failed_model_probes.contains_key(&harness)
+            || self
+                .selected_model(harness)
+                .is_some_and(|model| self.unanswered_efforts.contains(&(harness, model)));
+        if has_failed && !self.model_probes.contains_key(&harness) {
+            "Could not load the levels"
+        } else {
+            "Loading levels…"
+        }
+    }
+
+    fn start_effort_menu_builder(
+        weak_this: WeakEntity<Self>,
+        harness: Harness,
+        levels: Option<ThreadOption>,
+        status: &'static str,
+    ) -> Rc<dyn Fn(&mut Window, &mut App) -> Option<Entity<ContextMenu>>> {
+        Rc::new(move |window, cx| {
+            let weak_this = weak_this.clone();
+            let levels = levels.clone();
+            Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                let Some(levels) = levels else {
+                    return menu.item(ContextMenuEntry::new(status).disabled(true));
+                };
+                let current = levels.current;
+                for choice in levels.choices {
+                    let weak_this = weak_this.clone();
+                    let is_current = choice.value == current;
+                    let value = choice.value;
+                    menu = menu.toggleable_entry(
+                        choice.name,
+                        is_current,
+                        IconPosition::Start,
+                        None,
+                        move |_, cx| {
+                            weak_this
+                                .update(cx, |this, cx| {
+                                    this.choose_start_effort(harness, value.clone(), cx)
+                                })
+                                .ok();
+                        },
+                    );
+                }
+                menu
+            }))
+        })
+    }
+
+    fn refresh_start_effort_menu(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let harness = self.selected_harness;
+        let Some(effort) = self.start_effort(harness, cx) else {
+            self.effort_menu.hide(cx);
+            return;
+        };
+        let builder = Self::start_effort_menu_builder(
+            cx.weak_entity(),
+            harness,
+            effort.levels,
+            self.effort_status(harness),
+        );
+        self.is_effort_menu_refreshing.set(true);
+        self.effort_menu.refresh_menu(window, cx, builder);
+        self.is_effort_menu_refreshing.set(false);
+    }
+
+    fn refresh_open_effort_menu(&self, cx: &mut Context<Self>) {
+        if !self.effort_menu.is_deployed() {
+            return;
+        }
+        let weak_this = cx.weak_entity();
+        let window_handle = self.window_handle;
+        cx.defer(move |cx| {
+            cx.update_window(window_handle, |_, window, cx| {
+                weak_this
+                    .update(cx, |this, cx| this.refresh_start_effort_menu(window, cx))
+                    .ok();
+            })
+            .log_err();
+        });
+    }
+
+    fn ensure_effort_levels(&mut self, cx: &mut Context<Self>) {
+        let harness = self.selected_harness;
+        match self.selected_model(harness) {
+            Some(model) if self.model_catalogs.contains_key(&harness) => {
+                self.unanswered_efforts.remove(&(harness, model));
+                self.fetch_effort(harness, cx);
+            }
+            Some(_) | None => self.fetch_models(harness, OPENED_MODELS_MAX_AGE, cx),
+        }
+        if self.model_probes.contains_key(&harness) {
+            self.refresh_open_effort_menu(cx);
+        }
     }
 
     fn start_model_option(&self, harness: Harness, catalog: Option<&ThreadOption>) -> ThreadOption {
@@ -1896,7 +2121,7 @@ impl AgentsWindow {
         let will_be_probed = !self.probed_model_harnesses.contains(&harness)
             && self.selected_folder.is_some()
             && self.agent_command(harness).is_some();
-        self.probing_model_harness == Some(harness) || will_be_probed
+        self.model_probes.contains_key(&harness) || will_be_probed
     }
 
     fn start_model_menu_builder(
@@ -1973,12 +2198,10 @@ impl AgentsWindow {
         .log_err();
     }
 
-    fn cancel_model_probe(&mut self, harness: Harness) {
-        if self.probing_model_harness == Some(harness) {
-            self.probing_model_harness = None;
-            self._probe_models = Task::ready(());
+    fn forget_model_probe(&mut self, harness: Harness) {
+        if !self.model_probes.contains_key(&harness) {
+            self.probed_model_harnesses.remove(&harness);
         }
-        self.probed_model_harnesses.remove(&harness);
     }
 
     /// Whether the models of `harness` were listed by another version of it or longer ago than
@@ -2002,31 +2225,70 @@ impl AgentsWindow {
             })
     }
 
-    /// Fetches the models of the chosen agent while the start page shows, if they are missing or
-    /// old. What is shown stays until the agent answers.
+    /// Fetches the models and levels of the chosen agent while the start page shows, if they are
+    /// missing or old, and the missing models of the others. What is shown stays until the agent
+    /// answers.
     fn keep_models_fresh(&mut self, cx: &mut Context<Self>) {
+        if !self.may_probe_unasked() {
+            return;
+        }
         let harness = self.selected_harness;
-        let failed_lately = self
-            .failed_model_probes
+        if !self.has_failed_lately(harness, cx) && !self.model_menu.is_deployed() {
+            self.fetch_models(harness, MODELS_MAX_AGE, cx);
+        }
+        self.fetch_effort_unasked(cx);
+        self.list_models_of_other_agents(cx);
+    }
+
+    fn may_probe_unasked(&self) -> bool {
+        self.is_window_active
+            && self.active_session.is_none()
+            && self.state_restored
+            && !self.starting
+    }
+
+    fn has_failed_lately(&self, harness: Harness, cx: &App) -> bool {
+        self.failed_model_probes
             .get(&harness)
             .is_some_and(|failed| {
                 let now = cx.background_executor().now();
                 now.duration_since(failed.failed_at) < failed.retry_delay()
-            });
-        if self.is_window_active
-            && self.active_session.is_none()
-            && self.state_restored
-            && !self.starting
-            && !failed_lately
-            && !self.model_menu.is_deployed()
+            })
+    }
+
+    fn fetch_effort_unasked(&mut self, cx: &mut Context<Self>) {
+        let harness = self.selected_harness;
+        if (self.may_probe_unasked() || self.effort_menu.is_deployed())
+            && !self.has_failed_lately(harness, cx)
         {
-            self.fetch_models(MODELS_MAX_AGE, cx);
+            self.fetch_effort(harness, cx);
+        }
+    }
+
+    fn list_models_of_other_agents(&mut self, cx: &mut Context<Self>) {
+        if !self.may_probe_unasked() {
+            return;
+        }
+        let selected = self.selected_harness;
+        let is_selected_settled = self.model_catalogs.contains_key(&selected)
+            || self.failed_model_probes.contains_key(&selected)
+            || !self.is_installed(selected);
+        if !is_selected_settled {
+            return;
+        }
+        for harness in Harness::ALL {
+            if harness != selected
+                && !self.model_catalogs.contains_key(&harness)
+                && !self.has_failed_lately(harness, cx)
+            {
+                self.fetch_models(harness, MODELS_MAX_AGE, cx);
+            }
         }
     }
 
     fn ensure_model_catalog(&mut self, cx: &mut Context<Self>) {
         self.is_model_menu_waiting = false;
-        self.fetch_models(OPENED_MODELS_MAX_AGE, cx);
+        self.fetch_models(self.selected_harness, OPENED_MODELS_MAX_AGE, cx);
     }
 
     fn retry_models(&mut self, harness: Harness, cx: &mut Context<Self>) {
@@ -2034,7 +2296,7 @@ impl AgentsWindow {
             return;
         }
         self.failed_model_probes.remove(&harness);
-        self.fetch_models(Duration::ZERO, cx);
+        self.fetch_models(harness, Duration::ZERO, cx);
         self.is_model_menu_waiting = true;
         self.refresh_open_model_menu(cx);
     }
@@ -2056,11 +2318,47 @@ impl AgentsWindow {
         )
     }
 
-    fn fetch_models(&mut self, max_age: Duration, cx: &mut Context<Self>) {
-        let harness = self.selected_harness;
-        let has_models = self.model_catalogs.contains_key(&harness);
-        if self.probing_model_harness == Some(harness)
-            || has_models && !self.are_models_stale(harness, max_age, cx)
+    fn fetch_models(&mut self, harness: Harness, max_age: Duration, cx: &mut Context<Self>) {
+        if self.model_catalogs.contains_key(&harness)
+            && !self.are_models_stale(harness, max_age, cx)
+        {
+            return;
+        }
+        let model = match harness {
+            Harness::KiroCli => None,
+            Harness::Omp | Harness::ClaudeCode | Harness::Codex => self
+                .start_model(harness, self.model_catalogs.get(&harness))
+                .cloned(),
+        };
+        self.probe_agent(harness, model, true, cx);
+    }
+
+    fn fetch_effort(&mut self, harness: Harness, cx: &mut Context<Self>) {
+        if !self.model_catalogs.contains_key(&harness) {
+            return;
+        }
+        let Some(model) = self.selected_model(harness) else {
+            return;
+        };
+        if self.known_effort(harness, &model, cx).is_some()
+            || self.unanswered_efforts.contains(&(harness, model.clone()))
+        {
+            return;
+        }
+        self.probe_agent(harness, Some(model), false, cx);
+    }
+
+    fn probe_agent(
+        &mut self,
+        harness: Harness,
+        model: Option<SharedString>,
+        lists_models: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .model_probes
+            .get(&harness)
+            .is_some_and(|probe| probe.lists_models || !lists_models)
         {
             return;
         }
@@ -2084,64 +2382,96 @@ impl AgentsWindow {
         let launcher = self.services.launcher.clone();
         let client_version = release_channel::AppVersion::global(cx).to_string();
         let executor = cx.background_executor().clone();
-        let is_retry = !self.probed_model_harnesses.insert(harness);
-        self.probing_model_harness = Some(harness);
-        if is_retry && !has_models {
-            self.refresh_open_model_menu(cx);
-        }
-        self._probe_models = cx.spawn(async move |this, cx| {
-            let models = thread::probe_model_option(
+        let has_models = self.model_catalogs.contains_key(&harness);
+        let is_retry = lists_models && !self.probed_model_harnesses.insert(harness);
+        let task = cx.spawn(async move |this, cx| {
+            let offer = thread::probe_model_option(
                 harness,
                 command,
                 directory.clone(),
+                model.clone(),
                 client_version,
                 launcher,
                 &executor,
             )
             .await
-            .and_then(|models| {
-                models
-                    .filter(|models| !models.choices.is_empty())
+            .and_then(|offer| {
+                offer
+                    .filter(|offer| !offer.models.choices.is_empty())
                     .context("the agent lists no models")
             });
             this.update(cx, |this, cx| {
-                if this.probing_model_harness == Some(harness) {
-                    this.probing_model_harness = None;
-                }
-                // A list the user looks at stays as it is until it is opened again.
-                let shows_models = this.model_catalogs.contains_key(&harness);
-                match models {
-                    Ok(models) => {
-                        this.failed_model_probes.remove(&harness);
-                        this.keep_models(harness, models, directory, cx);
-                    }
-                    Err(error) => {
-                        log::warn!("{} did not list its models: {error:#}", harness.name());
-                        let failures = this
-                            .failed_model_probes
-                            .get(&harness)
-                            .map_or(0, |failed| failed.failures);
-                        this.failed_model_probes.insert(
-                            harness,
-                            FailedModelProbe {
-                                needs_sign_in: error
-                                    .downcast_ref::<thread::SignInRequired>()
-                                    .is_some(),
-                                error: format!("{error:#}").into(),
-                                failed_at: cx.background_executor().now(),
-                                failures: failures.saturating_add(1),
-                            },
-                        );
-                        cx.notify();
-                    }
-                }
-                if !shows_models || std::mem::take(&mut this.is_model_menu_waiting) {
-                    this.refresh_open_model_menu(cx);
-                    cx.notify();
-                }
+                this.finish_probe(harness, model, offer, directory, cx)
             })
             .ok();
         });
+        self.model_probes.insert(
+            harness,
+            ModelProbe {
+                lists_models,
+                _task: task,
+            },
+        );
+        if is_retry && !has_models && harness == self.selected_harness {
+            self.refresh_open_model_menu(cx);
+        }
+        cx.notify();
+    }
+
+    fn finish_probe(
+        &mut self,
+        harness: Harness,
+        asked: Option<SharedString>,
+        offer: anyhow::Result<AgentOffer>,
+        directory: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(probe) = self.model_probes.remove(&harness) else {
+            return;
+        };
+        // A list the user looks at stays as it is until it is opened again.
+        let shows_models = self.model_catalogs.contains_key(&harness);
+        match offer {
+            Ok(offer) => {
+                self.failed_model_probes.remove(&harness);
+                if probe.lists_models {
+                    self.keep_models(harness, offer.models, directory, cx);
+                }
+                if !offer.effort_model.is_empty() {
+                    self.learn_effort(harness, offer.effort_model, offer.effort, cx);
+                }
+                if let Some(asked) = asked
+                    && self.known_effort(harness, &asked, cx).is_none()
+                {
+                    self.unanswered_efforts.insert((harness, asked));
+                }
+            }
+            Err(error) => {
+                log::warn!("{} did not list its models: {error:#}", harness.name());
+                let failures = self
+                    .failed_model_probes
+                    .get(&harness)
+                    .map_or(0, |failed| failed.failures);
+                self.failed_model_probes.insert(
+                    harness,
+                    FailedModelProbe {
+                        needs_sign_in: error.downcast_ref::<thread::SignInRequired>().is_some(),
+                        error: format!("{error:#}").into(),
+                        failed_at: cx.background_executor().now(),
+                        failures: failures.saturating_add(1),
+                    },
+                );
+            }
+        }
+        if harness == self.selected_harness
+            && probe.lists_models
+            && (!shows_models || std::mem::take(&mut self.is_model_menu_waiting))
+        {
+            self.refresh_open_model_menu(cx);
+        }
+        self.refresh_open_effort_menu(cx);
+        self.fetch_effort_unasked(cx);
+        self.list_models_of_other_agents(cx);
         cx.notify();
     }
 
@@ -2152,24 +2482,58 @@ impl AgentsWindow {
         directory: PathBuf,
         cx: &mut Context<Self>,
     ) {
+        let agent_version = self
+            .agent_versions
+            .get(&harness)
+            .cloned()
+            .unwrap_or_default();
+        let mut efforts = self
+            .store
+            .read(cx)
+            .model_catalog(harness)
+            .filter(|catalog| catalog.agent_version == agent_version)
+            .map(|catalog| catalog.efforts.clone())
+            .unwrap_or_default();
+        efforts.retain(|model, _| *model == models.current || lists_model(&models, model));
         let catalog = ModelCatalog {
             models: models.clone(),
-            agent_version: self
-                .agent_versions
-                .get(&harness)
-                .cloned()
-                .unwrap_or_default(),
+            efforts,
+            agent_version,
             directory,
             fetched_at: Utc::now(),
         };
         self.store
             .update(cx, |store, _| store.save_model_catalog(harness, catalog));
-        self.log_models_listed();
+        if harness == self.selected_harness {
+            self.log_models_listed();
+        }
         if self.model_catalogs.get(&harness) != Some(&models) {
             self.model_catalogs.insert(harness, models);
             self.remember_model_label(harness, cx);
             cx.notify();
         }
+    }
+
+    fn learn_effort(
+        &mut self,
+        harness: Harness,
+        model: SharedString,
+        effort: Option<ThreadOption>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(catalog) = self.store.read(cx).model_catalog(harness) else {
+            return;
+        };
+        if catalog.efforts.get(&model) == Some(&effort) {
+            return;
+        }
+        let mut catalog = catalog.clone();
+        self.unanswered_efforts.remove(&(harness, model.clone()));
+        catalog.efforts.insert(model, effort);
+        self.store
+            .update(cx, |store, _| store.save_model_catalog(harness, catalog));
+        self.refresh_open_effort_menu(cx);
+        cx.notify();
     }
 
     /// Remembers the model when the user picks another one inside a session.
@@ -2182,6 +2546,7 @@ impl AgentsWindow {
         let thread = session.thread.read(cx);
         let is_opened = thread.session_id() == session.opened_session.as_deref();
         let option = thread.option(OptionCategory::Model).cloned();
+        let offered_effort = thread.offered_effort();
         let model = option.as_ref().map(|option| option.current.clone());
         let previous = if model == session.model {
             None
@@ -2194,6 +2559,9 @@ impl AgentsWindow {
                 || self.are_models_stale(harness, OPENED_MODELS_MAX_AGE, cx))
         {
             self.keep_models(harness, option.clone(), directory, cx);
+        }
+        if let Some((model, effort)) = offered_effort {
+            self.learn_effort(harness, model, effort, cx);
         }
         let Some(previous) = previous else {
             return;
@@ -2563,6 +2931,7 @@ impl AgentsWindow {
         self.visit_session(id, window, cx);
         if let Some(id) = id {
             self.load_session(id, window, cx);
+            self.read_checkout(id, CHECKOUT_MAX_AGE, cx);
             self.hold_content_of(previous, CONTENT_HOLD, cx);
         }
     }
@@ -2818,25 +3187,98 @@ impl AgentsWindow {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
-        let mut pasted = String::new();
-        for entry in item.entries() {
-            if let ClipboardEntry::Image(image) = entry
-                && !image.bytes.is_empty()
-            {
-                let images = self.early_images.entry(id).or_default();
-                let number = next_image_number(images);
-                images.push(PastedImage {
-                    number,
-                    image: Arc::new(image.clone()),
-                });
-                pasted.push_str(&image_marker(number));
-                pasted.push(' ');
-            }
+        let text = item.text();
+        let Some(incoming) = Incoming::from_clipboard(item, true) else {
+            let text = text.unwrap_or_default();
+            self.write_ahead(|draft| draft.push_str(&text), window, cx);
+            return;
+        };
+        cx.stop_propagation();
+        let fs = Some(self.app_state.fs.clone());
+        attach(
+            self,
+            incoming,
+            true,
+            fs,
+            window,
+            cx,
+            move |this, attachments, window, cx| this.attach_ahead(id, attachments, window, cx),
+        );
+    }
+
+    fn attach_ahead(
+        &mut self,
+        id: ThreadId,
+        attachments: Vec<Attachment>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.session(id) {
+            let composer_area = session.view.read(cx).composer_area.clone();
+            composer_area.update(cx, |composer_area, cx| {
+                composer_area.insert_attachments(attachments, window, cx)
+            });
+            return;
         }
-        if pasted.is_empty() {
-            pasted = item.text().unwrap_or_default();
+        let directory = self
+            .store
+            .read(cx)
+            .entry(id)
+            .map(|stored| stored.directory.clone());
+        let images = self.early_images.entry(id).or_default();
+        let written = written_attachments(attachments, images, directory.as_deref());
+        if written.is_empty() {
+            return;
         }
-        self.write_ahead(|text| text.push_str(&pasted), window, cx);
+        if self.session_without_composer(window) == Some(id) {
+            self.write_ahead(|draft| append_written(draft, &written), window, cx);
+        } else {
+            self.store.update(cx, |store, cx| {
+                let draft = store.entry(id).and_then(|stored| stored.draft.clone());
+                let mut draft = draft.unwrap_or_default();
+                append_written(&mut draft, &written);
+                store.set_draft(id, draft, cx);
+            });
+        }
+    }
+
+    fn paste_into_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(incoming) = cx
+            .read_from_clipboard()
+            .and_then(|item| Incoming::from_clipboard(item, true))
+        else {
+            return false;
+        };
+        self.attach_to_prompt(incoming, window, cx);
+        true
+    }
+
+    fn attach_to_prompt(
+        &mut self,
+        incoming: Incoming,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let fs = Some(self.app_state.fs.clone());
+        attach(
+            self,
+            incoming,
+            true,
+            fs,
+            window,
+            cx,
+            |this, attachments, window, cx| {
+                let directory = match this.checkout_mode {
+                    CheckoutMode::Local => this.selected_folder.as_deref(),
+                    CheckoutMode::ExistingWorktree => this.selected_worktree.as_deref(),
+                    CheckoutMode::NewWorktree => None,
+                };
+                let written = written_attachments(attachments, &mut this.prompt_images, directory);
+                insert_written(&this.prompt_editor, written, window, cx);
+                window.focus(&this.prompt_editor.focus_handle(cx), cx);
+                cx.notify();
+            },
+        );
     }
 
     fn enter_ahead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3367,6 +3809,7 @@ impl AgentsWindow {
                     command,
                     directory,
                     model: None,
+                    effort: None,
                     client_version,
                 };
                 thread::delete_unloaded_session(options, stored.session_id, launcher, &executor)
@@ -3934,8 +4377,15 @@ impl AgentsWindow {
             cx,
         );
         let model = self.remembered_models.get(&harness).cloned();
+        let effort = self.remembered_efforts.get(&harness).cloned();
+        let shown_model = self.chosen_model_option(harness);
         let composed = self.prompt_editor.read(cx).text(cx);
-        let prompt = Some(composed.clone()).filter(|prompt| !prompt.trim().is_empty());
+        let message = Some(composed.clone())
+            .filter(|prompt| !prompt.trim().is_empty())
+            .map(|text| UserMessage {
+                images: images_still_marked(self.prompt_images.clone(), &text),
+                text: text.into(),
+            });
         let fs = self.app_state.fs.clone();
         let git_binary = self.services.git_binary.clone();
         let requested_worktree = match &checkout {
@@ -3958,17 +4408,21 @@ impl AgentsWindow {
                 )
                 .await?;
                 this.update_in(cx, |this, window, cx| {
-                    let thread = this.start_thread(
-                        StartOptions {
-                            harness,
-                            command,
-                            directory: checkout.directory.clone(),
-                            model,
-                            client_version: release_channel::AppVersion::global(cx).to_string(),
-                        },
-                        prompt,
-                        cx,
-                    );
+                    let options = StartOptions {
+                        harness,
+                        command,
+                        directory: checkout.directory.clone(),
+                        model,
+                        effort,
+                        client_version: release_channel::AppVersion::global(cx).to_string(),
+                    };
+                    let thread = match message {
+                        Some(message) => this.start_with_message(options, message, cx),
+                        None => this.start_thread(options, None, cx),
+                    };
+                    if let Some(shown_model) = shown_model {
+                        thread.update(cx, |thread, _| thread.show_model_until_loaded(shown_model));
+                    }
                     let new_session = NewAgentSession {
                         harness,
                         project: folder.clone(),
@@ -3990,11 +4444,11 @@ impl AgentsWindow {
                         );
                         this.sync_sidebar(cx);
                     }
-                    this.prompt_editor.update(cx, |editor, cx| {
-                        if editor.text(cx) == composed {
-                            editor.set_text("", window, cx)
-                        }
-                    });
+                    if this.prompt_editor.read(cx).text(cx) == composed {
+                        this.prompt_images.clear();
+                        this.prompt_editor
+                            .update(cx, |editor, cx| editor.set_text("", window, cx));
+                    }
                     if requested_worktree.is_some()
                         && let Some(form) = this.worktree_form.clone()
                     {
@@ -4046,8 +4500,8 @@ impl AgentsWindow {
         cx.new(|cx| AgentThread::start(options, prompt, launcher, Some(language_registry), cx))
     }
 
-    /// Starts an agent with a new session for `message`, which the one before it did not answer.
-    fn resend(
+    /// Starts an agent with a new session for `message` and its images.
+    fn start_with_message(
         &self,
         options: StartOptions,
         message: UserMessage,
@@ -4055,7 +4509,9 @@ impl AgentsWindow {
     ) -> Entity<AgentThread> {
         let launcher = self.services.launcher.clone();
         let language_registry = self.app_state.languages.clone();
-        cx.new(|cx| AgentThread::resend(options, message, launcher, Some(language_registry), cx))
+        cx.new(|cx| {
+            AgentThread::start_with_message(options, message, launcher, Some(language_registry), cx)
+        })
     }
 
     /// Starts an agent that goes on in `session`, which it stored.
@@ -4161,9 +4617,18 @@ impl AgentsWindow {
                         this.spawn_session(id, prompt.clone(), title.clone(), window, cx);
                         return;
                     }
-                    ThreadEvent::NewEntry
-                    | ThreadEvent::EntryUpdated(_)
-                    | ThreadEvent::EntriesRemoved(_)
+                    ThreadEvent::NewEntry | ThreadEvent::EntryUpdated(_) => {
+                        let entries = thread.read(cx).shown_entries();
+                        let entry = match event {
+                            ThreadEvent::EntryUpdated(row) => entries.get(*row),
+                            _ => entries.last(),
+                        };
+                        if entry.is_some_and(thread::ThreadEntry::may_have_run_a_command) {
+                            this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
+                        }
+                        return;
+                    }
+                    ThreadEvent::EntriesRemoved(_)
                     | ThreadEvent::EntriesReset
                     | ThreadEvent::QueueChanged => return,
                     ThreadEvent::MessageSent => {
@@ -4211,6 +4676,7 @@ impl AgentsWindow {
                     cx.update_default_global::<AgentActivity, _>(|activity, _| {
                         activity.session_turn_finished(activity_id)
                     });
+                    this.read_checkout(id, Duration::ZERO, cx);
                 }
                 if this.active_session == Some(id) {
                     this.visit_watched_session(window, cx);
@@ -4245,6 +4711,12 @@ impl AgentsWindow {
                     this.save_transcript(id, cx);
                 }
                 this.sync_changed_session(id, cx);
+                let restarts = this
+                    .session(id)
+                    .is_some_and(|session| session.thread.read(cx).should_restart_for_approvals());
+                if restarts {
+                    this.restart_session(id, Unanswered::Leave, window, cx);
+                }
                 cx.notify();
             }),
             // A thread and its view change with every streamed word, so what they show elsewhere
@@ -4259,6 +4731,12 @@ impl AgentsWindow {
                     changed_files = thread.read(cx).changed_file_count();
                     if changed_files != previous {
                         cx.notify();
+                    }
+                    if changed_files > previous
+                        && !thread.read(cx).status.is_running()
+                        && let Some(id) = this.session_of(&thread)
+                    {
+                        this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                     }
                 }
             }),
@@ -4297,10 +4775,89 @@ impl AgentsWindow {
                 view,
                 model: None,
                 opened_session: None,
+                checkout_read: None,
                 _subscriptions: subscriptions,
             },
         );
         self.watch_usage_of_live_sessions(cx);
+    }
+
+    fn read_checkout(&mut self, id: ThreadId, min_age: Duration, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        let wait = match &session.checkout_read {
+            Some(read) if !min_age.is_zero() => {
+                if read.due > now {
+                    return;
+                }
+                min_age.saturating_sub(now.saturating_duration_since(read.due))
+            }
+            Some(_) | None => Duration::ZERO,
+        };
+        let directory = session.directory.clone();
+        let thread = session.thread.downgrade();
+        let fs = self.app_state.fs.clone();
+        let git_binary = self.services.git_binary.clone();
+        let task = cx.spawn(async move |this, cx| {
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
+            let Ok(files) = thread.read_with(cx, |thread, _| thread.uncommitted_files()) else {
+                return;
+            };
+            let paths = files
+                .iter()
+                .map(|file| file.path.clone())
+                .collect::<Vec<_>>();
+            match checked_out(fs.as_ref(), &directory, git_binary.as_deref(), &paths).await {
+                Ok(Some(checked_out)) => {
+                    let committed = files
+                        .into_iter()
+                        .filter(|file| checked_out.committed.contains(&file.path))
+                        .collect::<Vec<_>>();
+                    if !committed.is_empty() {
+                        thread
+                            .update(cx, |thread, cx| thread.note_committed(committed, cx))
+                            .ok();
+                    }
+                    this.update(cx, |this, cx| this.set_branch(id, checked_out.branch, cx))
+                        .ok();
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    log::debug!("reading the checkout of {}: {error:#}", directory.display())
+                }
+            }
+        });
+        if let Some(session) = self.session_mut(id) {
+            session.checkout_read = Some(CheckoutRead {
+                due: now + wait,
+                _task: task,
+            });
+        }
+    }
+
+    fn set_branch(&mut self, id: ThreadId, branch: Option<SharedString>, cx: &mut Context<Self>) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        if session.branch == branch {
+            return;
+        }
+        session.branch = branch.clone();
+        if session.worktree.is_some() {
+            session.worktree = Some(session_worktree(&session.directory, branch.as_ref()));
+        }
+        let composer_area = session.view.read(cx).composer_area.clone();
+        composer_area.update(cx, |composer_area, cx| {
+            composer_area.set_branch(branch.clone(), cx)
+        });
+        self.store
+            .update(cx, |store, cx| store.set_branch(id, branch, cx));
+        self.sync_changed_session(id, cx);
+        cx.notify();
     }
 
     /// Starts `prompt` in a new session beside `source`, with the same agent
@@ -4323,12 +4880,14 @@ impl AgentsWindow {
         let is_linked_worktree = session.view.read(cx).is_linked_worktree();
         let command = session.thread.read(cx).agent_command().clone();
         let model = session.model.clone();
+        let effort = session.thread.read(cx).lasting_effort();
         let thread = self.start_thread(
             StartOptions {
                 harness,
                 command,
                 directory: directory.clone(),
                 model,
+                effort,
                 client_version: release_channel::AppVersion::global(cx).to_string(),
             },
             Some(prompt),
@@ -4359,18 +4918,30 @@ impl AgentsWindow {
             }
             return;
         };
-        let thread = session.thread.read(cx);
-        if is_alive(&thread.status) {
-            return;
+        if !is_alive(&session.thread.read(cx).status) {
+            self.restart_session(session.id, Unanswered::SendAgain, window, cx);
         }
-        let id = session.id;
+    }
+
+    fn restart_session(
+        &mut self,
+        id: ThreadId,
+        unanswered: Unanswered,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        let is_active = self.active_session == Some(id);
+        let thread = session.thread.read(cx);
         let history = session.history.clone();
         let harness = session.harness;
         let project = session.project.to_path_buf();
         let directory = session.directory.clone();
         let branch = session.branch.clone();
         let is_linked_worktree = session.view.read(cx).is_linked_worktree();
-        let command = if thread.has_agent_command() {
+        let mut command = if thread.has_agent_command() {
             thread.agent_command().clone()
         } else if let Some(command) = self.agent_command(harness) {
             command.clone()
@@ -4378,7 +4949,13 @@ impl AgentsWindow {
             self.detect_harnesses(cx);
             return;
         };
-        let unanswered = thread.unanswered_messages();
+        if harness == Harness::Omp {
+            thread::omp::set_approval_mode(&mut command, thread.approves_all_tools());
+        }
+        let unanswered = match unanswered {
+            Unanswered::SendAgain => thread.unanswered_messages(),
+            Unanswered::Leave => Vec::new(),
+        };
         let message = match unanswered.as_slice() {
             [message] => Some(message.clone()),
             _ => None,
@@ -4386,6 +4963,7 @@ impl AgentsWindow {
         let multiple = unanswered.len() > 1;
         let mut unanswered = if multiple { unanswered } else { Vec::new() };
         let model = session.model.clone();
+        let effort = thread.lasting_effort();
         let shown = TranscriptTail::of(thread.shown_entries());
         let approval = thread.chosen_approval();
         let choices = match thread.chosen_options() {
@@ -4420,12 +4998,13 @@ impl AgentsWindow {
             command,
             directory: directory.clone(),
             model,
+            effort,
             client_version: release_channel::AppVersion::global(cx).to_string(),
         };
         let thread = match (message, stored) {
             // A message the agent never answered is sent again, to a new session.
             (Some(message), _) => {
-                let thread = self.resend(options, message, cx);
+                let thread = self.start_with_message(options, message, cx);
                 thread.update(cx, |thread, _| thread.restore_options(approval));
                 thread
             }
@@ -4472,7 +5051,9 @@ impl AgentsWindow {
                 composer_area.restore_draft(draft, window, cx)
             });
         }
-        self.activate_session(Some(id), window, cx);
+        if is_active {
+            self.activate_session(Some(id), window, cx);
+        }
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
@@ -4673,22 +5254,33 @@ impl AgentsWindow {
     }
 
     fn render_session_title(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (icon, title, subtitle) = match self.active_session() {
+        let (icon, title, project, branch, is_linked_worktree) = match self.active_session() {
             Some(session) => (
                 session.harness.icon(),
                 session.title(cx),
-                session_subtitle(session),
+                session.project.as_ref(),
+                session.branch.clone(),
+                session.worktree.is_some(),
             ),
             None => {
                 let stored = self.store.read(cx).entry(self.active_session?)?;
                 (
                     stored.harness.icon(),
                     stored.display_title(),
-                    folder_and_branch(&stored.project, stored.branch.as_ref()),
+                    stored.project.as_ref(),
+                    stored.branch.clone(),
+                    stored.is_linked_worktree,
                 )
             }
         };
         let full_title = title.clone();
+        let location = SharedString::from(folder_and_branch(project, branch.as_ref()));
+        let folder = folder_name(project);
+        let branch_icon = if is_linked_worktree {
+            IconName::GitWorktree
+        } else {
+            IconName::GitBranch
+        };
         let title_fills = ToolbarWidgetColors::on_frame(cx);
         Some(
             ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
@@ -4718,21 +5310,34 @@ impl AgentsWindow {
                 )
                 .child(
                     div()
+                        .flex_none()
+                        .w_px()
+                        .h_3p5()
+                        .mx_1()
+                        .bg(cx.theme().colors().border),
+                )
+                .child(
+                    h_flex()
                         .debug_selector(|| "agents-session-subtitle".into())
                         .flex_none()
-                        .max_w(SESSION_TITLE_MAX_WIDTH * 0.4)
-                        .child(
-                            Label::new(subtitle)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                                .truncate(),
-                        ),
+                        .max_w(SESSION_TITLE_MAX_WIDTH * 0.5)
+                        .gap_2()
+                        .child(title_location(
+                            "agents-session-folder",
+                            IconName::Folder,
+                            folder,
+                        ))
+                        .children(branch.map(|branch| {
+                            title_location("agents-session-branch", branch_icon, branch)
+                        })),
                 )
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
                 })
-                .tooltip(Tooltip::text(full_title))
+                .tooltip(move |_, cx| {
+                    Tooltip::with_meta(full_title.clone(), None, location.clone(), cx)
+                })
                 .on_click(|_, window, cx| {
                     window.dispatch_action(Box::new(ToggleSessionSwitcher::default()), cx)
                 })
@@ -4917,6 +5522,56 @@ impl AgentsWindow {
             )
     }
 
+    fn render_start_effort_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let harness = self.selected_harness;
+        let StartEffort { label, levels } = self.start_effort(harness, cx)?;
+        let weak_this = cx.weak_entity();
+        let builder = Self::start_effort_menu_builder(
+            weak_this.clone(),
+            harness,
+            levels,
+            self.effort_status(harness),
+        );
+        let is_refreshing = self.is_effort_menu_refreshing.clone();
+        Some(
+            div()
+                .debug_selector(|| "start-page-effort-picker".into())
+                .child(
+                    PopoverMenu::new("start-page-effort-menu")
+                        .with_handle(self.effort_menu.clone())
+                        .anchor(Anchor::TopLeft)
+                        .on_open(Rc::new(move |_window, cx| {
+                            if is_refreshing.get() {
+                                return;
+                            }
+                            let weak_this = weak_this.clone();
+                            cx.defer(move |cx| {
+                                weak_this
+                                    .update(cx, |this, cx| this.ensure_effort_levels(cx))
+                                    .ok();
+                            });
+                        }))
+                        .menu(move |window, cx| builder(window, cx))
+                        .trigger_with_tooltip(
+                            Button::new("start-page-effort-picker-trigger", label)
+                                .style(ButtonStyle::Subtle)
+                                .size(ButtonSize::Compact)
+                                .label_size(LabelSize::Small)
+                                .truncate(true)
+                                .tab_index(0isize)
+                                .focus_ring()
+                                .end_icon(
+                                    Icon::new(IconName::ChevronDown)
+                                        .size(IconSize::XSmall)
+                                        .color(Color::Muted),
+                                ),
+                            Tooltip::text("Effort"),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_folder_chip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let label: SharedString = self
             .selected_folder
@@ -5095,6 +5750,7 @@ impl AgentsWindow {
         .then(|| missing_harness_message(self.selected_harness));
         let is_repository = self.checkouts.is_repository;
         let model_picker = self.render_start_model_picker(cx).into_any_element();
+        let effort_picker = self.render_start_effort_picker(cx);
         let folder_chip = self.render_folder_chip(cx).into_any_element();
         let checkout_chip = is_repository.then(|| self.render_checkout_chip(cx).into_any_element());
         let worktree_form = self
@@ -5122,6 +5778,15 @@ impl AgentsWindow {
             .tab_stop(true);
 
         let card = composer_card(cx)
+            .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
+                if this.paste_into_prompt(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .children(
+                attached_images_strip(&self.prompt_images, &self.prompt_editor, cx)
+                    .map(|strip| strip.px_4().pt_3p5()),
+            )
             .child(
                 div()
                     .key_context("AgentPrompt")
@@ -5138,7 +5803,17 @@ impl AgentsWindow {
                     .gap_2()
                     .items_end()
                     .justify_between()
-                    .child(h_flex().flex_wrap().gap_1().children(harness_buttons))
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .child(attach_button(cx.listener(|_, _, window, cx| {
+                                pick_files(window, cx, |this: &mut Self, paths, window, cx| {
+                                    this.attach_to_prompt(Incoming::Files(paths), window, cx)
+                                })
+                            })))
+                            .children(harness_buttons),
+                    )
                     .child(
                         div().debug_selector(|| "start-agent-session".into()).child(
                             Button::new(
@@ -5153,7 +5828,7 @@ impl AgentsWindow {
                             .focus_ring()
                             .key_binding(KeyBinding::for_action_in(
                                 &StartSession,
-                                &self.focus_handle,
+                                &prompt_focus_handle,
                                 cx,
                             ))
                             .on_click(cx.listener(
@@ -5162,12 +5837,19 @@ impl AgentsWindow {
                         ),
                     ),
             );
+        let card = accept_file_drops(
+            card,
+            cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.attach_to_prompt(Incoming::Files(paths.paths().to_vec()), window, cx)
+            }),
+        );
 
         let location = h_flex()
             .w_full()
             .px_1()
             .gap_1()
             .child(model_picker)
+            .children(effort_picker)
             .child(
                 div()
                     .debug_selector(|| "agent-folder".into())
@@ -5327,6 +6009,12 @@ impl AgentsWindow {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Unanswered {
+    SendAgain,
+    Leave,
+}
+
 struct NewAgentSession {
     harness: Harness,
     project: PathBuf,
@@ -5364,20 +6052,40 @@ async fn local_branch(
     folder: &Path,
     git_binary: Option<&Path>,
 ) -> Option<SharedString> {
-    let repository = worktree::repository_for_folder(fs, folder, git_binary)
+    checked_out(fs, folder, git_binary, &[])
         .await
-        .log_err()??;
-    let work_directory = fs
-        .canonicalize(&repository.work_directory)
-        .await
-        .log_err()?;
-    worktree::list_worktrees(repository.repository.as_ref())
-        .await
-        .log_err()?
-        .into_iter()
-        .find(|worktree| worktree.path == work_directory)?
+        .log_err()??
         .branch
-        .map(Into::into)
+}
+
+struct CheckedOut {
+    branch: Option<SharedString>,
+    committed: HashSet<PathBuf>,
+}
+
+async fn checked_out(
+    fs: &dyn Fs,
+    folder: &Path,
+    git_binary: Option<&Path>,
+    changed_paths: &[PathBuf],
+) -> anyhow::Result<Option<CheckedOut>> {
+    let Some(repository) = worktree::repository_for_folder(fs, folder, git_binary).await? else {
+        return Ok(None);
+    };
+    let committed = if changed_paths.is_empty() {
+        HashSet::default()
+    } else {
+        worktree::committed_paths(fs, &repository, changed_paths).await?
+    };
+    let work_directory = fs.canonicalize(&repository.work_directory).await?;
+    Ok(worktree::list_worktrees(repository.repository.as_ref())
+        .await?
+        .into_iter()
+        .find(|worktree| worktree.path == work_directory)
+        .map(|worktree| CheckedOut {
+            branch: worktree.branch.map(Into::into),
+            committed,
+        }))
 }
 
 async fn resolve_checkout(
@@ -5548,6 +6256,39 @@ impl Render for AgentsContent {
     }
 }
 
+struct AgentsTitleRow {
+    agents_window: WeakEntity<AgentsWindow>,
+    _redraw_with_window: Subscription,
+    #[cfg(test)]
+    render_count: usize,
+}
+
+impl AgentsTitleRow {
+    fn new(agents_window: &Entity<AgentsWindow>, cx: &mut Context<Self>) -> Self {
+        Self {
+            agents_window: agents_window.downgrade(),
+            _redraw_with_window: cx.observe(agents_window, |_, _, cx| cx.notify()),
+            #[cfg(test)]
+            render_count: 0,
+        }
+    }
+}
+
+impl Render for AgentsTitleRow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.render_count += 1;
+        }
+        match self.agents_window.upgrade() {
+            Some(agents_window) => agents_window.update(cx, |this, cx| {
+                this.render_title_row(window, cx).into_any_element()
+            }),
+            None => Empty.into_any_element(),
+        }
+    }
+}
+
 impl Render for AgentsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui_font = theme_settings::setup_ui_font(window, cx);
@@ -5569,7 +6310,12 @@ impl Render for AgentsWindow {
         let drag_area = self
             .render_titlebar_drag_area(window, cx)
             .into_any_element();
-        let title_row = self.render_title_row(window, cx).into_any_element();
+        let title_row = AnyView::from(self.title_row.clone()).cached(
+            StyleRefinement::default()
+                .flex_none()
+                .w_full()
+                .h(platform_title_bar::title_bar_extent(window, cx)),
+        );
         let colors = cx.theme().colors();
         let mut key_context = KeyContext::new_with_defaults();
         key_context.add("AgentsWindow");
@@ -5691,6 +6437,27 @@ fn missing_harness_message(harness: Harness) -> SharedString {
     .into()
 }
 
+fn title_location(selector: &'static str, icon: IconName, text: SharedString) -> Div {
+    h_flex()
+        .debug_selector(move || selector.into())
+        .min_w_0()
+        .gap_1()
+        .child(
+            div()
+                .flex_none()
+                .child(Icon::new(icon).size(IconSize::XSmall).color(Color::Muted)),
+        )
+        .child(
+            div().min_w_0().child(
+                Label::new(text)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .truncate(),
+            ),
+        )
+}
+
+#[cfg(test)]
 fn session_subtitle(session: &AgentSession) -> String {
     folder_and_branch(&session.project, session.branch.as_ref())
 }

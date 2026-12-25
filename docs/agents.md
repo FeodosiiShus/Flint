@@ -5,7 +5,7 @@ Flint has no AI of its own. It runs the command-line coding agents you already u
 ``⌘` `` goes through all of Flint's windows in turn, with the Agents window last, and opens it if needed. ``⇧⌘` `` goes the other way. Minimized windows are skipped.
 
 > [!WARNING]
-> New sessions edit files on their own, and some agents also run commands that they find safe. They ask you about the rest. See [Approvals](#approvals) before you start a session in a folder you care about.
+> New sessions edit files and run commands on their own. Kiro CLI and omp do so without any questions, Claude Code and Codex ask about what they find risky. See [Approvals](#approvals) before you start a session in a folder you care about.
 
 ## What to install
 
@@ -30,11 +30,13 @@ After Flint starts, the agents wait until your login shell has run, for ten seco
 
 ## Start a session
 
-1. Choose the agent, the model and the folder. The folder is filled in with the project you came from in the editor, or else with the one you used last.
+1. Choose the agent, the model, the effort and the folder. The folder is filled in with the project you came from in the editor, or else with the one you used last.
 2. In a Git repository, choose where the agent works: in the folder itself, in an existing worktree, or in a new worktree. A new worktree keeps the agent's changes away from yours.
-3. Type a task, or leave it empty, and press `⌘Enter`.
+3. Type a task, or leave it empty, and press `Enter`. `⇧Enter` starts a new line.
 
-Flint keeps the list of models of each agent, so it shows at once. It updates the list in the background, at most once an hour while you are on this page, and sooner if you open an older list, installed another version of the agent, or signed in to Codex or omp again. If you have the list open, you see the new models the next time you open it. If the agent doesn't answer, the old list stays, and Retry at the bottom of the list tries again. The first time you use an agent, the list takes as long as the agent needs to start.
+Flint remembers the agent, and the model and the effort you chose for each agent. The levels of effort depend on the model. The first time you choose a model, they can take a moment to load. A model without such levels has no effort button. If the model doesn't have the level you chose for another one, it uses its own.
+
+Flint keeps the list of models of each agent, so it shows at once. It fetches the lists of all installed agents the first time you open this page, so only the very first list takes as long as the agent needs to start. After that it updates the list of the chosen agent in the background, at most once an hour while you are on this page, and sooner if you open an older list, installed another version of the agent, or signed in to Codex or omp again. If you have the list open, you see the new models the next time you open it. If the agent doesn't answer, the old list stays, and Retry at the bottom of the list tries again.
 
 For omp, Flint offers the models of Anthropic, OpenAI and OpenCode Go. OpenAI (ChatGPT) are the models of a ChatGPT subscription. An old session with a model of another provider goes on with it.
 
@@ -58,20 +60,25 @@ To continue a conversation you started outside Flint, start a session in the sam
 
 ## Approvals
 
-A new session starts in the mode in which the agent does ordinary work on its own and leaves the risky actions to you or to an automatic review:
+A new session starts in the mode in which the agent works on its own. Where the agent reviews its actions itself, that review decides what you are asked about:
 
 | Agent       | Mode                                                                                                 |
 | ----------- | ---------------------------------------------------------------------------------------------------- |
 | Claude Code | Auto: Claude decides what is safe. Accept edits if Auto isn't offered, for example by an older model |
 | Codex       | Auto review, or Workspace access if that isn't offered                                               |
-| Kiro CLI    | Approve for me if Kiro has it turned on for the session, or else Ask before commands                 |
-| omp         | Ask before commands: omp reads and edits files on its own. It has no automatic review                |
+| Kiro CLI    | YOLO: every tool runs without a question                                                             |
+| omp         | YOLO: every tool runs without a question                                                             |
 
-The drop-down under the message field shows the mode that is really on. In Kiro CLI, Ask for approval there means that your version asks about everything your permission rules don't allow.
+> [!WARNING]
+> In YOLO nothing stops a command that deletes or publishes something. Choose Ask before commands in the drop-down under the message field to be asked. That counts for this session only.
 
-To change the mode, use the drop-down, or `⇧Tab`. Modes without any questions, such as Bypass permissions, Full access or YOLO, stay in the list, but you have to choose them yourself for each session, even if they are the default in the agent's own settings. Claude Code offers Bypass permissions only where its settings allow it. A mode such as `plan` that the agent's settings turn on is left alone. A session you open again keeps its mode.
+omp can only change between these two when it starts. Flint starts it again in the same session, after the current work is done.
 
-When an agent asks, its question appears as a card in the conversation, and the session gets a warning sign in the sidebar until you answer. In omp, the agents that a task starts don't ask on their own: allowing the task allows what they do.
+The drop-down shows the mode that is really on. In Kiro CLI, the mode beside YOLO is called Approve for me if Kiro reviews commands itself for your account, Ask before commands if it asks about them, and Ask for approval if your version asks about everything your permission rules don't allow.
+
+To change the mode, use the drop-down, or `⇧Tab`. Bypass permissions in Claude Code and Full access in Codex stay in the list, but you have to choose them yourself for each session, even if they are the default in the agent's own settings. Claude Code offers Bypass permissions only where its settings allow it. A mode such as `plan` that the agent's settings turn on is left alone. A session you open again keeps its mode.
+
+When an agent asks, its question appears as a card in the conversation, and the session gets a warning sign in the sidebar until you answer. YOLO only allows tools: questions the agent has for you, such as which plan to follow, still wait for your answer. In omp, the agents that a task starts don't ask on their own: allowing the task allows what they do.
 
 ## Usage limits
 
@@ -84,10 +91,43 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 ## Write messages
 
 - `/` lists the agent's commands and `@` adds a file. Codex also has `$` for skills, omp has `^` for models.
-- Paste an image to attach it, if the agent accepts images.
+- The plus button attaches any files. You can also paste them, copied in Finder, or drop them on the message field. PNG, JPEG, GIF and WebP pictures go along as images and show above the text, where you can remove them. Any other file is mentioned with its path, and the agent reads it from there.
+- Paste a screenshot or a copied picture to attach it.
 - A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, remove or send a waiting message at once. An agent's command, such as `/compact`, always waits for the end of the turn. If you stop the agent, waiting messages stay there until you send them.
 
-These work inside a session, not on the page where you start one.
+The files and pictures also work on the page where you start a session. The lists behind `/`, `@`, `$` and `^` need a running agent.
+
+## Choose a model with `/model`
+
+In an omp session, `/model` or `/models`, or Models… in the ⋯ menu, opens a card above the message field. It has two tabs:
+
+- **Main model**: the model of this session and of new ones.
+- **Subagents**: the model of the agents that omp's `task` tool starts. `Same as the main model` removes your choice. Some of omp's agents name a model of their own: the card says which, and leads to Task agents, where you can change it.
+
+Type to search, move with the arrows, and press `Enter` to take the model or `Esc` to close. `←` and `→` change the provider while the search field is empty, and `Tab` switches between the two tabs.
+
+With a model name, such as `/model opus`, the command goes to omp. In sessions of the other agents, `/model` opens the model menu under the message field, unless the agent has a command of that name.
+
+In omp, these commands without anything after them open what Flint has for them:
+
+| Command       | Opens           |
+| ------------- | --------------- |
+| `/agents`     | Task agents     |
+| `/extensions` | Extensions      |
+| `/tree`       | Session tree    |
+| `/effort`     | The effort menu |
+
+## Follow the work
+
+Above the message field you see what the session is busy with. Click a line to open or close it. The plan and the subagents fold while a question waits for your answer.
+
+- **Plan**: the agent's to-do list, and how much of it is done.
+- **Subagents**: the agents that the agent started, what each one does now and how long it has worked. Click one to read its whole conversation in the place of the main one, and Back or `Esc` to return. It stays there until your next message. If omp keeps its sessions in a folder of your own, you see only the last tools and the result.
+- The files that were changed, by the agent or by one of its subagents, and the messages that wait their turn. A file leaves this list, and the Changes tab, when it is committed. If the agent changes it again, you see only what is new since the commit.
+
+In the conversation, each step is one line that says what the agent did, such as which files it read or what it searched for. Click it to see the whole command and its output. A command that Flint can't put into words is shown as it is. The title of the window names the session, its folder and the branch that is checked out there now.
+
+Every answer says how fast it was written, in tokens per second. The time that tools take doesn't count. `~` stands for an estimate: agents tell the exact number of tokens only at the end of the turn, and Kiro CLI never does. Conversations that were loaded again don't show it.
 
 To copy the address of a link in an answer, right-click it and choose Copy Link.
 
@@ -97,14 +137,14 @@ To copy the address of a link in an answer, right-click it and choose Copy Link.
 | ----------------- | --------------------------------------- |
 | ``⌘` ``, ``⇧⌘` `` | Next or previous window                 |
 | `⌘N`              | New session                             |
-| `⌘W`              | Close the session                       |
+| `⌘W`              | Close the session, or the open tab of the changes panel while the keyboard is there |
 | `⇧⌘]`, `⇧⌘[`      | Next or previous session                |
 | `⌃Tab`            | Switch between recent sessions          |
 | `F2`              | Rename the session                      |
 | `⇧⌘H`             | History                                 |
 | `⇧⌘O`             | Open the session's folder in the editor |
-| `⌘Enter`          | Start the session                       |
-| `Enter`, `⇧Enter` | Send the message, or start a new line   |
+| `Enter`, `⌘Enter` | Start the session, or send the message  |
+| `⇧Enter`          | Start a new line                        |
 | `⇧Tab`            | Change the mode                         |
 | `Esc`, `⌘.`       | Stop the agent                          |
 | `⇧⌘R`             | Review the changes                      |

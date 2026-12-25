@@ -128,7 +128,7 @@ impl ModelPickerDelegate {
 
 /// What a model is found by: its name first, so its letters are the ones
 /// highlighted, then its group and value.
-fn candidate_text(choice: &OptionChoice) -> String {
+pub(super) fn candidate_text(choice: &OptionChoice) -> String {
     let group = choice.group.as_deref().unwrap_or_default();
     format!("{} {group} {}", choice.name, choice.value)
 }
@@ -147,7 +147,7 @@ fn choice_provider(choice: &OptionChoice) -> Option<&str> {
         })
 }
 
-fn provider_for_value(choices: &[OptionChoice], value: &str) -> Option<SharedString> {
+pub(super) fn provider_for_value(choices: &[OptionChoice], value: &str) -> Option<SharedString> {
     let provider = choices
         .iter()
         .find(|choice| choice.value == value)
@@ -214,7 +214,7 @@ fn grouped_entries(choices: &[OptionChoice]) -> Vec<ModelEntry> {
 
 /// The best matches first; positions only cover the model's name, which is
 /// the part shown highlighted.
-fn matched_entries_ranked(
+pub(super) fn matched_entries_ranked(
     choices: &[OptionChoice],
     mut matches: Vec<StringMatch>,
     preferred_provider: Option<&str>,

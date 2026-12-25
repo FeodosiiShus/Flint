@@ -16,7 +16,10 @@ use crate::{
     acp::tests::FakeAgentHandle,
     inspector::Inspector,
     thread::{ThreadStatus, omp::OmpCli},
-    thread_view::omp_panel::OmpTab,
+    thread_view::{
+        elicitation_card::{ApprovalDetails, ArgumentValue, ElicitationSubject},
+        omp_panel::OmpTab,
+    },
 };
 
 fn requests(launcher: &Arc<FakeLauncher>, name: &str) -> Vec<Value> {
@@ -307,7 +310,7 @@ async fn the_activity_bar_opens_and_closes_its_parts(cx: &mut TestAppContext) {
         assert!(part.top() >= bar.top() && part.bottom() <= bar.bottom());
     }
     for (header, row, is_open) in [
-        ("thread-plan-header", "thread-plan-item-1", true),
+        ("thread-plan-header", "thread-plan-item-1", false),
         ("thread-edits-header", "thread-edit-1", false),
         ("thread-queue-header", "thread-queue-item-0", true),
     ] {
@@ -1279,7 +1282,7 @@ async fn a_plan_in_a_tool_card_is_read_as_markdown(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn an_expanded_subagent_shows_its_task_once_and_its_reply(cx: &mut TestAppContext) {
+async fn an_opened_subagent_shows_its_task_once_and_its_reply(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (view, cx) = open(Harness::Omp, &idle_agent(), &app_state, cx);
     let task = tool_entry(
@@ -1298,14 +1301,14 @@ async fn an_expanded_subagent_shows_its_task_once_and_its_reply(cx: &mut TestApp
     );
     push_entries(&view, cx, vec![ThreadEntry::Tool(task)]);
     draw(cx);
-    let preview = assert_bounds(cx, "thread-subagent-preview-0-Reader");
-    assert!(preview.size.height < px(30.), "one line: {preview:?}");
+    let line = assert_bounds(cx, "thread-tool-0");
+    assert!(line.size.height < px(40.), "one line: {line:?}");
 
-    click_at(cx, "thread-subagent-header-0-Reader");
+    click_at(cx, "thread-tool-header-0");
     draw(cx);
-    assert!(!has_bounds(cx, "thread-subagent-preview-0-Reader"));
-    assert_bounds(cx, "thread-subagent-task-0-Reader");
-    click_first_line(cx, "thread-subagent-output-0-Reader");
+    assert!(!has_bounds(cx, "thread-tool-0"), "the view took its place");
+    assert_bounds(cx, "thread-child-task-Reader");
+    click_first_line(cx, "thread-child-report-text-Reader");
     assert_eq!(
         cx.opened_url().as_deref(),
         Some("https://example.com/report")
@@ -1336,10 +1339,10 @@ async fn a_child_sessions_messages_and_thoughts_are_markdown(cx: &mut TestAppCon
             "content": {"type": "text", "text": "[The spec](https://example.com/spec)"}}),
     );
     cx.run_until_parked();
-    click_at(cx, "thread-child-header-0-child-1");
+    click_at(cx, "thread-child-0-child-1");
     draw(cx);
-    assert_bounds(cx, "thread-child-said-0-child-1-Thought(0)");
-    click_first_line(cx, "thread-child-said-0-child-1-Message(1)");
+    assert_bounds(cx, "thread-child-said-child-1-Thought(0)");
+    click_first_line(cx, "thread-child-said-child-1-Message(1)");
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/spec"));
 }
 
@@ -1418,6 +1421,10 @@ async fn a_running_subagent_can_be_stopped(cx: &mut TestAppContext) {
     let (_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
     cx.simulate_input("go");
     cx.simulate_keystrokes("enter");
+    draw(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    draw(cx);
+    click_at(cx, "thread-subagent-row-child-1");
     click_at(cx, "stop-subagent-child-1");
     let cancelled = requests(&launcher, "session/cancel");
     assert_eq!(cancelled, [json!({"sessionId": "child-1"})]);
@@ -1594,40 +1601,69 @@ async fn images_are_attached_from_disk(cx: &mut TestAppContext) {
     app_state
         .fs
         .as_fake()
-        .insert_tree("/shots", json!({"one.png": "png", "two.jpg": "jpeg"}))
+        .insert_tree(
+            "/shots",
+            json!({"one.png": "png", "two.jpg": "jpeg", "notes.txt": "notes"}),
+        )
         .await;
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     cx.simulate_input("Look at ");
-    click_at(cx, "attach-images");
+    click_at(cx, "attach-files");
     cx.simulate_path_prompt_response(|options| {
         assert!(options.files && options.multiple && !options.directories);
-        Some(vec!["/shots/one.png".into(), "/shots/two.jpg".into()])
+        Some(vec![
+            "/shots/one.png".into(),
+            "/shots/two.jpg".into(),
+            "/shots/notes.txt".into(),
+        ])
     });
     cx.run_until_parked();
-    assert_eq!(composer_text(&view, cx), "Look at [Image #1] [Image #2] ");
+    assert_eq!(
+        composer_text(&view, cx),
+        "Look at [Image #1] [Image #2] @/shots/notes.txt "
+    );
     cx.simulate_keystrokes("enter");
-    let types = prompts(&launcher)[0]
-        .as_array()
-        .expect("the prompt has blocks")
+    cx.run_until_parked();
+    let sent = prompts(&launcher);
+    let blocks = sent[0].as_array().expect("the prompt has blocks");
+    let types = blocks
         .iter()
         .filter(|block| block["type"] == "image")
         .map(|block| block["mimeType"].clone())
         .collect::<Vec<_>>();
     assert_eq!(types, [json!("image/png"), json!("image/jpeg")]);
+    assert!(
+        blocks
+            .iter()
+            .any(|block| block["type"] == "resource_link"
+                && block["uri"] == "file:///shots/notes.txt"),
+        "the other file is linked: {blocks:?}"
+    );
 
-    click_at(cx, "attach-images");
-    cx.simulate_path_prompt_response(|_| Some(vec!["/shots/notes.txt".into()]));
+    click_at(cx, "attach-files");
+    cx.simulate_path_prompt_response(|_| {
+        Some(vec!["/shots/missing.txt".into(), "/shots/one.png".into()])
+    });
     cx.run_until_parked();
-    assert_eq!(composer_text(&view, cx), "");
+    assert_eq!(composer_text(&view, cx), "[Image #1] ");
     assert!(cx.has_pending_prompt(), "the reason is shown");
 }
 
 #[gpui::test]
-async fn agents_without_images_offer_no_attaching(cx: &mut TestAppContext) {
+async fn agents_without_images_get_a_picked_picture_mentioned(cx: &mut TestAppContext) {
     let app_state = init(cx);
-    let (_view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/shots", json!({"one.png": "png"}))
+        .await;
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    click_at(cx, "attach-files");
+    cx.simulate_path_prompt_response(|_| Some(vec!["/shots/one.png".into()]));
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "@/shots/one.png ");
     draw(cx);
-    assert!(!has_bounds(cx, "attach-images"));
+    assert!(!has_bounds(cx, "attached-image-1"));
 }
 
 #[gpui::test]
@@ -2061,13 +2097,13 @@ async fn headings_in_a_subagents_task_are_as_small_as_its_text(cx: &mut TestAppC
             task("Heading", format!("# {words}")),
         ],
     );
-    click_at(cx, "thread-subagent-header-0-Plain");
+    click_at(cx, "thread-tool-header-0");
     draw(cx);
-    let plain = assert_bounds(cx, "thread-subagent-task-0-Plain");
-    click_at(cx, "thread-subagent-header-0-Plain");
-    click_at(cx, "thread-subagent-header-1-Heading");
+    let plain = assert_bounds(cx, "thread-child-task-Plain");
+    click_at(cx, "subagent-back");
+    click_at(cx, "thread-tool-header-1");
     draw(cx);
-    let heading = assert_bounds(cx, "thread-subagent-task-1-Heading");
+    let heading = assert_bounds(cx, "thread-child-task-Heading");
     assert!(
         heading.size.height < plain.size.height * 1.5,
         "{heading:?} against {plain:?}"
@@ -2094,8 +2130,8 @@ async fn a_child_sessions_reply_is_markdown(cx: &mut TestAppContext) {
             "content": [{"type": "text", "text": "[hello](https://example.com/hello)"}]}),
     );
     cx.run_until_parked();
-    click_at(cx, "thread-child-header-0-child-1");
-    click_first_line(cx, "thread-child-report-text-0-child-1");
+    click_at(cx, "thread-child-0-child-1");
+    click_first_line(cx, "thread-child-report-text-child-1");
     assert_eq!(
         cx.opened_url().as_deref(),
         Some("https://example.com/hello")
@@ -2180,8 +2216,8 @@ async fn a_child_sessions_task_is_markdown(cx: &mut TestAppContext) {
             "content": [{"type": "text", "text": "[The task](https://example.com/task)"}]}),
     );
     cx.run_until_parked();
-    click_at(cx, "thread-child-header-0-child-1");
-    click_first_line(cx, "thread-child-task-text-0-child-1");
+    click_at(cx, "thread-child-0-child-1");
+    click_first_line(cx, "thread-child-task-text-child-1");
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/task"));
 }
 
@@ -2369,6 +2405,19 @@ fn ask(
     app_state: &Arc<AppState>,
     cx: &mut TestAppContext,
 ) -> (Arc<FakeLauncher>, VisualTestContext) {
+    let (launcher, _view, cx) = open_asking(request, app_state, cx);
+    (launcher, cx.clone())
+}
+
+fn open_asking<'a>(
+    request: Value,
+    app_state: &Arc<AppState>,
+    cx: &'a mut TestAppContext,
+) -> (
+    Arc<FakeLauncher>,
+    Entity<ThreadView>,
+    &'a mut VisualTestContext,
+) {
     let launcher = Arc::new(FakeLauncher::new(
         move |message: &Value, agent: &FakeAgentHandle| {
             let id = &message["id"];
@@ -2380,10 +2429,294 @@ fn ask(
             }
         },
     ));
-    let (_view, cx) = open(Harness::Omp, &launcher, app_state, cx);
+    let (view, cx) = open(Harness::Omp, &launcher, app_state, cx);
+    ask_before_commands(&view, cx);
     cx.simulate_input("go");
     cx.simulate_keystrokes("enter");
-    (launcher, cx.clone())
+    draw(cx);
+    (launcher, view, cx)
+}
+
+fn ask_before_commands(view: &Entity<ThreadView>, cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.restore_options(vec![crate::thread::sessions::ChosenOption {
+                option: "flint_approvals".into(),
+                value: "ask".into(),
+            }]);
+            cx.notify();
+        })
+    });
+}
+
+fn approval_request(details: &str, options: &[&str]) -> Value {
+    let mut request = form(json!({"value": {"type": "string", "enum": options}}));
+    request["message"] = json!(format!("Allow tool: commit\n{details}"));
+    request["requestedSchema"]["required"] = json!(["value"]);
+    request
+}
+
+fn approval_details(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> ApprovalDetails {
+    view.read_with(cx, |view, cx| {
+        let card = view.composer_area.read(cx).elicitation_cards[0].read(cx);
+        let ElicitationSubject::Approval(approval) = &card.subject else {
+            panic!("the card is not a tool approval")
+        };
+        assert_eq!(approval.title.as_ref(), "Allow commit?");
+        approval.details.clone().expect("the approval has details")
+    })
+}
+
+#[gpui::test]
+async fn a_tool_approval_names_the_tool_and_lists_its_arguments(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let details = "Reason: it writes history\nArguments:\n{\n  \"command\": \"git commit -a\",\n  \"message\": \"fix: a\\n\\nbody\",\n  \"files\": [\"a.rs\", \"b.rs\"],\n  \"options\": {\"amend\": false}\n}";
+    let (_launcher, view, cx) = open_asking(
+        approval_request(details, &["Approve", "Deny"]),
+        &app_state,
+        cx,
+    );
+    assert_eq!(
+        approval_details(&view, cx),
+        ApprovalDetails::Arguments {
+            notes: "Reason: it writes history".into(),
+            arguments: vec![
+                (
+                    "command".into(),
+                    ArgumentValue::Command("git commit -a".into())
+                ),
+                (
+                    "message".into(),
+                    ArgumentValue::Text("fix: a\n\nbody".into())
+                ),
+                ("files".into(), ArgumentValue::Text("a.rs\nb.rs".into())),
+                (
+                    "options".into(),
+                    ArgumentValue::Text("{\n  \"amend\": false\n}".into())
+                ),
+            ],
+        }
+    );
+    for selector in [
+        "elicitation-title",
+        "approval-details",
+        "approval-command",
+        "approval-argument-message",
+        "approval-argument-files",
+        "approval-argument-options",
+    ] {
+        assert_bounds(cx, selector);
+    }
+}
+
+#[gpui::test]
+async fn approval_details_that_are_not_json_keep_their_lines(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let details = "Arguments:\nfn main() {\n    run();";
+    let (_launcher, view, cx) = open_asking(
+        approval_request(details, &["Approve", "Deny"]),
+        &app_state,
+        cx,
+    );
+    assert_eq!(
+        approval_details(&view, cx),
+        ApprovalDetails::Preformatted(details.into())
+    );
+    assert_bounds(cx, "approval-details");
+}
+
+#[gpui::test]
+async fn approval_buttons_answer_with_the_option_they_name(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let options = ["Approve File", "Approve Once", "Deny"];
+    let accepted = |value: &str| json!({"action": "accept", "content": {"value": value}});
+    for (selector, answer) in [
+        ("elicitation-pick-0", accepted("Approve File")),
+        ("elicitation-pick-1", accepted("Approve Once")),
+        ("elicitation-pick-2", accepted("Deny")),
+        ("elicitation-decline", json!({"action": "decline"})),
+    ] {
+        let (launcher, _view, cx) = open_asking(approval_request("", &options), &app_state, cx);
+        let primary = assert_bounds(cx, "elicitation-pick-1");
+        let secondary = assert_bounds(cx, "elicitation-pick-0");
+        let refusing = assert_bounds(cx, "elicitation-pick-2");
+        assert!(primary.right() < secondary.left());
+        assert!(secondary.right() < refusing.left());
+        click_at(cx, selector);
+        assert_eq!(answers_to(&launcher, "ask-1"), [answer]);
+    }
+}
+
+#[gpui::test]
+async fn a_form_shows_what_its_options_mean_and_sends_what_was_picked(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let mut request = form(json!({
+        "database": {"type": "string", "title": "Database", "oneOf": [
+            {"const": "pg", "title": "PostgreSQL", "description": "A server to run"},
+            {"const": "sqlite", "title": "SQLite", "description": "A single file"}]},
+        "extras": {"type": "array", "title": "Extras",
+            "items": {"type": "string", "enum": ["cache", "queue"]}},
+        "name": {"type": "string", "title": "Name"},
+    }));
+    request["requestedSchema"]["required"] = json!(["database"]);
+    let (launcher, _view, cx) = open_asking(request, &app_state, cx);
+    assert_bounds(cx, "elicitation-option-0-0-description");
+    assert_bounds(cx, "elicitation-option-0-1-description");
+
+    click_at(cx, "elicitation-submit");
+    draw(cx);
+    assert_bounds(cx, "elicitation-error");
+    assert!(answers_to(&launcher, "ask-1").is_empty());
+
+    for selector in [
+        "elicitation-option-0-1",
+        "elicitation-option-1-0",
+        "elicitation-option-1-1",
+        "elicitation-text-2",
+    ] {
+        click_at(cx, selector);
+    }
+    draw(cx);
+    cx.simulate_input("demo");
+    click_at(cx, "elicitation-submit");
+    assert_eq!(
+        answers_to(&launcher, "ask-1"),
+        [json!({"action": "accept", "content":
+            {"database": "sqlite", "extras": ["cache", "queue"], "name": "demo"}})]
+    );
+}
+
+#[gpui::test]
+async fn the_wheel_over_long_approval_details_leaves_the_transcript_alone(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let lines = (0..60)
+        .map(|line| format!("line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let details = format!("Arguments:\n{}", json!({"first": "top", "content": lines}));
+    let (_launcher, view, cx) = open_asking(
+        approval_request(&details, &["Approve", "Deny"]),
+        &app_state,
+        cx,
+    );
+    let long = answer(&"A paragraph of the answer.\n\n".repeat(80), cx);
+    push_entries(&view, cx, vec![user("before"), long]);
+    draw(cx);
+    draw(cx);
+    let inset = assert_bounds(cx, "approval-details");
+    let first = assert_bounds(cx, "approval-argument-first");
+    let transcript = scroll_top(&view, cx);
+
+    scroll_wheel(cx, inset.center(), 0., -80.);
+    draw(cx);
+    assert!(assert_bounds(cx, "approval-argument-first").top() < first.top());
+
+    for _ in 0..2 {
+        scroll_wheel(cx, inset.center(), 0., 400.);
+        draw(cx);
+    }
+    assert_eq!(
+        assert_bounds(cx, "approval-argument-first").top(),
+        first.top()
+    );
+    assert_eq!(scroll_top(&view, cx), transcript);
+
+    let timeline = assert_bounds(cx, "thread-timeline");
+    scroll_wheel(
+        cx,
+        gpui::point(timeline.center().x, timeline.top() + px(80.)),
+        0.,
+        400.,
+    );
+    draw(cx);
+    assert_ne!(scroll_top(&view, cx), transcript);
+}
+
+#[gpui::test]
+async fn a_narrow_window_cuts_nothing_off_what_the_agent_asks(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let details = format!("Arguments:\n{}", json!({"command": "x".repeat(300)}));
+    let (_launcher, _view, cx) = open_asking(
+        approval_request(&details, &["Approve", "Approve Session", "Deny"]),
+        &app_state,
+        cx,
+    );
+    cx.simulate_resize(gpui::size(px(480.), px(800.)));
+    cx.run_until_parked();
+    draw(cx);
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let card = assert_bounds(cx, "elicitation-card");
+    assert!(card.right() <= viewport.width);
+    for selector in [
+        "elicitation-title",
+        "elicitation-decline",
+        "approval-details",
+        "approval-command",
+        "elicitation-pick-0",
+        "elicitation-pick-1",
+        "elicitation-pick-2",
+    ] {
+        let bounds = assert_bounds(cx, selector);
+        assert!(bounds.right() <= card.right(), "{selector}: {bounds:?}");
+    }
+}
+
+#[gpui::test]
+async fn an_omp_command_that_waits_for_approval_is_shown_once(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(
+        |message: &Value, agent: &FakeAgentHandle| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+                Some("session/prompt") => {
+                    let call = json!({"toolCallId": "bash", "title": "$ cargo test", "kind": "execute",
+                    "status": "pending", "rawInput": {"command": "cargo test"},
+                    "content": [{"type": "content",
+                        "content": {"type": "text", "text": "$ cargo test"}}]});
+                    let mut update = call.clone();
+                    update["sessionUpdate"] = "tool_call".into();
+                    update["name"] = "bash".into();
+                    agent.update("session-1", update);
+                    agent.ask(
+                        "ask-1",
+                        "session/request_permission",
+                        json!({"sessionId": "session-1", "toolCall": call, "options": [
+                        {"optionId": "yes", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}),
+                    );
+                }
+                _ => {}
+            }
+        },
+    ));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    ask_before_commands(&view, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    draw(cx);
+    assert_bounds(cx, "permission-option-0-0");
+    assert_bounds(cx, "omp-command");
+    assert!(!has_bounds(cx, "thread-output"));
+}
+
+#[gpui::test]
+async fn a_narrow_window_keeps_every_permission_answer_in_sight(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = careful_agent(Value::Null);
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(480.), px(800.)));
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    draw(cx);
+    let viewport = cx.update(|window, _| window.viewport_size());
+    for option in 0..3 {
+        let bounds = assert_bounds(cx, &format!("permission-option-0-{option}"));
+        assert!(bounds.right() <= viewport.width, "{option}: {bounds:?}");
+    }
 }
 
 fn form(properties: Value) -> Value {
@@ -3352,7 +3685,16 @@ async fn omps_menu_runs_its_commands(cx: &mut TestAppContext) {
         .flat_map(|(_, actions)| *actions);
     for action in actions {
         open_popover(cx, "omp-menu");
+        let sent_before = prompts(&launcher).len();
         click_at(cx, &format!("MENU_ITEM-{}", action.label));
+        if action.command == "/model" {
+            assert_bounds(cx, "model-hub");
+            assert_eq!(prompts(&launcher).len(), sent_before);
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+            assert!(!has_bounds(cx, "model-hub"));
+            continue;
+        }
         let sent = prompts(&launcher).pop().expect("omp is asked");
         assert_eq!(sent[0]["text"], json!(action.command), "{}", action.label);
     }
@@ -3391,7 +3733,7 @@ async fn the_sources_of_a_web_search_open_in_the_browser(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-async fn an_omp_task_with_subagents_opens_only_their_cards(cx: &mut TestAppContext) {
+async fn an_omp_task_with_subagents_opens_them_instead_of_its_body(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (launcher, _, view, cx) = open_omp(&app_state, cx);
     let task = |raw_output: Value| {
@@ -3420,10 +3762,10 @@ async fn an_omp_task_with_subagents_opens_only_their_cards(cx: &mut TestAppConte
     );
     cx.run_until_parked();
     click_at(cx, "thread-tool-header-0");
-    assert!(!is_open(cx), "the cards show all there is");
-    click_at(cx, "thread-subagent-header-0-Reader");
     draw(cx);
-    assert_bounds(cx, "thread-subagent-output-0-Reader");
+    assert!(!is_open(cx), "the subagent's view shows all there is");
+    assert!(!has_bounds(cx, "thread-tool-body-0"));
+    assert_bounds(cx, "thread-child-report-Reader");
 }
 
 // The review panel

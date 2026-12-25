@@ -10,6 +10,7 @@ use ui::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, prelude::*};
 use util::paths::PathWithPosition;
 
 use super::{
+    child_session_view::SubagentState,
     format::{line_counts, tool_icon},
     links,
     permission_prompts::{PermissionPrompts, is_in_transcript},
@@ -62,12 +63,28 @@ impl Timeline {
             .tools
             .prepare(None, ToolLook::of(thread.harness), tool, opened);
         let summary = &prepared.summary;
-        let header =
-            self.render_tool_header(index, tool, summary, (is_card, needs_answer), opened, cx);
+        let started_subagent = prepared
+            .subagents
+            .iter()
+            .find(|subagent| SubagentState::of_subagent(subagent.status).is_running())
+            .or_else(|| prepared.subagents.first())
+            .map(|subagent| EntryKey::Subagent {
+                tool: tool.id.clone(),
+                subagent: subagent.id.clone(),
+            });
+        let header = self.render_tool_header(
+            index,
+            tool,
+            summary,
+            (is_card, needs_answer),
+            opened,
+            started_subagent,
+            cx,
+        );
         let plan = (tool.kind == ToolKind::SwitchMode)
             .then(|| self.card_text(key, CardPart::Plan, cx))
             .flatten();
-        // The subagents' cards say more than the call's own body.
+        // The subagents' own view says more than the call's body.
         let body = prepared
             .sections
             .as_ref()
@@ -108,20 +125,6 @@ impl Timeline {
                         )),
                     })
             });
-        let subagent_cards = (!prepared.subagents.is_empty()).then(|| {
-            v_flex()
-                .when(is_card, |this| this.px_2())
-                .when(!is_card, |this| this.pl_6())
-                .pb_2()
-                .gap_1()
-                .min_w_0()
-                .children(
-                    prepared
-                        .subagents
-                        .iter()
-                        .map(|subagent| self.render_subagent(index, &tool.id, subagent, cx)),
-                )
-        });
         let failed = tool.status == ToolCallStatus::Failed;
         let card = if is_card {
             ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
@@ -140,7 +143,6 @@ impl Timeline {
             .min_w_0()
             .child(header)
             .children(body)
-            .children(subagent_cards)
             .children(answers)
             .into_any_element()
     }
@@ -152,6 +154,7 @@ impl Timeline {
         summary: &ToolSummary,
         (is_card, needs_answer): (bool, bool),
         opened: bool,
+        started_subagent: Option<EntryKey>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors();
@@ -193,6 +196,13 @@ impl Timeline {
                         this.toggle(&key, opened, cx);
                     }))
             })
+            .when_some(started_subagent.clone(), |this, subagent| {
+                this.cursor_pointer()
+                    .hover(|style| style.bg(colors.ghost_element_hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_subagent(subagent.clone(), window, cx);
+                    }))
+            })
             .child(self.tool_status_icon(tool, cx))
             .child(label)
             .child(div().flex_1())
@@ -213,6 +223,13 @@ impl Timeline {
                     })
                     .size(IconSize::Small)
                     .color(Color::Placeholder),
+                )
+            })
+            .when(started_subagent.is_some(), |this| {
+                this.child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(IconSize::Small)
+                        .color(Color::Placeholder),
                 )
             })
             .into_any_element()
@@ -244,7 +261,7 @@ impl Timeline {
                 .into_any_element(),
             ToolCallStatus::Failed => Icon::new(IconName::XCircle)
                 .size(IconSize::Small)
-                .color(Color::Error)
+                .color(Color::Muted)
                 .into_any_element(),
             _ => Icon::new(tool_icon(tool.kind))
                 .size(IconSize::Small)

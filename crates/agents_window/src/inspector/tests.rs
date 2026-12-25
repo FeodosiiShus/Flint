@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use super::*;
 use crate::{
     acp::{
@@ -78,6 +80,7 @@ fn start_thread_with(launcher: Arc<FakeLauncher>, cx: &mut TestAppContext) -> En
                 },
                 directory: root(),
                 model: None,
+                effort: None,
                 client_version: "0.0.0".into(),
             },
             None,
@@ -320,6 +323,63 @@ async fn closing_tabs_shows_a_neighbor_then_the_changes(cx: &mut TestAppContext)
         assert_eq!(inspector.active_file, None);
         assert!(inspector.tabs.is_empty());
     });
+}
+
+#[gpui::test]
+async fn the_changes_tab_closes_like_a_file_and_the_last_tab_closes_the_panel(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    let closed = Rc::new(Cell::new(0));
+    let _closes = cx.update(|_, cx| {
+        let closed = closed.clone();
+        cx.subscribe(&inspector, move |_, event: &InspectorEvent, _| {
+            if matches!(event, InspectorEvent::Close) {
+                closed.set(closed.get() + 1);
+            }
+        })
+    });
+    let click = |selector: &str, cx: &mut VisualTestContext| {
+        draw(cx);
+        let bounds = assert_bounds(cx, selector);
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        draw(cx);
+    };
+
+    click("inspector-close-changes", cx);
+    assert_eq!(closed.get(), 1, "the only tab takes the panel with it");
+    assert_bounds(cx, "inspector-changes-tab");
+
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.open_file(path("A.md"), window, cx);
+        inspector.open_file(path("b.txt"), window, cx);
+        inspector.show_changes(cx);
+    });
+    click("inspector-close-changes", cx);
+    assert!(!has_bounds(cx, "inspector-changes-tab"));
+    inspector.read_with(cx, |inspector, _| {
+        assert_eq!(inspector.active_file(), Some(path("A.md").as_path()));
+    });
+    assert_eq!(closed.get(), 1);
+
+    inspector.update(cx, |inspector, cx| inspector.show_changes(cx));
+    draw(cx);
+    assert_bounds(cx, "inspector-changes-tab");
+
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.open_file(path("b.txt"), window, cx)
+    });
+    click("inspector-close-changes", cx);
+    inspector.read_with(cx, |inspector, _| {
+        assert_eq!(inspector.active_file(), Some(path("b.txt").as_path()));
+    });
+    click("inspector-close-tab-1", cx);
+    assert_eq!(closed.get(), 1);
+    click("inspector-close-tab-0", cx);
+    assert_eq!(closed.get(), 2);
+    assert_bounds(cx, "inspector-changes-tab");
 }
 
 #[gpui::test]

@@ -23,8 +23,8 @@ use crate::{
     thread::{
         AgentThread, OptionCategory, ThreadOption,
         omp::{
-            AgentSource, ROLE_THINKING_LEVELS, ROLES, SESSION_ACTIONS, extension::TreeEntryKind,
-            split_thinking,
+            AgentSource, MODELS_COMMAND, ROLE_THINKING_LEVELS, ROLES, SESSION_ACTIONS,
+            extension::TreeEntryKind, split_thinking,
         },
     },
 };
@@ -145,11 +145,19 @@ impl ComposerArea {
                         menu = menu.separator().header(*group);
                         for action in *actions {
                             let weak_thread = weak_thread.clone();
+                            let view = view.clone();
                             let command = action.command;
-                            menu = menu.entry(action.label, None, move |_, cx| {
-                                weak_thread
-                                    .update(cx, |thread, cx| thread.run_omp_command(command, cx))
-                                    .ok();
+                            menu = menu.entry(action.label, None, move |window, cx| {
+                                if command == MODELS_COMMAND {
+                                    view.update(cx, |view, cx| view.open_model_hub(window, cx))
+                                        .ok();
+                                } else {
+                                    weak_thread
+                                        .update(cx, |thread, cx| {
+                                            thread.run_omp_command(command, cx)
+                                        })
+                                        .ok();
+                                }
                             });
                         }
                     }
