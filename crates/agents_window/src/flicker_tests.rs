@@ -889,6 +889,16 @@ fn an_opening_panel_leaves_no_hole_in_the_window() {
         let opened = record(&mut window.cx, QUIET, |cx| click(cx, "toggle-review"));
         assert!(opened.0.len() > 3, "the panel comes in over several frames");
         assert_has_an_island(&opened, "review-slot");
+        for frame in opened
+            .0
+            .iter()
+            .filter(|frame| frame.place("review-slot").is_some())
+        {
+            assert!(
+                frame.place("inspector-tree-README.md").is_some(),
+                "the tree has its files from the first frame on"
+            );
+        }
         record(&mut window.cx, QUIET, |cx| press(cx, "cmd-shift-r"));
         let reopened = record(&mut window.cx, QUIET, |cx| press(cx, "cmd-shift-r"));
         assert_has_an_island(&reopened, "review-slot");

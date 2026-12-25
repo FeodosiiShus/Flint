@@ -608,6 +608,13 @@ impl Inspector {
         cx.notify();
     }
 
+    /// Shows `folder` as the session's folder until it has been read again.
+    pub(crate) fn show_folder(&mut self, folder: Folder) {
+        self.listings
+            .insert(self.directory.clone(), Listing::Loaded(folder.0));
+        self.tree_rows = None;
+    }
+
     fn load_directory(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
         self.listings
             .entry(directory.clone())
@@ -1562,6 +1569,16 @@ async fn load_text(fs: &dyn Fs, path: &Path) -> Result<String> {
         return Err(anyhow!("This is a binary file."));
     }
     String::from_utf8(bytes).map_err(|_| anyhow!("This is a binary file."))
+}
+
+/// What is directly in a folder.
+#[derive(Clone)]
+pub(crate) struct Folder(Vec<TreeEntry>);
+
+impl Folder {
+    pub(crate) async fn read(fs: &dyn Fs, path: &Path) -> Result<Self> {
+        Ok(Self(list_directory(fs, path).await?))
+    }
 }
 
 async fn list_directory(fs: &dyn Fs, directory: &Path) -> Result<Vec<TreeEntry>> {
