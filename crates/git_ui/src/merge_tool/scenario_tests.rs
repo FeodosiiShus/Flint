@@ -1461,6 +1461,30 @@ async fn escape_right_after_a_manual_merge_closes_the_dialog_with_the_result(
 }
 
 #[gpui::test]
+async fn closing_right_after_a_manual_merge_still_asks_about_hand_edits(cx: &mut TestAppContext) {
+    let (directory, root) = new_directory(cx);
+    merge_conflicts(&root, &[changed("a.txt", "base\n", "main\n", "feature\n")]).await;
+    let mut scenario = Scenario::open(cx, directory, root.clone()).await;
+    let mut dialog = scenario.show_dialog().await;
+    let dialog_window = AnyWindowHandle::from(dialog.window);
+
+    let merge_window = scenario.open_manual_merge(&mut dialog).await;
+    write(&root, "a.txt", BY_HAND);
+    scenario.dispatch_in(merge_window, AcceptRight);
+    scenario.wait_until_merge_window_closes(&dialog).await;
+    dialog.close();
+    wait_for_question(&mut scenario, &dialog).await;
+
+    assert_eq!(scenario.dialog_windows(), 1);
+    assert_eq!(disk(&root, "a.txt"), BY_HAND);
+    press(&mut scenario, dialog_window, "escape");
+    wait_until_idle(&mut scenario, &dialog).await;
+    assert_eq!(scenario.dialog_windows(), 1, "the request to close is void");
+    assert_eq!(disk(&root, "a.txt"), BY_HAND);
+    assert_eq!(unmerged(&root).await, ["a.txt"]);
+}
+
+#[gpui::test]
 async fn the_banner_merge_asks_before_it_replaces_hand_edits(cx: &mut TestAppContext) {
     let (directory, root) = new_directory(cx);
     merge_conflicts(&root, &[changed("a.txt", "base\n", "main\n", "feature\n")]).await;
