@@ -15580,7 +15580,15 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
         }
         write_bytes(path, "added.txt", b"added\n");
         write_bytes(path, "partly staged.txt", b"ONE\ntwo\n");
-        git_command(path, ["add", "--", "*.txt", ":!conflict.txt"]);
+        let staged = (0..30)
+            .map(|index| format!("{index}.txt"))
+            .chain(["added.txt".to_string(), "partly staged.txt".to_string()]);
+        git_command(
+            path,
+            ["add".to_string(), "--".to_string()]
+                .into_iter()
+                .chain(staged),
+        );
         write_bytes(path, "partly staged.txt", b"ONE\nTWO\n");
         git_command(path, ["rm", "--cached", "removed.txt"]);
         write_bytes(path, "untracked.txt", b"untracked\n");

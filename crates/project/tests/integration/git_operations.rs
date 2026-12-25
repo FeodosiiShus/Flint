@@ -4153,64 +4153,6 @@ async fn open_diffs_settle_on_git_after_external_git_commands(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn an_edit_of_more_files_than_fit_on_a_command_line_updates_their_status(
-    cx: &mut TestAppContext,
-) {
-    const FILE_COUNT: usize = 3_000;
-
-    let (_directory, root) = temporary_root();
-    let main = root.join("main");
-    init_repository(&main);
-    let folder = ('a'..='h')
-        .map(|name| name.to_string().repeat(120))
-        .collect::<Vec<_>>()
-        .join("/");
-    std::fs::create_dir_all(main.join(&folder)).unwrap();
-    let files = (0..FILE_COUNT)
-        .map(|index| format!("{folder}/{index}.txt"))
-        .collect::<Vec<_>>();
-    for file in &files {
-        write(&main, file, "before\n");
-    }
-    git(&main, &["add", "-A"]);
-    git(&main, &["commit", "-q", "-m", "Initial commit"]);
-    let checkout = open(&main, cx).await;
-    checkout.repository.read_with(cx, |repository, _| {
-        assert_eq!(changed_paths(repository), Vec::<String>::new());
-    });
-
-    for file in &files {
-        write(&main, file, "changed\nby a formatter\n");
-    }
-    for _ in 0..20 {
-        refresh_project(&checkout.project, cx).await;
-        drain(&checkout.repository, cx).await;
-    }
-
-    checkout.repository.read_with(cx, |repository, _| {
-        assert_eq!(repository.cached_status().count(), FILE_COUNT);
-        assert_eq!(
-            repository.diff_stat_for_path(&repo_path(&files[FILE_COUNT - 1])),
-            Some(DiffStat {
-                added: 2,
-                deleted: 1,
-            })
-        );
-    });
-
-    for file in &files[1..] {
-        write(&main, file, "before\n");
-    }
-    wait_until(
-        &checkout,
-        cx,
-        "the files changed back are no longer listed",
-        |repository| changed_paths(repository) == [files[0].clone()],
-    )
-    .await;
-}
-
-#[gpui::test]
 async fn changed_files_with_unusual_names_are_listed_in_updates_of_any_size(
     cx: &mut TestAppContext,
 ) {

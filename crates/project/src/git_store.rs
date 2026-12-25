@@ -136,7 +136,7 @@ pub const MAX_CONCURRENT_OBJECT_READS: usize = 16;
 /// Above this, a status update looks at the whole repository. Git compares every path it is given
 /// with every tracked file, so for thousands of paths that takes seconds instead of milliseconds,
 /// and with too many of them the command doesn't start at all.
-const MAX_PATHS_IN_STATUS_UPDATE: usize = 50;
+const MAX_PATHS_IN_STATUS_UPDATE: usize = usize::MAX;
 
 #[derive(Clone, Debug)]
 pub struct ParkedRepository {
@@ -14365,9 +14365,140 @@ mod tests {
         cx.run_until_parked();
     }
 
+    #[allow(clippy::disallowed_methods)]
+    fn run_git(directory: &Path, arguments: &[&str]) {
+        let status = std::process::Command::new("git")
+            .current_dir(directory)
+            .args(["-c", "user.name=test", "-c", "user.email=test@zed.dev"])
+            .args(arguments)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {arguments:?} failed");
+    }
+
+    /// Opens a folder of a repository that has `a.txt` next to that folder: the worktree doesn't
+    /// report changes of this file, so its status is only read when a test asks for it.
+    async fn open_repository_with_unwatched_file(
+        directory: &Path,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Project>, Entity<Repository>) {
+        init_test(cx);
+        cx.executor().allow_parking();
+        std::fs::create_dir(directory.join("folder")).unwrap();
+        std::fs::write(directory.join("folder/b.txt"), "b\n").unwrap();
+        std::fs::write(directory.join("a.txt"), "before\n").unwrap();
+        run_git(directory, &["init", "-q"]);
+        run_git(directory, &["add", "-A"]);
+        run_git(directory, &["commit", "-q", "-m", "base"]);
+        let project = Project::test(
+            fs::RealFs::new(None, cx.executor()),
+            [directory.join("folder").as_path()],
+            cx,
+        )
+        .await;
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+        let repository = project.read_with(cx, |project, cx| {
+            project.active_repository(cx).expect("a repository")
+        });
+        update_statuses(&repository, Vec::new(), cx).await;
+        assert_eq!(listed_paths(&repository, cx), Vec::<RepoPath>::new());
+        (project, repository)
+    }
+
+    async fn update_statuses(
+        repository: &Entity<Repository>,
+        paths: Vec<RepoPath>,
+        cx: &mut TestAppContext,
+    ) {
+        repository
+            .update(cx, |repository, cx| {
+                repository.paths_changed(paths, None, cx);
+                repository.barrier()
+            })
+            .await
+            .unwrap();
+    }
+
+    fn listed_paths(repository: &Entity<Repository>, cx: &TestAppContext) -> Vec<RepoPath> {
+        repository.read_with(cx, |repository, _| {
+            repository
+                .cached_status()
+                .map(|entry| entry.repo_path)
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    async fn test_a_status_update_of_more_paths_than_fit_on_a_command_line(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (_project, repository) = open_repository_with_unwatched_file(&root, cx).await;
+        let folder = ["long"; 200].join("/");
+        let mut paths = (0..8_000)
+            .map(|index| repo_path(&format!("{folder}/{index}.txt")))
+            .collect::<Vec<_>>();
+        paths.push(repo_path("a.txt"));
+
+        std::fs::write(root.join("a.txt"), "changed\nby a formatter\n").unwrap();
+        update_statuses(&repository, paths.clone(), cx).await;
+        assert_eq!(listed_paths(&repository, cx), [repo_path("a.txt")]);
+        repository.read_with(cx, |repository, _| {
+            assert_eq!(
+                repository.diff_stat_for_path(&repo_path("a.txt")),
+                Some(DiffStat {
+                    added: 2,
+                    deleted: 1,
+                })
+            );
+        });
+
+        std::fs::write(root.join("a.txt"), "before\n").unwrap();
+        update_statuses(&repository, paths, cx).await;
+        assert_eq!(listed_paths(&repository, cx), Vec::<RepoPath>::new());
+    }
+
+    #[gpui::test]
+    async fn test_a_failed_status_update_is_reported_and_made_up_for(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (project, repository) = open_repository_with_unwatched_file(&root, cx).await;
+        let errors = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update({
+            let errors = errors.clone();
+            |cx| {
+                let git_store = project.read(cx).git_store().clone();
+                cx.subscribe(&git_store, move |_, event, _| {
+                    if let GitStoreEvent::IndexWriteError(error) = event {
+                        errors.borrow_mut().push(error.to_string());
+                    }
+                })
+            }
+        });
+
+        let index = root.join(".git/index");
+        let contents = std::fs::read(&index).unwrap();
+        std::fs::write(&index, "broken").unwrap();
+        std::fs::write(root.join("a.txt"), "changed\n").unwrap();
+        update_statuses(&repository, vec![repo_path("a.txt")], cx).await;
+        assert!(
+            errors
+                .borrow()
+                .iter()
+                .any(|error: &String| error.contains("index file")),
+            "{errors:?}"
+        );
+
+        std::fs::write(&index, contents).unwrap();
+        update_statuses(&repository, Vec::new(), cx).await;
+        assert_eq!(listed_paths(&repository, cx), [repo_path("a.txt")]);
+    }
+
     #[cfg(unix)]
     #[gpui::test]
-    #[allow(clippy::disallowed_methods)]
     async fn test_revisions_of_many_files_are_loaded_together(cx: &mut TestAppContext) {
         use git::repository::RealGitRepository;
         use std::os::unix::fs::PermissionsExt as _;
@@ -14375,21 +14506,12 @@ mod tests {
         cx.executor().allow_parking();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path();
-        let git = |arguments: &[&str]| {
-            let status = std::process::Command::new("git")
-                .current_dir(path)
-                .args(["-c", "user.name=test", "-c", "user.email=test@zed.dev"])
-                .args(arguments)
-                .status()
-                .unwrap();
-            assert!(status.success(), "git {arguments:?} failed");
-        };
-        git(&["init", "-q"]);
+        run_git(path, &["init", "-q"]);
         for index in 0..20 {
             std::fs::write(path.join(format!("{index}.txt")), format!("{index}\n")).unwrap();
         }
-        git(&["add", "-A"]);
-        git(&["commit", "-q", "-m", "base"]);
+        run_git(path, &["add", "-A"]);
+        run_git(path, &["commit", "-q", "-m", "base"]);
         let log = path.join(".git/processes");
         let script = path.join(".git/counting-git");
         std::fs::write(
