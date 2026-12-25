@@ -4579,7 +4579,7 @@ impl AgentsWindow {
             self.add_started_session(
                 folder.clone(),
                 ResolvedCheckout {
-                    directory: folder.clone(),
+                    directory: folder,
                     // As the start page knows it. The session reads it again on its own.
                     branch: self.checkouts.current_branch(),
                     is_linked_worktree: false,
