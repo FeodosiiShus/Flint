@@ -3223,7 +3223,8 @@ impl AgentThread {
                     let joined = match excerpts.as_slice() {
                         [only] => only.clone(),
                         _ => ComputedDiff::joined(&excerpts.iter().collect::<Vec<_>>()),
-                    };
+                    }
+                    .replacing(known.map(|(diff, _)| *diff));
                     source.waits_for_edits = joined.state == DiffState::Pending;
                     return Some((joined, source));
                 }

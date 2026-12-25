@@ -48,7 +48,9 @@ pub(crate) use code_blocks::{PreparedDiff, copyable, render_diff};
 pub(crate) use composer::paint_keywords;
 #[cfg(test)]
 pub(crate) use format::tool_label;
-pub(crate) use format::{files_changed_label, line_counts, relative_path};
+pub(crate) use format::{
+    KnownCounts, files_changed_label, line_counts, relative_path, sum_of_counts,
+};
 
 use composer::{ComposerArea, ComposerEvent};
 use permission_prompts::{AllowAlways, AllowOnce, PermissionPrompts, RejectOnce};

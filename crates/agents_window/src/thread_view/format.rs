@@ -5,7 +5,7 @@ use std::{path::Path, time::Duration};
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use ui::prelude::*;
 
-use crate::thread::{ComputedDiff, DiffState, Subagent, ToolEntry, TurnStats};
+use crate::thread::{ComputedDiff, DiffLine, DiffState, Subagent, ToolEntry, TurnStats};
 
 pub(crate) fn line_counts(added: usize, removed: usize) -> AnyElement {
     h_flex()
@@ -29,13 +29,64 @@ pub(crate) fn total_counts(diffs: &[ComputedDiff]) -> (usize, usize) {
     })
 }
 
-/// `None` while a diff is still being compared or is too large to be, as its counts would
-/// read as `+0 -0`.
-pub(crate) fn total_counts_if_ready(diffs: &[ComputedDiff]) -> Option<(usize, usize)> {
-    diffs
-        .iter()
-        .all(|diff| diff.state == DiffState::Ready)
-        .then(|| total_counts(diffs))
+/// What is known of how many lines a diff adds and removes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KnownCounts {
+    /// Those of the diff, or of the one it replaces until it has been compared.
+    Lines(usize, usize),
+    NotYet,
+    TooLarge,
+}
+
+impl KnownCounts {
+    pub(crate) fn new(
+        state: DiffState,
+        lines: &[DiffLine],
+        (added, removed): (usize, usize),
+    ) -> Self {
+        match state {
+            DiffState::Ready => Self::Lines(added, removed),
+            // Without a diff to replace, there is only a note that says so.
+            DiffState::Pending if matches!(lines, [DiffLine::Hunk(_)]) => Self::NotYet,
+            DiffState::Pending => Self::Lines(added, removed),
+            DiffState::TooLarge => Self::TooLarge,
+        }
+    }
+
+    pub(crate) fn of(diff: &ComputedDiff) -> Self {
+        Self::new(diff.state, &diff.lines, (diff.added, diff.removed))
+    }
+
+    pub(crate) fn lines(self) -> Option<(usize, usize)> {
+        match self {
+            Self::Lines(added, removed) => Some((added, removed)),
+            Self::NotYet | Self::TooLarge => None,
+        }
+    }
+}
+
+/// The counts of several diffs. One that has not been compared yet adds nothing, so that the
+/// numbers of the others stay in sight; without any others or with one that is too large to be
+/// compared there is nothing to say, as it would read as `+0 -0`.
+pub(crate) fn sum_of_counts(
+    counts: impl IntoIterator<Item = KnownCounts>,
+) -> Option<(usize, usize)> {
+    let mut sum = None;
+    for counts in counts {
+        match counts {
+            KnownCounts::Lines(added, removed) => {
+                let (known_added, known_removed) = sum.unwrap_or_default();
+                sum = Some((known_added + added, known_removed + removed));
+            }
+            KnownCounts::NotYet => {}
+            KnownCounts::TooLarge => return None,
+        }
+    }
+    sum
+}
+
+pub(crate) fn total_counts_if_known(diffs: &[ComputedDiff]) -> Option<(usize, usize)> {
+    sum_of_counts(diffs.iter().map(KnownCounts::of))
 }
 
 pub(crate) fn files_changed_label(count: usize) -> String {

@@ -30,8 +30,8 @@ use crate::{
     text_style::AgentText,
     thread::{AgentThread, DiffLine, DiffState, FileDiff},
     thread_view::{
-        PreparedDiff, TextMetrics, copyable, files_changed_label, line_counts, named,
-        relative_path, render_diff,
+        KnownCounts, PreparedDiff, TextMetrics, copyable, files_changed_label, line_counts, named,
+        relative_path, render_diff, sum_of_counts,
     },
 };
 
@@ -136,6 +136,12 @@ struct ChangedFile {
     /// How often the agent has written the file; the tool that will write it is announced before.
     writes: usize,
     state: DiffState,
+}
+
+impl ChangedFile {
+    fn counts(&self) -> KnownCounts {
+        KnownCounts::new(self.state, &self.lines, (self.added, self.removed))
+    }
 }
 
 /// The files of one agent session: what the agent changed, the files opened
@@ -437,14 +443,8 @@ impl Inspector {
             .collect()
     }
 
-    fn total_line_counts(&self) -> (usize, usize) {
+    fn total_line_counts(&self) -> Option<(usize, usize)> {
         total_line_counts(&self.changes)
-    }
-
-    fn counts_ready(&self) -> bool {
-        self.changes
-            .iter()
-            .all(|change| change.state == DiffState::Ready)
     }
 
     fn refresh_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -814,9 +814,12 @@ impl Inspector {
                                 })),
                         ),
                     )
-                    .when(change.state == DiffState::Ready, |header| {
-                        header.child(line_counts(change.added, change.removed))
-                    })
+                    .children(
+                        change
+                            .counts()
+                            .lines()
+                            .map(|(added, removed)| line_counts(added, removed)),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.collapsed_changes.remove(&toggle_path) {
                             this.collapsed_changes.insert(toggle_path.clone());
@@ -859,8 +862,7 @@ impl Inspector {
     }
 
     fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (added, removed) = self.total_line_counts();
-        let counts_ready = self.counts_ready();
+        let counts = self.total_line_counts();
         let header = h_flex()
             .debug_selector(|| "inspector-changes-header".into())
             .w_full()
@@ -877,7 +879,7 @@ impl Inspector {
                     .color(Color::Muted),
             )
             .child(Label::new(files_changed_label(self.changes.len())).size(LabelSize::Default))
-            .when(counts_ready, |this| this.child(line_counts(added, removed)));
+            .children(counts.map(|(added, removed)| line_counts(added, removed)));
 
         let changes = if self.changes.is_empty() {
             div()
@@ -1459,10 +1461,11 @@ fn folder_icon(path: &Path, expanded: bool, cx: &App) -> Icon {
         .color(Color::Muted)
 }
 
-fn total_line_counts(changes: &[ChangedFile]) -> (usize, usize) {
-    changes.iter().fold((0, 0), |(added, removed), change| {
-        (added + change.added, removed + change.removed)
-    })
+fn total_line_counts(changes: &[ChangedFile]) -> Option<(usize, usize)> {
+    if changes.is_empty() {
+        return Some((0, 0));
+    }
+    sum_of_counts(changes.iter().map(ChangedFile::counts))
 }
 
 /// The colour the tree marks a changed file with: created or modified.
