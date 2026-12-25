@@ -1,6 +1,6 @@
 # Flint
 
-Flint is a macOS-only fork of the Zed editor, written in Rust on the GPUI framework. The app is the crate `zed`, its binary is `flint`. Before you change Rust code, read `crates/AGENTS.md`.
+Flint is a macOS-only fork of the Zed editor, written in Rust on the GPUI framework. The app is the crate `zed`, its binary is `flint`. Before you change Rust code, read `crates/AGENTS.md`: not every agent loads it by itself.
 
 # Workflow
 
@@ -26,6 +26,15 @@ Every change goes the same way, on a Mac and in a cloud session. The `ship-chang
 - Always pass `-p` or `--workspace`: at the repository root bare cargo commands select only `zed`.
 - `cargo check -p <crate>` doesn't check the crates that depend on it. After changing a public API also run `cargo check -p zed`, or `--workspace --all-targets`.
 - CI (`.github/workflows/checks.yml`) runs only for pull requests, only on Ubuntu, and never on pushes to `main`. It skips checks whose inputs are the same as on `main` or already passed in the same pull request. `script/ci-plan` works out the inputs; a file that a crate reads from outside its own folder has to be listed there.
+
+# Rust and GPUI traps
+
+These mistakes compile, but lose errors or work, or panic:
+
+- Never discard an error with `let _ =`. Propagate it, handle it, or use `.log_err()` when it can be ignored but should be visible. Errors of async operations must reach the UI, so that the user sees what went wrong.
+- Inside `entity.update(cx, |this, cx| ...)` use the inner `cx`. Updating an entity that is already being updated panics.
+- A dropped `Task` is cancelled. Await it, store it in a field, or call `.detach()` or `.detach_and_log_err(cx)`.
+- A dropped `Subscription` unsubscribes. Store it, usually in `_subscriptions: Vec<Subscription>`.
 
 # Verification
 
