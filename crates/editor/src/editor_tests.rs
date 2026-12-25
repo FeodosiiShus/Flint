@@ -44463,6 +44463,97 @@ async fn test_end_of_editor_context(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_enter_at_the_end_of_lines_does_not_search_for_brackets(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(rust_lang()), cx));
+    cx.set_state(&"fn foo() {ˇ\n    bar();ˇ\n}ˇ\n".repeat(100));
+    cx.run_until_parked();
+
+    let searches_before = crate::input::BRACKET_SEARCHES.get();
+    cx.update_editor(|editor, window, cx| editor.newline(&Newline, window, cx));
+    cx.run_until_parked();
+    assert_eq!(crate::input::BRACKET_SEARCHES.get(), searches_before);
+    assert_eq!(cx.buffer_text().matches('\n').count(), 600);
+}
+
+#[gpui::test]
+async fn test_enter_between_tags_puts_the_closing_tag_on_its_own_line(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    let tsx = languages::language("tsx", tree_sitter_typescript::LANGUAGE_TSX.into());
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(tsx), cx));
+
+    for (before, after) in [
+        ("let a = <div>ˇ</div>;", "let a = <div>\n    ˇ\n</div>;"),
+        ("let a = <div> ˇ </div>;", "let a = <div> \n    ˇ\n</div>;"),
+    ] {
+        cx.set_state(before);
+        cx.run_until_parked();
+        cx.update_editor(|editor, window, cx| editor.newline(&Newline, window, cx));
+        cx.run_until_parked();
+        cx.assert_editor_state(after);
+    }
+}
+
+#[gpui::test]
+async fn test_no_sticky_header_for_a_wrapped_first_line(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    let calls = "call(); ".repeat(100);
+    cx.set_state(&format!("fn foo() {{ {calls}ˇ{calls}}}\n"));
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(rust_lang()), cx));
+    cx.update_editor(|editor, _, cx| {
+        editor.set_soft_wrap_mode(language_settings::SoftWrap::EditorWidth, cx)
+    });
+    cx.run_until_parked();
+
+    cx.update_editor(|editor, window, cx| {
+        let snapshot = editor.snapshot(window, cx);
+        let caret = editor.selections.newest_display(&snapshot).head();
+        assert!(caret.row() > DisplayRow(0), "the line wraps");
+        assert!(EditorElement::sticky_headers(editor, &snapshot).is_empty());
+        assert_eq!(
+            editor.visible_sticky_header_count_for_point(&snapshot, caret, cx),
+            0
+        );
+    });
+}
+
+#[gpui::test]
+async fn test_typing_places_only_the_blocks_around_the_edit(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_state(&format!("ˇ{}", "line\n".repeat(1_000)));
+    cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let blocks = (0..1_000).map(|row| BlockProperties {
+            style: BlockStyle::Fixed,
+            placement: BlockPlacement::Below(snapshot.anchor_before(Point::new(row, 0))),
+            height: Some(1),
+            render: Arc::new(|_| div().into_any()),
+            priority: 0,
+        });
+        editor.insert_blocks(blocks, None, cx);
+    });
+    cx.run_until_parked();
+
+    let placed_blocks =
+        |editor: &Editor, cx: &App| editor.display_map.read(cx).placed_block_count();
+    let before = cx.update_editor(|editor, _, cx| placed_blocks(editor, cx));
+    cx.simulate_keystroke("x");
+    cx.run_until_parked();
+    let after = cx.update_editor(|editor, _, cx| placed_blocks(editor, cx));
+
+    assert!(cx.buffer_text().starts_with("xline\n"));
+    assert!(
+        after - before <= 10,
+        "one letter placed {} of 1000 blocks again",
+        after - before
+    );
+}
+
+#[gpui::test]
 async fn test_sticky_scroll(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let mut cx = EditorTestContext::new(cx).await;

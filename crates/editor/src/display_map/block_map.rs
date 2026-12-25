@@ -46,6 +46,8 @@ pub struct BlockMap {
     pub(super) folded_buffers: HashSet<BufferId>,
     buffers_with_disabled_headers: HashSet<BufferId>,
     pub(super) deferred_edits: Cell<Patch<WrapRow>>,
+    #[cfg(test)]
+    pub(crate) placed_block_count: Cell<usize>,
 }
 
 pub struct BlockMapReader<'a> {
@@ -669,6 +671,8 @@ impl BlockMap {
             buffer_header_height,
             excerpt_header_height,
             deferred_edits: Cell::default(),
+            #[cfg(test)]
+            placed_block_count: Cell::default(),
         };
         map.sync(
             &wrap_snapshot,
@@ -1131,6 +1135,9 @@ impl BlockMap {
                 ));
             }
 
+            #[cfg(test)]
+            self.placed_block_count
+                .set(self.placed_block_count.get() + blocks_in_edit.len());
             BlockMap::sort_blocks(&mut blocks_in_edit);
 
             // For each of these blocks, insert a new isomorphic transform preceding the block,

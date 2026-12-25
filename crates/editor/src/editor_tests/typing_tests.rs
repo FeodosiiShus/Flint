@@ -223,6 +223,73 @@ async fn test_newline_with_cursors_on_an_empty_and_a_filled_list_item(cx: &mut T
 }
 
 #[gpui::test]
+async fn test_newline_in_comments_with_wide_characters(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    let language = Arc::new(
+        Language::new(
+            LanguageConfig {
+                line_comments: vec!["// ".into()],
+                documentation_comment: Some(language::BlockCommentConfig {
+                    start: "/**".into(),
+                    end: "*/".into(),
+                    prefix: "* ".into(),
+                    tab_size: 1,
+                }),
+                ..LanguageConfig::default()
+            },
+            Some(tree_sitter_rust::LANGUAGE.into()),
+        )
+        .with_override_query("[(line_comment)(block_comment)] @comment.inclusive")
+        .unwrap(),
+    );
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(language), cx));
+
+    for text in ["hello", "Привет", "Привіт 😀", "日本語"] {
+        cx.set_state(&format!("/** {text}ˇ */\n"));
+        cx.dispatch_action(Newline);
+        cx.assert_editor_state(&format!("/** {text}\n * ˇ\n */\n"));
+
+        cx.set_state(&format!("/** {text} */ˇ\n"));
+        cx.dispatch_action(Newline);
+        cx.assert_editor_state(&format!("/** {text} */\nˇ\n"));
+
+        cx.set_state(&format!("// %% {text}ˇ{text}\n"));
+        cx.dispatch_action(Newline);
+        cx.assert_editor_state(&format!("// %% {text}\n// ˇ{text}\n"));
+    }
+}
+
+#[gpui::test]
+async fn test_several_cursors_in_one_line_copy_it_once(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+
+    cx.set_state("oˇnˇe\ntwˇo\nthree\n");
+    cx.dispatch_action(Copy);
+    cx.set_state("ˇ");
+    cx.dispatch_action(Paste);
+    cx.assert_editor_state("one\ntwo\nˇ");
+
+    cx.set_state("oˇnˇe\ntwˇo\nthree\n");
+    cx.dispatch_action(Cut);
+    cx.assert_editor_state("ˇthree\n");
+    cx.dispatch_action(Paste);
+    cx.assert_editor_state("one\ntwo\nˇthree\n");
+}
+
+#[gpui::test]
+async fn test_pasting_windows_lines_into_several_cursors(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+
+    cx.write_to_clipboard(ClipboardItem::new_string("one\r\ntwo".into()));
+    cx.set_state("a = ˇ;\nb = ˇ;\n");
+    cx.dispatch_action(Paste);
+    cx.assert_editor_state("a = oneˇ;\nb = twoˇ;\n");
+}
+
+#[gpui::test]
 async fn test_typing_in_a_tag_whose_closing_tag_changed_outside(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let mut cx = EditorTestContext::new(cx).await;
