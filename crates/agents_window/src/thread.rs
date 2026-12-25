@@ -1685,7 +1685,6 @@ impl AgentThread {
             let launcher = self.launcher.clone();
             let command = self.agent_command.clone();
             let launched_program = launched_program.clone();
-            let executor = executor.clone();
             move |outcome| {
                 let launcher = launcher.clone();
                 let command = command.clone();
