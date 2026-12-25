@@ -22590,6 +22590,58 @@ async fn test_external_formatter_with_no_output_leaves_buffer_unchanged(cx: &mut
     );
 }
 
+#[cfg(not(windows))]
+#[gpui::test]
+async fn test_external_formatter_keeps_windows_line_endings(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.formatter = Some(FormatterList::Single(Formatter::External {
+            command: "sed".into(),
+            arguments: Some(vec!["s/one/1/".to_string()]),
+        }));
+    });
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_file(path!("/file.rs"), "one\r\ntwo\r\n".into())
+        .await;
+    let project = Project::test(fs.clone(), [path!("/").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/file.rs"), cx)
+        })
+        .await
+        .unwrap();
+    let multi_buffer = cx.new(|cx| MultiBuffer::singleton(buffer.clone(), cx));
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        build_editor_with_project(project.clone(), multi_buffer, window, cx)
+    });
+
+    // The formatter is a real process, which the scheduler of the test doesn't know.
+    cx.executor().allow_parking();
+    editor
+        .update_in(cx, |editor, window, cx| {
+            editor.perform_format(
+                project.clone(),
+                FormatTrigger::Manual,
+                FormatTarget::Buffers(editor.buffer().read(cx).all_buffers()),
+                window,
+                cx,
+            )
+        })
+        .unwrap()
+        .await;
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer, cx))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fs.load(path!("/file.rs").as_ref()).await.unwrap(),
+        "1\r\ntwo\r\n"
+    );
+}
+
 #[gpui::test]
 async fn test_concurrent_format_requests(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
@@ -34647,6 +34699,74 @@ async fn test_partially_staged_hunk(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_restore_hunk_after_staging_older_version(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let head_text = indoc! {"
+        one
+        two
+        three
+    "};
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text(head_text);
+    cx.set_index_text(indoc! {"
+        one
+        staged
+        three
+    "});
+    cx.set_state(indoc! {"
+        one
+        ˇnewer
+        three
+    "});
+    cx.run_until_parked();
+
+    cx.dispatch_action(::git::Restore);
+    cx.run_until_parked();
+
+    cx.assert_editor_state(indoc! {"
+        one
+        two
+        ˇthree
+    "});
+    cx.assert_index_text(Some(head_text));
+}
+
+#[gpui::test]
+async fn test_restore_hunk_keeps_other_lines_in_index(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text(indoc! {"
+        one
+        two
+        three
+    "});
+    let index_text = indoc! {"
+        one
+        TWO
+        three
+    "};
+    cx.set_index_text(index_text);
+    cx.set_state(indoc! {"
+        ˇONE
+        two
+        three
+    "});
+    cx.run_until_parked();
+
+    cx.dispatch_action(::git::Restore);
+    cx.run_until_parked();
+
+    cx.assert_editor_state(indoc! {"
+        one
+        ˇtwo
+        three
+    "});
+    cx.assert_index_text(Some(index_text));
+}
+
+#[gpui::test]
 fn test_crease_insertion_and_rendering(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -40671,7 +40791,7 @@ async fn test_linked_edits_on_typing_punctuation(cx: &mut TestAppContext) {
     cx.update_editor(|editor, _, cx| {
         set_linked_edit_ranges(
             (Point::new(0, 1), Point::new(0, 10)),
-            (Point::new(0, 13), Point::new(0, 21)),
+            (Point::new(0, 13), Point::new(0, 22)),
             editor,
             cx,
         );

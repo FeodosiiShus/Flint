@@ -28,7 +28,7 @@ impl ComposerArea {
     /// Takes the images on the clipboard when the agent accepts images;
     /// returns whether there were any.
     pub(super) fn paste_images(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.thread.read(cx).accepts_images {
+        if !self.thread.read(cx).may_accept_images() {
             return false;
         }
         let Some(item) = cx.read_from_clipboard() else {

@@ -294,11 +294,9 @@ fn line_ending_apply_cases() {
 }
 
 #[test]
-fn line_ending_detection_window_limit() {
-    let mut text = "a".repeat(1000);
-    text.push_str("\r\n");
+fn line_ending_detection_after_a_long_first_line() {
+    let mut text = "a".repeat(100_000);
     assert_eq!(LineEnding::detect(&text), LineEnding::default());
-    let mut text = "a".repeat(998);
     text.push_str("\r\n");
     assert_eq!(LineEnding::detect(&text), LineEnding::Windows);
 }
