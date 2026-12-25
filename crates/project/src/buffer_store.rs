@@ -30,7 +30,7 @@ use std::{io, sync::Arc, time::Instant};
 use text::{BufferId, ReplicaId};
 use util::{ResultExt as _, TryFutureExt, debug_panic, maybe, rel_path::RelPath};
 use worktree::{
-    ExpectedFile, File, FileWrite, PathChange, ProjectEntryId, Worktree, WorktreeId,
+    ExpectedFile, File, FileWrite, PathChange, ProjectEntryId, SavedText, Worktree, WorktreeId,
     WorktreeSettings,
 };
 
@@ -81,6 +81,9 @@ struct LocalBufferStore {
     local_buffer_ids_by_entry_id: HashMap<ProjectEntryId, BufferId>,
     /// The latest unfinished save of each buffer, which resolves to what it wrote.
     running_saves: HashMap<BufferId, Shared<oneshot::Receiver<ContentDigest>>>,
+    /// The latest save of each buffer that wrote nothing but its encoded text, which spares the
+    /// next save from finding that out.
+    reproducible_saves: HashMap<BufferId, ContentDigest>,
     worktree_store: Entity<WorktreeStore>,
     _subscription: Subscription,
 }
@@ -399,7 +402,10 @@ impl LocalBufferStore {
     ) -> Task<Result<()>> {
         let buffer = buffer_handle.read(cx);
 
+        let snapshot = buffer.text_snapshot();
         let text = buffer.as_rope().clone();
+        let convert_line_endings =
+            buffer.converts_line_endings() || enforces_line_ending(buffer, cx);
         let line_ending = buffer.line_ending();
         let encoding = buffer.encoding();
         let has_bom = buffer.has_bom();
@@ -435,6 +441,20 @@ impl LocalBufferStore {
                     });
                 }
 
+                let saved = this.update(cx, |this, cx| {
+                    if is_new_path {
+                        return None;
+                    }
+                    let buffer = buffer_handle.read(cx);
+                    let digest = buffer.saved_digest()?;
+                    let local = this.as_local_mut()?;
+                    (local.reproducible_saves.get(&buffer_id) != Some(&digest)).then(|| SavedText {
+                        digest,
+                        snapshot,
+                        version: buffer.saved_version().clone(),
+                        convert_line_endings,
+                    })
+                })?;
                 let write = worktree
                     .update(cx, |worktree, cx| {
                         worktree.write_file(
@@ -444,12 +464,17 @@ impl LocalBufferStore {
                             encoding,
                             has_bom,
                             expected,
+                            saved,
                             cx,
                         )
                     })
                     .await?;
-                let (new_file, digest) = match write {
-                    FileWrite::Written { file, digest } => (file, digest),
+                let (new_file, digest, is_reproducible) = match write {
+                    FileWrite::Written {
+                        file,
+                        digest,
+                        is_reproducible,
+                    } => (file, digest, is_reproducible),
                     FileWrite::ChangedOnDisk { current_file } => {
                         return this.update(cx, |this, cx| {
                             this.save_refused(&buffer_handle, current_file, cx)
@@ -458,6 +483,13 @@ impl LocalBufferStore {
                 };
                 let mtime = new_file.disk_state().mtime();
                 this.update(cx, |this, cx| {
+                    if let Some(local) = this.as_local_mut() {
+                        if is_reproducible {
+                            local.reproducible_saves.insert(buffer_id, digest);
+                        } else {
+                            local.reproducible_saves.remove(&buffer_id);
+                        }
+                    }
                     if let Some((downstream_client, project_id)) = this.downstream_client.clone() {
                         if has_changed_file {
                             downstream_client
@@ -896,6 +928,7 @@ impl BufferStore {
             state: BufferStoreState::Local(LocalBufferStore {
                 local_buffer_ids_by_entry_id: Default::default(),
                 running_saves: Default::default(),
+                reproducible_saves: Default::default(),
                 worktree_store: worktree_store.clone(),
                 _subscription: cx.subscribe(&worktree_store, |this, _, event, cx| {
                     if let WorktreeStoreEvent::WorktreeAdded(worktree) = event {
@@ -1088,7 +1121,10 @@ impl BufferStore {
         buffer_entity.update(cx, move |_, cx| {
             cx.on_release(move |buffer, cx| {
                 handle
-                    .update(cx, |_, cx| {
+                    .update(cx, |this, cx| {
+                        if let Some(local) = this.as_local_mut() {
+                            local.reproducible_saves.remove(&buffer.remote_id());
+                        }
                         cx.emit(BufferStoreEvent::BufferDropped(buffer.remote_id()))
                     })
                     .ok();
@@ -2009,18 +2045,32 @@ fn is_not_found_error(error: &anyhow::Error) -> bool {
         .is_some_and(|err| err.kind() == io::ErrorKind::NotFound)
 }
 
-fn apply_initial_line_ending(buffer: &mut Buffer, cx: &mut Context<Buffer>) {
-    // Only applies for empty rope or a single line with no trailing newline.
-    if buffer.max_point().row > 0 {
-        return;
-    }
+fn line_ending_setting(buffer: &Buffer, cx: &App) -> LineEndingSetting {
     let location = buffer.file().map(|file| settings::SettingsLocation {
         worktree_id: file.worktree_id(cx),
         path: file.path().as_ref(),
     });
     let language = buffer.language().map(|l| l.name());
-    let settings = AllLanguageSettings::get(location, cx).language(location, language.as_ref(), cx);
-    let desired = match settings.line_ending {
+    AllLanguageSettings::get(location, cx)
+        .language(location, language.as_ref(), cx)
+        .line_ending
+}
+
+fn enforces_line_ending(buffer: &Buffer, cx: &App) -> bool {
+    match line_ending_setting(buffer, cx) {
+        LineEndingSetting::EnforceLf | LineEndingSetting::EnforceCrlf => true,
+        LineEndingSetting::Detect | LineEndingSetting::PreferLf | LineEndingSetting::PreferCrlf => {
+            false
+        }
+    }
+}
+
+fn apply_initial_line_ending(buffer: &mut Buffer, cx: &mut Context<Buffer>) {
+    // Only applies for empty rope or a single line with no trailing newline.
+    if buffer.max_point().row > 0 {
+        return;
+    }
+    let desired = match line_ending_setting(buffer, cx) {
         LineEndingSetting::Detect => return,
         LineEndingSetting::PreferLf | LineEndingSetting::EnforceLf => LineEnding::Unix,
         LineEndingSetting::PreferCrlf | LineEndingSetting::EnforceCrlf => LineEnding::Windows,

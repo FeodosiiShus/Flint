@@ -7,7 +7,8 @@ use clock::ReplicaId;
 use collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use encoding_rs::Encoding;
 use file_content::{
-    ByteContent, DecodingReader, decode_byte_header, detect_encoding, encode_text, read_byte_header,
+    ByteContent, DecodingReader, TextEdit, decode_byte_header, detect_encoding, encode_edited_text,
+    encode_text, read_byte_header,
 };
 use fs::{
     ContentDigest, CreateOptions, DigestingReader, Fs, MTime, PathEvent, PathEventKind,
@@ -125,6 +126,17 @@ pub struct LoadedFile {
     pub digest: ContentDigest,
 }
 
+/// What a file held when it was last loaded or saved, to write back the parts that weren't edited
+/// as they are.
+pub struct SavedText {
+    pub digest: ContentDigest,
+    /// A snapshot of the text to write, which still knows the text of `version`.
+    pub snapshot: text::BufferSnapshot,
+    pub version: clock::Global,
+    /// Whether line endings that differ from the buffer's are replaced.
+    pub convert_line_endings: bool,
+}
+
 /// What a file is expected to look like right before it is overwritten. Anything else means that
 /// another program changed it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -139,6 +151,8 @@ pub enum FileWrite {
     Written {
         file: Arc<File>,
         digest: ContentDigest,
+        /// Whether encoding the text again leads to the same bytes.
+        is_reproducible: bool,
     },
     /// The file didn't match the [`ExpectedFile`] and was left alone.
     ChangedOnDisk { current_file: Arc<File> },
@@ -999,12 +1013,20 @@ impl Worktree {
         encoding: &'static Encoding,
         has_bom: bool,
         expected: Option<ExpectedFile>,
+        saved: Option<SavedText>,
         cx: &Context<Worktree>,
     ) -> Task<Result<FileWrite>> {
         match self {
-            Worktree::Local(this) => {
-                this.write_file(path, text, line_ending, encoding, has_bom, expected, cx)
-            }
+            Worktree::Local(this) => this.write_file(
+                path,
+                text,
+                line_ending,
+                encoding,
+                has_bom,
+                expected,
+                saved,
+                cx,
+            ),
             Worktree::Remote(_) => {
                 Task::ready(Err(anyhow!("remote worktree can't yet write files")))
             }
@@ -1920,6 +1942,8 @@ impl LocalWorktree {
     }
 
     /// Writes the file unless `expected` is given and the file on disk differs from it.
+    /// With `saved`, the bytes of unedited text stay as they are, even if decoding them lost
+    /// something.
     pub fn write_file(
         &self,
         path: Arc<RelPath>,
@@ -1928,6 +1952,7 @@ impl LocalWorktree {
         encoding: &'static Encoding,
         has_bom: bool,
         expected: Option<ExpectedFile>,
+        saved: Option<SavedText>,
         cx: &Context<Worktree>,
     ) -> Task<Result<FileWrite>> {
         let fs = self.fs.clone();
@@ -1938,6 +1963,26 @@ impl LocalWorktree {
             let fs = fs.clone();
             let abs_path = abs_path.clone();
             async move {
+                if let Some(saved) = saved
+                    && let Some(bytes) = encode_keeping_unedited_bytes(
+                        fs.as_ref(),
+                        &abs_path,
+                        &text,
+                        line_ending,
+                        encoding,
+                        has_bom,
+                        saved,
+                    )
+                    .await?
+                {
+                    let digest = ContentDigest::of_bytes(&bytes);
+                    if !can_overwrite(fs.as_ref(), &abs_path, expected).await? {
+                        return Ok(None);
+                    }
+                    fs.write(&abs_path, &bytes).await?;
+                    return Ok(Some((digest, false)));
+                }
+
                 // For UTF-8, use the optimized `fs.save` which writes Rope chunks directly to disk
                 // without allocating a contiguous string.
                 if encoding == encoding_rs::UTF_8 && !has_bom {
@@ -1946,7 +1991,7 @@ impl LocalWorktree {
                         return Ok(None);
                     }
                     fs.save(&abs_path, &text, line_ending).await?;
-                    return Ok(Some(digest));
+                    return Ok(Some((digest, true)));
                 }
 
                 // For legacy encodings (e.g. Shift-JIS), we fall back to converting the entire Rope
@@ -1955,24 +2000,19 @@ impl LocalWorktree {
                 // Note: This is inefficient for very large files compared to the streaming approach above,
                 // but supporting streaming writes for arbitrary encodings would require a significant
                 // refactor of the `fs` crate to expose a Writer interface.
-                let text_string = text.to_string();
-                let normalized_text = match line_ending {
-                    LineEnding::Unix => text_string,
-                    LineEnding::Windows => text_string.replace('\n', "\r\n"),
-                };
-
-                let bytes = encode_text(normalized_text, encoding, has_bom)?;
+                let text: String = text::chunks_with_line_ending(&text, line_ending).collect();
+                let bytes = encode_text(text, encoding, has_bom)?;
                 let digest = ContentDigest::of_bytes(&bytes);
                 if !can_overwrite(fs.as_ref(), &abs_path, expected).await? {
                     return Ok(None);
                 }
                 fs.write(&abs_path, &bytes).await?;
-                anyhow::Ok(Some(digest))
+                anyhow::Ok(Some((digest, true)))
             }
         });
 
         cx.spawn(async move |this, cx| {
-            let Some(digest) = write.await? else {
+            let Some((digest, is_reproducible)) = write.await? else {
                 let current_file =
                     Self::file_after_external_change(this, path, abs_path, is_private, fs, cx)
                         .await?;
@@ -2010,7 +2050,11 @@ impl LocalWorktree {
                     is_private,
                 })
             };
-            Ok(FileWrite::Written { file, digest })
+            Ok(FileWrite::Written {
+                file,
+                digest,
+                is_reproducible,
+            })
         })
     }
 
@@ -7641,6 +7685,57 @@ async fn can_overwrite(
             return Ok(true);
         }
     }
+}
+
+/// Returns `None` if encoding the whole text loses nothing, or if the file isn't the one that
+/// `saved` describes.
+async fn encode_keeping_unedited_bytes(
+    fs: &dyn Fs,
+    abs_path: &Path,
+    text: &Rope,
+    line_ending: LineEnding,
+    encoding: &'static Encoding,
+    has_bom: bool,
+    saved: SavedText,
+) -> Result<Option<Vec<u8>>> {
+    let saved_text = saved.snapshot.rope_for_version(&saved.version);
+    let reproduced_digest = if encoding == encoding_rs::UTF_8 && !has_bom {
+        Some(ContentDigest::of_saved_text(&saved_text, line_ending))
+    } else {
+        let saved_text = text::chunks_with_line_ending(&saved_text, line_ending).collect();
+        // Text that the encoding can't hold comes from bytes that it can't read.
+        encode_text(saved_text, encoding, has_bom)
+            .ok()
+            .map(|bytes| ContentDigest::of_bytes(&bytes))
+    };
+    if reproduced_digest == Some(saved.digest) {
+        return Ok(None);
+    }
+
+    // `can_overwrite` decides later what a missing file means, and reports one that can't be read.
+    let Some(saved_bytes) = fs.load_bytes(abs_path).await.log_err() else {
+        return Ok(None);
+    };
+    if ContentDigest::of_bytes(&saved_bytes) != saved.digest {
+        return Ok(None);
+    }
+    let edits = saved
+        .snapshot
+        .edits_since::<usize>(&saved.version)
+        .map(|edit| TextEdit {
+            old: edit.old,
+            new: edit.new,
+        })
+        .collect::<Vec<_>>();
+    Ok(encode_edited_text(
+        &saved_bytes,
+        &text.to_string(),
+        &edits,
+        encoding,
+        has_bom,
+        line_ending.as_str(),
+        saved.convert_line_endings,
+    )?)
 }
 
 /// Reads and decodes a file straight into a [`Rope`].
