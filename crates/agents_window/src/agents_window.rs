@@ -5412,7 +5412,9 @@ impl AgentsWindow {
                             files
                                 .into_iter()
                                 .filter_map(|file| match checked_out.committed.get(&file.path)? {
-                                    worktree::Committed::Whole => Some(file),
+                                    worktree::Committed::Whole(text) => {
+                                        Some(file.as_committed(text.as_deref()))
+                                    }
                                     worktree::Committed::Text(text) => file.committed_in(text),
                                 })
                                 .collect::<Vec<_>>()

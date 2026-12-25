@@ -2328,6 +2328,7 @@ fn only_an_edit_whose_text_is_the_commit_is_committed() {
             new_text: new_text.to_string(),
         })],
         written: Vec::new(),
+        taken_back_after: None,
     };
     assert!(
         file(None, "one\n").committed_in("one\ntwo\n").is_none(),

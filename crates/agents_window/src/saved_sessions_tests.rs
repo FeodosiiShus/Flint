@@ -16,7 +16,7 @@ use crate::{
     ACTIVE_AGENT_IDLE_TIMEOUT, AGENT_IDLE_TIMEOUT, AgentsServices, AgentsWindow, NewAgentSession,
     STATE_SAVE_DELAY, STEP_LOAD_DELAY,
     acp::{
-        AgentCommand,
+        AgentCommand, AgentLauncher as _,
         tests::{FakeAgentHandle, FakeLauncher, method},
     },
     harness::Harness,
@@ -5589,4 +5589,106 @@ async fn a_hidden_session_that_is_not_done_or_has_work_to_keep_keeps_its_agent(
     ] {
         assert!(agents[index].is_alive(), "{reason}");
     }
+}
+
+#[gpui::test]
+async fn a_change_made_again_after_git_took_it_back_is_shown(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+    let fs = app_state.fs.clone();
+    let fake_fs = fs.as_fake();
+    let path = "/code/app/a.rs";
+    fake_fs
+        .insert_tree("/code/app", json!({".git": {}, "a.rs": "one\n"}))
+        .await;
+    fake_fs.set_head_and_index_for_repo(
+        Path::new("/code/app/.git"),
+        &[("main.rs", String::new()), ("a.rs", "one\n".to_string())],
+    );
+    let launcher = agent(Harness::Omp, |_, _| false);
+    let session_id = recorded(Harness::Omp).1["sessionId"]
+        .as_str()
+        .expect("omp names its session")
+        .to_string();
+    let session_directory = launcher
+        .home_directory()
+        .join(".omp/agent/sessions/-code-app")
+        .join(format!("2026-01-01_{session_id}"));
+    fs.create_dir(&session_directory)
+        .await
+        .expect("the session's folder is made");
+    let log = session_directory.join("changes.jsonl");
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(&window.view, Harness::Omp, "add a line", &mut window.cx);
+    let thread = session_thread(&window, id);
+
+    let mut records = String::new();
+    let mut edit = async |call: &str, gap: Value, window: &mut TestWindow| {
+        let mut record = json!({"type": "change", "at": 1, "agent": "acp:main", "tool": "edit",
+            "path": path, "sum": "0", "gap": gap, "edit": [[1, 0, ["two"]]]});
+        if records.is_empty() {
+            record["base"] = Value::Null;
+        }
+        records.push_str(&format!("{record}\n"));
+        fake_fs
+            .insert_file(&log, records.clone().into_bytes())
+            .await;
+        fake_fs.insert_file(path, b"one\ntwo\n".to_vec()).await;
+        launcher.agent().update(
+            &session_id,
+            json!({"sessionUpdate": "tool_call", "toolCallId": call, "name": "edit",
+                "title": "edit", "kind": "edit", "status": "completed", "content": []}),
+        );
+        window.cx.run_until_parked();
+    };
+    let run_command = |call: &str, window: &mut TestWindow| {
+        for update in [
+            json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "git status",
+                "kind": "execute", "status": "in_progress"}),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": call,
+                "status": "completed"}),
+        ] {
+            launcher.agent().update(&session_id, update);
+        }
+        window.cx.run_until_parked();
+    };
+    let changed = |window: &mut TestWindow| {
+        window.cx.run_until_parked();
+        window.cx.executor().advance_clock(Duration::from_secs(4));
+        window.cx.run_until_parked();
+        window.draw();
+        let files = thread.read_with(&window.cx, |thread, _| thread.changed_files());
+        assert_eq!(
+            window.bounds("thread-edits").is_some(),
+            !files.is_empty(),
+            "the row above the message tells of the changes"
+        );
+        files
+            .into_iter()
+            .map(|file| (file.old_text, file.new_text))
+            .collect::<Vec<_>>()
+    };
+    let one_change = [(Some("one\n".to_string()), "one\ntwo\n".to_string())];
+
+    edit("first", json!([[0, 0, ["one", ""]]]), &mut window).await;
+    run_command("look", &mut window);
+    assert_eq!(changed(&mut window), one_change);
+
+    fake_fs.insert_file(path, b"one\n".to_vec()).await;
+    run_command("take-back", &mut window);
+    assert_eq!(changed(&mut window), []);
+
+    edit("again", json!([[1, 1, []]]), &mut window).await;
+    run_command("look-again", &mut window);
+    assert_eq!(changed(&mut window), one_change);
+
+    fake_fs.set_head_and_index_for_repo(
+        Path::new("/code/app/.git"),
+        &[
+            ("main.rs", String::new()),
+            ("a.rs", "one\ntwo\n".to_string()),
+        ],
+    );
+    run_command("commit", &mut window);
+    assert_eq!(changed(&mut window), []);
 }
