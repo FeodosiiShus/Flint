@@ -668,7 +668,9 @@ impl Render for ProblemsHeaderTabs {
             return div();
         };
         let panel = panel.read(cx);
-        let focused = panel.focus_handle.contains_focused(window, cx);
+        // In the panel's first frame `contains_focused` doesn't know its elements yet.
+        let focused = panel.focus_handle.contains_focused(window, cx)
+            || panel.activation_focus_handle(cx).is_focused(window);
         h_flex().h_full().gap_0p5().children(
             ProblemsTab::ALL.map(|tab| panel.render_tab(tab, self.panel.clone(), focused, cx)),
         )

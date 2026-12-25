@@ -1465,12 +1465,24 @@ impl Element for TerminalElement {
                         size: size(cursor_width.ceil(), dimensions.line_height),
                     });
 
-                let cursor = if let CursorShape::Hidden = cursor.shape {
+                // Without the focus the terminal has a hollow cursor. It gets its own shape back
+                // with an event that follows the first focused frame.
+                let cursor_shape = match cursor.shape {
+                    CursorShape::HollowBlock if self.focused => {
+                        self.terminal_view.read(cx).cursor_shape().into()
+                    }
+                    shape @ (CursorShape::Block
+                    | CursorShape::Underline
+                    | CursorShape::Bar
+                    | CursorShape::HollowBlock
+                    | CursorShape::Hidden) => shape,
+                };
+                let cursor = if let CursorShape::Hidden = cursor_shape {
                     None
                 } else {
                     let focused = self.focused;
                     ime_cursor_bounds.map(move |bounds| {
-                        let (shape, text) = match cursor.shape {
+                        let (shape, text) = match cursor_shape {
                             CursorShape::Block if !focused => (EditorCursorShape::Hollow, None),
                             CursorShape::Block => (EditorCursorShape::Block, Some(cursor_text)),
                             CursorShape::Underline if !focused => (EditorCursorShape::Hollow, None),

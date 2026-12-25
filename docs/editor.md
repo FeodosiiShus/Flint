@@ -6,6 +6,8 @@ The editor is set up to feel like WebStorm: the JetBrains keymap is the default,
 
 There is no need to press `⌘S`. Flint saves a file half a second after your last edit. If you switch to another app or move to the terminal sooner, it saves all modified files right away. Flint saves before commits and branch operations too. Closing a tab saves that file.
 
+A tab has no mark for unsaved changes while its file is about to be saved like this. The mark appears when the file isn't saved by itself: it has no name yet, was deleted or changed by another program, couldn't be saved, or saving takes longer than two seconds.
+
 Files aren't formatted while you type. Flint formats the open files you edited when you switch to another app, when you move to the terminal, and after 15 seconds without a key press or click. It leaves files alone that you didn't edit or that another program changed after they were saved. `⌘S` saves and formats right away. If you close a tab before any of that, the file stays as it was last saved.
 
 Untitled, conflicted, deleted and read-only files are left alone.
