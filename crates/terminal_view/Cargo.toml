@@ -54,4 +54,5 @@ gpui = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 terminal = { workspace = true, features = ["test-support"] }
 ui = { workspace = true, features = ["test-support"] }
+util = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }

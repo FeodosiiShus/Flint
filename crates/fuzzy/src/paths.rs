@@ -277,12 +277,30 @@ fn distance_between_paths(path: &RelPath, relative_to: &RelPath) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use path::rel_path::RelPath;
+    use path::rel_path::{RelPath, rel_path};
 
     use super::distance_between_paths;
 
     #[test]
     fn test_distance_between_paths_empty() {
-        distance_between_paths(RelPath::empty(), RelPath::empty());
+        assert_eq!(
+            distance_between_paths(RelPath::empty(), RelPath::empty()),
+            1
+        );
+    }
+
+    #[test]
+    fn paths_in_the_same_folder_are_closer() {
+        let current = rel_path("crates/fuzzy/src/paths.rs");
+        let distances = [
+            "crates/fuzzy/src/matcher.rs",
+            "crates/fuzzy/benches/deep/match.rs",
+            "docs/images/icons/small/match.rs",
+        ]
+        .map(|path| distance_between_paths(rel_path(path), current));
+        assert!(
+            distances.is_sorted_by(|left, right| left < right),
+            "{distances:?}"
+        );
     }
 }
