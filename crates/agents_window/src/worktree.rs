@@ -154,8 +154,8 @@ pub async fn changed_paths(found: &FolderRepository) -> Result<Vec<RepoPath>> {
 
 /// What the last commit has of a file.
 pub enum Committed {
-    /// All of it: the file is as in the commit.
-    Whole,
+    /// All of it: the file is as in the commit, which has this text unless it can't be shown.
+    Whole(Option<String>),
     /// This text, which is not the one the file has now.
     Text(String),
 }
@@ -187,14 +187,17 @@ pub async fn committed_files(
     let mut committed = HashMap::new();
     for ((path, repo_path), text) in in_repository.into_iter().zip(committed_texts) {
         let is_file = fs.is_file(path).await;
+        let is_in_commit = text.is_some();
+        let text = text
+            .and_then(|text| String::from_utf8(text).ok())
+            .filter(|text| text.len() <= MAX_DIFF_BYTES);
         if changed.contains(&repo_path) {
-            let text = text.and_then(|text| String::from_utf8(text).ok());
             // The deletion of a file that the commit still has is not committed.
-            if let Some(text) = text.filter(|text| is_file && text.len() <= MAX_DIFF_BYTES) {
+            if let Some(text) = text.filter(|_| is_file) {
                 committed.insert(path.clone(), Committed::Text(text));
             }
-        } else if text.is_some() || !is_file {
-            committed.insert(path.clone(), Committed::Whole);
+        } else if is_in_commit || !is_file {
+            committed.insert(path.clone(), Committed::Whole(text));
         }
     }
     Ok(committed)

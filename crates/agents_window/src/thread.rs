@@ -1557,7 +1557,7 @@ pub(in crate::thread) struct TranscriptState {
     changed_file_sources: Vec<ChangedFileSource>,
     recorded_changes: omp::change_log::RecordedChanges,
     command_changes: command_changes::CommandChanges,
-    committed_edits: HashMap<PathBuf, Vec<Arc<FileDiff>>>,
+    committed_edits: HashMap<PathBuf, CommittedFile>,
     context: Option<ContextUsage>,
     context_percent: Option<f64>,
     last_turn: Option<TurnStats>,
@@ -1575,9 +1575,37 @@ pub(crate) struct UncommittedFile {
     edits: Vec<Arc<FileDiff>>,
     /// The hashes of the texts omp has written, whose one edit goes from the first to the last.
     written: Vec<u64>,
+    /// How many times omp had written the file when git took its last text back.
+    taken_back_after: Option<usize>,
+}
+
+/// What of a file's edits the last commit has.
+#[derive(Default)]
+struct CommittedFile {
+    edits: Vec<Arc<FileDiff>>,
+    /// See [`UncommittedFile::taken_back_after`].
+    taken_back_after: Option<usize>,
 }
 
 impl UncommittedFile {
+    /// The file as it is when nothing in it differs from the last commit, which has `text`. That
+    /// is another text than omp wrote after git took the change back.
+    pub(crate) fn as_committed(mut self, text: Option<&str>) -> Self {
+        if !self.written.is_empty()
+            && let Some(text) = text
+            && let Some(edit) = self.edits.first()
+            && edit.new_text != text
+        {
+            self.taken_back_after = Some(self.written.len());
+            self.edits = vec![Arc::new(FileDiff {
+                path: edit.path.clone(),
+                old_text: edit.old_text.clone(),
+                new_text: text.to_string(),
+            })];
+        }
+        self
+    }
+
     /// The file with only those of its edits that are in `text`, the one of the last commit.
     pub(crate) fn committed_in(mut self, text: &str) -> Option<Self> {
         if !self.written.is_empty() {
@@ -1762,7 +1790,7 @@ pub struct AgentThread {
     changed_files_are_stale: bool,
     recorded_changes: omp::change_log::RecordedChanges,
     command_changes: command_changes::CommandChanges,
-    committed_edits: HashMap<PathBuf, Vec<Arc<FileDiff>>>,
+    committed_edits: HashMap<PathBuf, CommittedFile>,
     followed_changes: omp::change_log::FollowedChanges,
     #[cfg(test)]
     changed_file_refreshes: usize,
@@ -4452,6 +4480,7 @@ impl AgentThread {
                     .find(|recorded| recorded.diff.path == diff.path())
                     .map(|recorded| recorded.written.clone())
                     .unwrap_or_default(),
+                taken_back_after: None,
             })
             .collect()
     }
@@ -4459,9 +4488,10 @@ impl AgentThread {
     pub(crate) fn note_committed(&mut self, files: Vec<UncommittedFile>, cx: &mut Context<Self>) {
         for file in files {
             let committed = self.committed_edits.entry(file.path).or_default();
+            committed.taken_back_after = file.taken_back_after;
             for edit in file.edits {
-                if committed.last() != Some(&edit) || file.written.is_empty() {
-                    committed.push(edit);
+                if committed.edits.last() != Some(&edit) || file.written.is_empty() {
+                    committed.edits.push(edit);
                 }
             }
         }
@@ -4471,7 +4501,7 @@ impl AgentThread {
     fn committed_edit_pointers(&self) -> HashSet<*const FileDiff> {
         self.committed_edits
             .values()
-            .flatten()
+            .flat_map(|committed| &committed.edits)
             .map(Arc::as_ptr)
             .collect()
     }
@@ -4489,10 +4519,13 @@ impl AgentThread {
             .files
             .iter()
             .filter_map(|recorded| {
-                let committed = self
-                    .committed_edits
-                    .get(&recorded.diff.path)
-                    .and_then(|edits| edits.last());
+                let committed = self.committed_edits.get(&recorded.diff.path);
+                if committed.is_some_and(|committed| {
+                    committed.taken_back_after == Some(recorded.written.len())
+                }) {
+                    return None;
+                }
+                let committed = committed.and_then(|committed| committed.edits.last());
                 if committed.is_some_and(|committed| {
                     Arc::ptr_eq(committed, &recorded.diff)
                         || committed.new_text == recorded.diff.new_text
