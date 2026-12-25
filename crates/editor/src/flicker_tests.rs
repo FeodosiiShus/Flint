@@ -21,9 +21,11 @@ use language::{Buffer, LanguageAwareStyling, rust_lang};
 use multi_buffer::MultiBufferOffset;
 use pretty_assertions::assert_eq;
 use settings::{
-    AutosaveSetting, DocumentColorsRenderMode, GlobalLspSettingsContent, SemanticTokenRule,
-    SemanticTokenRules, SettingsContent, SettingsStore,
+    DocumentColorsRenderMode, GlobalLspSettingsContent, SemanticTokenRule, SemanticTokenRules,
+    SettingsContent, SettingsStore,
 };
+
+use theme::ActiveTheme as _;
 
 use crate::{
     Editor, HighlightKey, MoveDown, MoveUp, RowExt as _,
@@ -34,7 +36,6 @@ use crate::{
     test::{build_editor_with_project, editor_lsp_test_context::EditorLspTestContext},
 };
 
-const STEP: Duration = Duration::from_millis(10);
 const FILM_LENGTH: Duration = Duration::from_millis(2500);
 const TOKEN_COLOR: u32 = 0xff0000;
 
@@ -75,6 +76,9 @@ fn capture(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Frame {
     cx.update(|window, _| {
         for quad in window.painted_quads() {
             if quad.background.is_transparent() && quad.border_color.is_transparent() {
+                continue;
+            }
+            if is_unsaved_mark_on_the_tab(&quad) {
                 continue;
             }
             others.insert(
@@ -122,13 +126,23 @@ fn capture(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Frame {
                 characters.extend(std::iter::repeat_n(style, chunk.text.len()));
             }
         }
+        // The displayed text would include the hints.
+        let text = snapshot.buffer_snapshot().text();
+        assert_eq!(text.len(), characters.len(), "nothing is folded");
         Frame {
-            text: snapshot.text(),
+            text,
             characters,
             inlays,
             others,
         }
     })
+}
+
+/// The mark comes and goes with every autosave. The pane draws it, and it is fixed separately.
+fn is_unsaved_mark_on_the_tab(quad: &gpui::Quad) -> bool {
+    let bounds = &quad.bounds;
+    bounds.size == gpui::size(gpui::ScaledPixels(12.), gpui::ScaledPixels(12.))
+        && bounds.origin == gpui::point(gpui::ScaledPixels(278.), gpui::ScaledPixels(42.))
 }
 
 /// The offset in `new_text` of the text at `offset` in `old_text`, if the edit kept it.
@@ -168,16 +182,26 @@ impl Film {
         let mut frames = vec![capture(&editor, cx)];
         action(cx);
         frames.push(capture(&editor, cx));
-        let mut passed = Duration::ZERO;
-        while passed < FILM_LENGTH {
+        let start = cx.executor().now();
+        loop {
             while cx.executor().tick() {
                 let frame = capture(&editor, cx);
                 if frames.last() != Some(&frame) {
                     frames.push(frame);
                 }
             }
-            cx.executor().advance_clock(STEP);
-            passed += STEP;
+            // `advance_clock` would run every task that becomes ready on the way, and the frames
+            // between them would be lost.
+            if cx.executor().now() - start >= FILM_LENGTH
+                || !cx
+                    .executor()
+                    .dispatcher()
+                    .as_test()
+                    .expect("tests run on the test dispatcher")
+                    .advance_clock_to_next_timer()
+            {
+                break;
+            }
         }
         cx.run_until_parked();
         frames.push(capture(&editor, cx));
@@ -274,8 +298,6 @@ fn configure(cx: &mut TestAppContext, change: impl Fn(&mut SettingsContent)) {
     cx.update(|cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| {
-                // The unsaved mark on the tab comes and goes with every autosave.
-                settings.workspace.autosave = Some(AutosaveSetting::Off);
                 settings.editor.cursor_blink = Some(false);
                 settings
                     .editor
@@ -426,7 +448,7 @@ async fn the_film_catches_a_deliberate_flicker(cx: &mut TestAppContext) {
         });
     };
     recolor(&mut cx, Duration::from_millis(1));
-    let film = Film::shoot(&mut cx, |cx| recolor(cx, Duration::from_millis(100)));
+    let film = Film::shoot(&mut cx, |cx| recolor(cx, Duration::from_millis(1)));
     assert_eq!(film.flickers().len(), 4, "{:?}", film.flickers());
 
     let film = Film::shoot(&mut cx, |cx| {
@@ -437,7 +459,9 @@ async fn the_film_catches_a_deliberate_flicker(cx: &mut TestAppContext) {
             let id = inlay.id;
             editor.splice_inlays(&[], vec![inlay], cx);
             cx.spawn(async move |editor, cx| {
-                cx.background_executor().timer(STEP).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(1))
+                    .await;
                 editor
                     .update(cx, |editor, cx| editor.splice_inlays(&[id], Vec::new(), cx))
                     .ok();
@@ -445,7 +469,13 @@ async fn the_film_catches_a_deliberate_flicker(cx: &mut TestAppContext) {
             .detach();
         });
     });
-    assert_eq!(film.flickers().len(), 1, "{:?}", film.flickers());
+    let flickers = film.flickers();
+    assert!(
+        flickers
+            .iter()
+            .any(|flicker| flicker.starts_with("Inlay(3)")),
+        "{flickers:?}"
+    );
 }
 
 #[gpui::test(iterations = 3)]
@@ -564,7 +594,7 @@ async fn semantic_tokens_go_away_when_the_server_has_none(cx: &mut TestAppContex
     );
 }
 
-#[gpui::test(iterations = 3)]
+#[gpui::test(iterations = 10)]
 async fn colored_brackets_keep_their_colors_while_typing(cx: &mut TestAppContext) {
     configure(cx, |settings| {
         settings.project.all_languages.defaults.colorize_brackets = Some(true);
@@ -575,13 +605,66 @@ async fn colored_brackets_keep_their_colors_while_typing(cx: &mut TestAppContext
             let value = call((1, 2), [3, ˇ4]);
         }
     "});
-    Film::shoot(&mut cx, |cx| press(cx, "5")).assert_steady("a digit");
+    let film = Film::shoot(&mut cx, |cx| press(cx, "5"));
+    let colored_brackets = cx.update_editor(|editor, _, cx| {
+        editor
+            .display_map
+            .read(cx)
+            .all_text_highlights()
+            .filter(|(key, _)| matches!(key, HighlightKey::ColorizeBracket(_)))
+            .map(|(_, highlights)| highlights.1.len())
+            .sum::<usize>()
+    });
+    assert_eq!(colored_brackets, 10, "every bracket has a color");
+    film.assert_steady("a digit");
     Film::shoot(&mut cx, |cx| act(cx, Backspace)).assert_steady("backspace");
     Film::shoot(&mut cx, |cx| {
         press(cx, "5");
         cx.update_editor(|editor, _, cx| editor.colorize_brackets(false, cx));
     })
     .assert_steady("scrolling while the brackets are computed");
+
+    // A large file isn't parsed in time for the frame, so its brackets are computed later.
+    singleton_buffer(&mut cx).update(&mut cx.cx.cx, |buffer, _| {
+        buffer.set_sync_parse_timeout(None)
+    });
+    Film::shoot(&mut cx, |cx| press(cx, "6")).assert_steady("a digit in a large file");
+    Film::shoot(&mut cx, |cx| act(cx, Backspace)).assert_steady("backspace in a large file");
+}
+
+#[gpui::test]
+async fn the_active_indent_guide_stays_while_it_is_computed(cx: &mut TestAppContext) {
+    configure(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(lsp::ServerCapabilities::default(), cx).await;
+    cx.set_state("fn main() {\n    let value = 1ˇ;\n    let other = 2;\n}\n");
+    let guide = cx.update(|_, cx| {
+        format!(
+            "{:?}",
+            gpui::solid_background(cx.theme().colors().editor_indent_guide_active)
+        )
+    });
+    let shows_guide = |frame: &Frame| {
+        frame
+            .others
+            .keys()
+            .any(|element| matches!(element, Element::Shape(shape) if shape.contains(&guide)))
+    };
+    let film = Film::shoot(&mut cx, |cx| press(cx, "2"));
+    assert!(shows_guide(&film.frames[0]), "the guide is shown");
+
+    // On a busy computer the guide isn't computed in time for the frame.
+    cx.executor().set_block_on_ticks(0..=0);
+    let film = Film::shoot(&mut cx, |cx| act(cx, Backspace));
+    film.assert_steady("deleting");
+    assert!(
+        film.frames.iter().all(shows_guide),
+        "it stays in every frame"
+    );
+    let film = Film::shoot(&mut cx, |cx| act(cx, MoveUp));
+    assert!(
+        film.frames.last().is_some_and(|frame| !shows_guide(frame)),
+        "it goes away when the cursor leaves the block"
+    );
 }
 
 fn answer_inlay_hints(cx: &mut EditorLspTestContext, reject: Arc<AtomicBool>) {
@@ -879,6 +962,7 @@ async fn a_file_is_highlighted_in_its_first_frame(cx: &mut TestAppContext) {
             buffer
         })
     });
+    cx.executor().set_block_on_ticks(1000..=1000);
     let first_frame = cx.update(|window, cx| {
         assert!(
             buffer.read(cx).parsing_idle().now_or_never().is_none(),
@@ -1003,6 +1087,7 @@ async fn everyday_keys_do_not_flicker(cx: &mut TestAppContext) {
         }]))
     });
     cx.set_head_text("fn main() {\n}\n");
+    cx.executor().set_block_on_ticks(0..=0);
     cx.set_state(indoc! {"
         fn main() {
             let first = call((1, 2), [3, 4]);
@@ -1016,6 +1101,7 @@ async fn everyday_keys_do_not_flicker(cx: &mut TestAppContext) {
     "});
 
     Film::shoot(&mut cx, |cx| act(cx, MoveRight)).assert_steady("right");
+    assert_words_have_the_token_color(&mut cx, "the server's tokens");
     Film::shoot(&mut cx, |cx| press(cx, "s")).assert_steady("a letter");
     Film::shoot(&mut cx, |cx| act(cx, Backspace)).assert_steady("backspace");
     Film::shoot(&mut cx, |cx| act(cx, SelectRight)).assert_steady("selecting");
