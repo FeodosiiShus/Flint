@@ -190,7 +190,7 @@ impl OpenBufferVersions {
 
     /// Fails if a file changed for which `edit` has positions without a version. Edits with a
     /// version are applied to the snapshot of that version.
-    fn ensure_unchanged(&self, edit: &lsp::WorkspaceEdit, cx: &App) -> Result<()> {
+    pub fn ensure_unchanged(&self, edit: &lsp::WorkspaceEdit, cx: &App) -> Result<()> {
         let unversioned_uris = match (&edit.document_changes, &edit.changes) {
             (Some(lsp::DocumentChanges::Edits(edits)), _) => edits
                 .iter()
@@ -238,7 +238,7 @@ impl OpenBufferVersions {
             };
             anyhow::ensure!(
                 !edited_paths.contains(&path),
-                "{} changed during the rename, so nothing was renamed. Try again.",
+                "{} changed in the meantime, so no edits were applied. Try again.",
                 path.display()
             );
         }
