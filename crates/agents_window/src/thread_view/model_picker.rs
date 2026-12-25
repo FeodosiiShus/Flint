@@ -139,7 +139,10 @@ impl ModelCandidates {
             built: Arc::default(),
         }
     }
+}
 
+#[cfg(test)]
+impl ModelCandidates {
     fn get(&self) -> &[StringMatchCandidate] {
         self.built
             .get_or_init(|| Arc::new(model_candidates(&self.choices)))
@@ -153,7 +156,6 @@ impl ModelCandidates {
         self.get().len()
     }
 
-    #[cfg(test)]
     fn is_built(&self) -> bool {
         self.built.get().is_some()
     }
