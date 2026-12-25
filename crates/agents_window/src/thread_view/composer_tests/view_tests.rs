@@ -809,6 +809,73 @@ async fn the_wheel_over_an_open_diff_scrolls_the_transcript(cx: &mut TestAppCont
     assert_eq!((after.0, after.1 - before.1), (0, px(120.)));
 }
 
+#[gpui::test]
+async fn the_wheel_over_a_long_plan_scrolls_only_the_plan(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(900.), px(700.)));
+    push_entries(
+        &view,
+        cx,
+        (0..60)
+            .map(|id| read_tool(id, ToolCallStatus::Completed))
+            .collect(),
+    );
+    let steps = |count: usize| {
+        (0..count)
+            .map(|step| PlanItem {
+                content: format!("Step {step}").into(),
+                status: PlanEntryStatus::Pending,
+            })
+            .collect::<Vec<_>>()
+    };
+    set_plan(&view, cx, steps(30));
+    view.update(cx, |view, cx| {
+        view.timeline.update(cx, |timeline, cx| {
+            timeline.list.scroll_to(gpui::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        })
+    });
+    draw(cx);
+    let before = scroll_top(&view, cx);
+    let first_step = assert_bounds(cx, "thread-plan-item-0");
+    let plan = assert_bounds(cx, "thread-plan-items");
+
+    scroll_wheel(cx, plan.center(), 0., -60.);
+    draw(cx);
+    let moved_step = assert_bounds(cx, "thread-plan-item-0");
+    assert_eq!(first_step.top() - moved_step.top(), px(60.));
+    assert_eq!(
+        scroll_top(&view, cx),
+        before,
+        "the conversation behind the plan stays where it is"
+    );
+
+    scroll_wheel(cx, plan.center(), 0., -5000.);
+    scroll_wheel(cx, plan.center(), 0., -60.);
+    draw(cx);
+    assert_eq!(
+        scroll_top(&view, cx),
+        before,
+        "it does not take over at the end of the plan either"
+    );
+
+    set_plan(&view, cx, steps(2));
+    draw(cx);
+    let short_plan = assert_bounds(cx, "thread-plan-items");
+    scroll_wheel(cx, short_plan.center(), 0., -60.);
+    draw(cx);
+    assert_ne!(
+        scroll_top(&view, cx),
+        before,
+        "a plan with nothing to scroll leaves the wheel to the conversation"
+    );
+}
+
 pub(super) fn copied(cx: &mut VisualTestContext) -> Option<String> {
     cx.update(|_, cx| cx.read_from_clipboard())
         .and_then(|item| item.text())
