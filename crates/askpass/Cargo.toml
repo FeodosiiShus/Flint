@@ -14,11 +14,9 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
-collections.workspace = true
 futures.workspace = true
 gpui.workspace = true
 net.workspace = true
-parking_lot.workspace = true
 smol.workspace = true
 log.workspace = true
 tempfile.workspace = true

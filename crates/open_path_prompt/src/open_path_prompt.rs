@@ -377,7 +377,7 @@ impl PickerDelegate for OpenPathDelegate {
                                 Err(e) => DirectoryState::List {
                                     entries: Vec::new(),
                                     parent_path: dir.clone(),
-                                    error: Some(SharedString::from(e.root_cause().to_string())),
+                                    error: Some(SharedString::from(e.to_string())),
                                 },
                             },
                             DirectoryState::None { create: true }
@@ -423,8 +423,8 @@ impl PickerDelegate for OpenPathDelegate {
                                     entries: Vec::new(),
                                     parent_path: dir.clone(),
                                     user_input: Some(UserInput {
-                                        exists: existing_item.is_some(),
-                                        is_dir: existing_item.is_some_and(|item| item.is_dir),
+                                        exists: false,
+                                        is_dir: false,
                                         file: StringMatchCandidate::new(0, &suffix),
                                     }),
                                 },
@@ -505,25 +505,21 @@ impl PickerDelegate for OpenPathDelegate {
                             string: m.path.string.clone(),
                         })
                         .collect();
-                    this.delegate.directory_state = match &this.delegate.directory_state {
-                        DirectoryState::None { create: false } => DirectoryState::List {
-                            parent_path: dir.clone(),
-                            entries: new_entries,
-                            error: None,
-                        },
-                        DirectoryState::List { error, .. } => DirectoryState::List {
-                            parent_path: dir.clone(),
-                            entries: new_entries,
-                            error: error.clone(),
-                        },
-                        DirectoryState::None { create: true } | DirectoryState::Create { .. } => {
-                            DirectoryState::Create {
+                    this.delegate.directory_state =
+                        match &this.delegate.directory_state {
+                            DirectoryState::None { create: false }
+                            | DirectoryState::List { .. } => DirectoryState::List {
+                                parent_path: dir.clone(),
+                                entries: new_entries,
+                                error: None,
+                            },
+                            DirectoryState::None { create: true }
+                            | DirectoryState::Create { .. } => DirectoryState::Create {
                                 parent_path: dir.clone(),
                                 user_input: None,
                                 entries: new_entries,
-                            }
-                        }
-                    };
+                            },
+                        };
                     cx.notify();
                 })
                 .ok();
@@ -582,16 +578,13 @@ impl PickerDelegate for OpenPathDelegate {
                     )
                 });
                 this.delegate.directory_state = match &this.delegate.directory_state {
-                    DirectoryState::None { create: false } => DirectoryState::List {
-                        entries: new_entries,
-                        parent_path: dir.clone(),
-                        error: None,
-                    },
-                    DirectoryState::List { error, .. } => DirectoryState::List {
-                        entries: new_entries,
-                        parent_path: dir.clone(),
-                        error: error.clone(),
-                    },
+                    DirectoryState::None { create: false } | DirectoryState::List { .. } => {
+                        DirectoryState::List {
+                            entries: new_entries,
+                            parent_path: dir.clone(),
+                            error: None,
+                        }
+                    }
                     DirectoryState::None { create: true } => DirectoryState::Create {
                         entries: new_entries,
                         parent_path: dir.clone(),
@@ -704,18 +697,6 @@ impl PickerDelegate for OpenPathDelegate {
         )
     }
 
-    fn confirm_update_query(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) -> Option<String> {
-        match &self.directory_state {
-            // A folder can't be the new file, so it is opened to choose a name in it.
-            DirectoryState::Create { .. } => self.select_child(window, cx),
-            DirectoryState::List { .. } | DirectoryState::None { .. } => None,
-        }
-    }
-
     fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
         let Some(candidate) = self.get_entry(self.selected_index) else {
             return;
@@ -748,29 +729,31 @@ impl PickerDelegate for OpenPathDelegate {
                 parent_path,
                 user_input,
                 ..
-            } => {
-                let name = &candidate.path.string;
-                if candidate.is_dir || name.is_empty() {
-                    return;
-                }
-                // Every row but the typed name is a file that was found in the folder.
-                let exists = user_input
-                    .as_ref()
-                    .filter(|user_input| user_input.file.string == *name)
-                    .is_none_or(|user_input| user_input.exists);
-                let Some(prompted_path) = self
-                    .path_style
-                    .join_path_preserving_components(
-                        Path::new(self.lister.resolve_tilde(parent_path, cx).as_ref()),
-                        name,
-                    )
-                    .log_err()
-                else {
-                    return;
-                };
-                if exists {
-                    self.should_dismiss = false;
-                    let answer = window.prompt(
+            } => match user_input {
+                None => return,
+                Some(user_input) => {
+                    if user_input.is_dir {
+                        return;
+                    }
+                    let prompted_path =
+                        if parent_path == &self.prompt_root && user_input.file.string.is_empty() {
+                            PathBuf::from(&self.prompt_root)
+                        } else {
+                            let Some(prompted_path) = self
+                                .path_style
+                                .join_path_preserving_components(
+                                    Path::new(self.lister.resolve_tilde(parent_path, cx).as_ref()),
+                                    &user_input.file.string,
+                                )
+                                .log_err()
+                            else {
+                                return;
+                            };
+                            prompted_path
+                        };
+                    if user_input.exists {
+                        self.should_dismiss = false;
+                        let answer = window.prompt(
                             gpui::PromptLevel::Critical,
                             &format!("{prompted_path:?} already exists. Do you want to replace it?"),
                             Some(
@@ -779,26 +762,27 @@ impl PickerDelegate for OpenPathDelegate {
                             &["Replace", "Cancel"],
                             cx
                         );
-                    self.replace_prompt = cx.spawn_in(window, async move |picker, cx| {
-                        let answer = answer.await.ok();
-                        picker
-                            .update(cx, |picker, cx| {
-                                picker.delegate.should_dismiss = true;
-                                if answer != Some(0) {
-                                    return;
-                                }
-                                if let Some(tx) = picker.delegate.tx.take() {
-                                    tx.send(Some(vec![prompted_path])).ok();
-                                }
-                                cx.emit(gpui::DismissEvent);
-                            })
-                            .ok();
-                    });
-                    return;
-                } else if let Some(tx) = self.tx.take() {
-                    tx.send(Some(vec![prompted_path])).ok();
+                        self.replace_prompt = cx.spawn_in(window, async move |picker, cx| {
+                            let answer = answer.await.ok();
+                            picker
+                                .update(cx, |picker, cx| {
+                                    picker.delegate.should_dismiss = true;
+                                    if answer != Some(0) {
+                                        return;
+                                    }
+                                    if let Some(tx) = picker.delegate.tx.take() {
+                                        tx.send(Some(vec![prompted_path])).ok();
+                                    }
+                                    cx.emit(gpui::DismissEvent);
+                                })
+                                .ok();
+                        });
+                        return;
+                    } else if let Some(tx) = self.tx.take() {
+                        tx.send(Some(vec![prompted_path])).ok();
+                    }
                 }
-            }
+            },
         }
 
         cx.emit(gpui::DismissEvent);

@@ -1003,12 +1003,10 @@ name = "askpass"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "collections",
  "futures",
  "gpui",
  "log",
  "net",
- "parking_lot",
  "smol",
  "tempfile",
  "util",

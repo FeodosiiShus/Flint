@@ -98,7 +98,7 @@ struct Args {
     /// The paths to open in Flint (space-separated).
     ///
     /// Use `path:line:column` syntax to open a file at the given line and column.
-    #[arg(value_hint = clap::ValueHint::AnyPath)]
+    #[arg(trailing_var_arg = true, value_hint = clap::ValueHint::AnyPath)]
     paths_with_position: Vec<String>,
     /// Print Flint's version and the app path.
     #[arg(short, long)]
@@ -165,7 +165,7 @@ fn environment_for_project(
     let mut environment: HashMap<String, String> = variables.into_iter().collect();
     // Git sets this for everything it starts. Without it, a variable such as `GIT_DIR` was set by
     // the user, who wants to work with that repository.
-    if environment.contains_key("GIT_PREFIX") {
+    if environment.contains_key("TAKEN_OUT") {
         for variable in VARIABLES_OF_A_RUNNING_GIT_COMMAND {
             environment.remove(variable);
         }

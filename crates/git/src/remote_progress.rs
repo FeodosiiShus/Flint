@@ -51,15 +51,15 @@ fn emit_line(line: &[u8], on_line: &mut impl FnMut(&str)) {
 pub(crate) async fn read_reporting_progress(
     mut pipe: impl AsyncRead + Unpin,
     progress: RemoteProgressSender,
-    contents: &mut Vec<u8>,
-) -> io::Result<()> {
+) -> io::Result<Vec<u8>> {
+    let mut contents = Vec::new();
     let mut buffer = [0; READ_CHUNK_SIZE];
     let mut lines = ProgressLineSplitter::default();
     let mut analyzer = RemoteProgressAnalyzer::default();
     loop {
         let bytes_read = pipe.read(&mut buffer).await?;
         if bytes_read == 0 {
-            return Ok(());
+            return Ok(contents);
         }
         let chunk = buffer.get(..bytes_read).unwrap_or_default();
         contents.extend_from_slice(chunk);
@@ -434,8 +434,7 @@ mod tests {
         let (sender, mut receiver) = mpsc::unbounded();
         let pipe = stream::iter(chunks.map(Ok::<_, io::Error>)).into_async_read();
 
-        let mut contents = Vec::new();
-        block_on(read_reporting_progress(pipe, sender, &mut contents)).unwrap();
+        let contents = block_on(read_reporting_progress(pipe, sender)).unwrap();
 
         let reported = std::iter::from_fn(|| receiver.try_recv().ok())
             .map(|update| (rounded(update.fraction), update.details))
