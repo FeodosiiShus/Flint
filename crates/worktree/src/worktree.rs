@@ -5671,13 +5671,7 @@ impl BackgroundScanner {
         event_roots: &[EventRoot],
     ) -> bool {
         let mut state = self.state.lock().await;
-        // Who waits for a path needs the snapshot even if another worker has already sent the change:
-        // that update may not have arrived yet.
-        if state.changed_paths.is_empty()
-            && event_roots.is_empty()
-            && scanning
-            && barrier.is_empty()
-        {
+        if state.changed_paths.is_empty() && event_roots.is_empty() && scanning {
             return true;
         }
 
