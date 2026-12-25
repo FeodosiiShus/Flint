@@ -90,10 +90,11 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 
 ## Write messages
 
-- `/` lists the agent's commands and `@` adds a file. Codex also has `$` for skills, omp has `^` for models.
+- `/` lists the agent's commands and `@` adds a file. Codex also has `$` for skills, omp has `^` for models. `/` also works in front of text you have already typed.
+- `↑` in the first line of the message field brings back your earlier prompts, without their pictures. `↓` in the last line goes the other way, and ends at the text you haven't sent.
 - The plus button attaches any files. You can also paste them, copied in Finder, or drop them on the message field. PNG, JPEG, GIF and WebP pictures go along as images and show above the text, where you can remove them. Any other file is mentioned with its path, and the agent reads it from there.
 - Paste a screenshot or a copied picture to attach it.
-- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, remove or send a waiting message at once. An agent's command, such as `/compact`, always waits for the end of the turn. If you stop the agent, waiting messages stay there until you send them.
+- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, move, remove or send a waiting message at once. Click the conversation and press `Tab` to reach the buttons that move it. While you edit a message, you can paste more pictures into it or remove those it has. An agent's command, such as `/compact`, always waits for the end of the turn. If you stop the agent, waiting messages stay there until you send them.
 
 The files and pictures also work on the page where you start a session. The lists behind `/`, `@`, `$` and `^` need a running agent.
 
@@ -146,6 +147,7 @@ To copy the address of a link in an answer, right-click it and choose Copy Link.
 | `Enter`, `⌘Enter` | Start the session, or send the message  |
 | `⇧Enter`          | Start a new line                        |
 | `⇧Tab`            | Change the mode                         |
+| `↑`, `↓`          | Earlier prompts, in the first or last line of the message |
 | `Esc`, `⌘.`       | Stop the agent                          |
 | `⇧⌘R`             | Review the changes                      |
 

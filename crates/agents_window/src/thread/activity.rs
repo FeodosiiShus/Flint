@@ -523,6 +523,23 @@ impl AgentThread {
             && (self.supports_steering || self.kiro.is_some() && message.images.is_empty())
     }
 
+    /// Whether `message` waits for the running turn to end when it is sent now, for which
+    /// [`Self::send`] decides the same way.
+    pub(crate) fn would_queue(&self, message: &UserMessage) -> bool {
+        self.status.is_running()
+            && !self.can_start_turn()
+            && !(self.queue.is_empty() && self.turn_can_take(message))
+            && !self.awaits_opening_prompt()
+            && !self.runs_command_itself(&message.text)
+    }
+
+    /// Whether `text` is a command that Flint runs, for which no turn has to end.
+    fn runs_command_itself(&self, text: &str) -> bool {
+        self.flint_command(text).is_some()
+            || self.runs_kiro_command_now(text)
+            || self.is_omp_local_command(text)
+    }
+
     fn is_command(&self, text: &str) -> bool {
         text.strip_prefix('/')
             .and_then(|text| text.split_whitespace().next())

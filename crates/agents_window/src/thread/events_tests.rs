@@ -507,7 +507,10 @@ async fn a_queued_message_can_be_removed_and_changed(cx: &mut TestAppContext) {
         assert_eq!(removed, Some("third".to_string().into()));
         assert_eq!(thread.remove_queued_message(ids[1], cx), None);
         assert_eq!(
-            thread.begin_queued_edit(ids[0], cx).as_deref(),
+            thread
+                .begin_queued_edit(ids[0], cx)
+                .map(|message| message.text)
+                .as_deref(),
             Some("second")
         );
         assert_eq!(thread.queue().edited(), Some(ids[0]));
@@ -519,7 +522,7 @@ async fn a_queued_message_can_be_removed_and_changed(cx: &mut TestAppContext) {
         "a message being changed holds up the ones behind it"
     );
     thread.update(cx, |thread, cx| {
-        thread.finish_queued_edit(Some(" changed "), cx)
+        thread.finish_queued_edit(Some(" changed ".to_string().into()), cx)
     });
     cx.run_until_parked();
     assert_eq!(sent_texts(&launcher), ["first", "changed"]);
@@ -532,7 +535,7 @@ async fn a_queued_message_can_be_removed_and_changed(cx: &mut TestAppContext) {
     assert_eq!(queued(&thread, cx), ["fourth"], "it was left as it was");
     thread.update(cx, |thread, cx| {
         thread.begin_queued_edit(ids[2], cx);
-        thread.finish_queued_edit(Some(" "), cx);
+        thread.finish_queued_edit(Some(" ".to_string().into()), cx);
     });
     assert!(queued(&thread, cx).is_empty());
 }

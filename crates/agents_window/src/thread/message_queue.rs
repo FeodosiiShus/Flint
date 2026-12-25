@@ -7,7 +7,7 @@ use gpui::{Context, Image, SharedString};
 use super::{AgentThread, ThreadEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct QueuedMessageId(usize);
+pub struct QueuedMessageId(pub(crate) usize);
 
 /// A message and the images that go with it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -180,40 +180,69 @@ impl AgentThread {
         message
     }
 
+    /// Moves a message `step` places towards the end of the queue, or towards its start.
+    pub fn move_queued_message(
+        &mut self,
+        id: QueuedMessageId,
+        step: isize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.queue.position(id) else {
+            return;
+        };
+        let Some(target) = index
+            .checked_add_signed(step)
+            .filter(|target| *target < self.queue.messages.len())
+        else {
+            return;
+        };
+        if let Some(queued) = self.queue.messages.remove(index) {
+            self.queue.messages.insert(target, queued);
+        }
+        self.queue.has_changed = true;
+        // It may have been behind the one that is being changed.
+        self.run_waiting_work(cx);
+        self.publish(cx);
+    }
+
     /// Keeps a message from being sent while the user changes it, until
-    /// [`Self::finish_queued_edit`]. Returns its text.
+    /// [`Self::finish_queued_edit`]. Returns it as it is.
     pub fn begin_queued_edit(
         &mut self,
         id: QueuedMessageId,
         cx: &mut Context<Self>,
-    ) -> Option<SharedString> {
-        let text = self
+    ) -> Option<UserMessage> {
+        let message = self
             .queue
             .messages
             .get(self.queue.position(id)?)?
             .message
-            .text
             .clone();
         self.queue.edited = Some(id);
         self.queue.has_changed = true;
         self.publish(cx);
-        Some(text)
+        Some(message)
     }
 
-    /// Ends the change of a message, which is left as it was without `text`,
+    /// Ends the change of a message, which is left as it was without `changed`,
     /// and dropped when nothing is left of it.
-    pub fn finish_queued_edit(&mut self, text: Option<&str>, cx: &mut Context<Self>) {
+    pub fn finish_queued_edit(&mut self, changed: Option<UserMessage>, cx: &mut Context<Self>) {
         let Some(id) = self.queue.edited.take() else {
             return;
         };
         self.queue.has_changed = true;
-        if let Some(text) = text.map(str::trim)
+        if let Some(UserMessage { text, images }) = changed
             && let Some(index) = self.queue.position(id)
             && let Some(queued) = self.queue.messages.get_mut(index)
         {
-            queued.message.text = text.to_string().into();
-            if text.is_empty() && queued.message.images.is_empty() {
+            let text = text.trim();
+            if text.is_empty() && images.is_empty() {
                 self.queue.messages.remove(index);
+            } else {
+                queued.message = UserMessage {
+                    text: text.to_string().into(),
+                    images,
+                };
             }
         }
         self.run_waiting_work(cx);

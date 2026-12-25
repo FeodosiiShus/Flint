@@ -31,7 +31,10 @@ use zed_actions::editor::{MoveDown, MoveUp};
 use super::{
     TIMELINE_WIDTH,
     activity_bar::ActivitySection,
-    attachments::{Incoming, PastedImage, accept_file_drops, attached_images_strip},
+    attachments::{
+        Incoming, PastedImage, accept_file_drops, attached_images_strip, images_still_marked,
+        without_markers,
+    },
     child_session_view::SubagentClocks,
     elicitation_card::{ElicitationCard, request_header, request_inset},
     format::{
@@ -43,8 +46,9 @@ use super::{
     named,
     omp_panel::OmpTab,
     permission_prompts::{PermissionPrompts, is_in_transcript},
+    prompt_history::{Recall, RecalledPrompt},
     session_controls::SessionPickerDelegate,
-    suggestions::{SuggestionKind, Suggestions},
+    suggestions::{EarlyKey, SuggestionKind, Suggestions},
     timeline::EntryKey,
     tool_body::{ToolCache, ToolLook, render_sections},
 };
@@ -58,6 +62,7 @@ use crate::{
         ThreadStatus, keywords,
         kiro::{self, KiroTab},
         mentions::FileIndex,
+        message_queue::UserMessage,
     },
     usage::{self, UsageMonitor, UsageReport, UsageState},
 };
@@ -91,6 +96,7 @@ pub(crate) enum ComposerEvent {
 }
 
 /// What the user wrote in the composer and has not sent.
+#[derive(Clone)]
 pub(crate) struct ComposerDraft {
     pub(crate) text: String,
     images: Vec<PastedImage>,
@@ -99,6 +105,11 @@ pub(crate) struct ComposerDraft {
 impl ComposerDraft {
     pub(crate) fn new(text: String, images: Vec<PastedImage>) -> Self {
         Self { text, images }
+    }
+
+    /// The text as it is kept for the next start, which the images are not.
+    pub(crate) fn text_to_keep(&self) -> String {
+        without_markers(&self.text, &self.images)
     }
 }
 
@@ -199,6 +210,9 @@ pub(crate) struct ComposerArea {
     pub(super) opened_subagent: Option<EntryKey>,
     /// The box a waiting message is changed in.
     pub(super) queued_edit: Option<(Entity<Editor>, Subscription)>,
+    pub(super) queued_edit_images: Vec<PastedImage>,
+    /// The earlier prompt that Up and Down brought into the composer.
+    pub(super) recalled: Option<RecalledPrompt>,
     pub(crate) suggestions: Option<Suggestions>,
     pub(super) suggestion_scroll: UniformListScrollHandle,
     /// The session folder's files for `@`, built when first needed.
@@ -307,6 +321,8 @@ impl ComposerArea {
             subagent_clocks,
             opened_subagent: None,
             queued_edit: None,
+            queued_edit_images: Vec::new(),
+            recalled: None,
             suggestions: None,
             suggestion_scroll: UniformListScrollHandle::new(),
             mention_index: None,
@@ -379,6 +395,9 @@ impl ComposerArea {
     }
 
     pub(crate) fn draft(&self, cx: &App) -> ComposerDraft {
+        if let Some(draft) = self.draft_behind_recalled_prompt(cx) {
+            return draft.clone();
+        }
         ComposerDraft {
             text: self.composer.read(cx).text(cx),
             images: self.pasted_images.clone(),
@@ -391,6 +410,7 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.recalled = None;
         self.pasted_images = draft.images;
         self.composer.update(cx, |editor, cx| {
             editor.set_text(draft.text, window, cx);
@@ -459,7 +479,10 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.send_or_accept_suggestion(window, cx);
+        // Held down, Enter would choose a suggestion and then send it.
+        if !window.last_input_was_key_repeat() {
+            self.send_or_accept_suggestion(window, cx);
+        }
     }
 
     pub(crate) fn send_or_accept_suggestion(
@@ -467,6 +490,9 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.wait_for_files(EarlyKey::Enter, window, cx) {
+            return;
+        }
         if self.has_open_suggestions(cx) && self.enter_takes_suggestion() {
             self.choose_selected_suggestion(window, cx);
             return;
@@ -503,6 +529,7 @@ impl ComposerArea {
     }
 
     pub(super) fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recalled = None;
         self.composer
             .update(cx, |editor, cx| editor.set_text("", window, cx));
         cx.notify();
@@ -519,8 +546,7 @@ impl ComposerArea {
 
     /// Closes the open list of suggestions, or else stops the turn; false when there was neither.
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.suggestions.take().is_some() {
-            cx.notify();
+        if self.close_suggestions(cx) {
             return true;
         }
         if !self.thread.read(cx).status.is_running() {
@@ -821,10 +847,18 @@ impl ComposerArea {
             .into_any_element()
     }
 
-    /// Whether what is sent now waits for the turn to end instead of joining it.
+    /// Whether what is typed waits for the turn to end when it is sent now.
     fn sending_queues(&self, cx: &App) -> bool {
         let thread = self.thread.read(cx);
-        thread.status.is_running() && !thread.supports_steering && thread.kiro().is_none()
+        if !thread.status.is_running() {
+            return false;
+        }
+        let text = self.composer.read(cx).text(cx);
+        let images = images_still_marked(self.pasted_images.clone(), &text);
+        thread.would_queue(&UserMessage {
+            text: text.trim().to_string().into(),
+            images,
+        })
     }
 
     /// Stopping is always possible while a turn runs, and so is sending what is typed: the agent
@@ -968,13 +1002,13 @@ impl ComposerArea {
             .on_action(cx.listener(Self::send_message))
             .on_action(cx.listener(Self::cycle_mode))
             // Before the editor moves its cursor: the keys walk an open list.
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                if this.move_suggestion(-1, cx) {
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if this.move_suggestion(-1, cx) || this.recall_prompt(Recall::Earlier, window, cx) {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                if this.move_suggestion(1, cx) {
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if this.move_suggestion(1, cx) || this.recall_prompt(Recall::Later, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -984,8 +1018,10 @@ impl ComposerArea {
                 }
             }))
             .capture_action(cx.listener(|this, _: &editor::actions::Tab, window, cx| {
-                if this.has_open_suggestions(cx) {
-                    this.accept_selected_suggestion(window, cx);
+                if this.wait_for_files(EarlyKey::Tab, window, cx) {
+                    cx.stop_propagation();
+                } else if this.has_open_suggestions(cx) {
+                    this.accept_open_suggestion(window, cx);
                     cx.stop_propagation();
                 }
             }))

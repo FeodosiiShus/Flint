@@ -81,7 +81,8 @@ use thread::{
 use thread_store::{ModelCatalog, ThreadId, ThreadMetadata, ThreadStore, WindowState};
 use thread_view::attachments::{
     Attachment, Incoming, PastedImage, accept_file_drops, append_written, attach, attach_button,
-    attached_images_strip, images_still_marked, insert_written, pick_files, written_attachments,
+    attached_images_strip, images_still_marked, insert_written, numbered_images, pick_files,
+    without_markers, written_attachments,
 };
 use thread_view::composer::ComposerDraft;
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
@@ -1366,12 +1367,17 @@ impl AgentsWindow {
             .iter()
             .map(|session| {
                 let composer_area = session.view.read(cx).composer_area.read(cx);
-                let draft = composer_area.draft(cx).text;
+                let draft = composer_area.draft(cx).text_to_keep();
                 // Closed in the middle of a sign-in, the message would be gone.
-                let waiting = session.thread.read(cx).message_awaiting_sign_in();
+                let waiting = session
+                    .thread
+                    .read(cx)
+                    .message_awaiting_sign_in()
+                    .map(|message| without_markers(&message.text, &numbered_images(message)))
+                    .filter(|text| !text.is_empty());
                 let draft = match waiting {
-                    Some(message) if draft.trim().is_empty() => message.text.to_string(),
-                    Some(message) => format!("{}\n\n{draft}", message.text),
+                    Some(waiting) if draft.trim().is_empty() => waiting,
+                    Some(waiting) => format!("{waiting}\n\n{draft}"),
                     None => draft,
                 };
                 (session.id, draft)
@@ -1391,7 +1397,7 @@ impl AgentsWindow {
                 let state = self.store.read(cx).window_state()?;
                 state.folder.clone()
             }),
-            draft: self.prompt_editor.read(cx).text(cx),
+            draft: without_markers(&self.prompt_editor.read(cx).text(cx), &self.prompt_images),
             collapsed_projects,
         };
         self.store.update(cx, |store, cx| {

@@ -9,6 +9,7 @@ use theme::ActiveTheme as _;
 use ui::{GLASS_RADIUS_SMALL, Tooltip, prelude::*};
 
 use super::{
+    attachments::{PastedImage, attached_images_strip, drain_marked_images, numbered_images},
     child_session_view::{ListedSubagent, SubagentState, listed_subagents},
     composer::{ComposerArea, ComposerEvent},
     format::{KnownCounts, files_changed_label, line_counts, relative_path, total_counts_if_known},
@@ -18,7 +19,10 @@ use crate::{
     SendMessage, StopTurn, composer_card,
     inspector::file_icon,
     text_style::{AgentText, text_field},
-    thread::{PlanItem, ThreadStatus, message_queue::QueuedMessageId},
+    thread::{
+        PlanItem, ThreadStatus,
+        message_queue::{QueuedMessageId, UserMessage},
+    },
 };
 
 /// How high the rows of one part get before they scroll.
@@ -164,7 +168,11 @@ impl ComposerArea {
                     .child(Label::new(title).size(LabelSize::Small).truncate()),
             )
             .child(detail)
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if section == ActivitySection::Queue {
+                    // Out of sight, the box would keep the keyboard and hold the message back.
+                    this.save_queued_edit(window, cx);
+                }
                 let toggled = if this.makes_room_for_question(section, cx) {
                     &mut this.sections_opened_beside_question
                 } else {
@@ -550,9 +558,20 @@ impl ComposerArea {
                             .children(queued.iter().enumerate().map(|(index, row)| {
                                 match (row.is_edited, &self.queued_edit) {
                                     (true, Some((editor, _))) => {
-                                        render_queued_edit(index, editor, cx).into_any_element()
+                                        let images = &self.queued_edit_images;
+                                        render_queued_edit(index, editor, images, cx)
+                                            .into_any_element()
                                     }
-                                    _ => render_queued_row(index, row, cx).into_any_element(),
+                                    _ => {
+                                        let waits = |row: &QueuedRow| row.id.is_some();
+                                        let has_earlier = index
+                                            .checked_sub(1)
+                                            .and_then(|index| queued.get(index))
+                                            .is_some_and(waits);
+                                        let has_later = queued.get(index + 1).is_some_and(waits);
+                                        render_queued_row(index, row, has_earlier, has_later, cx)
+                                            .into_any_element()
+                                    }
                                 }
                             })),
                     )
@@ -573,9 +592,15 @@ impl ComposerArea {
         });
     }
 
+    fn move_queued(&mut self, id: QueuedMessageId, step: isize, cx: &mut Context<Self>) {
+        self.thread.update(cx, |thread, cx| {
+            thread.move_queued_message(id, step, cx);
+        });
+    }
+
     fn edit_queued(&mut self, id: QueuedMessageId, window: &mut Window, cx: &mut Context<Self>) {
         self.save_queued_edit(window, cx);
-        let Some(text) = self
+        let Some(message) = self
             .thread
             .update(cx, |thread, cx| thread.begin_queued_edit(id, cx))
         else {
@@ -583,7 +608,7 @@ impl ComposerArea {
         };
         let editor = cx.new(|cx| {
             let mut editor = Editor::auto_height(1, 6, window, cx);
-            editor.set_text(text, window, cx);
+            editor.set_text(message.text.clone(), window, cx);
             editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
             editor
         });
@@ -595,30 +620,36 @@ impl ComposerArea {
             }
         });
         self.queued_edit = Some((editor, subscription));
+        self.queued_edit_images = numbered_images(&message);
         cx.notify();
     }
 
     fn save_queued_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((editor, _)) = self.queued_edit.take() {
             let text = editor.read(cx).text(cx);
-            self.finish_queued_edit(Some(text), window, cx);
+            let images = drain_marked_images(&mut self.queued_edit_images, &text);
+            let changed = UserMessage {
+                text: text.into(),
+                images,
+            };
+            self.finish_queued_edit(Some(changed), window, cx);
         }
     }
 
     fn cancel_queued_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.queued_edit = None;
+        self.queued_edit_images.clear();
         self.finish_queued_edit(None, window, cx);
     }
 
     fn finish_queued_edit(
         &mut self,
-        text: Option<String>,
+        changed: Option<UserMessage>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.thread.update(cx, |thread, cx| {
-            thread.finish_queued_edit(text.as_deref(), cx)
-        });
+        self.thread
+            .update(cx, |thread, cx| thread.finish_queued_edit(changed, cx));
         window.focus(&self.composer.focus_handle(cx), cx);
         cx.notify();
     }
@@ -671,6 +702,7 @@ fn render_plan_item((index, item): (usize, &PlanItem)) -> impl IntoElement {
 fn render_queued_edit(
     index: usize,
     editor: &Entity<Editor>,
+    images: &[PastedImage],
     cx: &Context<ComposerArea>,
 ) -> impl IntoElement {
     h_flex()
@@ -687,10 +719,17 @@ fn render_queued_edit(
         .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
             this.cancel_queued_edit(window, cx);
         }))
+        .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
+            if this.paste_into_queued_edit(window, cx) {
+                cx.stop_propagation();
+            }
+        }))
         .child(
-            div()
+            v_flex()
                 .flex_1()
                 .min_w_0()
+                .gap_1()
+                .children(attached_images_strip(images, editor, cx))
                 .child(text_field(editor, AgentText::Body, cx)),
         )
         .child(named(
@@ -715,11 +754,50 @@ fn render_queued_edit(
 fn render_queued_row(
     index: usize,
     row: &QueuedRow,
+    has_earlier: bool,
+    has_later: bool,
     cx: &Context<ComposerArea>,
 ) -> impl IntoElement {
+    // Named after the message, so that the keyboard stays on the one it moves.
+    let move_button = |id: QueuedMessageId,
+                       name: &'static str,
+                       icon: IconName,
+                       label: &'static str,
+                       step: isize,
+                       is_possible: bool| {
+        named(
+            format!("thread-queue-{name}-{index}"),
+            IconButton::new(SharedString::from(format!("queued-{name}-{}", id.0)), icon)
+                .icon_size(IconSize::Small)
+                .icon_color(Color::Muted)
+                .disabled(!is_possible)
+                .tab_index(0isize)
+                .aria_label(label)
+                .tooltip(Tooltip::text(label))
+                .on_click(cx.listener(move |this, _, _, cx| this.move_queued(id, step, cx))),
+        )
+    };
     let buttons = row.id.map(|id| {
         h_flex()
             .flex_none()
+            .when(has_earlier || has_later, |this| {
+                this.child(move_button(
+                    id,
+                    "up",
+                    IconName::ChevronUp,
+                    "Move Up",
+                    -1,
+                    has_earlier,
+                ))
+                .child(move_button(
+                    id,
+                    "down",
+                    IconName::ChevronDown,
+                    "Move Down",
+                    1,
+                    has_later,
+                ))
+            })
             .child(named(
                 format!("thread-queue-send-{index}"),
                 IconButton::new(("queued-send", index), IconName::Send)

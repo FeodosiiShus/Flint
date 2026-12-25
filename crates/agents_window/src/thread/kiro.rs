@@ -2505,27 +2505,34 @@ impl AgentThread {
         self.kiro.as_mut()?.requested_tab.take()
     }
 
+    /// Whether `input` is a terminal command the window handles itself, which
+    /// does not have to wait for the running turn.
+    pub(super) fn runs_kiro_command_now(&self, input: &str) -> bool {
+        if self.kiro.is_none() {
+            return false;
+        }
+        let Some((name, _)) = parse_command(input) else {
+            return false;
+        };
+        let name = window_command_name(name);
+        let waits = waits_for_the_turn(input)
+            && self.commands.iter().any(|command| command.name == name)
+            && self.is_in_turn()
+            && !self.can_start_turn();
+        !waits && COMMANDS.iter().any(|(known, _, _)| *known == name)
+    }
+
     /// Runs a terminal command the window handles itself; returns whether
     /// `text` was one. Prompts, skills and unknown commands go to the agent
     /// as text, which is how the terminal sends them too.
     pub(super) fn run_kiro_command(&mut self, input: &str, cx: &mut Context<Self>) -> bool {
-        if self.kiro.is_none() {
+        if !self.runs_kiro_command_now(input) {
             return false;
         }
         let Some((name, args)) = parse_command(input) else {
             return false;
         };
-        let name = if name == "resume" { "chat" } else { name };
-        if !COMMANDS.iter().any(|(known, _, _)| *known == name) {
-            return false;
-        }
-        if waits_for_the_turn(input)
-            && self.commands.iter().any(|command| command.name == name)
-            && self.is_in_turn()
-            && !self.can_start_turn()
-        {
-            return false;
-        }
+        let name = window_command_name(name);
         let args = args.to_string();
         match name {
             "help" => {
@@ -3490,6 +3497,11 @@ fn usage_percent(percent: f64) -> String {
     } else {
         format!("{percent}%")
     }
+}
+
+/// The name [`COMMANDS`] has for a command.
+fn window_command_name(name: &str) -> &str {
+    if name == "resume" { "chat" } else { name }
 }
 
 fn waits_for_the_turn(text: &str) -> bool {

@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    collections::BTreeSet,
     io::Cursor,
     path::{Path, PathBuf},
     sync::Arc,
@@ -19,7 +20,7 @@ use util::ResultExt as _;
 use workspace::{AppState, notifications::DetachAndPromptErr as _};
 
 use super::{composer::ComposerArea, named};
-use crate::thread::mentions::mention_text;
+use crate::thread::{mentions::mention_text, message_queue::UserMessage};
 
 const THUMBNAIL_SIZE: Pixels = px(48.);
 const ATTACH_FAILED: &str = "Could not attach the files";
@@ -32,6 +33,32 @@ pub(crate) struct PastedImage {
 
 pub(crate) fn image_marker(number: usize) -> String {
     format!("[Image #{number}]")
+}
+
+/// The images of a message that was sent or waits, with the numbers its text gives them.
+pub(crate) fn numbered_images(message: &UserMessage) -> Vec<PastedImage> {
+    let numbers = message
+        .text
+        .split("[Image #")
+        .skip(1)
+        .filter_map(|rest| rest.split_once(']')?.0.parse::<usize>().ok())
+        .collect::<BTreeSet<_>>();
+    numbers
+        .into_iter()
+        .zip(&message.images)
+        .map(|(number, image)| PastedImage {
+            number,
+            image: image.clone(),
+        })
+        .collect()
+}
+
+/// `text` without the markers of `images`, for where they do not go along.
+pub(crate) fn without_markers(text: &str, images: &[PastedImage]) -> String {
+    images.iter().fold(text.to_string(), |text, image| {
+        let marker = image_marker(image.number);
+        text.replace(&format!("{marker} "), "").replace(&marker, "")
+    })
 }
 
 pub(crate) enum Attachment {
@@ -397,14 +424,57 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let takes_images = self.thread.read(cx).may_accept_images();
-        let Some(incoming) = cx
-            .read_from_clipboard()
-            .and_then(|item| Incoming::from_clipboard(item, takes_images))
-        else {
+        let Some(incoming) = self.copied_attachments(cx) else {
             return false;
         };
         self.attach(incoming, window, cx);
+        true
+    }
+
+    fn copied_attachments(&self, cx: &Context<Self>) -> Option<Incoming> {
+        let takes_images = self.thread.read(cx).may_accept_images();
+        let item = cx.read_from_clipboard()?;
+        Incoming::from_clipboard(item, takes_images)
+    }
+
+    /// Pastes into the box a waiting message is changed in.
+    pub(super) fn paste_into_queued_edit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((editor, _)) = &self.queued_edit else {
+            return false;
+        };
+        let editor = editor.clone();
+        let Some(incoming) = self.copied_attachments(cx) else {
+            return false;
+        };
+        let takes_images = self.thread.read(cx).may_accept_images();
+        let fs = AppState::try_global(cx).map(|app_state| app_state.fs.clone());
+        attach(
+            self,
+            incoming,
+            takes_images,
+            fs,
+            window,
+            cx,
+            move |this, attachments, window, cx| {
+                // The change may have ended while the files were read.
+                let is_open = this
+                    .queued_edit
+                    .as_ref()
+                    .is_some_and(|(current, _)| *current == editor);
+                if !is_open {
+                    return;
+                }
+                let directory = this.thread.read(cx).directory.as_path();
+                let written =
+                    written_attachments(attachments, &mut this.queued_edit_images, Some(directory));
+                insert_written(&editor, written, window, cx);
+                cx.notify();
+            },
+        );
         true
     }
 
