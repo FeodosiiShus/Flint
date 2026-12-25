@@ -6814,26 +6814,7 @@ impl Workspace {
         self._serialize_workspace_task.take();
         self.bounds_save_task_queued.take();
 
-        let serializable_items = self
-            .panes
-            .iter()
-            .flat_map(|pane| pane.read(cx).items())
-            .filter_map(|item| item.to_serializable_item_handle(cx))
-            .fold(HashMap::default(), |mut items, item| {
-                items.entry(item.item_id()).or_insert(item);
-                items
-            });
-        let item_tasks = serializable_items
-            .into_values()
-            .filter_map(|item| {
-                let item_id = item.item_id();
-                let task = item.serialize(self, false, cx)?;
-                Some(async move {
-                    task.await
-                        .with_context(|| format!("flushing serialization of item {item_id:?}"))
-                })
-            })
-            .collect::<Vec<_>>();
+        let item_tasks = self.serialize_all_items(cx);
         let bounds_task = self.save_window_bounds(window, cx);
         let serialize_task = self.serialize_workspace_internal(window, cx);
         cx.background_spawn(async move {
@@ -6843,6 +6824,32 @@ impl Workspace {
                 result.log_err();
             }
         })
+    }
+
+    fn serialize_all_items(
+        &mut self,
+        cx: &mut App,
+    ) -> Vec<impl Future<Output = Result<()>> + Send + 'static + use<>> {
+        let serializable_items = self
+            .panes
+            .iter()
+            .flat_map(|pane| pane.read(cx).items())
+            .filter_map(|item| item.to_serializable_item_handle(cx))
+            .fold(HashMap::default(), |mut items, item| {
+                items.entry(item.item_id()).or_insert(item);
+                items
+            });
+        serializable_items
+            .into_values()
+            .filter_map(|item| {
+                let item_id = item.item_id();
+                let task = item.serialize(self, false, cx)?;
+                Some(async move {
+                    task.await
+                        .with_context(|| format!("flushing serialization of item {item_id:?}"))
+                })
+            })
+            .collect()
     }
 
     pub fn root_paths(&self, cx: &App) -> Vec<Arc<Path>> {
@@ -7083,9 +7090,13 @@ impl Workspace {
             // We use into_iter() here so that the references to the items are moved into
             // the tasks and not kept alive while we're sleeping.
             for (_, item) in unique_items.into_iter() {
-                if let Ok(Some(task)) =
-                    this.update(cx, |workspace, cx| item.serialize(workspace, false, cx))
-                {
+                if let Ok(Some(task)) = this.update(cx, |workspace, cx| {
+                    // Loading the workspace ends with storing all of its items.
+                    if workspace.restoring_workspace {
+                        return None;
+                    }
+                    item.serialize(workspace, false, cx)
+                }) {
                     cx.background_spawn(async move { task.await.log_err() })
                         .detach();
                 }
@@ -7194,9 +7205,17 @@ impl Workspace {
                     });
                 }
 
-                workspace.restoring_workspace = false;
                 cx.notify();
             })?;
+
+            // The loaded items have new IDs. The stored panes keep the old ones until everything
+            // is stored under the new ones, so that a crash in between loses nothing.
+            let stored_items =
+                workspace.update_in(cx, |workspace, _, cx| workspace.serialize_all_items(cx))?;
+            for result in futures::future::join_all(stored_items).await {
+                result.log_err();
+            }
+            workspace.update(cx, |workspace, _| workspace.restoring_workspace = false)?;
 
             project
                 .update(cx, |project, cx| {
@@ -7218,11 +7237,18 @@ impl Workspace {
                 })
                 .await;
 
+            // Serialize ourself to make sure our timestamps and any pane / item changes are replicated
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.serialize_workspace_internal(window, cx)
+                })?
+                .await;
+
             // Clean up all the items that have _not_ been loaded. Our ItemIds aren't stable. That means
             // after loading the items, we might have different items and in order to avoid
             // the database filling up, we delete items that haven't been loaded now.
             //
-            // The items that have been loaded, have been saved after they've been added to the workspace.
+            // The items that have been loaded are stored by now, and so are the panes that show them.
             let clean_up_tasks = workspace.update_in(cx, |_, window, cx| {
                 item_ids_by_kind
                     .into_iter()
@@ -7242,10 +7268,7 @@ impl Workspace {
             futures::future::join_all(clean_up_tasks).await;
 
             workspace
-                .update_in(cx, |workspace, window, cx| {
-                    // Serialize ourself to make sure our timestamps and any pane / item changes are replicated
-                    workspace.serialize_workspace_internal(window, cx).detach();
-
+                .update_in(cx, |workspace, window, _| {
                     // Ensure that we mark the window as edited if we did load dirty items
                     workspace.update_window_edited(window);
                 })

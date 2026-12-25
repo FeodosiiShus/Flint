@@ -2111,7 +2111,7 @@ impl Pane {
                     let Some(pane_handle) = pane.upgrade() else {
                         return Ok(());
                     };
-                    match Self::save_item(
+                    match Self::save_item_before_closing(
                         project.clone(),
                         pane_handle,
                         &*item_to_close,
@@ -2637,6 +2637,31 @@ impl Pane {
             });
             true
         }))
+    }
+
+    async fn save_item_before_closing(
+        project: Entity<Project>,
+        pane: Entity<Pane>,
+        item: &dyn ItemHandle,
+        save_intent: SaveIntent,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<bool> {
+        let can_close =
+            Self::save_item(project.clone(), pane.clone(), item, save_intent, cx).await?;
+        let always_saves = match save_intent {
+            SaveIntent::Save
+            | SaveIntent::FormatAndSave
+            | SaveIntent::SaveWithoutFormat
+            | SaveIntent::SaveAs
+            | SaveIntent::Overwrite => true,
+            // With these the user can have chosen to discard the edits. When they are saved,
+            // `save_item` takes care of the later ones.
+            SaveIntent::Close | SaveIntent::SaveAll | SaveIntent::Skip => false,
+        };
+        if can_close && always_saves {
+            Self::save_edits_made_while_saving(item, &project, &pane, cx).await?;
+        }
+        Ok(can_close)
     }
 
     /// The tab closes as soon as its item is saved, and what the user typed in the meantime would
