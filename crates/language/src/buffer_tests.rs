@@ -6173,7 +6173,7 @@ fn test_adding_a_line_keeps_nested_injections_of_the_line_above(cx: &mut TestApp
                 .query;
             let range = capture.node.byte_range();
             if query.capture_names()[capture.index as usize] == "function"
-                && snapshot.text_for_range(range.clone()).collect::<String>() == "compute"
+                && snapshot.text_for_range(range).collect::<String>() == "compute"
             {
                 calls.push(capture.node.start_position().row);
             }
