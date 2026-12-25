@@ -11,8 +11,8 @@ use std::{
 
 use editor::MultiBufferOffset;
 use gpui::{
-    AnyElement, App, Context, Focusable as _, FontWeight, HighlightStyle, Pixels, ScrollStrategy,
-    SharedString, Task, Window, px, uniform_list,
+    AnyElement, AnyWindowHandle, App, Context, Focusable as _, FontWeight, HighlightStyle, Pixels,
+    ScrollStrategy, SharedString, Task, Window, px, uniform_list,
 };
 use ui::{HighlightedLabel, ListItem, ListItemSpacing, PopupRowMetrics, PopupRowStyle, prelude::*};
 use workspace::AppState;
@@ -61,6 +61,13 @@ pub(crate) enum Suggestion {
     },
 }
 
+/// A key that takes a suggestion, pressed while the files are still searched for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EarlyKey {
+    Enter,
+    Tab,
+}
+
 pub(crate) struct Suggestions {
     pub(crate) kind: SuggestionKind,
     /// The composer's text these were found for; once it changes they are
@@ -73,6 +80,8 @@ pub(crate) struct Suggestions {
     pub(crate) selected: usize,
     moved: bool,
     pub(crate) searching: bool,
+    /// Does what it is for once the files are there.
+    early_key: Option<(EarlyKey, AnyWindowHandle)>,
 }
 
 impl ComposerArea {
@@ -123,17 +132,30 @@ impl ComposerArea {
                 selected,
                 moved,
                 searching: false,
+                early_key: None,
             }
         };
         // `None` stops a running search, as nothing to search is typed.
         let mut file_search: Option<Option<String>> = None;
-        self.suggestions = if text.starts_with(['/', '$']) && !text.contains(char::is_whitespace) {
+        self.suggestions = if self.shows_recalled_prompt(cx) {
+            None
+        } else if text.starts_with(['/', '$']) && !text.contains(char::is_whitespace) {
             let commands = commands_matching(&text, &thread.commands);
             (!commands.is_empty()).then(|| {
                 found(
                     SuggestionKind::Commands,
                     0..text.len(),
                     text.clone(),
+                    commands.into_iter().map(Suggestion::Command).collect(),
+                )
+            })
+        } else if let Some((range, typed)) = command_before_text(&text, cursor, &thread.commands) {
+            let commands = commands_matching(typed, &thread.commands);
+            (!commands.is_empty()).then(|| {
+                found(
+                    SuggestionKind::Commands,
+                    range,
+                    typed.to_string(),
                     commands.into_iter().map(Suggestion::Command).collect(),
                 )
             })
@@ -155,6 +177,7 @@ impl ComposerArea {
                         selected: previous.selected,
                         moved: previous.moved,
                         searching: previous.searching,
+                        early_key: previous.early_key.filter(|_| previous.text == text),
                     })
                 }
                 // The last results stay until the new ones come, so the list
@@ -216,6 +239,9 @@ impl ComposerArea {
         let Some(index) = self.mention_index.clone() else {
             // The search runs once the index is built.
             self._mention_search = Task::ready(());
+            if let Some(suggestions) = &mut self.suggestions {
+                suggestions.searching = self.mention_index_building;
+            }
             return;
         };
         self._mention_search = cx.spawn(async move |this, cx| {
@@ -231,12 +257,10 @@ impl ComposerArea {
                     }
                 })
                 .await;
-            this.update(cx, |this, cx| {
-                let Some(suggestions) = this.suggestions.as_mut().filter(|suggestions| {
+            let early_key = this.update(cx, |this, cx| {
+                let suggestions = this.suggestions.as_mut().filter(|suggestions| {
                     suggestions.kind == SuggestionKind::Files && suggestions.query == query
-                }) else {
-                    return;
-                };
+                })?;
                 suggestions.items = matches
                     .into_iter()
                     .map(|found| Suggestion::File {
@@ -247,11 +271,23 @@ impl ComposerArea {
                 suggestions.selected = 0;
                 suggestions.moved = false;
                 suggestions.searching = false;
+                let early_key = suggestions.early_key.take();
                 this.suggestion_scroll
                     .scroll_to_item(0, ScrollStrategy::Top);
                 cx.notify();
-            })
-            .ok();
+                early_key
+            });
+            // The view or its window may be closed by now.
+            if let Ok(Some((key, window))) = early_key {
+                window
+                    .update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| match key {
+                            EarlyKey::Enter => this.send_or_accept_suggestion(window, cx),
+                            EarlyKey::Tab => this.accept_open_suggestion(window, cx),
+                        })
+                    })
+                    .ok();
+            }
         });
     }
 
@@ -295,6 +331,39 @@ impl ComposerArea {
         })
     }
 
+    /// Whether the files for what is typed now are not found yet.
+    pub(super) fn is_searching_files(&self, cx: &App) -> bool {
+        self.suggestions.as_ref().is_some_and(|suggestions| {
+            suggestions.searching && suggestions.text == self.composer.read(cx).text(cx)
+        })
+    }
+
+    /// Has a key wait for the files that are searched for; false when there is no search. Until
+    /// then the list holds what was found for an older query, or nothing.
+    pub(super) fn wait_for_files(&mut self, key: EarlyKey, window: &Window, cx: &App) -> bool {
+        if !self.is_searching_files(cx) {
+            return false;
+        }
+        if let Some(suggestions) = &mut self.suggestions {
+            suggestions.early_key = Some((key, window.window_handle()));
+        }
+        true
+    }
+
+    /// Takes the suggestions away; false when the user had nothing to close.
+    pub(super) fn close_suggestions(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(suggestions) = self.suggestions.take() else {
+            return false;
+        };
+        cx.notify();
+        suggestions.early_key.is_some() || self.shows(&suggestions)
+    }
+
+    /// Whether `suggestions` are drawn: an `@word` that no file matches has no list.
+    fn shows(&self, suggestions: &Suggestions) -> bool {
+        !suggestions.items.is_empty() || self.suggestions_loading.placeholder_visible()
+    }
+
     /// Moves the highlighted suggestion; false when no list is open, so the
     /// key moves the cursor instead.
     pub(super) fn move_suggestion(&mut self, step: isize, cx: &mut Context<Self>) -> bool {
@@ -331,15 +400,13 @@ impl ComposerArea {
         }
     }
 
-    pub(super) fn accept_selected_suggestion(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(selected) = self
-            .suggestions
-            .as_ref()
-            .map(|suggestions| suggestions.selected)
+    /// Puts the selected suggestion in the composer if a list is open.
+    pub(super) fn accept_open_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_open_suggestions(cx)
+            && let Some(selected) = self
+                .suggestions
+                .as_ref()
+                .map(|suggestions| suggestions.selected)
         {
             self.accept_suggestion(selected, window, cx);
         }
@@ -406,9 +473,12 @@ impl ComposerArea {
     /// The list of what the composer can complete, above it: commands with
     /// their arguments, files, or models.
     pub(super) fn render_suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let suggestions = self.suggestions.as_ref()?;
+        let suggestions = self
+            .suggestions
+            .as_ref()
+            .filter(|suggestions| self.shows(suggestions))?;
         if suggestions.items.is_empty() {
-            return self.suggestions_loading.placeholder_visible().then(|| {
+            return Some(
                 div()
                     .id("composer-suggestions")
                     .popup_surface(cx)
@@ -419,8 +489,8 @@ impl ComposerArea {
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
-                    .into_any_element()
-            });
+                    .into_any_element(),
+            );
         }
         let items = suggestions.items.clone();
         let selected = suggestions.selected;
@@ -451,6 +521,24 @@ impl ComposerArea {
                 .into_any_element(),
         )
     }
+}
+
+/// The start of a command that is typed in front of other text, and what a chosen command
+/// replaces. A command that is complete, with the text as its arguments, is not one.
+fn command_before_text<'a>(
+    text: &'a str,
+    cursor: usize,
+    commands: &[SlashCommand],
+) -> Option<(Range<usize>, &'a str)> {
+    let word = text.split(char::is_whitespace).next()?;
+    let name = word.strip_prefix('/')?;
+    if cursor > word.len() || commands.iter().any(|command| command.name == name) {
+        return None;
+    }
+    let typed = text.get(..cursor).filter(|typed| !typed.is_empty())?;
+    // A chosen command brings a space of its own.
+    let end = cursor + usize::from(text[cursor..].starts_with(' '));
+    Some((0..end, typed))
 }
 
 /// The commands for a composer holding only a command name: `/name`, or

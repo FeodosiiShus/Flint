@@ -2191,6 +2191,67 @@ async fn quitting_keeps_what_was_typed_last(cx: &mut TestAppContext) {
     });
 }
 
+/// The text that would be there after a restart, of the session or of the start page.
+fn saved_draft(window: &mut TestWindow, id: Option<ThreadId>) -> Option<String> {
+    window.cx.executor().advance_clock(STATE_SAVE_DELAY);
+    window.draw();
+    match id {
+        Some(id) => stored(window, id)?.draft,
+        None => window.view.read_with(&window.cx, |this, cx| {
+            Some(this.store.read(cx).window_state()?.draft.clone())
+        }),
+    }
+}
+
+#[gpui::test]
+async fn a_draft_is_kept_without_the_places_of_its_pictures(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |_, _| false);
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(&window.view, Harness::ClaudeCode, "first", &mut window.cx);
+    paste_image(&mut window, b"pixels");
+    window.type_text("fix this, not [Image #7]");
+    assert_eq!(
+        composer_text(&window),
+        "[Image #1] fix this, not [Image #7]"
+    );
+    assert_eq!(
+        saved_draft(&mut window, Some(id)).as_deref(),
+        Some("fix this, not [Image #7]"),
+        "pictures are not kept, but what was typed is"
+    );
+    window.press("enter");
+    assert_eq!(
+        prompts(&launcher).last(),
+        Some(&("[Image #1] fix this, not [Image #7]".to_string(), 1)),
+        "the message itself has its picture"
+    );
+
+    window.press("cmd-n");
+    window.type_text_in_prompt("redo ");
+    paste_image(&mut window, b"pixels");
+    window.type_text("the front page");
+    assert_eq!(prompt_text(&window), "redo [Image #1] the front page");
+    assert_eq!(
+        saved_draft(&mut window, None).as_deref(),
+        Some("redo the front page")
+    );
+}
+
+#[gpui::test]
+async fn a_draft_behind_an_earlier_prompt_is_kept(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
+    let id = add_session(&window.view, Harness::Codex, "first", &mut window.cx);
+    window.type_text("one more thing");
+    window.press("up");
+    assert_eq!(composer_text(&window), "first");
+    assert_eq!(
+        saved_draft(&mut window, Some(id)).as_deref(),
+        Some("one more thing")
+    );
+}
+
 #[gpui::test]
 async fn a_new_session_starts_as_the_one_shown(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
@@ -3630,6 +3691,23 @@ async fn a_message_that_waits_for_a_sign_in_is_kept_as_a_draft(cx: &mut TestAppC
         stored(&window, id).and_then(|stored| stored.draft),
         Some("and third!".to_string()),
         "a message that was sent is no draft"
+    );
+}
+
+#[gpui::test]
+async fn a_message_that_waits_for_a_sign_in_is_kept_without_its_picture(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let signed_out = Arc::new(Mutex::new(false));
+    let mut window = open(app_state, omp_losing_its_account(signed_out.clone()), cx);
+    let id = add_session(&window.view, Harness::Omp, "first", &mut window.cx);
+    *signed_out.lock() = true;
+    paste_image(&mut window, b"pixels");
+    window.type_text("fix this");
+    window.press("enter");
+    assert!(signs_in(&window));
+    assert_eq!(
+        saved_draft(&mut window, Some(id)).as_deref(),
+        Some("fix this")
     );
 }
 

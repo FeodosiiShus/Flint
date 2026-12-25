@@ -1373,10 +1373,13 @@ impl AgentsWindow {
             return;
         }
         let mut drafts = Vec::new();
-        let mut start_page_draft = ComposerDraft::from(self.prompt_editor.read(cx).text(cx));
+        let mut start_page_draft = ComposerDraft::new(
+            self.prompt_editor.read(cx).text(cx),
+            self.prompt_images.clone(),
+        );
         for session in self.sessions.iter().rev() {
             if self.store.read(cx).entry(session.id).is_some() {
-                drafts.push((session.id, session.unsent(cx).text));
+                drafts.push((session.id, session.unsent(cx).text_without_images()));
             } else {
                 // The session is gone with the window, but not what the user wrote there.
                 start_page_draft.append(session.unsent(cx));
@@ -1396,7 +1399,7 @@ impl AgentsWindow {
                 let state = self.store.read(cx).window_state()?;
                 state.folder.clone()
             }),
-            draft: start_page_draft.text,
+            draft: start_page_draft.text_without_images(),
             collapsed_projects,
         };
         self.store.update(cx, |store, cx| {
@@ -4069,8 +4072,9 @@ impl AgentsWindow {
         }
         // What the user is writing goes along to the session that is shown now, and what waited to
         // be sent stays with the one it was written for.
-        self.store
-            .update(cx, |store, cx| store.set_draft(id, left.text, cx));
+        self.store.update(cx, |store, cx| {
+            store.set_draft(id, left.text_without_images(), cx)
+        });
         if let Some(draft) = stored.and_then(|stored| stored.draft) {
             let mut draft = ComposerDraft::from(draft);
             draft.append(typed);

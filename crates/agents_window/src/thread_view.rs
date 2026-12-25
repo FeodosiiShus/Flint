@@ -37,6 +37,7 @@ mod omp_panel;
 mod omp_tools;
 mod permission_prompts;
 mod pictures;
+mod prompt_history;
 mod pulse;
 mod row_menu;
 mod session_controls;
@@ -640,6 +641,8 @@ impl Render for ThreadView {
             .when(!covered, |this| {
                 this.child(
                     self.with_scroll_actions(div())
+                        .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
+                        .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
                         .key_context("AgentThread")
                         .track_focus(&self.transcript_focus)
                         .debug_selector(|| "thread-island".into())
