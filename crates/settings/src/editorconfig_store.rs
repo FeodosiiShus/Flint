@@ -11,7 +11,7 @@ use futures::StreamExt;
 use gpui::{Context, EventEmitter, Task};
 use paths::EDITORCONFIG_NAME;
 use smallvec::SmallVec;
-use std::{path::Path, str::FromStr, sync::Arc};
+use std::{borrow::Cow, path::Path, str::FromStr, sync::Arc};
 use util::rel_path::RelPath;
 
 use crate::{InvalidSettingsError, LocalSettingsPath, WorktreeId, watch_config_file};
@@ -59,6 +59,8 @@ pub struct EditorconfigStore {
 
 #[derive(Default)]
 struct EditorconfigWorktreeState {
+    /// Where the worktree is, to match its files against configs above it.
+    abs_path: Option<Arc<Path>>,
     internal_configs: BTreeMap<Arc<RelPath>, (String, Option<Editorconfig>)>,
     external_config_paths: BTreeSet<Arc<Path>>,
 }
@@ -230,6 +232,7 @@ impl EditorconfigStore {
         {
             return;
         }
+        self.worktree_state.entry(worktree_id).or_default().abs_path = Some(worktree_path.clone());
 
         let task = cx.spawn({
             let fs = fs.clone();
@@ -298,7 +301,9 @@ impl EditorconfigStore {
         cx.spawn(async move |this, cx| {
             let _watcher_task = watcher_task;
             while let Some(content) = config_rx.next().await {
-                let content = Some(content).filter(|c| !c.is_empty());
+                // A deleted config counts as an empty one. Reporting it as removed would drop
+                // this watcher, and the config would be ignored when it comes back.
+                let content = Some(content);
                 let dir_path = dir_path.clone();
                 this.update(cx, |this, cx| {
                     let affected_worktree_ids: Vec<WorktreeId> = this
@@ -344,39 +349,50 @@ impl EditorconfigStore {
         let std_path = for_path.as_std_path();
 
         if !internal_root_config_is_root {
-            for (_, _, parsed_editorconfig) in self.external_configs(for_worktree) {
+            let worktree_path = state.and_then(|state| state.abs_path.as_deref());
+            for (config_dir, _, parsed_editorconfig) in self.external_configs(for_worktree) {
                 if let Some(parsed_editorconfig) = parsed_editorconfig {
+                    let path_from_config =
+                        match worktree_path.and_then(|path| path.strip_prefix(config_dir).ok()) {
+                            Some(prefix) => Cow::Owned(prefix.join(std_path)),
+                            None => Cow::Borrowed(std_path),
+                        };
                     if parsed_editorconfig.is_root {
                         properties = EditorconfigProperties::new();
                     }
                     for section in &parsed_editorconfig.sections {
-                        apply_relevant_properties(section, std_path, &mut properties);
+                        apply_relevant_properties(section, &path_from_config, &mut properties);
                     }
                 }
             }
         }
 
         if let Some(state) = state {
-            let mut internal_configs: SmallVec<[&Editorconfig; 8]> = SmallVec::new();
+            let mut internal_configs: SmallVec<[(&Editorconfig, &RelPath); 8]> = SmallVec::new();
 
             for ancestor in for_path.ancestors() {
                 if let Some((_, parsed)) = state.internal_configs.get(ancestor) {
                     let Some(config) = parsed.as_ref() else {
                         continue;
                     };
-                    internal_configs.push(config);
+                    let path_from_config = for_path.strip_prefix(ancestor).unwrap_or(for_path);
+                    internal_configs.push((config, path_from_config));
                     if config.is_root {
                         break;
                     }
                 }
             }
 
-            for config in internal_configs.into_iter().rev() {
+            for (config, path_from_config) in internal_configs.into_iter().rev() {
                 if config.is_root {
                     properties = EditorconfigProperties::new();
                 }
                 for section in &config.sections {
-                    apply_relevant_properties(section, std_path, &mut properties);
+                    apply_relevant_properties(
+                        section,
+                        path_from_config.as_std_path(),
+                        &mut properties,
+                    );
                 }
             }
         }

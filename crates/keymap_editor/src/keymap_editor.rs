@@ -3602,20 +3602,14 @@ async fn save_keybinding_update(
 
     let updated_keymap_contents = settings::KeymapFile::update_keybinding(
         operation,
-        keymap_contents,
+        keymap_contents.clone(),
         tab_size,
         keyboard_mapper,
         deprecated_aliases,
     )
     .map_err(|err| err.context("Could not save updated keybinding"))?;
-    fs.write(
-        paths::keymap_file().as_path(),
-        updated_keymap_contents.as_bytes(),
-    )
-    .await
-    .context("Failed to write keymap file")?;
-
-    Ok(())
+    settings::KeymapFile::write_updated_keymap_file(fs, keymap_contents, &updated_keymap_contents)
+        .await
 }
 
 async fn remove_keybinding(
@@ -3648,20 +3642,14 @@ async fn remove_keybinding(
 
     let updated_keymap_contents = settings::KeymapFile::update_keybinding(
         operation,
-        keymap_contents,
+        keymap_contents.clone(),
         tab_size,
         keyboard_mapper,
         deprecated_aliases,
     )
     .context("Failed to update keybinding")?;
-    fs.write(
-        paths::keymap_file().as_path(),
-        updated_keymap_contents.as_bytes(),
-    )
-    .await
-    .context("Failed to write keymap file")?;
-
-    Ok(())
+    settings::KeymapFile::write_updated_keymap_file(fs, keymap_contents, &updated_keymap_contents)
+        .await
 }
 
 fn collect_contexts_from_assets() -> Vec<SharedString> {
