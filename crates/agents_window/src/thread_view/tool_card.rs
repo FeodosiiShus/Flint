@@ -1,8 +1,6 @@
 //! How a tool call looks in the transcript, the way Zed draws it: a quiet line for what only
 //! looks things up, and a card for what changes something or needs the user's answer.
 
-use std::path::Path;
-
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{AnyElement, Context, SharedString, Window};
 use theme::ActiveTheme as _;
@@ -125,12 +123,12 @@ impl Timeline {
                         )),
                     })
             });
-        let failed = tool.status == ToolCallStatus::Failed;
+        let went_wrong = tool.status == ToolCallStatus::Failed && tool.failure.is_none();
         let card = if is_card {
             ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
                 .my_1()
                 .overflow_hidden()
-                .when(failed, |this| this.border_dashed())
+                .when(went_wrong, |this| this.border_dashed())
                 .when(needs_answer, |this| {
                     this.border_color(cx.theme().status().warning_border)
                 })
@@ -159,10 +157,19 @@ impl Timeline {
     ) -> AnyElement {
         let colors = cx.theme().colors();
         let key = EntryKey::Tool(tool.id.clone());
-        let trailing = match summary.counts {
-            Some((added, removed)) => Some(line_counts(added, removed)),
-            None => summary.detail.clone().map(tool_detail),
-        };
+        let counts = summary
+            .counts
+            .map(|(added, removed)| line_counts(added, removed));
+        let is_unfinished = tool.status == ToolCallStatus::Failed && tool.failure.is_some();
+        let detail = summary
+            .detail
+            .clone()
+            .filter(|_| counts.is_none() || is_unfinished)
+            .map(|detail| {
+                div()
+                    .debug_selector(move || format!("thread-tool-detail-{index}"))
+                    .child(tool_detail(detail))
+            });
         let label = Label::new(summary.label.clone())
             .size(LabelSize::Default)
             .color(if is_card {
@@ -172,7 +179,7 @@ impl Timeline {
             })
             .truncate();
         let label = match &summary.location {
-            Some(path) => self.render_location(index, path, label, cx),
+            Some(location) => self.render_location(index, location, label, cx),
             None => div().min_w_0().child(label).into_any_element(),
         };
         h_flex()
@@ -206,7 +213,8 @@ impl Timeline {
             .child(self.tool_status_icon(tool, cx))
             .child(label)
             .child(div().flex_1())
-            .children(trailing)
+            .children(detail)
+            .children(counts)
             .when(needs_answer, |this| {
                 this.child(
                     Icon::new(IconName::Warning)
@@ -236,8 +244,17 @@ impl Timeline {
     }
 
     /// The label of a call about one file, which opens that file.
-    fn render_location(&self, index: usize, path: &Path, label: Label, cx: &App) -> AnyElement {
-        let file = PathWithPosition::from_path(self.thread.read(cx).directory.join(path));
+    fn render_location(
+        &self,
+        index: usize,
+        location: &PathWithPosition,
+        label: Label,
+        cx: &App,
+    ) -> AnyElement {
+        let file = PathWithPosition {
+            path: self.thread.read(cx).directory.join(&location.path),
+            ..location.clone()
+        };
         div()
             .id(("tool-location", index))
             .debug_selector(move || format!("thread-tool-location-{index}"))
@@ -259,7 +276,7 @@ impl Timeline {
                 .pulses
                 .icon(tool_icon(tool.kind), IconSize::Small, Color::Muted, cx)
                 .into_any_element(),
-            ToolCallStatus::Failed => Icon::new(IconName::XCircle)
+            ToolCallStatus::Failed if tool.failure.is_none() => Icon::new(IconName::XCircle)
                 .size(IconSize::Small)
                 .color(Color::Muted)
                 .into_any_element(),

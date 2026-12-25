@@ -36,6 +36,7 @@ pub(crate) mod model_picker;
 mod omp_panel;
 mod omp_tools;
 mod permission_prompts;
+mod pictures;
 mod pulse;
 mod row_menu;
 mod session_controls;

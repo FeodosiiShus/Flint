@@ -475,6 +475,8 @@ fn read_ranges_and_answers() {
         raw_input: Some(json!({"html": "<form></form>"})),
         tool_name: Some("ask".into()),
         failure: None,
+        line: None,
+        images: Vec::new(),
         readings: Default::default(),
     };
     assert_eq!(
@@ -1472,6 +1474,8 @@ fn omp_tool(
         raw_input: Some(input),
         tool_name: Some(name.to_string().into()),
         failure: None,
+        line: None,
+        images: Vec::new(),
         readings: Default::default(),
     }
 }
@@ -3062,6 +3066,8 @@ fn omp_subagents_prefer_assignments_and_format_recent_tools() {
             ],
         }})),
         failure: None,
+        line: None,
+        images: Vec::new(),
         readings: Default::default(),
     };
     let subagents = tool.subagents();

@@ -2618,7 +2618,7 @@ impl AgentThread {
             },
             "copy" => {
                 let last_response = self.entries.iter().rev().find_map(|entry| match entry {
-                    ThreadEntry::Assistant { text, .. } => Some(text.clone()),
+                    ThreadEntry::Assistant { text, .. } if !text.is_empty() => Some(text.clone()),
                     _ => None,
                 });
                 match last_response {
