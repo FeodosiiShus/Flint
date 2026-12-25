@@ -353,4 +353,69 @@ mod tests {
             Some(path!("/bin/zsh"))
         );
     }
+
+    /// Captures the environment from a login shell that runs `profile` instead of the user's own
+    /// files. Returns `None` when that takes far too long.
+    #[cfg(unix)]
+    fn capture_with_profile(
+        directory: &Path,
+        profile: &str,
+    ) -> Option<Result<HashMap<String, String>>> {
+        use std::{os::unix::fs::PermissionsExt as _, sync::mpsc, thread, time::Duration};
+
+        let shell = directory.join("sh");
+        std::fs::write(
+            &shell,
+            format!(
+                "#!/bin/sh\ncd '{}'\n{profile}\nprintf '{{\"PATH\": \"/from/the/profile\"}}' >&0\n",
+                directory.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let directory = directory.to_path_buf();
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || sender.send(smol::block_on(capture(shell, &[], directory))));
+        receiver.recv_timeout(Duration::from_secs(20)).ok()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_does_not_wait_for_a_program_that_the_profile_leaves_running() {
+        let directory = tempfile::tempdir().unwrap();
+        let running = directory.path().join("running");
+        std::fs::write(&running, "").unwrap();
+
+        // Like zsh, gives the background program every file that the shell has open. It runs until
+        // the test removes the file.
+        let environment = capture_with_profile(
+            directory.path(),
+            "exec 3>&0\n(while [ -e running ]; do sleep 0.1; done) <&3 &",
+        );
+        assert!(running.exists());
+
+        let environment = environment
+            .expect("the environment was printed, but the background program is still running")
+            .unwrap();
+        assert_eq!(
+            environment.get("PATH").map(String::as_str),
+            Some("/from/the/profile")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_reads_what_a_talkative_profile_prints() {
+        let directory = tempfile::tempdir().unwrap();
+        // More than a pipe holds, so the shell can't go on until someone reads it.
+        let environment =
+            capture_with_profile(directory.path(), "head -c 300000 /dev/zero | tr '\\0' 'x'")
+                .expect("the shell is stuck, because nobody reads what its profile prints")
+                .unwrap();
+        assert_eq!(
+            environment.get("PATH").map(String::as_str),
+            Some("/from/the/profile")
+        );
+    }
 }
