@@ -6391,6 +6391,7 @@ dependencies = [
  "pretty_assertions",
  "project",
  "regex",
+ "release_channel",
  "rope",
  "semver",
  "serde",
