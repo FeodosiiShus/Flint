@@ -462,8 +462,21 @@ impl ThreadView {
         if let Some(inspector) = self.inspector(window, cx) {
             inspector.update(cx, |inspector, cx| inspector.show_changes(cx));
         }
-        self.review_open = true;
+        self.open_review(window, cx);
+    }
+
+    fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.review_open, true) {
+            self.read_review_again(window, cx);
+        }
         cx.notify();
+    }
+
+    /// Files may have changed while the side panel was out of sight.
+    pub(crate) fn read_review_again(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(inspector) = self.review_panel() {
+            inspector.update(cx, |inspector, cx| inspector.read_disk_again(window, cx));
+        }
     }
 
     /// Shows the side panel with the folder's files beside what it shows, or hides the files
@@ -474,8 +487,7 @@ impl ThreadView {
             inspector.update(cx, |inspector, cx| {
                 inspector.request_tree(!hide, window, cx)
             });
-            self.review_open = true;
-            cx.notify();
+            self.open_review(window, cx);
         }
     }
 
