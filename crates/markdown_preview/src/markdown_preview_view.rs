@@ -30,6 +30,7 @@ use ui::utils::WithRemSize;
 use ui::{
     ContextMenu, LinkPreview, ScrollAxes, Scrollbars, WithScrollbar, prelude::*, right_click_menu,
 };
+use url::Url;
 use util::{
     ResultExt,
     markdown::{source_position_from_fragment, split_local_url_fragment},
@@ -607,6 +608,13 @@ fn apply_checkbox_toggle_to_editor(
     });
 }
 
+fn percent_decoded(text: &str) -> SharedString {
+    urlencoding::decode(text)
+        .unwrap_or(Cow::Borrowed(text))
+        .into_owned()
+        .into()
+}
+
 fn handle_url_click(
     url: SharedString,
     preview: &WeakEntity<MarkdownPreview>,
@@ -614,11 +622,12 @@ fn handle_url_click(
     cx: &mut App,
 ) {
     let (path_part, fragment) = split_local_url_fragment(url.as_ref());
+    // Headings are found by their text, but links to them are usually percent-encoded.
+    let fragment = fragment.map(percent_decoded);
 
     if path_part.is_empty() {
-        if let Some(fragment) = fragment {
+        if let Some(slug) = fragment {
             let preview = preview.clone();
-            let slug = SharedString::from(fragment.to_string());
             window.defer(cx, move |_, cx| {
                 if let Some(preview) = preview.upgrade() {
                     let markdown = preview.read(cx).markdown.clone();
@@ -638,7 +647,7 @@ fn handle_url_click(
     let workspace = preview_entity.read(cx).workspace(cx);
     open_preview_url(
         SharedString::from(path_part.to_string()),
-        fragment.map(|fragment| SharedString::from(fragment.to_string())),
+        fragment,
         base_directory,
         preview.clone(),
         workspace,
@@ -707,6 +716,12 @@ fn open_preview_url(
             );
             return;
         }
+    }
+
+    // Only paths are decoded: in a web address `%26` and `&` mean different things.
+    if Url::parse(&url).is_ok_and(|url| url.scheme() != "file") {
+        cx.open_url(&url);
+        return;
     }
 
     workspace.update(cx, |workspace, cx| {
