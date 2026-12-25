@@ -3259,12 +3259,15 @@ async fn omps_tree_stays_in_its_place_while_it_is_read_again(cx: &mut TestAppCon
         });
     });
     set_tree_loading(false, cx);
-    let place = assert_bounds(cx, "omp-tree-entry-0");
+    let places = |cx: &mut VisualTestContext| {
+        ["omp-tree-entry-0", "harness-panel"].map(|name| assert_bounds(cx, name))
+    };
+    let still = places(cx);
 
-    set_tree_loading(true, cx);
-    assert_eq!(assert_bounds(cx, "omp-tree-entry-0"), place);
-    set_tree_loading(false, cx);
-    assert_eq!(assert_bounds(cx, "omp-tree-entry-0"), place);
+    for is_loading in [true, false] {
+        set_tree_loading(is_loading, cx);
+        assert_eq!(places(cx), still, "read again: {is_loading}");
+    }
 }
 
 #[gpui::test]

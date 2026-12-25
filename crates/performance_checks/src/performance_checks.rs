@@ -19,7 +19,7 @@ pub use agents::OpenAgents;
 const LINES_PER_FUNCTION: usize = 8;
 const LINES_PER_CHANGE: usize = 40;
 const CONTEXT_LINE_COUNT: u32 = 3;
-const MAXIMUM_FRAMES_PER_CHARACTER: usize = 10;
+const MAXIMUM_FRAMES_PER_ACTION: usize = 10;
 
 type AppContext = BenchAppContext<'static, 'static>;
 type WindowContext = BenchWindowContext<'static, 'static>;
@@ -125,7 +125,8 @@ impl OpenEditor {
         self
     }
 
-    pub fn type_text(&mut self, text: &str) {
+    pub fn type_text(&mut self, text: &str) -> usize {
+        let mut frame_count = 0;
         for character in text.chars() {
             let mut encoded = [0; 4];
             let character = character.encode_utf8(&mut encoded);
@@ -134,33 +135,23 @@ impl OpenEditor {
                     editor.handle_input(character, window, cx);
                 });
             });
-            self.draw_until_still();
+            frame_count += draw_until_still(&self.app);
         }
+        frame_count
     }
 
-    /// Draws one frame for all that finished in the background since the last one, so that every
-    /// frame that is really needed counts, but not how fast the background threads were.
-    fn draw_until_still(&mut self) {
-        for _ in 0..MAXIMUM_FRAMES_PER_CHARACTER {
-            let has_drawn = self.app.draw_scheduled_frames();
-            self.app.run_until_idle_without_frames();
-            if !has_drawn {
-                return;
-            }
-        }
-        panic!("the editor doesn't stop drawing after a typed character");
-    }
-
-    pub fn scroll(&mut self, frame_count: usize, rows_per_frame: f64) {
-        for frame_index in 1..=frame_count {
+    pub fn scroll(&mut self, step_count: usize, rows_per_step: f64) -> usize {
+        let mut frame_count = 0;
+        for step in 1..=step_count {
             self.window.update(|window, cx| {
                 self.editor.update(cx, |editor, cx| {
-                    let top_row = frame_index as f64 * rows_per_frame;
+                    let top_row = step as f64 * rows_per_step;
                     editor.set_scroll_position(point(0., top_row), window, cx);
                 });
             });
-            self.app.draw_scheduled_frames();
+            frame_count += draw_until_still(&self.app);
         }
+        frame_count
     }
 
     pub fn close(mut self) -> ClosedEditor {
@@ -185,12 +176,29 @@ impl OpenEditor {
     }
 }
 
+/// Draws one frame for all that finished in the background since the last one, so that every frame
+/// that is really needed counts, but not how fast the background threads were. Returns how many
+/// frames that took. The last one draws nothing, it only finds out that there is nothing left.
+fn draw_until_still(app: &AppContext) -> usize {
+    for frame_count in 0..MAXIMUM_FRAMES_PER_ACTION {
+        let has_frame = app.draw_scheduled_frames();
+        app.run_until_idle_without_frames();
+        if !has_frame {
+            return frame_count;
+        }
+    }
+    panic!("the window doesn't stop drawing");
+}
+
 fn start_app() -> AppContext {
     let platform = gpui::bench_platform(None, gpui_platform::bench_text_system());
     let mut app = BenchAppContext::without_bencher(platform);
     app.update(|cx| {
         release_channel::init(semver::Version::new(0, 0, 0), cx);
         settings::init(cx);
+        // Motion and the blinking caret draw as many frames as fit into the time, so no two runs
+        // would do the same work, and a needless redraw would be one of those frames.
+        cx.set_reduce_motion(true);
         SettingsStore::update_global(cx, |store, cx| {
             store
                 .set_user_settings(r#"{ "cursor_blink": false }"#, cx)

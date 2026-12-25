@@ -888,7 +888,44 @@ impl KeymapFile {
         }
     }
 
+    /// Writes a keymap that [`Self::update_keybinding`] returned for `old_contents`. If that also
+    /// brought the keymap to the current format, the old one is backed up first.
+    pub async fn write_updated_keymap_file(
+        fs: &Arc<dyn Fs>,
+        old_contents: String,
+        new_contents: &str,
+    ) -> Result<()> {
+        let was_migrated =
+            migrated_keymap(&old_contents).is_some() && migrated_keymap(new_contents).is_none();
+        if was_migrated {
+            fs.atomic_write(paths::keymap_backup_file().to_path_buf(), old_contents)
+                .await
+                .context("Failed to back up the keymap file")?;
+        }
+        fs.write(paths::keymap_file().as_path(), new_contents.as_bytes())
+            .await
+            .context("Failed to write keymap file")
+    }
+
     pub fn update_keybinding<'a>(
+        operation: KeybindUpdateOperation<'a>,
+        keymap_contents: String,
+        tab_size: usize,
+        keyboard_mapper: &dyn gpui::PlatformKeyboardMapper,
+        deprecated_aliases: &HashMap<&'static str, &'static str>,
+    ) -> Result<String> {
+        crate::settings_store::preserving_crlf(keymap_contents, |keymap_contents| {
+            Self::update_keybinding_inner(
+                operation,
+                keymap_contents,
+                tab_size,
+                keyboard_mapper,
+                deprecated_aliases,
+            )
+        })
+    }
+
+    fn update_keybinding_inner<'a>(
         mut operation: KeybindUpdateOperation<'a>,
         mut keymap_contents: String,
         tab_size: usize,
@@ -927,7 +964,33 @@ impl KeymapFile {
 
         // Sanity check that keymap contents are valid, even though we only use it for Replace.
         // We don't want to modify the file if it's invalid.
-        let keymap = Self::parse(&keymap_contents).context("Failed to parse keymap")?;
+        let mut keymap = Self::parse(&keymap_contents).context("Failed to parse keymap")?;
+
+        // Bindings are loaded from the migrated file, so one written in an old format isn't found.
+        // Only then is the file itself migrated.
+        if let KeybindUpdateOperation::Replace { target, .. }
+        | KeybindUpdateOperation::Remove {
+            target,
+            target_keybind_source: KeybindSource::User,
+        } = &operation
+            && let Some(migrated_contents) = migrated_keymap(&keymap_contents)
+        {
+            let target_action_value = target
+                .action_value()
+                .context("Failed to generate target action JSON value")?;
+            if find_binding(
+                &keymap,
+                target,
+                &target_action_value,
+                keyboard_mapper,
+                deprecated_aliases,
+            )
+            .is_none()
+            {
+                keymap = Self::parse(&migrated_contents).context("Failed to parse keymap")?;
+                keymap_contents = migrated_contents;
+            }
+        }
 
         if let KeybindUpdateOperation::Remove {
             target,
@@ -985,7 +1048,11 @@ impl KeymapFile {
                 keyboard_mapper,
                 deprecated_aliases,
             ) {
-                if target.context == source.context {
+                // Two equal keys in one object would leave only the later one in effect.
+                let new_keystrokes = source.keystrokes_unparsed();
+                let keystrokes_taken_in_section = new_keystrokes != binding_location.keystrokes_str
+                    && binding_location.section_contains(&keymap, &new_keystrokes);
+                if target.context == source.context && !keystrokes_taken_in_section {
                     // if we are only changing the keybinding (common case)
                     // not the context, etc. Then just update the binding in place
 
@@ -1033,9 +1100,10 @@ impl KeymapFile {
                     return Ok(keymap_contents);
                 } else {
                     // if we are replacing one of multiple bindings in a section
-                    // with a context change, remove the existing binding from the
-                    // section, then treat this operation as an add operation of the
-                    // new binding with the updated context.
+                    // with a context change, or with keystrokes that the section
+                    // already uses, remove the existing binding from the section,
+                    // then treat this operation as an add operation of the new
+                    // binding.
 
                     let (replace_range, replace_value) = replace_top_level_array_value_in_json_text(
                         &keymap_contents,
@@ -1277,6 +1345,20 @@ impl KeymapFile {
         }
 
         impl BindingLocation<'_> {
+            fn section_contains(&self, keymap: &KeymapFile, keystrokes: &str) -> bool {
+                let section = &keymap.0[self.index];
+                match self.kind {
+                    BindingKind::Binding => section
+                        .bindings
+                        .as_ref()
+                        .is_some_and(|bindings| bindings.contains_key(keystrokes)),
+                    BindingKind::Unbind => section
+                        .unbind
+                        .as_ref()
+                        .is_some_and(|unbind| unbind.contains_key(keystrokes)),
+                }
+            }
+
             fn is_only_entry_in_section(&self, keymap: &KeymapFile) -> bool {
                 let section = &keymap.0[self.index];
                 let binding_count = section.bindings.as_ref().map_or(0, IndexMap::len);
@@ -1285,6 +1367,11 @@ impl KeymapFile {
             }
         }
     }
+}
+
+/// The keymap in the current format, or `None` if it already is, or can't be migrated.
+fn migrated_keymap(contents: &str) -> Option<String> {
+    migrator::migrate_keymap(contents).ok().flatten()
 }
 
 #[derive(Clone, Debug)]
@@ -1772,6 +1859,100 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn rebinding_to_a_key_used_in_the_same_section_keeps_both_bindings() {
+        check_keymap_update(
+            r#"[
+                {
+                    "bindings": {
+                        "ctrl-a": "zed::SomeAction",
+                        "ctrl-b": "zed::SomeOtherAction"
+                    }
+                }
+            ]"#
+            .unindent(),
+            KeybindUpdateOperation::Replace {
+                target: KeybindUpdateTarget {
+                    keystrokes: &parse_keystrokes("ctrl-a"),
+                    action_name: "zed::SomeAction",
+                    context: None,
+                    action_arguments: None,
+                },
+                source: KeybindUpdateTarget {
+                    keystrokes: &parse_keystrokes("ctrl-b"),
+                    action_name: "zed::SomeAction",
+                    context: None,
+                    action_arguments: None,
+                },
+                target_keybind_source: KeybindSource::User,
+            },
+            r#"[
+                {
+                    "bindings": {
+                        "ctrl-b": "zed::SomeOtherAction"
+                    }
+                },
+                {
+                    "bindings": {
+                        "ctrl-b": "zed::SomeAction"
+                    }
+                }
+            ]"#
+            .unindent(),
+        );
+    }
+
+    #[test]
+    fn rebinding_keeps_line_endings_comments_and_trailing_commas() {
+        let input = r#"[
+            // Mine
+            {
+                "bindings": {
+                    "ctrl-b": "zed::SomeOtherAction", // other
+                    "ctrl-a": "zed::SomeAction",
+                    "ctrl-c": "zed::ThirdAction",
+                },
+            },
+        ]"#
+        .unindent();
+        let expected = r#"[
+            // Mine
+            {
+                "bindings": {
+                    "ctrl-b": "zed::SomeOtherAction", // other
+                    "ctrl-c": "zed::ThirdAction",
+                },
+            },
+            {
+                "bindings": {
+                    "ctrl-b": "zed::SomeAction"
+                }
+            }
+        ]"#
+        .unindent();
+        for line_ending in ["\n", "\r\n"] {
+            check_keymap_update(
+                input.replace('\n', line_ending),
+                KeybindUpdateOperation::Replace {
+                    target: KeybindUpdateTarget {
+                        keystrokes: &parse_keystrokes("ctrl-a"),
+                        action_name: "zed::SomeAction",
+                        context: None,
+                        action_arguments: None,
+                    },
+                    source: KeybindUpdateTarget {
+                        keystrokes: &parse_keystrokes("ctrl-b"),
+                        action_name: "zed::SomeAction",
+                        context: None,
+                        action_arguments: None,
+                    },
+                    target_keybind_source: KeybindSource::User,
+                },
+                expected.replace('\n', line_ending),
+            );
+        }
     }
 
     #[test]
