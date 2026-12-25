@@ -3187,14 +3187,22 @@ impl AgentThread {
     /// The model in use, if it is the one that `/model` was sent with.
     fn current_model_if_called(&self, asked: &str) -> Option<SharedString> {
         let option = self.option(OptionCategory::Model)?;
-        let asked = asked.to_lowercase();
-        let is_asked = |name: &str| name.to_lowercase().contains(&asked);
-        let is_called = is_asked(&option.current)
+        let is_called = is_called(&option.current, asked)
             || option
                 .choices
                 .iter()
-                .any(|choice| choice.value == option.current && is_asked(&choice.name));
+                .any(|choice| choice.value == option.current && is_called(&choice.name, asked));
         is_called.then(|| option.current.clone())
+    }
+
+    /// Whether one of the offered models is the one that `/model` was sent with.
+    fn offers_model_called(&self, asked: &str) -> bool {
+        self.option(OptionCategory::Model).is_some_and(|option| {
+            option
+                .choices
+                .iter()
+                .any(|choice| is_called(&choice.value, asked) || is_called(&choice.name, asked))
+        })
     }
 
     fn begin_option_change(
@@ -3210,8 +3218,8 @@ impl AgentThread {
         let request = self.option_request(option.source, option_id.clone(), value.clone())?;
         let previous = self.choose(&option_id, value.clone())?;
         let previous_picked = self.picked_model.clone();
-        self.sent_model_command = None;
         if self.is_model_option(&option_id) {
+            self.sent_model_command = None;
             self.picked_model = Some(value.clone());
         }
         self.option_changes += 1;
@@ -4006,8 +4014,10 @@ impl AgentThread {
                 let before = model(self);
                 self.replace_config_options(&update.config_options);
                 let after = model(self);
+                // An alias, such as `/model best`, is the name of none of them.
                 if let Some(asked) = &self.sent_model_command
-                    && (before != after || self.current_model_if_called(asked).is_some())
+                    && (self.current_model_if_called(asked).is_some()
+                        || before != after && !self.offers_model_called(asked))
                 {
                     self.picked_model = after;
                     self.sent_model_command = None;
@@ -4848,6 +4858,18 @@ fn asking_value(harness: Harness) -> Option<&'static str> {
         Harness::Omp => Some("default"),
         Harness::ClaudeCode | Harness::Codex => None,
     }
+}
+
+/// Whether `asked` is the name of a model or whole words of it: `opus` is `claude-opus-5-6`, `op`
+/// is not.
+fn is_called(name: &str, asked: &str) -> bool {
+    let (name, asked) = (name.to_lowercase(), asked.to_lowercase());
+    let is_in_word = |next: Option<char>| next.is_some_and(char::is_alphanumeric);
+    !asked.is_empty()
+        && name.match_indices(&asked).any(|(start, found)| {
+            !is_in_word(name[..start].chars().next_back())
+                && !is_in_word(name[start + found.len()..].chars().next())
+        })
 }
 
 fn offers_yolo(option: &ThreadOption) -> bool {

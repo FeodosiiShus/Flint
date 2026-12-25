@@ -471,7 +471,17 @@ impl ComposerArea {
 
     pub(crate) fn draft(&self, cx: &App) -> ComposerDraft {
         if let Some(draft) = &self.prefill_draft {
-            return draft.clone();
+            let text = self.composer.read(cx).text(cx);
+            // A command of Kiro's panel is not kept, but a message typed over it is.
+            if text.starts_with('/') {
+                return draft.clone();
+            }
+            let mut typed = ComposerDraft {
+                text,
+                images: self.pasted_images.clone(),
+            };
+            typed.append(draft.clone());
+            return typed;
         }
         if let Some(draft) = self.draft_behind_recalled_prompt(cx) {
             let mut draft = draft.clone();
