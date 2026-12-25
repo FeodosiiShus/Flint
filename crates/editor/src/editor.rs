@@ -824,7 +824,12 @@ struct GutterHoverButton {
 
 enum CodeActionsForSelection {
     None,
-    Fetching(Shared<Task<Option<ActionFetchReady>>>),
+    Fetching {
+        task: Shared<Task<Option<ActionFetchReady>>>,
+        /// The answer for the previous cursor position. It only decides whether the icon stays:
+        /// a click on it waits for the new answer.
+        previous: Option<ActionFetchReady>,
+    },
     Ready(ActionFetchReady),
 }
 
