@@ -15648,10 +15648,14 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
                 "{revision}"
             );
         }
+        // The name with a newline takes two lines.
+        let process_count = processes
+            .lines()
+            .filter(|line| line.starts_with("-c "))
+            .count();
         assert!(
-            processes.lines().count() <= 6,
-            "git was started {} times:\n{processes}",
-            processes.lines().count()
+            (1..=5).contains(&process_count),
+            "git was started {process_count} times:\n{processes}"
         );
     }
 
