@@ -903,6 +903,43 @@ async fn a_command_sent_during_a_turn_waits_for_its_end(cx: &mut TestAppContext)
     assert_eq!(sent_texts(&launcher), ["first", "/status all"]);
 }
 
+/// omp 19.8 adds what a keyword asks for only to a message that starts a turn. One that it gets
+/// through `_session/steering` stays plain text.
+#[gpui::test]
+async fn a_message_with_a_keyword_sent_during_a_turn_waits_for_a_turn_of_its_own(
+    cx: &mut TestAppContext,
+) {
+    for (harness, text, has_keyword) in [
+        (Harness::Omp, "then orchestrate the tests", true),
+        (Harness::Omp, "ultrathink, workflowz and jevify", true),
+        (Harness::Omp, "chillax", true),
+        (Harness::Omp, "what does `orchestrate` do?", false),
+        (Harness::Omp, "Ultrathink", false),
+        (Harness::ClaudeCode, "Ultrathink about it", true),
+        (Harness::ClaudeCode, "ultracode the rest", true),
+        (Harness::ClaudeCode, "think about it", false),
+        (Harness::Codex, "ultrathink", false),
+    ] {
+        let launcher = steering_agent("injected");
+        let thread = start_with(harness, None, None, &launcher, cx);
+        cx.run_until_parked();
+        send(&thread, "first", cx);
+        send(&thread, text, cx);
+        let joined = requests(&launcher, "_session/steering").len();
+        if !has_keyword {
+            assert_eq!(joined, 1, "{harness:?} takes {text:?} at once");
+            continue;
+        }
+        assert_eq!(
+            joined, 0,
+            "{harness:?} would not notice the keyword in {text:?}"
+        );
+        assert_eq!(queued(&thread, cx), [text]);
+        end_turn(&launcher, cx);
+        assert_eq!(sent_texts(&launcher), ["first", text]);
+    }
+}
+
 fn agent_that_steers_late() -> (Arc<FakeLauncher>, Arc<Mutex<Option<Value>>>) {
     let steering = Arc::new(Mutex::new(None));
     let launcher = agent({
