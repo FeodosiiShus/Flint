@@ -107,9 +107,18 @@ impl EditorPreview {
     }
 
     fn clear(&mut self) {
+        self.pending_update = Task::ready(());
         let mut message = HighlightedTextBuilder::default();
         message.push_plain("No results to preview");
         self.message = Some(message.build());
+    }
+
+    /// Without this the preview would go on showing the file that was selected before.
+    fn show_unavailable(&mut self, cx: &mut Context<Self>) {
+        let mut message = HighlightedTextBuilder::default();
+        message.push_plain("No preview available");
+        self.message = Some(message.build());
+        cx.notify();
     }
 
     fn update(&mut self, update: PreviewUpdate, window: &mut Window, cx: &mut Context<Self>) {
@@ -117,6 +126,7 @@ impl EditorPreview {
             source,
             match_location: highlight,
         } = update;
+        self.pending_update = Task::ready(());
 
         match source {
             PreviewSource::Path(abs_path) => {
@@ -158,6 +168,7 @@ impl EditorPreview {
 
         self.pending_update = cx.spawn_in(window, async move |this, cx| {
             let Some(buffer) = open_task.await.log_err() else {
+                this.update(cx, |this, cx| this.show_unavailable(cx)).ok();
                 return;
             };
             this.update_in(cx, |this, window, cx| {
@@ -175,6 +186,7 @@ impl EditorPreview {
 
         self.pending_update = cx.spawn_in(window, async move |this, cx| {
             let Some(buffer) = open_task.await.log_err() else {
+                this.update(cx, |this, cx| this.show_unavailable(cx)).ok();
                 return;
             };
             this.update_in(cx, |this, window, cx| {
