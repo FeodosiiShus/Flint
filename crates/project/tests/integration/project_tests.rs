@@ -10136,50 +10136,68 @@ async fn test_typing_while_a_changed_file_is_read_is_kept(cx: &mut gpui::TestApp
     fs.insert_tree(path!("/dir"), json!({})).await;
     let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
 
-    let mut typed_before_reload = 0;
-    let mut typed_after_reload = 0;
-    // The user can type after any step of noticing the change, reading the file and comparing it.
-    for steps in 0..60 {
-        let path = Path::new(path!("/dir")).join(format!("file{steps}"));
-        fs.insert_file(&path, b"one\ntwo\nthree\n".to_vec()).await;
-        cx.run_until_parked();
-        let buffer = project
-            .update(cx, |project, cx| project.open_local_buffer(&path, cx))
-            .await
-            .unwrap();
-        cx.run_until_parked();
+    // Typed in the first line, which nobody else changes, and in the line that is rewritten.
+    for (position, name) in [(0, "elsewhere"), (10, "same_line")] {
+        let mut typed_while_reading = 0;
+        let mut typed_after_reload = 0;
+        // The user can type after any step of noticing the change, reading and comparing the file.
+        for steps in 0..60 {
+            let path = Path::new(path!("/dir")).join(format!("{name}{steps}"));
+            fs.insert_file(&path, b"one\ntwo\nthree\n".to_vec()).await;
+            cx.run_until_parked();
+            let buffer = project
+                .update(cx, |project, cx| project.open_local_buffer(&path, cx))
+                .await
+                .unwrap();
+            cx.run_until_parked();
 
-        fs.insert_file(&path, b"one\ntwo\nTHREE\n".to_vec()).await;
-        for _ in 0..steps {
-            cx.executor().tick();
-        }
-        let was_reloaded = buffer.update(cx, |buffer, cx| {
-            let was_reloaded = buffer.text().contains("THREE");
-            buffer.edit([(0..0, "typed ")], None, cx);
-            was_reloaded
-        });
-        cx.run_until_parked();
-
-        buffer.read_with(cx, |buffer, _| {
-            assert!(buffer.is_dirty(), "after {steps} steps");
-            if was_reloaded {
-                typed_after_reload += 1;
-                assert_eq!(buffer.text(), "typed one\ntwo\nTHREE\n");
-                assert!(!buffer.has_conflict());
-            } else {
-                typed_before_reload += 1;
-                assert_eq!(
-                    buffer.text(),
-                    "typed one\ntwo\nthree\n",
-                    "after {steps} steps"
-                );
-                assert!(buffer.has_conflict(), "after {steps} steps");
+            fs.insert_file(&path, b"one\ntwo\nTHREE\n".to_vec()).await;
+            for _ in 0..steps {
+                cx.executor().tick();
             }
-        });
-        assert_eq!(fs.load(&path).await.unwrap(), "one\ntwo\nTHREE\n");
+            let (was_noticed, was_reloaded) = buffer.update(cx, |buffer, cx| {
+                let was_noticed =
+                    buffer.file().unwrap().disk_state().mtime() != buffer.saved_mtime();
+                let was_reloaded = buffer.text().contains("THREE");
+                buffer.edit([(position..position, "typed ")], None, cx);
+                (was_noticed, was_reloaded)
+            });
+            cx.run_until_parked();
+
+            let context = format!("typed {name} after {steps} steps");
+            buffer.read_with(cx, |buffer, _| {
+                assert!(buffer.text().contains("typed "), "{context}");
+                assert!(buffer.is_dirty(), "{context}");
+                if was_reloaded {
+                    typed_after_reload += 1;
+                    assert!(!buffer.has_conflict(), "{context}");
+                } else if was_noticed && name == "elsewhere" {
+                    typed_while_reading += 1;
+                    assert_eq!(buffer.text(), "typed one\ntwo\nTHREE\n", "{context}");
+                    assert!(!buffer.has_conflict(), "{context}");
+                } else {
+                    typed_while_reading += usize::from(was_noticed);
+                    assert!(buffer.text().ends_with("three\n"), "{context}");
+                    assert!(buffer.has_conflict(), "{context}");
+                }
+            });
+            assert_eq!(fs.load(&path).await.unwrap(), "one\ntwo\nTHREE\n");
+
+            if was_noticed && name == "elsewhere" {
+                project
+                    .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    fs.load(&path).await.unwrap(),
+                    "typed one\ntwo\nTHREE\n",
+                    "{context}"
+                );
+            }
+        }
+        assert!(typed_while_reading > 0, "{name}");
+        assert!(typed_after_reload > 0, "{name}: every step was tried");
     }
-    assert!(typed_before_reload > 0);
-    assert!(typed_after_reload > 0, "every step of the reload was tried");
 }
 
 #[gpui::test]

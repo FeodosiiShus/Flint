@@ -4440,6 +4440,22 @@ mod tests {
         wait_for_autosave(cx);
         assert_eq!(file_on_disk(&app_state).await, original);
 
+        // A program that hasn't written everything yet.
+        write(&original[..original.len() / 2]).await;
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        write(&formatted).await;
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), formatted));
+        assert_eq!(visible_position(&editor, cx), position);
+
+        // Removing the end of a file for good.
+        write(&original).await;
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), original));
+
         write("").await;
         cx.executor().advance_clock(Duration::from_secs(2));
         cx.run_until_parked();
