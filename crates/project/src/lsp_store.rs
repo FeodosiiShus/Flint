@@ -9450,7 +9450,7 @@ impl LspStore {
         };
         lsp_store.update(cx, |lsp_store, cx| {
             let diagnostics = match document_version {
-                Some(version) => lsp_store.diagnostics_on_unchanged_lines(
+                Some(version) => lsp_store.move_diagnostics_to_current_text(
                     &buffer,
                     pull.server_id,
                     version,
@@ -9459,13 +9459,14 @@ impl LspStore {
                 ),
                 None => diagnostics,
             };
-            lsp_store.apply_pulled_diagnostics(&buffer, document_version, diagnostics, cx);
+            lsp_store.apply_pulled_diagnostics(diagnostics, cx);
         })
     }
 
-    /// Leaves out the problems of the lines that were edited since the document had `version`:
-    /// they may be fixed already, and would mark text that the server has never seen.
-    fn diagnostics_on_unchanged_lines(
+    /// Moves the problems that were found when the document had `version` to where their lines are
+    /// now. Those on lines that were edited since are left out: they may be fixed already, and
+    /// would mark text that the server has never seen.
+    fn move_diagnostics_to_current_text(
         &self,
         buffer: &Entity<Buffer>,
         server_id: LanguageServerId,
@@ -9502,12 +9503,18 @@ impl LspStore {
             } = response
                 && *uri == buffer_uri
             {
-                diagnostics.retain(|diagnostic| {
-                    lines_are_unchanged(
+                diagnostics.retain_mut(|diagnostic| {
+                    let range = &mut diagnostic.range;
+                    let Some(new_row) = new_row_of_unchanged_lines(
                         checked_text,
                         &current_text,
-                        diagnostic.range.start.line..diagnostic.range.end.line,
-                    )
+                        range.start.line..range.end.line,
+                    ) else {
+                        return false;
+                    };
+                    range.end.line = new_row + range.end.line.saturating_sub(range.start.line);
+                    range.start.line = new_row;
+                    true
                 });
             }
         }
@@ -9516,13 +9523,9 @@ impl LspStore {
 
     fn apply_pulled_diagnostics(
         &mut self,
-        buffer: &Entity<Buffer>,
-        document_version: Option<i32>,
         diagnostics: Vec<LspPullDiagnostics>,
         cx: &mut Context<Self>,
     ) {
-        let buffer_uri = File::from_dyn(buffer.read(cx).file())
-            .and_then(|file| file_path_to_lsp_url(&file.as_local()?.abs_path(cx)).log_err());
         let mut unchanged_buffers = HashMap::default();
         let server_diagnostics_updates = diagnostics
             .into_iter()
@@ -9561,11 +9564,6 @@ impl LspStore {
                             .unwrap_or(&[])
                             .to_vec(),
                     );
-                    let version = document_version.filter(|_| {
-                        buffer_uri
-                            .as_ref()
-                            .is_some_and(|buffer_uri| *buffer_uri == uri)
-                    });
                     acc.entry(server_id)
                         .or_insert_with(HashMap::default)
                         .entry(new_registration_id.clone())
@@ -9575,7 +9573,7 @@ impl LspStore {
                             diagnostics: lsp::PublishDiagnosticsParams {
                                 uri,
                                 diagnostics,
-                                version,
+                                version: None,
                             },
                             result_id: result_id.map(SharedString::new),
                             disk_based_sources,
@@ -17605,24 +17603,29 @@ fn user_dotnet_root(home_dir: &Path) -> PathBuf {
     home_dir.join(".dotnet")
 }
 
-/// Whether the lines from the first to the last row have the same text in both snapshots of a
-/// buffer, wherever they are now.
-fn lines_are_unchanged(
+/// Where the lines from the first to the last row start in the new snapshot of a buffer, `None` if
+/// their text is different there.
+fn new_row_of_unchanged_lines(
     old_text: &TextBufferSnapshot,
     new_text: &TextBufferSnapshot,
     rows: Range<u32>,
-) -> bool {
+) -> Option<u32> {
     let last_row = old_text.max_point().row;
-    let start = Point::new(rows.start.min(last_row), 0);
     let end_row = rows.end.min(last_row);
+    let start = Point::new(rows.start.min(end_row), 0);
     let end = Point::new(end_row, old_text.line_len(end_row));
-    let new_start = old_text.anchor_after(start).to_point(new_text);
-    let new_end = old_text.anchor_before(end).to_point(new_text);
-    let new_lines =
-        Point::new(new_start.row, 0)..Point::new(new_end.row, new_text.line_len(new_end.row));
-    new_lines.start <= new_lines.end
-        && old_text.text_for_range(start..end).collect::<String>()
-            == new_text.text_for_range(new_lines).collect::<String>()
+    let new_start_row = old_text.anchor_after(start).to_point(new_text).row;
+    let new_end_row = old_text.anchor_before(end).to_point(new_text).row;
+    if new_start_row > new_end_row {
+        return None;
+    }
+    let new_start = Point::new(new_start_row, 0);
+    let new_end = Point::new(new_end_row, new_text.line_len(new_end_row));
+    let is_unchanged = old_text.text_for_range(start..end).collect::<String>()
+        == new_text
+            .text_for_range(new_start..new_end)
+            .collect::<String>();
+    is_unchanged.then_some(new_start_row)
 }
 
 fn server_pulls_diagnostics_only_on_save(
