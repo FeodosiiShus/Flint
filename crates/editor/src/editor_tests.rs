@@ -34712,6 +34712,69 @@ async fn test_restore_hunk_keeps_other_lines_in_index(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_restore_twice_before_diff_is_recalculated(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let head_text = indoc! {"
+        one
+        two
+        three
+        four
+        five
+    "};
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text(head_text);
+    cx.set_index_text(head_text);
+    cx.set_state(indoc! {"
+        ˇone
+        three
+        FOUR
+        five
+        added
+    "});
+    cx.run_until_parked();
+
+    cx.update_editor(|editor, window, cx| {
+        editor.select_all(&SelectAll, window, cx);
+        editor.git_restore(&Default::default(), window, cx);
+        assert_eq!(editor.text(cx), head_text);
+        editor.git_restore(&Default::default(), window, cx);
+        assert_eq!(editor.text(cx), head_text);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.buffer_text(), head_text);
+    cx.assert_index_text(Some(head_text));
+}
+
+#[gpui::test]
+async fn test_restore_hunk_right_after_joining_it_with_next_line(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let head_text = indoc! {"
+        one
+        two
+        three
+        four
+    "};
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text(head_text);
+    cx.set_index_text(head_text);
+
+    for state in ["one\nTWO\nˇthree\nfour\n", "one\nˇthree\nfour\n"] {
+        cx.set_state(state);
+        cx.run_until_parked();
+        cx.update_editor(|editor, window, cx| {
+            editor.backspace(&Backspace, window, cx);
+            editor.git_restore(&Default::default(), window, cx);
+            assert_eq!(editor.text(cx), head_text);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.buffer_text(), head_text);
+        cx.assert_index_text(Some(head_text));
+    }
+}
+
+#[gpui::test]
 fn test_crease_insertion_and_rendering(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
