@@ -105,6 +105,19 @@ There is no extension marketplace. Other extensions can be installed from a fold
 
 Each project, and each worktree, runs its own servers. Folders opened together in one project share a server where they can; ESLint always runs once per folder. Closing the project's tab stops them. The [Language Services](tool-windows.md#language-services) tool window shows how much memory each one uses.
 
+Switching to another project for a moment stops nothing. The servers of a project in a background tab stop after 10 minutes, and `rust-analyzer`, `jdtls` and Roslyn after two hours, because they take long to load a project again. These slow servers stop earlier, but not in the first 10 minutes, when more than two of them run in background tabs or when macOS runs short of memory; the tabs that you left longest ago lose theirs first. Tabs that Flint restored at startup start theirs when you first open them. The problems found so far stay, and Project Diagnostics shows "Checking again…" until the servers have confirmed them, or "May be outdated" if a server failed or needs unusually long. Servers keep running while they index, while a request is unanswered or while a file has unsaved changes, and up to five minutes longer while files change on disk. ESLint needs some seconds to load a project again; oxlint is faster in projects that use it.
+
+To change the 10 minutes, which also changes the two hours in proportion, or to keep all servers running with `0`:
+
+```json
+{
+  "global_lsp_settings": {
+    "stop_in_background_after_minutes": 30,
+    "max_slow_servers_in_background": 1
+  }
+}
+```
+
 | Server   | Default limit                                                                                         | How to change it                                                            |
 | -------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
 | `tsgo`   | A quarter of the Mac's memory, between 2 and 8 GiB. Above it the server gets slower but keeps working | `lsp.tsgo.binary.env.GOMEMLIMIT`, for example `"6GiB"`                      |

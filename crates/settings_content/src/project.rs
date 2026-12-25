@@ -435,6 +435,16 @@ pub struct GlobalLspSettingsContent {
     /// Default: `20000`
     #[schemars(range(min = 1))]
     pub max_buffer_line_length: Option<u32>,
+    /// How many minutes the language servers of a project keep running after its tab goes to the background.
+    /// They start again when the tab is shown. A value of `0` keeps them running.
+    ///
+    /// Default: `10`
+    pub stop_in_background_after_minutes: Option<u64>,
+    /// How many servers that take long to load a project (rust-analyzer, jdtls, Roslyn) may run in background projects at the same time.
+    /// Those of the projects that were not shown for longest are stopped first, but none before `stop_in_background_after_minutes`.
+    ///
+    /// Default: `2`
+    pub max_slow_servers_in_background: Option<u64>,
     /// Settings for language server notifications
     pub notifications: Option<LspNotificationSettingsContent>,
     /// Rules for rendering LSP semantic tokens.

@@ -2319,6 +2319,17 @@
     //
     // Default: 20000
     "max_buffer_line_length": 20000,
+    // How many minutes the language servers of a project keep running after its tab goes to the
+    // background. They start again when the tab is shown. A value of 0 keeps them running.
+    //
+    // Default: 10
+    "stop_in_background_after_minutes": 10,
+    // How many servers that take long to load a project (rust-analyzer, jdtls, Roslyn) may run in
+    // background projects at the same time. Those of the projects that were not shown for longest
+    // are stopped first, but none before `stop_in_background_after_minutes`.
+    //
+    // Default: 2
+    "max_slow_servers_in_background": 2,
     "notifications": {
       // Timeout in milliseconds for automatically dismissing language server notifications.
       // Set to 0 to disable auto-dismiss.

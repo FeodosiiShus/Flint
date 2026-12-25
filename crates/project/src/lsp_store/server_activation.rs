@@ -221,6 +221,10 @@ impl ServerActivationGate {
         previous != resolved || entry.stale
     }
 
+    pub(crate) fn is_probing(&self) -> bool {
+        self.entries.lock().values().any(|entry| entry.probing)
+    }
+
     pub(crate) fn forget_worktree(&self, worktree_id: WorktreeId) {
         self.entries
             .lock()

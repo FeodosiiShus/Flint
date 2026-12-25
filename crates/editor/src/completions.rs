@@ -1060,6 +1060,7 @@ impl Editor {
                     range: language::Anchor::min_min_range_for_buffer(buffer.remote_id()),
                     lsp_action: LspAction::Command(lsp_command.clone()),
                     resolved: false,
+                    open_buffer_versions: None,
                 })
             } else {
                 None

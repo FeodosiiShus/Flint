@@ -2,7 +2,7 @@
 
 ## Several projects in one window
 
-One Flint window can hold several projects, each as a tab in the title bar. A Git worktree is a project of its own. Opening a folder adds a tab to the current window, whether you use File → Open…, Open Recent, `flint <folder>` or Finder. Projects in background tabs keep their editors, terminals and language servers running.
+One Flint window can hold several projects, each as a tab in the title bar. A Git worktree is a project of its own. Opening a folder adds a tab to the current window, whether you use File → Open…, Open Recent, `flint <folder>` or Finder. Projects in background tabs keep their editors and terminals running. Their [language servers stop](languages.md#memory) after a while and start again when you open the tab.
 
 | Action                   | How                                 |
 | ------------------------ | ----------------------------------- |

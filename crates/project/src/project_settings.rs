@@ -120,6 +120,15 @@ pub struct GlobalLspSettings {
     ///
     /// Default: `20000`
     pub max_buffer_line_length: u32,
+    /// How many minutes the language servers of a project keep running after its tab goes to the background.
+    /// A value of `0` keeps them running.
+    ///
+    /// Default: `10`
+    pub stop_in_background_after_minutes: u64,
+    /// How many servers that take long to load a project (rust-analyzer, jdtls, Roslyn) may run in background projects at the same time.
+    ///
+    /// Default: `2`
+    pub max_slow_servers_in_background: u64,
     pub notifications: LspNotificationSettings,
 
     /// Rules for highlighting semantic tokens.
@@ -131,6 +140,8 @@ impl Default for GlobalLspSettings {
         Self {
             request_timeout: DEFAULT_LSP_REQUEST_TIMEOUT_SECS,
             max_buffer_line_length: 20_000,
+            stop_in_background_after_minutes: 10,
+            max_slow_servers_in_background: 2,
             notifications: LspNotificationSettings::default(),
             semantic_token_rules: SemanticTokenRules::default(),
         }
@@ -138,6 +149,13 @@ impl Default for GlobalLspSettings {
 }
 
 impl GlobalLspSettings {
+    /// How long the servers of a project in the background keep running, `None` if they are
+    /// never stopped.
+    pub fn background_timeout(&self) -> Option<Duration> {
+        (self.stop_in_background_after_minutes > 0)
+            .then(|| Duration::from_secs(self.stop_in_background_after_minutes.saturating_mul(60)))
+    }
+
     /// Returns the timeout duration for LSP-related interactions, or Duration::ZERO if no timeout should be applied.
     /// Zero durations are treated as no timeout by language servers, so code using this in an async context can
     /// simply call unwrap_or_default.
@@ -561,6 +579,18 @@ impl Settings for ProjectSettings {
                     .as_ref()
                     .unwrap()
                     .max_buffer_line_length
+                    .unwrap(),
+                stop_in_background_after_minutes: content
+                    .global_lsp_settings
+                    .as_ref()
+                    .unwrap()
+                    .stop_in_background_after_minutes
+                    .unwrap(),
+                max_slow_servers_in_background: content
+                    .global_lsp_settings
+                    .as_ref()
+                    .unwrap()
+                    .max_slow_servers_in_background
                     .unwrap(),
                 notifications: LspNotificationSettings {
                     dismiss_timeout_ms: content
