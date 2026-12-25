@@ -1546,18 +1546,17 @@ async fn test_history_items_uniqueness_for_multiple_worktree(cx: &mut TestAppCon
             "Should have exactly 1 search match (the other package.json)"
         );
 
-        if let Match::History { path, .. } = &matches[0] {
-            assert_eq!(path.project.worktree_id, worktree_id1);
-            assert_eq!(path.project.path.as_ref(), rel_path("package.json"));
-        }
-
-        if let Match::Search(path_match) = &matches[1] {
-            assert_eq!(
-                WorktreeId::from_usize(path_match.0.worktree_id),
-                worktree_id2
-            );
-            assert_eq!(path_match.0.path.as_ref(), rel_path("package.json"));
-        }
+        let [Match::History { path, .. }, Match::Search(path_match), ..] = matches.as_slice()
+        else {
+            panic!("the file from the history must come first: {matches:?}");
+        };
+        assert_eq!(path.project.worktree_id, worktree_id1);
+        assert_eq!(path.project.path.as_ref(), rel_path("package.json"));
+        assert_eq!(
+            WorktreeId::from_usize(path_match.0.worktree_id),
+            worktree_id2
+        );
+        assert_eq!(path_match.0.path.as_ref(), rel_path("package.json"));
     });
 }
 
