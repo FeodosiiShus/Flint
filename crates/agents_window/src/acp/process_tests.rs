@@ -277,6 +277,21 @@ async fn a_missing_program_fails_to_start_with_its_name(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn a_deleted_folder_is_named_when_the_agent_cannot_run_there(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let deleted = folder.path().join("deleted");
+    let error = ProcessLauncher::new(AgentProcesses::default(), None)
+        .launch(&shell("true", &[]), &deleted, &cx.executor())
+        .err()
+        .expect("there is no folder to run in");
+    let error = format!("{error:#}");
+    assert!(
+        error.starts_with(&format!("{} is gone", deleted.display())),
+        "{error}"
+    );
+}
+
+#[gpui::test]
 async fn dropping_the_agent_stops_what_it_started(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let pid_file = folder.path().join("pids");

@@ -1469,10 +1469,12 @@ impl AgentThread {
         self.joining_messages.clear();
         self.followed_changes = Default::default();
         let user_images = self.entries.take_user_images();
+        let answer_images = self.entries.take_answer_images();
         let message_speeds = self.entries.take_message_speeds();
         super::TranscriptState {
             entries: self.entries.take(),
             user_images,
+            answer_images,
             message_speeds,
             plan: std::mem::take(&mut self.plan),
             permissions: std::mem::take(&mut self.permissions),
@@ -1499,6 +1501,7 @@ impl AgentThread {
     pub(in crate::thread) fn restore_transcript(&mut self, state: super::TranscriptState) {
         self.entries.replace(state.entries);
         self.entries.replace_user_images(state.user_images);
+        self.entries.replace_answer_images(state.answer_images);
         self.entries.replace_message_speeds(state.message_speeds);
         self.plan = state.plan;
         self.permissions = state.permissions;

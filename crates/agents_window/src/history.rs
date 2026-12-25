@@ -434,21 +434,27 @@ impl HistoryView {
     fn row_menu(
         &self,
         id: ThreadId,
+        is_archived: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ContextMenu> {
         let history = cx.weak_entity();
         ContextMenu::build(window, cx, move |menu, _, _| {
             let open = history.clone();
-            let restore = history.clone();
+            let move_session = history.clone();
             let delete = history.clone();
+            let (move_label, move_event) = if is_archived {
+                ("Restore", HistoryEvent::Restore(id))
+            } else {
+                ("Archive", HistoryEvent::Archive(id))
+            };
             menu.entry("Open", None, move |_, cx| {
                 open.update(cx, |this, cx| this.request(HistoryEvent::Open(id), cx))
                     .ok();
             })
-            .entry("Restore", None, move |_, cx| {
-                restore
-                    .update(cx, |this, cx| this.request(HistoryEvent::Restore(id), cx))
+            .entry(move_label, None, move |_, cx| {
+                move_session
+                    .update(cx, |this, cx| this.request(move_event, cx))
                     .ok();
             })
             .separator()
@@ -493,6 +499,7 @@ impl HistoryView {
             })
             .on_click(cx.listener(move |this, _, _, cx| this.request(HistoryEvent::Open(id), cx)));
         let history = cx.weak_entity();
+        let is_archived = row.is_archived;
         div()
             .px_2()
             .pb_px()
@@ -505,7 +512,7 @@ impl HistoryView {
                     })
                     .maybe_menu(move |window, cx| {
                         history
-                            .update(cx, |this, cx| this.row_menu(id, window, cx))
+                            .update(cx, |this, cx| this.row_menu(id, is_archived, window, cx))
                             .ok()
                     }),
             )
