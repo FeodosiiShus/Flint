@@ -485,7 +485,17 @@ impl Timeline {
         if tool.kind != ToolKind::SwitchMode {
             return;
         }
-        let Some(plan) = tool.output.clone().filter(|plan| !plan.trim().is_empty()) else {
+        // The output of a refused plan is what the agent tells its model about the refusal.
+        let proposed = tool
+            .raw_input
+            .as_ref()
+            .and_then(|input| input.get("plan"))
+            .and_then(|plan| plan.as_str())
+            .map(|plan| SharedString::from(plan.to_string()));
+        let Some(plan) = proposed
+            .or_else(|| tool.output.clone())
+            .filter(|plan| !plan.trim().is_empty())
+        else {
             return;
         };
         let key = (EntryKey::Tool(tool.id.clone()), CardPart::Plan);
