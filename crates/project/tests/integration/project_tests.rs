@@ -10428,6 +10428,8 @@ async fn test_typing_while_a_changed_file_is_read_is_kept(cx: &mut gpui::TestApp
 
     // Typed in the first line, which nobody else changes, and in the line that is rewritten.
     for (position, name) in [(0, "elsewhere"), (10, "same_line")] {
+        let mut typed_in_old_text = "one\ntwo\nthree\n".to_string();
+        typed_in_old_text.insert_str(position, "typed ");
         let mut typed_while_reading = 0;
         let mut typed_after_reload = 0;
         // The user can type after any step of noticing the change, reading and comparing the file.
@@ -10467,7 +10469,7 @@ async fn test_typing_while_a_changed_file_is_read_is_kept(cx: &mut gpui::TestApp
                     assert!(!buffer.has_conflict(), "{context}");
                 } else {
                     typed_while_reading += usize::from(was_noticed);
-                    assert!(buffer.text().ends_with("three\n"), "{context}");
+                    assert_eq!(buffer.text(), typed_in_old_text, "{context}");
                     assert!(buffer.has_conflict(), "{context}");
                 }
             });
