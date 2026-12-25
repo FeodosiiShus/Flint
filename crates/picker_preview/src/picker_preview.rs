@@ -433,7 +433,8 @@ mod tests {
         })
     }
 
-    #[gpui::test]
+    // The seeds let the file selected first finish before and after the other one.
+    #[gpui::test(iterations = 10)]
     async fn the_file_selected_last_is_shown(cx: &mut TestAppContext) {
         let (preview, cx) = open_preview(cx).await;
         assert_eq!(shown(&preview, cx), "No results to preview");
@@ -442,6 +443,15 @@ mod tests {
         select(&preview, file(path!("/project/second.txt")), cx);
         cx.run_until_parked();
         assert_eq!(shown(&preview, cx), "second file");
+
+        select(&preview, file(path!("/project/image.bin")), cx);
+        select(&preview, file(path!("/project/first.txt")), cx);
+        cx.run_until_parked();
+        assert_eq!(
+            shown(&preview, cx),
+            "first file",
+            "a file that fails to open is not selected any more"
+        );
     }
 
     #[gpui::test]
