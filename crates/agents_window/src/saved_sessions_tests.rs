@@ -454,8 +454,14 @@ async fn a_session_whose_folder_is_gone_says_so(cx: &mut TestAppContext) {
     .await
     .expect("the folder is removed");
     window.click(&row(id));
-    assert!(window.bounds("agents-session-problem").is_some());
+    let kept = ["user: fix the build", "agent: It builds again."];
+    assert_eq!(shown(&window), kept, "what was said can still be read");
+    window.expect_bounds("timeline-row-0");
+    window.expect_bounds("thread-failure");
+    assert!(matches!(status(&window), Some(ThreadStatus::Failed(reason))
+            if reason.contains("/code/app is gone")));
     assert_eq!(launch_count(&launcher), 0);
+    window.type_text("and the tests");
 
     window
         .app_state
@@ -463,9 +469,11 @@ async fn a_session_whose_folder_is_gone_says_so(cx: &mut TestAppContext) {
         .as_fake()
         .insert_tree("/code/app", json!({"main.rs": ""}))
         .await;
-    window.click("retry-session-load");
-    assert_eq!(window.bounds("agents-session-problem"), None);
+    window.click("retry-session");
+    assert_eq!(window.bounds("thread-failure"), None);
     assert_eq!(status(&window), Some(ThreadStatus::Idle));
+    assert_eq!(transcript(&window), kept);
+    assert_eq!(composer_text(&window), "and the tests");
 }
 
 #[gpui::test]
@@ -480,7 +488,14 @@ async fn a_session_whose_harness_is_gone_says_so(cx: &mut TestAppContext) {
         }
     });
     window.click(&row(id));
-    assert!(window.bounds("agents-session-problem").is_some());
+    assert_eq!(
+        shown(&window),
+        ["user: fix the build", "agent: It builds again."],
+        "what was said can still be read"
+    );
+    window.expect_bounds("thread-failure");
+    assert!(matches!(status(&window), Some(ThreadStatus::Failed(reason))
+            if reason.contains("Codex was not found")));
 
     window.click("CLOSE_BUTTON-close-session");
     assert_eq!(
@@ -492,6 +507,54 @@ async fn a_session_whose_harness_is_gone_says_so(cx: &mut TestAppContext) {
     install_every_harness(&mut window);
     assert!(stored(&window, id).is_some_and(|stored| stored.archived));
     assert_eq!(launch_count(&launcher), 0);
+}
+
+#[gpui::test]
+async fn retry_opens_a_session_whose_harness_is_installed_again(cx: &mut TestAppContext) {
+    let launcher = agent(Harness::Codex, |_, _| false);
+    let (mut window, id) = restarted(Harness::Codex, launcher.clone(), cx).await;
+    window.view.update(&mut window.cx, |this, _| {
+        for (_, command) in &mut this.installed {
+            *command = None;
+        }
+    });
+    window.click(&row(id));
+    window.type_text("and the tests");
+    window.click("retry-session");
+    window.expect_bounds("thread-failure");
+    assert_eq!(launch_count(&launcher), 0);
+
+    install_every_harness(&mut window);
+    window.click("retry-session");
+    assert_eq!(window.bounds("thread-failure"), None);
+    assert_eq!(status(&window), Some(ThreadStatus::Idle));
+    assert_eq!(composer_text(&window), "and the tests");
+    assert_eq!(requests(&launcher, "session/load").len(), 1);
+    assert_eq!(requests(&launcher, "session/new").len(), 0);
+}
+
+#[gpui::test]
+async fn going_back_to_a_session_whose_harness_is_installed_again_starts_it(
+    cx: &mut TestAppContext,
+) {
+    let launcher = agent(Harness::Codex, |_, _| false);
+    let (mut window, id) = restarted(Harness::Codex, launcher.clone(), cx).await;
+    window.view.update(&mut window.cx, |this, _| {
+        for (_, command) in &mut this.installed {
+            *command = None;
+        }
+    });
+    window.click(&row(id));
+    window.type_text("and the tests");
+    window.expect_bounds("thread-failure");
+    window.press("cmd-n");
+
+    install_every_harness(&mut window);
+    window.click(&row(id));
+    assert_eq!(window.bounds("thread-failure"), None);
+    assert_eq!(status(&window), Some(ThreadStatus::Idle));
+    assert_eq!(composer_text(&window), "and the tests");
+    assert_eq!(requests(&launcher, "session/load").len(), 1);
 }
 
 #[gpui::test]
@@ -945,6 +1008,46 @@ async fn session_and_history_rows_have_context_menus(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_history_menu_offers_what_can_be_done_with_the_session(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
+    let id = add_session(
+        &window.view,
+        Harness::Codex,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.click("toggle-agents-history");
+    right_click(&mut window, &history_row(id));
+    window.expect_bounds("MENU_ITEM-Archive");
+    assert_eq!(
+        window.bounds("MENU_ITEM-Restore"),
+        None,
+        "it is still in the sidebar"
+    );
+    window.click("MENU_ITEM-Archive");
+    assert!(stored(&window, id).is_some_and(|stored| stored.archived));
+
+    right_click(&mut window, &history_row(id));
+    window.expect_bounds("MENU_ITEM-Restore");
+    assert_eq!(window.bounds("MENU_ITEM-Archive"), None);
+}
+
+#[gpui::test]
+async fn f2_while_a_title_is_typed_keeps_it(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let mut window = open(app_state, echo_agent(), cx);
+    add_session(&window.view, Harness::Omp, "first", &mut window.cx);
+    window.press("cmd-f down down f2");
+    window.type_text("renamed");
+    window.press("f2");
+    window.type_text("again");
+    window.press("enter");
+    assert_eq!(window.rows(), ["app", "  renamedagain"]);
+    assert_eq!(window.selected_row().as_deref(), Some("  renamedagain"));
+}
+
+#[gpui::test]
 async fn a_session_is_renamed_from_the_keyboard(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
     let mut window = open(app_state, echo_agent(), cx);
@@ -1085,7 +1188,7 @@ async fn a_row_chosen_before_the_harnesses_are_known_loads_once_they_are(cx: &mu
         }
     });
     window.click(&row(id));
-    assert_eq!(window.bounds("agents-session-problem"), None);
+    assert_eq!(window.bounds("thread-failure"), None);
     assert_eq!(launch_count(&launcher), 0);
 
     // The search path of the tests is empty, so what is detected is that nothing is there.
@@ -1093,7 +1196,11 @@ async fn a_row_chosen_before_the_harnesses_are_known_loads_once_they_are(cx: &mu
         .view
         .update(&mut window.cx, |this, cx| this.detect_harnesses(cx));
     window.draw();
-    assert!(window.bounds("agents-session-problem").is_some());
+    window.expect_bounds("thread-failure");
+    assert_eq!(
+        shown(&window),
+        ["user: fix the build", "agent: It builds again."]
+    );
 }
 
 #[gpui::test]
@@ -1707,16 +1814,20 @@ async fn the_keyboard_never_leaves_the_window(cx: &mut TestAppContext) {
 
 /// A search path on which Codex is found, as it is on a user's machine.
 fn path_with_codex() -> tempfile::TempDir {
+    let programs = tempfile::tempdir().expect("a folder for the programs");
+    install_programs(&programs, &["codex", "codex-acp"]);
+    programs
+}
+
+fn install_programs(folder: &tempfile::TempDir, programs: &[&str]) {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let programs = tempfile::tempdir().expect("a folder for the programs");
-    for program in ["codex", "codex-acp"] {
-        let path = programs.path().join(program);
+    for program in programs {
+        let path = folder.path().join(program);
         std::fs::write(&path, "").expect("the program is written");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
             .expect("the program can be run");
     }
-    programs
 }
 
 /// Closes the window and starts the app again, opening the window from `folders` with the
@@ -2850,6 +2961,127 @@ async fn cmd_n_leaves_a_folder_that_was_deleted(cx: &mut TestAppContext) {
     window.press("cmd-n");
     window.cx.run_until_parked();
     assert_eq!(chosen_folder(&window), Some(PathBuf::from("/code/app")));
+}
+
+#[gpui::test]
+async fn a_new_session_in_a_deleted_project_starts_nowhere_else(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let fs = app_state.fs.clone();
+    fs.as_fake()
+        .insert_tree("/code/other", json!({"main.rs": ""}))
+        .await;
+    let launcher = agent(Harness::Codex, |_, _| false);
+    let mut window = open(app_state, launcher.clone(), cx);
+    add_session(&window.view, Harness::Codex, "first", &mut window.cx);
+    window.view.update(&mut window.cx, |this, cx| {
+        this.select_folder(PathBuf::from("/code/other"), cx)
+    });
+    window.cx.executor().advance_clock(STATE_SAVE_DELAY);
+    window.cx.run_until_parked();
+    fs.remove_dir(
+        std::path::Path::new("/code/app"),
+        fs::RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: false,
+        },
+    )
+    .await
+    .expect("the folder is deleted");
+
+    window.hover("agent-project-/code/app");
+    window.click("agent-project-new-/code/app");
+    assert_eq!(chosen_folder(&window), None, "nobody chose another folder");
+    window.expect_bounds("start-session-error");
+    let error = window
+        .view
+        .read_with(&window.cx, |this, _| this.error.clone())
+        .expect("the folder is missing");
+    assert!(error.contains("/code/app is gone"), "{error}");
+
+    window.type_text("fix the build");
+    window.press("cmd-enter");
+    assert_eq!(window.rows(), ["app", "  first"]);
+    assert_eq!(prompts(&launcher), [("first".to_string(), 0)]);
+    assert_eq!(prompt_text(&window), "fix the build");
+
+    window.click("agent-folder");
+    window.click("MENU_ITEM-/code/other");
+    assert_eq!(window.bounds("start-session-error"), None);
+    window.click("start-agent-session");
+    assert_eq!(
+        window.rows(),
+        ["app", "  first", "other", "  fix the build"]
+    );
+}
+
+async fn the_error_about_a_missing_agent_goes_once_there_is_one(
+    installed: &[&str],
+    cx: &mut TestAppContext,
+) {
+    let programs = tempfile::tempdir().expect("a folder for the programs");
+    let app_state = app(cx).await;
+    let mut window = open_from(
+        app_state,
+        agent(Harness::Omp, |_, _| false),
+        &["/code/app"],
+        programs.path(),
+        cx,
+    );
+    window.click("harness-pill-omp");
+    window.type_text_in_prompt("fix the build");
+    window.click("start-agent-session");
+    window.expect_bounds("missing-harness");
+    window.expect_bounds("start-session-error");
+
+    install_programs(&programs, installed);
+    // The user comes back from the terminal.
+    window.cx.update(|window, _| window.activate_window());
+    window.cx.run_until_parked();
+    window.draw();
+    assert_eq!(window.bounds("missing-harness"), None);
+    assert_eq!(window.bounds("start-session-error"), None);
+    assert_eq!(prompt_text(&window), "fix the build");
+}
+
+#[gpui::test]
+async fn installing_the_missing_agent_takes_the_error_away(cx: &mut TestAppContext) {
+    the_error_about_a_missing_agent_goes_once_there_is_one(&["omp"], cx).await;
+}
+
+#[gpui::test]
+async fn installing_another_agent_takes_the_error_away(cx: &mut TestAppContext) {
+    the_error_about_a_missing_agent_goes_once_there_is_one(&["codex", "codex-acp"], cx).await;
+}
+
+#[gpui::test]
+async fn a_start_that_waits_for_the_agents_goes_on_behind_another_session(cx: &mut TestAppContext) {
+    let programs = path_with_codex();
+    let app_state = app(cx).await;
+    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
+    let first = add_session(&window.view, Harness::Codex, "first", &mut window.cx);
+    window.press("cmd-n");
+    let launcher = agent(Harness::Codex, |_, _| false);
+    let mut window = restart_from(window, launcher.clone(), &["/code/app"], programs.path());
+    window.view.update(&mut window.cx, |this, _| {
+        this.harnesses_detected = false;
+        for (_, command) in &mut this.installed {
+            *command = None;
+        }
+    });
+    window.type_text_in_prompt("write docs");
+    window.click("start-agent-session");
+    window.click(&row(first));
+    assert_eq!(window.rows(), ["app", "  first"]);
+
+    window
+        .view
+        .update(&mut window.cx, |this, cx| this.detect_harnesses(cx));
+    window.cx.run_until_parked();
+    window.draw();
+    assert_eq!(window.rows(), ["app", "  write docs", "  first"]);
+    assert_eq!(prompts(&launcher), [("write docs".to_string(), 0)]);
+    assert_eq!(window.active(), Some(first), "the user stays there");
+    assert_eq!(prompt_text(&window), "");
 }
 
 #[gpui::test]

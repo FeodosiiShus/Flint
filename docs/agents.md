@@ -44,7 +44,9 @@ Kiro CLI loads its models from its service, so its list can take some seconds, a
 
 The sidebar lists your sessions, grouped by folder. They are still there after a restart: click one and the end of its conversation shows at once, while its agent loads the rest. A message you send meanwhile goes out when the agent is ready. Double-click a session or press `F2` to rename it.
 
-`⌘N` starts the next session with the folder and the agent of the one you were in, or with the project you just came from in the editor. If that folder was deleted, you get the one used before it. Choose others on the page if you want them.
+The mark of a session shows that its agent works, waits for your answer or failed. A check mark means that it finished while you were elsewhere. A folded folder shows the mark that needs you most.
+
+`⌘N` starts the next session with the folder and the agent of the one you were in, or with the project you just came from in the editor. If that folder was deleted, you get the one used before it. Choose others on the page if you want them. The + beside a folder in the sidebar starts a session in that folder, and asks you for another one if it was deleted.
 
 The Agents window opens the way you left it: with the same session or start page, collapsed folders and text you haven't sent. Messages that still waited to be sent are back in the message field of their session, and nothing is sent until you press `Enter`. Images are not kept. Only the session you see starts its agent; the others start when you open them.
 
@@ -56,7 +58,7 @@ If an agent stops working by itself, Retry starts it again in the same session. 
 
 The button at the bottom of the sidebar, or `⇧⌘H`, shows the sessions you started in Flint, including closed ones. Search them, open or restore one, or delete it. Deleting also removes the session from the agent if the agent supports that; omp doesn't, so there it disappears only from Flint.
 
-The whole conversation belongs to the agent. Flint keeps the list of sessions and, on your Mac, the end of each conversation, so that it can show it right away. If an agent can't load an old session, this end is all you see of it. Deleting a session deletes it too.
+The whole conversation belongs to the agent. Flint keeps the list of sessions and, on your Mac, the end of each conversation, so that it can show it right away. If an agent can't load an old session, or the agent or the session's folder is gone, this end is all you see of it. Deleting a session deletes it too.
 
 To continue a conversation you started outside Flint, start a session in the same folder and use the history button next to the message field.
 
