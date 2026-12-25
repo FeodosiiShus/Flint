@@ -16,6 +16,8 @@ If another program, such as an agent, changed a file while you have unsaved edit
 
 If a file's encoding can't hold a character you typed, Flint doesn't save the file and names the character. Your text stays in the editor. Run `encoding selector: toggle` from the command palette, choose an encoding that can hold it, such as UTF-8, and save again.
 
+If another program rewrites an open file in another encoding, Flint reads it in the new one.
+
 ```json
 {
   "autosave": { "after_delay": { "milliseconds": 500 } },
