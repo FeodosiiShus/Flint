@@ -159,8 +159,8 @@ Text in your messages, commands and output can be selected and copied with the m
 
 `⇧⌘R` opens a panel with the changed files, whole diffs included, and the files of the session's folder. `A` stands for an added file, `M` for a changed one and `D` for a deleted one. Open files and folders are read again after each command of the agent, and when you come back to the window, the session or the panel.
 
-- To find a file, click the plus sign beside the tabs and type a part of its name or path. `↑` and `↓` choose a file, `Enter` opens it and `Esc` clears the field. The panel tells you when a search leaves files out: it shows the best 200 matches and stops after 20,000 files and folders.
-- Right-click a file or folder to reveal it in Finder or to copy its path. Files can also be opened there, in the panel or in Flint.
+- To find a file, click the plus sign beside the tabs and type a part of its name or path. `↑` and `↓` choose a file, `Enter` opens it and `Esc` clears the field. Clicking a row chooses it too, and an open search finds files that came or went when the folder is read again. The panel tells you when a search leaves files out: it shows the best 200 matches and stops after 20,000 files and folders.
+- Right-click a changed file, a row of the Files Changed list or a row of the tree to reveal it in Finder or to copy its path. Files can also be opened there, in the panel or in Flint.
 
 ## Keys
 

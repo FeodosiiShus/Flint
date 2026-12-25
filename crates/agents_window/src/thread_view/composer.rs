@@ -91,6 +91,10 @@ pub(crate) enum ComposerEvent {
     Sent,
     /// The changes are to be reviewed, starting with the given file.
     ShowChanges(Option<PathBuf>),
+    /// The file is to be opened in the review panel.
+    OpenFile(PathBuf),
+    /// The file is to be opened in Flint.
+    OpenInFlint(PathBuf),
     /// The tool call with this id is to be scrolled to.
     ShowTool(SharedString),
     ToggleSubagent(EntryKey),

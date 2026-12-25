@@ -1841,6 +1841,370 @@ async fn a_command_of_the_agent_refreshes_the_open_file_and_the_tree(cx: &mut Te
 }
 
 #[gpui::test]
+async fn a_command_in_a_batch_with_another_entry_refreshes_the_open_file_and_the_tree(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let launcher = Arc::new(FakeLauncher::new(
+        |message: &Value, agent: &FakeAgentHandle| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+                _ => {}
+            }
+        },
+    ));
+    let thread = start_thread_with(launcher.clone(), cx);
+    let (inspector, cx) = open_inspector_with_thread(fs.clone(), thread.clone(), cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    click_at(cx, "inspector-tree-src");
+    click_at(cx, "inspector-tree-main.rs");
+    thread.update(cx, |thread, cx| thread.send("format".to_string(), cx));
+    cx.run_until_parked();
+
+    fs.insert_file(
+        path("src/main.rs"),
+        b"fn main() {\n    run();\n}\n".to_vec(),
+    )
+    .await;
+    fs.insert_file(path("src/made.rs"), b"".to_vec()).await;
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "run-1",
+            "title": "cargo fmt", "kind": "execute", "status": "in_progress"}),
+    );
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "run-1",
+            "status": "completed"}),
+    );
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "formatted"}}),
+    );
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    draw(cx);
+
+    assert_eq!(
+        inspector.read_with(cx, |inspector, cx| tab_text(
+            inspector,
+            &path("src/main.rs"),
+            cx
+        )),
+        Some("fn main() {\n    run();\n}\n".to_string())
+    );
+    assert_bounds(cx, "inspector-tree-made.rs");
+}
+
+#[gpui::test]
+async fn clicking_a_tree_row_makes_it_the_selected_row(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    click_at(cx, "inspector-find-file");
+    cx.simulate_input("rs");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        inspector.read_with(cx, |inspector, _| inspector.selected_row.clone()),
+        Some(path("src/main.rs"))
+    );
+    click_at(cx, "inspector-tree-widget.rs");
+    assert_eq!(
+        inspector.read_with(cx, |inspector, _| inspector.selected_row.clone()),
+        Some(path("src/deep/widget.rs"))
+    );
+    assert_eq!(
+        inspector.read_with(cx, |inspector, _| inspector
+            .active_file()
+            .map(Path::to_path_buf)),
+        Some(path("src/deep/widget.rs"))
+    );
+    let selected = assert_bounds(cx, "inspector-tree-selected");
+    let row = assert_bounds(cx, "inspector-tree-widget.rs");
+    assert!(selected.contains(&row.center()));
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+    assert_eq!(
+        inspector.read_with(cx, |inspector, _| inspector
+            .active_file()
+            .map(Path::to_path_buf)),
+        Some(path("src/deep/widget.rs")),
+        "Enter opens the row that was clicked"
+    );
+}
+
+#[gpui::test]
+async fn a_filtered_tree_shows_the_new_files_and_keeps_the_selected_one(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs.clone(), None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    click_at(cx, "inspector-find-file");
+    cx.simulate_input("rs");
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "inspector-tree-main.rs");
+    assert_bounds(cx, "inspector-tree-widget.rs");
+    click_at(cx, "inspector-tree-widget.rs");
+    assert_eq!(
+        inspector.read_with(cx, |inspector, _| inspector.selected_row.clone()),
+        Some(path("src/deep/widget.rs"))
+    );
+
+    fs.remove_file(&path("src/main.rs"), Default::default())
+        .await
+        .expect("the file is there");
+    fs.insert_file(path("0.rs"), Vec::new()).await;
+    fs.insert_file(path("made.rs"), Vec::new()).await;
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.read_disk_again(window, cx)
+    });
+    cx.run_until_parked();
+    draw(cx);
+
+    assert!(!has_bounds(cx, "inspector-tree-main.rs"));
+    assert_bounds(cx, "inspector-tree-0.rs");
+    assert_bounds(cx, "inspector-tree-made.rs");
+    assert_bounds(cx, "inspector-tree-widget.rs");
+    assert_eq!(
+        inspector.read_with(cx, |inspector, _| inspector.selected_row.clone()),
+        Some(path("src/deep/widget.rs")),
+        "the selected file stays selected when it is still found"
+    );
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+    assert_eq!(
+        inspector.read_with(cx, |inspector, _| inspector
+            .active_file()
+            .map(Path::to_path_buf)),
+        Some(path("src/deep/widget.rs")),
+        "Enter still opens the row that was selected"
+    );
+}
+
+#[gpui::test]
+async fn a_filtered_tree_keeps_its_rows_until_the_new_search_is_done(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs.clone(), None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    click_at(cx, "inspector-find-file");
+    cx.simulate_input("later");
+    cx.run_until_parked();
+    draw(cx);
+    let rows_are_old = |cx: &mut VisualTestContext| {
+        let rows = inspector.update(cx, |inspector, _| inspector.tree_rows());
+        matches!(&rows[..], [TreeRow::Message { text, .. }] if text.as_ref() == "No matching files")
+    };
+    assert!(rows_are_old(cx));
+
+    fs.insert_file(path("Docs/later.rs"), Vec::new()).await;
+    let (send, blocked) = futures::channel::oneshot::channel::<()>();
+    fs.before_read_dir(
+        path("Docs"),
+        Box::pin(async move {
+            blocked.await.ok();
+        }),
+    );
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.read_disk_again(window, cx)
+    });
+    cx.run_until_parked();
+    draw(cx);
+    assert!(
+        rows_are_old(cx),
+        "the old rows stay until the new search has its files"
+    );
+
+    send.send(()).ok();
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "inspector-tree-later.rs");
+}
+
+async fn window_with_a_reviewed_file(
+    cx: &mut TestAppContext,
+) -> (
+    crate::sidebar::tests::TestWindow,
+    crate::thread_store::ThreadId,
+    crate::thread_store::ThreadId,
+    Entity<Inspector>,
+) {
+    let mut window = crate::sidebar::tests::TestWindow::new(cx);
+    let app_state = window.app_state.clone();
+    let fs = app_state.fs.clone();
+    window
+        .cx
+        .update(|_, cx| AppState::set_global(app_state, cx));
+    fs.as_fake()
+        .insert_tree(ROOT, json!({"a.rs": "old\n", "docs": {}}))
+        .await;
+    window.cx.simulate_resize(gpui::size(px(1900.), px(900.)));
+    let first = window.add(ROOT, "one");
+    let second = window.add(ROOT, "two");
+    window.click(&format!("agent-session-row-{first}"));
+    window
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(400));
+    window.draw();
+    window.click("toggle-review");
+    window
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(400));
+    window.draw();
+    window.expect_bounds("inspector-tree-a.rs");
+    window.click("inspector-tree-a.rs");
+    window
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(400));
+    window.draw();
+    let inspector = window.view.read_with(&window.cx, |this, cx| {
+        this.session(first)
+            .expect("the first session is there")
+            .view
+            .read(cx)
+            .review_panel()
+            .expect("the review is open")
+            .clone()
+    });
+    assert_eq!(
+        inspector.read_with(&window.cx, |inspector, cx| tab_text(
+            inspector,
+            &path("a.rs"),
+            cx
+        )),
+        Some("old\n".to_string())
+    );
+    (window, first, second, inspector)
+}
+
+#[gpui::test]
+async fn stepping_between_sessions_shows_the_open_file_and_tree_as_they_are_now(
+    cx: &mut TestAppContext,
+) {
+    let (mut window, first, second, inspector) = window_with_a_reviewed_file(cx).await;
+    window.press("cmd-}");
+    assert_eq!(window.active(), Some(second));
+    let fs = window.app_state.fs.clone();
+    fs.as_fake()
+        .insert_file(path("a.rs"), b"new\n".to_vec())
+        .await;
+    fs.as_fake().insert_file(path("b.rs"), Vec::new()).await;
+    window.press("cmd-}");
+    assert_eq!(window.active(), Some(first));
+    window
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(400));
+    window.draw();
+
+    assert_eq!(
+        inspector.read_with(&window.cx, |inspector, cx| tab_text(
+            inspector,
+            &path("a.rs"),
+            cx
+        )),
+        Some("new\n".to_string())
+    );
+    window.expect_bounds("inspector-tree-b.rs");
+}
+
+#[gpui::test]
+async fn returning_from_the_session_switcher_shows_the_open_file_and_tree_as_they_are_now(
+    cx: &mut TestAppContext,
+) {
+    let (mut window, first, _second, inspector) = window_with_a_reviewed_file(cx).await;
+    let fs = window.app_state.fs.clone();
+    fs.as_fake()
+        .insert_file(path("a.rs"), b"new\n".to_vec())
+        .await;
+    fs.as_fake().insert_file(path("b.rs"), Vec::new()).await;
+
+    window
+        .cx
+        .simulate_modifiers_change(gpui::Modifiers::control());
+    window.press("ctrl-tab");
+    window.press("ctrl-escape");
+    window.cx.simulate_modifiers_change(gpui::Modifiers::none());
+    window.draw();
+    assert_eq!(window.active(), Some(first));
+    window
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(400));
+    window.draw();
+
+    assert_eq!(
+        inspector.read_with(&window.cx, |inspector, cx| tab_text(
+            inspector,
+            &path("a.rs"),
+            cx
+        )),
+        Some("new\n".to_string())
+    );
+    window.expect_bounds("inspector-tree-b.rs");
+}
+
+#[gpui::test]
+async fn a_new_conversation_shows_the_open_file_and_tree_as_they_are_now(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let launcher = Arc::new(FakeLauncher::new(
+        |message: &Value, agent: &FakeAgentHandle| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+                Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+                _ => {}
+            }
+        },
+    ));
+    let thread = start_thread_with(launcher, cx);
+    let (inspector, cx) = open_inspector_with_thread(fs.clone(), thread.clone(), cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    click_at(cx, "inspector-tree-b.txt");
+    assert_eq!(
+        inspector.read_with(cx, |inspector, cx| tab_text(inspector, &path("b.txt"), cx)),
+        Some("b".to_string())
+    );
+    thread.update(cx, |thread, cx| thread.send("hello".to_string(), cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+
+    fs.insert_file(path("b.txt"), b"new\n".to_vec()).await;
+    fs.insert_file(path("c.txt"), Vec::new()).await;
+    thread.update(cx, |thread, cx| thread.new_conversation(cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    draw(cx);
+
+    assert_eq!(
+        inspector.read_with(cx, |inspector, cx| tab_text(inspector, &path("b.txt"), cx)),
+        Some("new\n".to_string())
+    );
+    assert_bounds(cx, "inspector-tree-c.txt");
+}
+
+#[gpui::test]
 async fn opening_a_folder_again_shows_the_files_that_came_and_went(cx: &mut TestAppContext) {
     init(cx);
     let fs = project_fs(cx).await;

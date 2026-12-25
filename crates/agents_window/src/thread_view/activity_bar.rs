@@ -2,11 +2,14 @@
 //! subagents, the files it changed and the messages that wait their turn. Each part opens on its
 //! own.
 
+use std::{path::PathBuf, rc::Rc};
+
 use agent_client_protocol_schema::v1::PlanEntryStatus;
 use editor::{Editor, EditorEvent};
 use gpui::{AnyElement, App, Context, Entity, Focusable as _, SharedString, Stateful, Window};
 use theme::ActiveTheme as _;
-use ui::{GLASS_RADIUS_SMALL, Tooltip, prelude::*};
+use ui::{ContextMenu, GLASS_RADIUS_SMALL, Tooltip, prelude::*, right_click_menu};
+use workspace::AppState;
 
 use super::{
     attachments::{PastedImage, attached_images_strip, images_still_marked},
@@ -17,7 +20,8 @@ use super::{
 };
 use crate::{
     SendMessage, StopTurn, composer_card,
-    inspector::file_icon,
+    inspector::{PathMenuAction, PathMenuActions, file_icon, path_menu, reveal_in_file_manager},
+    open_in_editor,
     text_style::{AgentText, text_field},
     thread::{
         PlanItem, ThreadEntry, ThreadStatus,
@@ -523,11 +527,14 @@ impl ComposerArea {
             is_open,
         };
         let hover = cx.theme().colors().ghost_element_hover;
+        let composer_area = cx.weak_entity();
         let rows = is_open.then(|| {
             self.section_rows(ActivitySection::Edits, "thread-edits-files")
                 .children(changed.iter().enumerate().map(|(index, diff)| {
                     let path = diff.file.path.clone();
-                    h_flex()
+                    let menu_path = path.clone();
+                    let menu_area = composer_area.clone();
+                    let row = h_flex()
                         .id(("thread-edit", index))
                         .debug_selector(move || format!("thread-edit-{index}"))
                         .w_full()
@@ -552,7 +559,17 @@ impl ComposerArea {
                         )
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(ComposerEvent::ShowChanges(Some(path.clone())))
-                        }))
+                        }));
+                    right_click_menu(("thread-edit-menu", index))
+                        .trigger(move |_, _, _| row)
+                        .maybe_menu(move |window, cx| {
+                            menu_area
+                                .update(cx, |this, cx| {
+                                    this.path_menu(menu_path.clone(), window, cx)
+                                })
+                                .ok()
+                                .flatten()
+                        })
                 }))
         });
         Some(
@@ -564,6 +581,55 @@ impl ComposerArea {
                 .children(rows)
                 .into_any_element(),
         )
+    }
+
+    fn path_menu(
+        &self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<ContextMenu>> {
+        let fs = AppState::try_global(cx).map(|app_state| app_state.fs.clone())?;
+        let directory = self.thread.read(cx).directory.clone();
+        let composer_area = cx.weak_entity();
+        let open: PathMenuAction = {
+            let composer_area = composer_area.clone();
+            Rc::new(move |path, _window, cx| {
+                composer_area
+                    .update(cx, |_, cx| cx.emit(ComposerEvent::OpenFile(path)))
+                    .ok();
+            })
+        };
+        let open_in_flint: PathMenuAction = {
+            let composer_area = composer_area.clone();
+            Rc::new(move |path, _window, cx| {
+                composer_area
+                    .update(cx, |_, cx| cx.emit(ComposerEvent::OpenInFlint(path)))
+                    .ok();
+            })
+        };
+        let reveal: Rc<dyn Fn(PathBuf, bool, &mut Window, &mut App)> =
+            Rc::new(move |path, is_directory, window, cx| {
+                let missing = if is_directory {
+                    open_in_editor::FOLDER_IS_MISSING
+                } else {
+                    open_in_editor::FILE_IS_MISSING
+                };
+                reveal_in_file_manager(fs.clone(), path, missing, window, cx);
+            });
+        Some(path_menu(
+            &path,
+            false,
+            false,
+            &directory,
+            window,
+            cx,
+            PathMenuActions {
+                open,
+                open_in_flint,
+                reveal,
+            },
+        ))
     }
 
     /// The messages the agent does not have yet, the next one first.

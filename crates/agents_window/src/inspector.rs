@@ -201,6 +201,8 @@ pub struct Inspector {
     filter_note: Option<SharedString>,
     filter_searching: bool,
     filter_walk: Task<()>,
+    /// How many of the shown entries the panel has seen.
+    reported_entries: usize,
     /// The line of the tree that the keyboard is on.
     selected_row: Option<PathBuf>,
     /// The changed files that are not on disk any more.
@@ -261,6 +263,7 @@ impl Inspector {
                 }
             }),
         ];
+        let reported_entries = thread.read(cx).shown_entries().len();
         let mut this = Self {
             directory: directory.clone(),
             thread,
@@ -281,6 +284,7 @@ impl Inspector {
             filter_note: None,
             filter_searching: false,
             filter_walk: Task::ready(()),
+            reported_entries,
             selected_row: None,
             deleted_files: HashSet::default(),
             deleted_files_check: Task::ready(()),
@@ -486,6 +490,7 @@ impl Inspector {
         for directory in directories {
             self.load_directory(directory, cx);
         }
+        self.rerun_filter(cx);
         self.check_deleted_files(cx);
     }
 
@@ -498,19 +503,30 @@ impl Inspector {
     ) {
         let entries = thread.read(cx).shown_entries();
         let may_have_changed_files = match event {
-            ThreadEvent::NewEntry => entries
-                .last()
-                .is_some_and(ThreadEntry::may_have_run_a_command),
+            ThreadEvent::NewEntry => {
+                let entry = entries.get(self.reported_entries);
+                self.reported_entries = (self.reported_entries + 1).min(entries.len());
+                entry.is_some_and(ThreadEntry::may_have_run_a_command)
+            }
             ThreadEvent::EntryUpdated(row) => entries
                 .get(*row)
                 .is_some_and(ThreadEntry::may_have_run_a_command),
+            ThreadEvent::EntriesRemoved(rows) => {
+                if rows.end <= self.reported_entries {
+                    self.reported_entries -= rows.len();
+                } else if rows.start < self.reported_entries {
+                    self.reported_entries = rows.start;
+                }
+                false
+            }
+            ThreadEvent::EntriesReset | ThreadEvent::SessionChanged { .. } => {
+                self.reported_entries = entries.len();
+                true
+            }
             ThreadEvent::TurnFinished => true,
-            ThreadEvent::EntriesRemoved(_)
-            | ThreadEvent::EntriesReset
-            | ThreadEvent::QueueChanged
+            ThreadEvent::QueueChanged
             | ThreadEvent::OptionsChanged
             | ThreadEvent::MessageSent
-            | ThreadEvent::SessionChanged { .. }
             | ThreadEvent::StatusChanged
             | ThreadEvent::TitleChanged
             | ThreadEvent::SpawnSession { .. } => false,
@@ -737,6 +753,7 @@ impl Inspector {
                 }
             }
         }
+        self.rerun_filter(cx);
         cx.notify();
     }
 
@@ -900,6 +917,19 @@ impl Inspector {
             return;
         }
         self.filter_searching = true;
+        self.search_filter(query, false, cx);
+        cx.notify();
+    }
+
+    fn rerun_filter(&mut self, cx: &mut Context<Self>) {
+        let query = self.filter_query.trim().to_lowercase();
+        if query.is_empty() {
+            return;
+        }
+        self.search_filter(query, true, cx);
+    }
+
+    fn search_filter(&mut self, query: String, keep_selection: bool, cx: &mut Context<Self>) {
         let fs = self.fs.clone();
         let root = self.directory.clone();
         let search = cx.background_spawn(async move { find_files(fs, root, query).await });
@@ -907,8 +937,22 @@ impl Inspector {
         self.filter_walk = cx.spawn(async move |this, cx| {
             let found = search.await;
             this.update(cx, |this, cx| {
-                this.selected_row = found.paths.first().cloned();
-                this.tree_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                let selected = keep_selection
+                    .then(|| this.selected_row.as_deref())
+                    .flatten()
+                    .and_then(|selected| {
+                        found
+                            .paths
+                            .iter()
+                            .find(|path| path.as_path() == selected)
+                            .cloned()
+                    });
+                if let Some(selected) = selected {
+                    this.selected_row = Some(selected);
+                } else {
+                    this.selected_row = found.paths.first().cloned();
+                    this.tree_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                }
                 this.filter_results = found.paths;
                 this.filter_note = found.note;
                 this.filter_searching = false;
@@ -917,7 +961,6 @@ impl Inspector {
             })
             .log_err();
         });
-        cx.notify();
     }
 
     fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1006,67 +1049,41 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ContextMenu> {
-        type Choice = fn(&mut Inspector, PathBuf, &mut Window, &mut Context<Inspector>);
-        let is_deleted = self.deleted_files.contains(path);
-        let full_path = path.to_string_lossy().into_owned();
-        let relative_path = relative_path(path, &self.directory);
-        let path = path.to_path_buf();
         let inspector = cx.weak_entity();
-        ContextMenu::build(window, cx, move |menu, _, _| {
-            let entry = |label: &'static str, choose: Choice| {
-                let (inspector, path) = (inspector.clone(), path.clone());
-                ContextMenuEntry::new(label)
-                    .disabled(is_deleted)
-                    .handler(move |window, cx| {
-                        inspector
-                            .update(cx, |this, cx| choose(this, path.clone(), window, cx))
-                            .ok();
-                    })
-            };
-            let reveal: Choice = if is_directory {
-                |this, path, window, cx| {
-                    this.reveal(path, open_in_editor::FOLDER_IS_MISSING, window, cx)
-                }
-            } else {
-                |this, path, window, cx| {
-                    this.reveal(path, open_in_editor::FILE_IS_MISSING, window, cx)
-                }
-            };
-            menu.when(!is_directory, |menu| {
-                menu.item(entry("Open", Self::open_file))
-                    .item(entry("Open in Flint", |_, path, _, cx| {
-                        cx.emit(InspectorEvent::OpenInFlint(path))
-                    }))
-                    .separator()
-            })
-            .item(entry(
-                ui::utils::reveal_in_file_manager_label(false),
-                reveal,
-            ))
-            .separator()
-            .entry("Copy Path", None, move |_, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(full_path.clone()))
-            })
-            .entry("Copy Relative Path", None, move |_, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(relative_path.clone()))
-            })
-        })
-    }
-
-    fn reveal(
-        &mut self,
-        path: PathBuf,
-        missing: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+        let open_inspector = inspector.clone();
+        let open: PathMenuAction = Rc::new(move |path, window, cx| {
+            inspector
+                .update(cx, |this, cx| this.open_file(path, window, cx))
+                .ok();
+        });
+        let open_in_flint: PathMenuAction = Rc::new(move |path, _window, cx| {
+            open_inspector
+                .update(cx, |_, cx| cx.emit(InspectorEvent::OpenInFlint(path)))
+                .ok();
+        });
         let fs = self.fs.clone();
-        cx.spawn_in(window, async move |_, cx| {
-            if open_in_editor::is_on_disk(fs.as_ref(), &path, missing, cx).await {
-                cx.update(|_, cx| cx.reveal_path(&path)).ok();
-            }
-        })
-        .detach();
+        let reveal: Rc<dyn Fn(PathBuf, bool, &mut Window, &mut App)> =
+            Rc::new(move |path, is_directory, window, cx| {
+                let missing = if is_directory {
+                    open_in_editor::FOLDER_IS_MISSING
+                } else {
+                    open_in_editor::FILE_IS_MISSING
+                };
+                reveal_in_file_manager(fs.clone(), path, missing, window, cx);
+            });
+        path_menu(
+            path,
+            is_directory,
+            self.deleted_files.contains(path),
+            &self.directory,
+            window,
+            cx,
+            PathMenuActions {
+                open,
+                open_in_flint,
+                reveal,
+            },
+        )
     }
 
     /// `element` with the menu of `path` under the right mouse button.
@@ -1703,11 +1720,10 @@ impl Inspector {
                             })
                             .truncate(),
                     )
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.toggle_directory(toggled.clone(), cx)
-                        }),
-                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected_row = Some(toggled.clone());
+                        this.toggle_directory(toggled.clone(), cx)
+                    }))
                     .into_any_element()
             }
             TreeRow::File {
@@ -1734,6 +1750,7 @@ impl Inspector {
                     )
                     .when_some(*status, |this, color| this.child(status_label(color)))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.selected_row = Some(opened.clone());
                         this.open_file(opened.clone(), window, cx)
                     }))
                     .into_any_element()
@@ -1759,6 +1776,7 @@ impl Inspector {
                     )
                     .tooltip(Tooltip::text(relative_path(path, &self.directory)))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.selected_row = Some(opened.clone());
                         this.open_file(opened.clone(), window, cx)
                     }))
                     .into_any_element()
@@ -1775,6 +1793,78 @@ impl Inspector {
             }
         }
     }
+}
+
+pub(crate) type PathMenuAction = Rc<dyn Fn(PathBuf, &mut Window, &mut App)>;
+
+pub(crate) struct PathMenuActions {
+    pub open: PathMenuAction,
+    pub open_in_flint: PathMenuAction,
+    pub reveal: Rc<dyn Fn(PathBuf, bool, &mut Window, &mut App)>,
+}
+
+pub(crate) fn path_menu(
+    path: &Path,
+    is_directory: bool,
+    deleted: bool,
+    directory: &Path,
+    window: &mut Window,
+    cx: &mut App,
+    actions: PathMenuActions,
+) -> Entity<ContextMenu> {
+    let PathMenuActions {
+        open,
+        open_in_flint,
+        reveal,
+    } = actions;
+    let full_path = path.to_string_lossy().into_owned();
+    let relative_path = relative_path(path, directory);
+    let path = path.to_path_buf();
+    ContextMenu::build(window, cx, move |mut menu, _, _| {
+        let entry = |label: &'static str, action: PathMenuAction| {
+            let path = path.clone();
+            ContextMenuEntry::new(label)
+                .disabled(deleted)
+                .handler(move |window, cx| action(path.clone(), window, cx))
+        };
+        if !is_directory {
+            menu = menu
+                .item(entry("Open", open))
+                .item(entry("Open in Flint", open_in_flint))
+                .separator();
+        }
+        let reveal_action: PathMenuAction = {
+            let reveal = reveal.clone();
+            Rc::new(move |path, window, cx| reveal(path, is_directory, window, cx))
+        };
+        menu.item(entry(
+            ui::utils::reveal_in_file_manager_label(false),
+            reveal_action,
+        ))
+        .separator()
+        .entry("Copy Path", None, move |_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(full_path.clone()))
+        })
+        .entry("Copy Relative Path", None, move |_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(relative_path.clone()))
+        })
+    })
+}
+
+pub(crate) fn reveal_in_file_manager(
+    fs: Arc<dyn Fs>,
+    path: PathBuf,
+    missing: &'static str,
+    window: &Window,
+    cx: &mut App,
+) {
+    window
+        .spawn(cx, async move |cx| {
+            if open_in_editor::is_on_disk(fs.as_ref(), &path, missing, cx).await {
+                cx.update(|_, cx| cx.reveal_path(&path)).ok();
+            }
+        })
+        .detach();
 }
 
 impl Focusable for Inspector {

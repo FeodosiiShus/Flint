@@ -147,6 +147,8 @@ const START_PAGE_BOTTOM_SPACE: Pixels = px(74.);
 const SESSION_TITLE_MAX_WIDTH: Pixels = px(560.);
 /// How long the user rests on a session they step to before its agent starts.
 const STEP_LOAD_DELAY: Duration = Duration::from_millis(300);
+/// How long the user rests on a previewed session before its panel reads the disk again.
+const PREVIEW_REVIEW_DELAY: Duration = Duration::from_millis(300);
 const AGENT_IDLE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 /// How long the active session of a hidden or covered window may idle; T3 Code
 /// also keeps sessions that are looked at for longer than the others.
@@ -838,6 +840,7 @@ pub struct AgentsWindow {
     /// What was written in sessions that had no composer yet.
     early_drafts: HashMap<ThreadId, ComposerDraft>,
     held_content: Option<HeldContent>,
+    _review_refresh: Option<Task<()>>,
     opening: Option<Opening>,
     open_timer: Option<OpenTimer>,
     /// The conversation read ahead for this window.
@@ -1101,6 +1104,7 @@ impl AgentsWindow {
             early_enter: None,
             early_drafts: HashMap::new(),
             held_content: None,
+            _review_refresh: None,
             opening: None,
             open_timer: None,
             stored_conversation: conversation,
@@ -3088,9 +3092,6 @@ impl AgentsWindow {
         if let Some(id) = id {
             self.load_session(id, window, cx);
             self.read_checkout(id, CHECKOUT_MAX_AGE, cx);
-            if let Some(view) = self.session(id).map(|session| session.view.clone()) {
-                view.update(cx, |view, cx| view.read_review_again(window, cx));
-            }
             self.hold_content_of(previous, kept, CONTENT_HOLD, cx);
         }
     }
@@ -3178,9 +3179,14 @@ impl AgentsWindow {
         });
     }
 
-    fn preview_session(&mut self, id: Option<ThreadId>, cx: &mut Context<Self>) {
+    fn preview_session(
+        &mut self,
+        id: Option<ThreadId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let previous = self.content_on_screen();
-        self.show_session(id, cx);
+        self.show_session(id, false, window, cx);
         if let Some(previous) = previous
             && id.is_some_and(|id| self.session(id).is_none())
         {
@@ -3203,14 +3209,21 @@ impl AgentsWindow {
             self.new_session_follows = Some(id);
         }
         self.session_switcher = None;
-        self.show_session(id, cx);
+        self.show_session(id, true, window, cx);
         let focus_handle = self.focus_handle(cx);
         window.focus(&focus_handle, cx);
     }
 
     /// Shows the session without taking the focus there or counting it as visited, so what it
-    /// has to report stays marked.
-    fn show_session(&mut self, id: Option<ThreadId>, cx: &mut Context<Self>) {
+    /// has to report stays marked. A preview reads a panel's files only once the session stays
+    /// shown.
+    fn show_session(
+        &mut self,
+        id: Option<ThreadId>,
+        read_review: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let now = cx.background_executor().now();
         if let Some(previous) = self.active_session
             && Some(previous) != id
@@ -3230,6 +3243,25 @@ impl AgentsWindow {
         self.schedule_state_save(cx);
         self.sync_sidebar(cx);
         self.schedule_hibernation(cx);
+        self._review_refresh = None;
+        if let Some(view) = id
+            .and_then(|id| self.session(id))
+            .map(|session| session.view.clone())
+        {
+            if read_review {
+                view.update(cx, |view, cx| view.read_review_again(window, cx));
+            } else if let Some(id) = id {
+                self._review_refresh = Some(cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(PREVIEW_REVIEW_DELAY).await;
+                    this.update_in(cx, |this, window, cx| {
+                        if this.active_session == Some(id) {
+                            view.update(cx, |view, cx| view.read_review_again(window, cx));
+                        }
+                    })
+                    .ok();
+                }));
+            }
+        }
         cx.notify();
     }
 
@@ -3371,7 +3403,7 @@ impl AgentsWindow {
             self.restore_session_draft(stored.id, draft, window, cx);
         }
         let early_enter = self.early_enter.take_if(|enter| enter.id == stored.id);
-        self.show_session(Some(stored.id), cx);
+        self.show_session(Some(stored.id), true, window, cx);
         if takes_focus {
             window.focus(&self.focus_handle(cx), cx);
         }
@@ -3737,7 +3769,7 @@ impl AgentsWindow {
             switcher: switcher.clone(),
         });
         let selected = switcher.read(cx).selected_session();
-        self.preview_session(selected, cx);
+        self.preview_session(selected, window, cx);
     }
 
     fn handle_session_switcher_event(
@@ -3748,13 +3780,13 @@ impl AgentsWindow {
         cx: &mut Context<Self>,
     ) {
         match event {
-            SessionSwitcherEvent::Preview(id) => self.preview_session(Some(*id), cx),
+            SessionSwitcherEvent::Preview(id) => self.preview_session(Some(*id), window, cx),
             SessionSwitcherEvent::Confirmed(id) => self.activate_session(Some(*id), window, cx),
             SessionSwitcherEvent::Dismissed => {
                 let Some(open) = self.session_switcher.take() else {
                     return;
                 };
-                self.show_session(open.previous_session, cx);
+                self.show_session(open.previous_session, true, window, cx);
                 if let Some(id) = open.previous_session {
                     self.load_session(id, window, cx);
                 }
@@ -4542,7 +4574,7 @@ impl AgentsWindow {
         }
         if self.active_session == Some(id) {
             if self.sidebar.focus_handle(cx).contains_focused(window, cx) {
-                self.show_session(next, cx);
+                self.show_session(next, true, window, cx);
             } else {
                 self.activate_session(next, window, cx);
             }
