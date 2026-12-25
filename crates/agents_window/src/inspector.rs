@@ -1381,12 +1381,12 @@ impl Inspector {
                         .p_4()
                         .gap_1()
                         .child(
-                            Label::new("No changes yet")
+                            Label::new("No changes")
                                 .size(LabelSize::Default)
                                 .color(Color::Default),
                         )
                         .child(
-                            Label::new("The agent has not changed any files yet.")
+                            Label::new("Changed files show here until you commit them.")
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         ),

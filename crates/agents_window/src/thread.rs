@@ -653,7 +653,17 @@ impl FileDiff {
 
     fn lines_after(&self, lines_before: Option<usize>) -> Vec<DiffLine> {
         let old_text = self.old_text.as_deref().unwrap_or("");
-        let patch = diffy::create_patch(old_text, &self.new_text);
+        let new_text = self.new_text.as_str();
+        // The last line of an excerpt is not another one because more lines follow it.
+        let is_cut = |text: &str| !text.is_empty() && !text.ends_with('\n');
+        let ended = (is_cut(old_text) && is_cut(new_text))
+            .then(|| (format!("{old_text}\n"), format!("{new_text}\n")));
+        let (old_text, new_text) = ended
+            .as_ref()
+            .map_or((old_text, new_text), |(old_text, new_text)| {
+                (old_text.as_str(), new_text.as_str())
+            });
+        let patch = diffy::create_patch(old_text, new_text);
         let mut lines = Vec::new();
         for hunk in patch.hunks() {
             lines.push(DiffLine::Hunk(match lines_before {
