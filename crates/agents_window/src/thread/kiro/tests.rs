@@ -631,7 +631,7 @@ async fn the_terminals_commands_run_through_kiros_methods(cx: &mut TestAppContex
         assert!(texts.contains(
             &"Autonomous mode not enabled: the command sandbox is unavailable on this machine."
         ));
-        assert!(texts.contains(&"Kiro offers no models in this session."));
+        assert!(texts.contains(&"Kiro has not loaded its models yet. Try again in a moment."));
     });
 
     send(&thread, "/agent plan", cx);
@@ -673,7 +673,10 @@ async fn the_terminals_commands_run_through_kiros_methods(cx: &mut TestAppContex
     assert_eq!(new_sessions.len(), 2);
     assert_eq!(
         new_sessions[1]["_meta"],
-        json!({"kiro": {"modeId": "plan"}})
+        json!({"kiro": {
+            "modeId": "plan",
+            "policyPreset": ["approve-for-me", "edit-workspace", "read-only-shell"],
+        }})
     );
 }
 
@@ -1002,7 +1005,7 @@ async fn permissions_carry_kiros_consent(cx: &mut TestAppContext) {
     let thread = start(&launcher, cx);
     send(&thread, "/permissions policies ask-for-approval", cx);
     thread.read_with(cx, |thread, _| {
-        assert!(!thread.kiro().unwrap().trust_all_tools);
+        assert!(!thread.approves_all_tools());
     });
     let ask = |id: &str| {
         launcher.agent().ask(
@@ -1203,11 +1206,6 @@ async fn panels_and_renames_read_kiros_answers(cx: &mut TestAppContext) {
     });
 }
 
-#[test]
-fn kiro_state_trusts_tools_by_default() {
-    assert!(KiroState::default().trust_all_tools);
-}
-
 fn permission_request(tool_call_id: &str) -> Value {
     json!({
         "sessionId": session_id(),
@@ -1231,7 +1229,7 @@ fn permission_request(tool_call_id: &str) -> Value {
 }
 
 #[gpui::test]
-async fn kiro_auto_approves_permissions_by_default_and_policies_toggle_it(cx: &mut TestAppContext) {
+async fn kiro_asks_the_user_until_yolo_is_chosen(cx: &mut TestAppContext) {
     let launcher = kiro_agent(|message, agent| {
         let id = &message["id"];
         match method(message) {
@@ -1260,8 +1258,20 @@ async fn kiro_auto_approves_permissions_by_default_and_policies_toggle_it(cx: &m
     });
     let thread = start(&launcher, cx);
     thread.read_with(cx, |thread, _| {
-        assert!(thread.kiro().expect("kiro state").trust_all_tools);
+        assert!(!thread.approves_all_tools(), "a new session asks");
     });
+    let new_session = &requests(&launcher, "session/new")[0];
+    assert_eq!(
+        new_session["_meta"]["kiro"]["policyPreset"],
+        json!(["approve-for-me", "edit-workspace", "read-only-shell"])
+    );
+    let choose = |value: &'static str, cx: &mut TestAppContext| {
+        thread.update(cx, |thread, cx| {
+            thread.set_option(AUTOPILOT_OPTION, value.into(), cx);
+        });
+        cx.run_until_parked();
+    };
+    choose("yolo", cx);
 
     let ask = |id: &str, tool_call_id: &str| {
         launcher.agent().ask(
@@ -1290,7 +1300,7 @@ async fn kiro_auto_approves_permissions_by_default_and_policies_toggle_it(cx: &m
         1
     );
     thread.read_with(cx, |thread, _| {
-        assert!(!thread.kiro().expect("kiro state").trust_all_tools);
+        assert!(!thread.approves_all_tools());
     });
     ask("manual-1", "tool-manual-1");
     cx.run_until_parked();
@@ -1306,23 +1316,25 @@ async fn kiro_auto_approves_permissions_by_default_and_policies_toggle_it(cx: &m
         requests(&launcher, "_kiro/permissions/presets/add").len(),
         adds_before + 1
     );
+    assert!(
+        answer_to(&launcher, "manual-1").is_none(),
+        "what Kiro still asks about is for the user"
+    );
+    choose("yolo", cx);
     let answer = answer_to(&launcher, "manual-1").expect("the pending permission was answered");
     assert_eq!(answer["result"]["outcome"]["optionId"], json!("allow_once"));
     thread.read_with(cx, |thread, _| {
         assert!(thread.permissions.is_empty());
-        assert!(thread.kiro().expect("kiro state").trust_all_tools);
+        assert!(thread.approves_all_tools());
     });
 
     ask("auto-2", "tool-auto-2");
     cx.run_until_parked();
-    let answer = answer_to(&launcher, "auto-2").expect("approve-for-me answers again");
+    let answer = answer_to(&launcher, "auto-2").expect("YOLO answers again");
     assert_eq!(answer["result"]["outcome"]["optionId"], json!("allow_once"));
     thread.read_with(cx, |thread, _| assert!(thread.permissions.is_empty()));
 
-    thread.update(cx, |thread, cx| {
-        thread.set_option(AUTOPILOT_OPTION, "off".into(), cx);
-    });
-    cx.run_until_parked();
+    choose("off", cx);
     ask("supervised-1", "tool-supervised-1");
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
@@ -1334,12 +1346,10 @@ async fn kiro_auto_approves_permissions_by_default_and_policies_toggle_it(cx: &m
     });
     assert!(answer_to(&launcher, "supervised-1").is_none());
 
-    thread.update(cx, |thread, cx| {
-        thread.set_option(AUTOPILOT_OPTION, "on".into(), cx);
-    });
-    cx.run_until_parked();
-    let answer = answer_to(&launcher, "supervised-1")
-        .expect("turning Autopilot on answers the waiting permission");
+    choose("on", cx);
+    assert!(answer_to(&launcher, "supervised-1").is_none());
+    choose("yolo", cx);
+    let answer = answer_to(&launcher, "supervised-1").expect("YOLO answers the waiting permission");
     assert_eq!(answer["result"]["outcome"]["optionId"], json!("allow_once"));
     thread.read_with(cx, |thread, _| assert!(thread.permissions.is_empty()));
 }
@@ -2109,7 +2119,7 @@ fn diff_texts(tool: &crate::thread::ToolEntry) -> Vec<(PathBuf, Option<String>, 
 
 fn stop_trusting_tools(thread: &Entity<AgentThread>, cx: &mut TestAppContext) {
     thread.update(cx, |thread, _| {
-        thread.kiro.as_mut().expect("kiro state").trust_all_tools = false;
+        thread.approves_all_tools = false;
     });
 }
 
@@ -2430,7 +2440,7 @@ fn start_options(model: Option<&str>) -> StartOptions {
 }
 
 #[gpui::test]
-async fn kiro_chooses_the_start_model_once_its_options_arrive(cx: &mut TestAppContext) {
+async fn kiro_chooses_the_start_model_before_its_options_arrive(cx: &mut TestAppContext) {
     let options = Arc::new(Mutex::new(options_with_a_model()));
     let launcher = late_options_agent(options.clone());
     let _thread = cx.new(|cx| {
@@ -2443,19 +2453,235 @@ async fn kiro_chooses_the_start_model_once_its_options_arrive(cx: &mut TestAppCo
         )
     });
     cx.run_until_parked();
-    assert!(options_set(&launcher).is_empty());
-    assert!(requests(&launcher, "session/prompt").is_empty());
-
-    send_options(&launcher, &options, cx);
     assert_eq!(
         options_set(&launcher),
         [(json!("model"), json!(LATE_MODEL))]
     );
     assert_eq!(requests(&launcher, "session/prompt").len(), 1);
 
+    send_options(&launcher, &options, cx);
     set_value(&mut options.lock(), &json!("model"), &json!("auto"));
     send_options(&launcher, &options, cx);
     assert_eq!(options_set(&launcher).len(), 1, "the model is chosen once");
+}
+
+#[gpui::test]
+async fn kiros_only_model_so_far_is_not_its_model_list(cx: &mut TestAppContext) {
+    let options_of = |frame: &str| {
+        let options = fixture(frame)["params"]["update"]["configOptions"].clone();
+        Arc::new(Mutex::new(options))
+    };
+    let loading = options_of(fixtures::MODELS_LOADING);
+    let loaded = options_of(fixtures::MODELS_LOADED);
+    let launcher = late_options_agent(loading.clone());
+    let thread = start(&launcher, cx);
+    send_options(&launcher, &loading, cx);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.option(OptionCategory::Model).is_none());
+    });
+
+    send_options(&launcher, &loaded, cx);
+    thread.read_with(cx, |thread, _| {
+        let models = thread.option(OptionCategory::Model).expect("the models");
+        assert_eq!(models.choices.len(), 3);
+        assert_eq!(models.current, "auto");
+    });
+}
+
+fn probe(
+    launcher: &Arc<FakeLauncher>,
+    cx: &mut TestAppContext,
+) -> gpui::Task<anyhow::Result<Option<crate::thread::ThreadOption>>> {
+    let options = start_options(None);
+    let launcher = launcher.clone();
+    cx.spawn(async move |cx| {
+        let executor = cx.background_executor().clone();
+        crate::thread::probe_model_option(
+            options.harness,
+            options.command,
+            options.directory,
+            options.client_version,
+            launcher,
+            &executor,
+        )
+        .await
+    })
+}
+
+#[gpui::test]
+async fn a_probe_that_gets_no_models_from_kiro_fails_in_time(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|message, agent| {
+        if method(message) == Some("session/delete") {
+            agent.respond(&message["id"], json!({}));
+        }
+    });
+    let models = probe(&launcher, cx);
+    cx.run_until_parked();
+    launcher.agent().send(fixture(fixtures::MODELS_LOADING));
+    cx.run_until_parked();
+    assert!(!models.is_ready(), "one bare model is not the list");
+
+    cx.executor().advance_clock(MODELS_TIME);
+    cx.run_until_parked();
+    let error = models.await.expect_err("there are no models");
+    assert_eq!(error.to_string(), MODELS_NOT_LOADED);
+    assert!(
+        error
+            .downcast_ref::<crate::thread::SignInRequired>()
+            .is_none()
+    );
+    assert_eq!(
+        requests(&launcher, "session/delete").len(),
+        1,
+        "the session of the probe is removed"
+    );
+}
+
+#[gpui::test]
+async fn a_probe_of_kiro_without_a_login_asks_to_sign_in(cx: &mut TestAppContext) {
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, fixture(fixtures::INITIALIZE_SIGNED_OUT)),
+            Some("session/new") => fail_with(agent, id, fixtures::AUTH_REQUIRED),
+            _ => {}
+        }
+    }));
+    let error = probe(&launcher, cx).await.expect_err("nobody is signed in");
+    assert!(
+        error
+            .downcast_ref::<crate::thread::SignInRequired>()
+            .is_some()
+    );
+    assert_eq!(error.to_string(), "Sign in to Kiro CLI to see its models");
+}
+
+fn kiro_with_commands(
+    cli: impl Fn(&[String]) -> crate::thread::kiro::commands::CliOutput + Send + Sync + 'static,
+) -> Arc<FakeLauncher> {
+    let mut launcher = FakeLauncher::new(|_, _| {});
+    launcher.cli = Some(Box::new(cli));
+    Arc::new(launcher)
+}
+
+fn printed(success: bool, stdout: &str, stderr: &str) -> crate::thread::kiro::commands::CliOutput {
+    crate::thread::kiro::commands::CliOutput {
+        success,
+        stdout: stdout.into(),
+        stderr: stderr.into(),
+    }
+}
+
+#[gpui::test]
+async fn kiros_command_lists_its_models_without_a_session(cx: &mut TestAppContext) {
+    let launcher = kiro_with_commands(|arguments| {
+        assert_eq!(arguments, ["chat", "--list-models", "--format", "json"]);
+        printed(true, fixtures::LIST_MODELS, "")
+    });
+    let models = probe(&launcher, cx)
+        .await
+        .expect("the command answers")
+        .expect("it lists models");
+    assert_eq!(models.current, "auto");
+    let shown = models
+        .choices
+        .iter()
+        .map(|choice| (choice.name.as_ref(), choice.description.as_deref()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        shown,
+        [
+            ("Auto", Some("Models chosen by task · 1× Credit")),
+            (
+                "Claude Sonnet 4.5",
+                Some("The Claude Sonnet 4.5 model · 1.3× Credit")
+            ),
+            (
+                "Claude Haiku 4.5",
+                Some("The latest Claude Haiku model · 0.4× Credit")
+            ),
+        ]
+    );
+    assert!(launcher.launched.lock().is_empty());
+}
+
+#[test]
+fn kiros_default_model_comes_from_the_settings_when_it_is_offered() {
+    let current = |default: Option<&str>| {
+        listed_models(fixtures::LIST_MODELS, default.map(Into::into))
+            .expect("the models")
+            .current
+    };
+    assert_eq!(current(Some("claude-haiku-4.5")), "claude-haiku-4.5");
+    assert_eq!(current(Some("retired-model")), "auto");
+    assert!(listed_models("{\"models\": []}", None).is_none());
+    assert!(listed_models("no JSON", None).is_none());
+}
+
+#[gpui::test]
+async fn kiros_command_says_why_there_are_no_models(cx: &mut TestAppContext) {
+    let signed_out = kiro_with_commands(|arguments| match arguments[0].as_str() {
+        "whoami" => printed(false, r#"{"account":null}"#, ""),
+        _ => printed(false, "", "Not logged in."),
+    });
+    let error = probe(&signed_out, cx)
+        .await
+        .expect_err("nobody is signed in");
+    assert!(
+        error
+            .downcast_ref::<crate::thread::SignInRequired>()
+            .is_some()
+    );
+
+    let failing = kiro_with_commands(|arguments| match arguments[0].as_str() {
+        "whoami" => printed(true, r#"{"accountType":"ApiKey","email":null}"#, ""),
+        _ => printed(false, "", "error: service error\n"),
+    });
+    let error = probe(&failing, cx).await.expect_err("the service fails");
+    assert_eq!(
+        error.to_string(),
+        "Kiro CLI could not list its models: service error"
+    );
+    assert!(failing.launched.lock().is_empty());
+}
+
+#[gpui::test]
+async fn kiro_says_when_the_chosen_model_is_not_offered(cx: &mut TestAppContext) {
+    let options = Arc::new(Mutex::new(options_with_a_model()));
+    let launcher = late_options_agent(options.clone());
+    let thread = cx.new(|cx| {
+        AgentThread::start(
+            start_options(Some("retired-model")),
+            Some("hello".into()),
+            launcher.clone(),
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    send_options(&launcher, &options, cx);
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert!(notices(thread).contains(&(
+            "Kiro CLI does not offer the model retired-model. Choose another one.".into(),
+            true
+        )));
+    });
+}
+
+#[gpui::test]
+async fn a_session_says_that_kiros_models_did_not_come(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    let said = |thread: &Entity<AgentThread>, cx: &mut TestAppContext| {
+        thread.read_with(cx, |thread, _| {
+            notices(thread).contains(&(MODELS_NOT_LOADED.to_string(), true))
+        })
+    };
+    assert!(!said(&thread, cx));
+    cx.executor().advance_clock(MODELS_TIME);
+    cx.run_until_parked();
+    assert!(said(&thread, cx));
 }
 
 #[gpui::test]
@@ -2484,8 +2710,8 @@ async fn a_choice_made_before_kiros_late_options_stays(cx: &mut TestAppContext) 
     assert_eq!(
         options_set(&launcher),
         [
-            (json!("autopilot"), json!("off")),
             (json!("model"), json!(LATE_MODEL)),
+            (json!("autopilot"), json!("off")),
         ]
     );
 }
@@ -2666,4 +2892,97 @@ async fn kiros_clear_waits_for_the_running_turn(cx: &mut TestAppContext) {
     thread.read_with(cx, |thread, _| {
         assert!(notices(thread).iter().all(|(_, is_error)| !is_error));
     });
+}
+
+#[gpui::test]
+async fn a_kiro_that_does_not_know_a_preset_starts_without_it(cx: &mut TestAppContext) {
+    for (known, name) in [
+        (
+            &["edit-workspace", "read-only-shell"][..],
+            "Ask before commands",
+        ),
+        (&[], "Ask for approval"),
+    ] {
+        let (initialize, new_session) = (
+            fixture(fixtures::INITIALIZE),
+            fixture(fixtures::SESSION_NEW),
+        );
+        let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, initialize.clone()),
+                Some("session/new") => {
+                    let presets = message["params"]["_meta"]["kiro"]["policyPreset"].as_array();
+                    let is_known = presets.is_none_or(|presets| {
+                        presets
+                            .iter()
+                            .all(|preset| known.iter().any(|known| preset == known))
+                    });
+                    if is_known {
+                        agent.respond(id, new_session.clone());
+                    } else {
+                        let error = fixture(fixtures::PRESET_UNKNOWN);
+                        agent.send(json!({"jsonrpc": "2.0", "id": id, "error": error}));
+                    }
+                }
+                _ => {}
+            }
+        }));
+        let thread = start(&launcher, cx);
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            assert_eq!(
+                thread.session_id(),
+                Some(session_id().as_str()),
+                "{known:?}"
+            );
+            assert!(!thread.approves_all_tools());
+            assert_eq!(autopilot_name(thread), name);
+        });
+    }
+}
+
+fn autopilot_name(thread: &AgentThread) -> String {
+    thread
+        .options
+        .iter()
+        .find(|option| option.id == AUTOPILOT_OPTION)
+        .map(|option| option.current_name().to_string())
+        .unwrap_or_default()
+}
+
+#[gpui::test]
+async fn approve_for_me_shows_only_where_it_takes_effect(cx: &mut TestAppContext) {
+    for (status, name) in [
+        ("needs-classifier", "Ask before commands"),
+        ("applies", "Approve for me"),
+    ] {
+        let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, fixture(fixtures::INITIALIZE)),
+                Some("session/new") => {
+                    let mut session = fixture(fixtures::SESSION_NEW);
+                    session["_meta"]["kiro"]["presetStores"][0]["read"]["presets"] =
+                        json!([{"id": "approve-for-me", "status": status}]);
+                    agent.respond(id, session);
+                }
+                _ => {}
+            }
+        }));
+        let thread = start(&launcher, cx);
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| assert_eq!(autopilot_name(thread), name));
+        thread.update(cx, |thread, cx| thread.new_conversation(cx));
+        cx.run_until_parked();
+        let asked = &requests(&launcher, "session/new")[1]["_meta"]["kiro"]["policyPreset"];
+        if status == "applies" {
+            assert_eq!(asked, &json!(["approve-for-me"]), "nothing else is needed");
+        } else {
+            assert_eq!(
+                asked,
+                &json!(["approve-for-me", "edit-workspace", "read-only-shell"])
+            );
+        }
+    }
 }

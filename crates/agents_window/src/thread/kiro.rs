@@ -10,10 +10,11 @@
 //! (context use, credits, compaction, steering, errors). This module does what
 //! Kiro's own terminal client does with all of them, as its `tui.js` shows.
 
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, path::Path, time::Duration};
 
 use agent_client_protocol_schema::v1 as schema;
 use anyhow::{Context as _, Result, anyhow};
+use futures::StreamExt as _;
 use gpui::{Context, SharedString, Task};
 use serde_json::{Map, Value, json};
 use util::ResultExt as _;
@@ -23,6 +24,10 @@ use super::{
     ThreadEntry, ThreadEvent, ThreadOption, ToolEntry, ToolFailure,
     activity::{Loading, LoadingEnd, SentMessage},
     message_queue::UserMessage,
+};
+use crate::{
+    acp::{AgentCommand, AgentEvent, AgentEvents, AgentLauncher},
+    harness::Harness,
 };
 
 /// Kiro's steering request: a message sent during a turn joins it. It keeps
@@ -479,7 +484,7 @@ impl Consent {
 }
 
 /// Everything Kiro's V3 server tells its client beyond the protocol.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct KiroState {
     /// Whether `session/fork` takes the message to fork at.
     pub can_rewind: bool,
@@ -499,9 +504,10 @@ pub struct KiroState {
     /// What Kiro listed last, or why it could not. `None` until it answers.
     pub knowledge: Option<Result<Vec<KnowledgeEntry>, SharedString>>,
     pub prompts: Vec<SlashCommand>,
-    /// `/tools trust-all`, while Autopilot is on: every tool call is allowed
-    /// once without asking.
-    pub trust_all_tools: bool,
+    /// Whether a model of Kiro's decides what no permission rule settles. Kiro takes the preset
+    /// where it has that turned off, too, and says so in its stores.
+    pub approves_for_me: bool,
+    granted_presets: &'static [&'static str],
     pub subtask_tools: HashMap<SharedString, SharedString>,
     pub external_urls: Vec<ExternalUrl>,
     /// Kiro's id of each user message, by the transcript entry that shows
@@ -534,50 +540,6 @@ pub struct KiroState {
     keep_checkpoints: bool,
     /// Files a command asked the view to open in the editor.
     pub requested_files: Vec<std::path::PathBuf>,
-}
-
-impl Default for KiroState {
-    fn default() -> Self {
-        Self {
-            can_rewind: false,
-            extension_methods: None,
-            mcp_servers: Vec::new(),
-            tool_tags: Vec::new(),
-            steering: Vec::new(),
-            hooks: Vec::new(),
-            powers: Vec::new(),
-            sandbox: None,
-            enterprise: false,
-            breakdown: None,
-            context_rules: Vec::new(),
-            session_credits: Vec::new(),
-            last_turn_credits: Vec::new(),
-            knowledge: None,
-            prompts: Vec::new(),
-            trust_all_tools: true,
-            subtask_tools: HashMap::new(),
-            external_urls: Vec::new(),
-            message_ids: Vec::new(),
-            queued_steering: Vec::new(),
-            steering_messages: Vec::new(),
-            visible_tail: String::new(),
-            permission_presets: Vec::new(),
-            turn_error_shown: false,
-            turn_usage: None,
-            requested_tab: None,
-            compacting: false,
-            cli: None,
-            follow_up: None,
-            merge: None,
-            user_timestamps: Vec::new(),
-            jobs: Vec::new(),
-            checkpoints_on_start: false,
-            checkpoints: None,
-            previous_checkpoints: None,
-            keep_checkpoints: false,
-            requested_files: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -1286,16 +1248,190 @@ pub fn decorate_options(options: &mut [ThreadOption], raw: &[schema::SessionConf
                 else {
                     continue;
                 };
-                let Some(rate) = number(kiro, "rateMultiplier") else {
+                choice.description = with_rate(
+                    choice.description.take(),
+                    number(kiro, "rateMultiplier"),
+                    text(kiro, "rateUnit"),
+                );
+            }
+        }
+    }
+}
+
+/// How long Kiro may take to send its models. It gives up loading them after
+/// 30 seconds, and says nothing then.
+pub(super) const MODELS_TIME: Duration = Duration::from_secs(35);
+
+pub(super) const MODELS_NOT_LOADED: &str = "Kiro CLI did not load its models. Check your connection, and that `kiro-cli chat --list-models` shows them in a terminal.";
+
+/// How long the command that lists Kiro's models may take.
+const LIST_TIME: Duration = Duration::from_secs(20);
+
+/// The models `kiro-cli chat --list-models` prints, or `None` when this
+/// version of Kiro has no such command, so that a session has to tell them.
+pub(super) async fn list_models(
+    command: &AgentCommand,
+    directory: &Path,
+    launcher: &dyn AgentLauncher,
+    executor: &gpui::BackgroundExecutor,
+) -> Result<Option<ThreadOption>> {
+    let run = |arguments: &[&str]| {
+        let mut command = command.clone();
+        command.arguments = arguments.iter().map(ToString::to_string).collect();
+        // A command this short would cut off an update that it starts.
+        command
+            .environment
+            .push(("KIRO_NO_AUTO_UPDATE".into(), "1".into()));
+        launcher.run(&command, directory, LIST_TIME, executor)
+    };
+    let listed = match run(&["chat", "--list-models", "--format", "json"]).await {
+        Ok(listed) => listed,
+        Err(error) => {
+            log::warn!("Kiro CLI did not list its models: {error:#}");
+            return Ok(None);
+        }
+    };
+    if listed.success {
+        let home = launcher.home_directory();
+        let default = executor
+            .spawn(async move { text(&read_settings_file(&home)?, "chat.defaultModel") })
+            .await;
+        return Ok(listed_models(&listed.stdout, default));
+    }
+    if let Some(account) = run(&["whoami", "--format", "json"]).await.log_err()
+        && is_signed_out(&account.stdout)
+    {
+        return Err(super::SignInRequired {
+            harness: Harness::KiroCli,
+        }
+        .into());
+    }
+    let reason = listed.stderr.trim();
+    let reason = reason.strip_prefix("error: ").unwrap_or(reason);
+    if reason.is_empty() || reason.contains("unexpected argument") {
+        return Ok(None);
+    }
+    Err(anyhow!("Kiro CLI could not list its models: {reason}"))
+}
+
+fn is_signed_out(whoami: &str) -> bool {
+    serde_json::from_str::<Value>(whoami)
+        .is_ok_and(|whoami| whoami.get("account").is_some_and(Value::is_null))
+}
+
+/// `default` is the model the user's settings start sessions with, which the
+/// list leaves out of account.
+fn listed_models(output: &str, default: Option<SharedString>) -> Option<ThreadOption> {
+    let listed: Value = serde_json::from_str(output.trim()).ok()?;
+    let choices = listed
+        .get("models")?
+        .as_array()?
+        .iter()
+        .filter_map(|model| {
+            let value = text(model, "model_id")?;
+            Some(OptionChoice {
+                name: text(model, "model_name").unwrap_or_else(|| value.clone()),
+                description: with_rate(
+                    text(model, "description"),
+                    number(model, "rate_multiplier"),
+                    text(model, "rate_unit"),
+                ),
+                value,
+                group: None,
+            })
+        })
+        .collect::<Vec<_>>();
+    let is_listed = |model: &SharedString| choices.iter().any(|choice| choice.value == *model);
+    let current = default
+        .filter(is_listed)
+        .or_else(|| text(&listed, "default_model"))
+        .or_else(|| choices.first().map(|choice| choice.value.clone()))?;
+    if choices.is_empty() {
+        return None;
+    }
+    Some(ThreadOption {
+        id: "model".into(),
+        name: "Model".into(),
+        category: OptionCategory::Model,
+        current,
+        choices,
+        source: super::OptionSource::ConfigOption,
+    })
+}
+
+/// A model's description with its credit rate, the way the terminal's model
+/// picker shows it.
+fn with_rate(
+    description: Option<SharedString>,
+    rate: Option<f64>,
+    unit: Option<SharedString>,
+) -> Option<SharedString> {
+    let Some(rate) = rate else {
+        return description;
+    };
+    let rate = format!("{rate}× {}", unit.unwrap_or_else(|| "credits".into()));
+    Some(match description {
+        Some(description) => format!("{description} · {rate}").into(),
+        None => rate.into(),
+    })
+}
+
+/// Takes out a model option that only stands in for Kiro's list. Until its
+/// models are loaded, Kiro offers just the one the session is set to, as a
+/// bare id: a model it did load comes with a description or a credit rate.
+pub(super) fn drop_unloaded_models(
+    options: &mut Vec<ThreadOption>,
+    raw: &[schema::SessionConfigOption],
+) {
+    let stands_in = |option: &ThreadOption| {
+        raw.iter()
+            .find(|raw| raw.id.0.as_ref() == option.id.as_ref())
+            .is_some_and(|raw| {
+                let schema::SessionConfigKind::Select(select) = &raw.kind else {
+                    return false;
+                };
+                let schema::SessionConfigSelectOptions::Ungrouped(choices) = &select.options else {
+                    return false;
+                };
+                matches!(choices.as_slice(), [only]
+                    if only.value == select.current_value
+                        && only.description.is_none()
+                        && only.meta.is_none())
+            })
+    };
+    options.retain(|option| option.category != OptionCategory::Model || !stands_in(option));
+}
+
+/// The models Kiro sends some time after it opened the session `session_id`.
+pub(super) async fn models_to_come(
+    events: &mut AgentEvents,
+    session_id: &schema::SessionId,
+    executor: &gpui::BackgroundExecutor,
+) -> Result<ThreadOption> {
+    let mut timeout = executor.timer(MODELS_TIME);
+    loop {
+        let event = match futures::future::select(events.next(), &mut timeout).await {
+            futures::future::Either::Left((event, _)) => event,
+            futures::future::Either::Right(_) => anyhow::bail!(MODELS_NOT_LOADED),
+        };
+        match event {
+            Some(AgentEvent::Update(notification)) if notification.session_id == *session_id => {
+                let schema::SessionUpdate::ConfigOptionUpdate(update) = notification.update else {
                     continue;
                 };
-                let unit = text(kiro, "rateUnit").unwrap_or_else(|| "credits".into());
-                let rate = format!("{rate}× {unit}");
-                choice.description = Some(match &choice.description {
-                    Some(description) => format!("{description} · {rate}").into(),
-                    None => rate.into(),
-                });
+                let mut options = super::thread_options(&update.config_options, None);
+                decorate_options(&mut options, &update.config_options);
+                drop_unloaded_models(&mut options, &update.config_options);
+                if let Some(models) = options
+                    .into_iter()
+                    .find(|option| option.category == OptionCategory::Model)
+                {
+                    return Ok(models);
+                }
             }
+            Some(AgentEvent::Closed { reason }) => anyhow::bail!(reason),
+            Some(_) => {}
+            None => anyhow::bail!(MODELS_NOT_LOADED),
         }
     }
 }
@@ -1668,12 +1804,10 @@ impl AgentThread {
         }
     }
 
-    /// Answers a permission request on its own while `/tools trust-all` and
-    /// Autopilot are on, the way Kiro's terminal does: with the one-time
-    /// allow option.
-    pub(super) fn kiro_auto_approve(&mut self, cx: &mut Context<Self>) {
-        if !self.kiro.as_ref().is_some_and(|kiro| kiro.trust_all_tools) || self.kiro_autopilot_off()
-        {
+    /// Answers permission requests on its own in YOLO, the way `/tools trust-all` does in Kiro's
+    /// terminal while Autopilot is on: with the one-time allow option.
+    pub(super) fn auto_approve(&mut self, cx: &mut Context<Self>) {
+        if !self.approves_all_tools || self.kiro_autopilot_off() {
             return;
         }
         let approvals: Vec<(Value, schema::PermissionOptionId)> = self
@@ -1821,7 +1955,7 @@ impl AgentThread {
         if self.kiro.is_none() {
             return;
         }
-        self.set_kiro_auto_approval(trust, cx);
+        self.set_auto_approval(trust, cx);
         self.push_notice(
             if !trust {
                 "Tools ask for approval again."
@@ -1835,15 +1969,15 @@ impl AgentThread {
         cx.notify();
     }
 
-    pub(super) fn set_kiro_auto_approval(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        match self.kiro.as_mut() {
-            Some(kiro) => kiro.trust_all_tools = enabled,
-            None => return,
-        }
-        if enabled {
-            self.kiro_auto_approve(cx);
-        }
+    pub(super) fn set_auto_approval(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.approves_all_tools = enabled;
+        self.show_yolo();
+        self.auto_approve(cx);
         cx.notify();
+    }
+
+    pub fn approves_all_tools(&self) -> bool {
+        self.approves_all_tools
     }
 
     fn ensure_kiro_subagent(
@@ -2542,7 +2676,9 @@ impl AgentThread {
         let Some(option) = option else {
             self.push_notice(
                 match category {
-                    OptionCategory::Model => "Kiro offers no models in this session.",
+                    OptionCategory::Model => {
+                        "Kiro has not loaded its models yet. Try again in a moment."
+                    }
                     OptionCategory::Thinking => {
                         "Effort is not available on the current model. Select a model that supports effort levels."
                     }
@@ -2910,9 +3046,64 @@ impl AgentThread {
     pub(super) fn decorate_kiro_options(&mut self, raw: &[schema::SessionConfigOption]) {
         if self.kiro.is_some() {
             decorate_options(&mut self.options, raw);
+            drop_unloaded_models(&mut self.options, raw);
         }
+        self.name_kiro_approvals();
         if self.harness == crate::harness::Harness::Omp {
             super::omp::decorate_options(&mut self.options);
+        }
+        self.show_yolo();
+    }
+
+    /// Names what Autopilot does in this session, which depends on the permissions Kiro gave it.
+    fn name_kiro_approvals(&mut self) {
+        let Some(kiro) = &self.kiro else {
+            return;
+        };
+        let (name, description) = if kiro.approves_for_me {
+            (
+                "Approve for me",
+                "Kiro allows what it finds safe and asks when it isn't sure",
+            )
+        } else if !kiro.granted_presets.is_empty() {
+            (
+                "Ask before commands",
+                "Read and edit files in the folder, ask before running commands",
+            )
+        } else {
+            (
+                "Ask for approval",
+                "Ask about everything your permission rules don't allow",
+            )
+        };
+        for option in &mut self.options {
+            if option.id == AUTOPILOT_OPTION {
+                super::offer_yolo(option, "on", name, description);
+            }
+        }
+    }
+
+    /// Takes what the answer that opened a session says of its permissions. `granted` are the
+    /// presets Kiro took for the session.
+    pub(super) fn note_kiro_permissions(
+        &mut self,
+        granted: &'static [&'static str],
+        session: &Value,
+    ) {
+        if let Some(kiro) = self.kiro.as_mut() {
+            kiro.granted_presets = granted;
+            kiro.approves_for_me = session
+                .pointer("/_meta/kiro/presetStores")
+                .and_then(Value::as_array)
+                .is_some_and(|stores| stores.iter().any(commands::has_approve_for_me));
+        }
+    }
+
+    pub(super) fn set_approves_for_me(&mut self, approves: bool) {
+        if let Some(kiro) = self.kiro.as_mut() {
+            kiro.approves_for_me = approves;
+            self.name_kiro_approvals();
+            self.options_have_changed = true;
         }
     }
 

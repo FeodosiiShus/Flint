@@ -621,10 +621,7 @@ pub(crate) mod window {
                 None,
                 cx,
             );
-            thread.update(cx, |thread, cx| {
-                assert!(thread.kiro().expect("kiro state").trust_all_tools);
-                thread.set_trust_all_tools(false, cx);
-            });
+            assert!(!thread.read(cx).approves_all_tools());
             this.add_session(
                 NewAgentSession {
                     harness: Harness::KiroCli,
@@ -1153,6 +1150,57 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    async fn usage_is_fetched_again_when_a_turn_finishes(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let programs = FakePrograms::new("usage-after-turn");
+        let (view, mut cx) = open_with_services(
+            app_state.clone(),
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            Arc::new(RecordingCommands::default()),
+            Some(programs.0.clone().into_os_string()),
+            cx,
+        );
+        let reason = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |this, cx| {
+                match this.usage.read(cx).state(Harness::ClaudeCode) {
+                    crate::usage::UsageState::Unavailable(reason) => reason.to_string(),
+                    other => panic!("nobody is signed in: {other:?}"),
+                }
+            })
+        };
+        cx.run_until_parked();
+        view.update_in(&mut cx, |this, window, cx| {
+            this.select_harness(Harness::ClaudeCode, cx);
+            this.start_session(&StartSession, window, cx);
+        });
+        cx.run_until_parked();
+        let signed_out = reason(&mut cx);
+
+        let expired = json!({"claudeAiOauth": {"accessToken": "old", "expiresAt": 1000}});
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                "/home/nobody/.claude",
+                json!({".credentials.json": expired.to_string()}),
+            )
+            .await;
+        cx.run_until_parked();
+        assert_eq!(reason(&mut cx), signed_out, "nothing asked again yet");
+
+        view.update(&mut cx, |this, cx| {
+            let session = this.active_session().expect("a session is open");
+            session
+                .thread
+                .update(cx, |thread, cx| thread.send("hello".into(), cx));
+        });
+        cx.run_until_parked();
+        assert_ne!(reason(&mut cx), signed_out);
+        assert!(reason(&mut cx).contains("expired"), "{}", reason(&mut cx));
+    }
+
+    #[gpui::test]
     async fn the_last_harness_and_model_are_used_for_the_next_session(cx: &mut TestAppContext) {
         let app_state = init(cx);
         let launcher = agent_with_models();
@@ -1261,7 +1309,9 @@ pub(crate) mod window {
         );
         restarted_cx.run_until_parked();
         restarted.read_with(&restarted_cx, |this, _| {
-            assert!(!this.model_catalogs.contains_key(&Harness::KiroCli));
+            let models = this.model_catalogs.get(&Harness::KiroCli);
+            assert!(models.is_some(), "the list is kept too");
+            assert_eq!(this.start_model_label(Harness::KiroCli, models), "Sonnet");
             assert_eq!(this.start_model_label(Harness::KiroCli, None), "Sonnet");
         });
     }
@@ -1601,6 +1651,94 @@ pub(crate) mod window {
             "Start sends the chosen model"
         );
         view.read_with(&cx, |this, _| assert_eq!(this.sessions.len(), 1));
+    }
+
+    #[gpui::test]
+    async fn the_start_page_lists_the_models_kiro_sends_after_its_session(cx: &mut TestAppContext) {
+        use crate::thread::kiro::fixtures;
+
+        let frame = |text: &str| -> Value { serde_json::from_str(text).unwrap() };
+        let app_state = init(cx);
+        let launcher = Arc::new(FakeLauncher::new(
+            move |message: &Value, agent: &FakeAgentHandle| {
+                let id = &message["id"];
+                match method(message) {
+                    Some("initialize") => agent.respond(id, frame(fixtures::INITIALIZE)),
+                    Some("session/new") => {
+                        agent.respond(id, frame(fixtures::SESSION_NEW));
+                        agent.send(frame(fixtures::MODELS_LOADING));
+                    }
+                    Some("session/set_config_option") => {
+                        let options = &frame(fixtures::MODELS_LOADING)["params"]["update"];
+                        agent.respond(id, json!({"configOptions": options["configOptions"]}));
+                    }
+                    Some("session/delete") => agent.respond(id, json!({})),
+                    Some("session/prompt") => {
+                        agent.respond(id, json!({"stopReason": "end_turn"}));
+                    }
+                    _ => {}
+                }
+            },
+        ));
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update(&mut cx, |this, cx| {
+            this.installed = vec![(Harness::KiroCli, Some(kiro_command()))];
+            this.select_harness(Harness::KiroCli, cx);
+        });
+        cx.run_until_parked();
+
+        open_start_model_picker(&view, &mut cx);
+        assert!(
+            cx.debug_bounds("model-picker-loading").is_some(),
+            "the list says that the models are loading"
+        );
+        launcher.agent().send(frame(fixtures::MODELS_LOADED));
+        cx.run_until_parked();
+        // The list that replaces the loading one takes the focus with one of the next frames.
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+            cx.run_until_parked();
+        }
+        for model in ["auto", "claude-sonnet-4.5", "claude-haiku-4.5"] {
+            let row: &'static str = format!("model-choice-{model}").leak();
+            assert!(cx.debug_bounds(row).is_some(), "{model} is listed");
+        }
+
+        cx.simulate_input("haiku");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            let catalog = this.model_catalogs.get(&Harness::KiroCli);
+            assert_eq!(
+                this.start_model_label(Harness::KiroCli, catalog),
+                "Claude Haiku 4.5"
+            );
+        });
+        view.update_in(&mut cx, |this, window, cx| {
+            this.prompt_editor
+                .update(cx, |editor, cx| editor.set_text("hello", window, cx));
+            this.start_session(&StartSession, window, cx);
+        });
+        cx.run_until_parked();
+        let agent = launcher.agent();
+        assert_eq!(chosen_models(&agent), ["model=claude-haiku-4.5"]);
+        let methods = agent.received_methods();
+        let position = |method: &str| methods.iter().position(|received| received == method);
+        assert!(
+            position("session/set_config_option") < position("session/prompt"),
+            "the message goes to the chosen model: {methods:?}"
+        );
     }
 
     #[gpui::test]

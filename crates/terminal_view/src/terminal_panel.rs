@@ -995,9 +995,7 @@ impl TerminalPanel {
                         .read(cx)
                         .terminal()
                         .read(cx)
-                        .last_content
-                        .selection_text
-                        .clone()
+                        .selection_text()
                         .filter(|text| !text.is_empty())
                 })
             })

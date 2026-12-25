@@ -5,7 +5,7 @@ Flint has no AI of its own. It runs the command-line coding agents you already u
 ``⌘` `` goes through all of Flint's windows in turn, with the Agents window last, and opens it if needed. ``⇧⌘` `` goes the other way. Minimized windows are skipped.
 
 > [!WARNING]
-> Sessions start without asking for approval. If the agent offers such a mode, Flint turns it on, so the agent edits files and runs commands on its own. See [Approvals](#approvals) before you start a session in a folder you care about.
+> New sessions edit files on their own, and some agents also run commands that they find safe. They ask you about the rest. See [Approvals](#approvals) before you start a session in a folder you care about.
 
 ## What to install
 
@@ -24,13 +24,19 @@ If Flint says that Claude Code or Codex was not found although it is installed, 
 
 ## Start a session
 
-1. Choose the agent, the model and the folder.
+1. Choose the agent, the model and the folder. The folder is filled in with the project you came from in the editor, or else with the one you used last.
 2. In a Git repository, choose where the agent works: in the folder itself, in an existing worktree, or in a new worktree. A new worktree keeps the agent's changes away from yours.
 3. Type a task, or leave it empty, and press `⌘Enter`.
 
+Flint keeps the list of models of each agent, so it shows at once. It updates the list in the background, at most once an hour while you are on this page, and sooner if you open an older list, installed another version of the agent, or signed in to Codex or omp again. If you have the list open, you see the new models the next time you open it. If the agent doesn't answer, the old list stays, and Retry at the bottom of the list tries again. The first time you use an agent, the list takes as long as the agent needs to start.
+
+For omp, Flint offers the models of Anthropic, OpenAI and OpenCode Go. OpenAI (ChatGPT) are the models of a ChatGPT subscription. An old session with a model of another provider goes on with it.
+
+Kiro CLI loads its models from its service, so its list can take some seconds, also in a session that has just started. If the models don't come, or Kiro doesn't offer the one you chose, the session says so. `kiro-cli chat --list-models` in a terminal shows what Kiro itself gets.
+
 The sidebar lists your sessions, grouped by folder. They are still there after a restart: click one and the end of its conversation shows at once, while its agent loads the rest. A message you send meanwhile goes out when the agent is ready. Double-click a session or press `F2` to rename it.
 
-`⌘N` starts the next session with the folder and the agent of the one you were in, or with the project you just came from in the editor. Choose others on the page if you want them.
+`⌘N` starts the next session with the folder and the agent of the one you were in, or with the project you just came from in the editor. If that folder was deleted, you get the one used before it. Choose others on the page if you want them.
 
 The Agents window opens the way you left it: with the same session or start page, collapsed folders and text you haven't sent. Images and messages that wait for the end of a turn are not kept. Only the session you see starts its agent; the others start when you open them.
 
@@ -62,18 +68,20 @@ To continue a conversation you started outside Flint, start a session in the sam
 
 ## Approvals
 
-When a new session starts, Flint switches the agent from its asking mode to one that works without questions, or asks only about risky actions:
+A new session starts in the mode in which the agent does ordinary work on its own and leaves the risky actions to you or to an automatic review:
 
-| Agent       | Mode                                                                  |
-| ----------- | --------------------------------------------------------------------- |
-| Claude Code | `bypassPermissions`, or `auto` or `acceptEdits` if that isn't offered |
-| Codex       | Auto review, or Full access if that isn't offered                     |
-| Kiro CLI    | Autopilot on                                                          |
-| omp         | Started with `--approval-mode=yolo`                                   |
+| Agent       | Mode                                                                                                 |
+| ----------- | ---------------------------------------------------------------------------------------------------- |
+| Claude Code | Auto: Claude decides what is safe. Accept edits if Auto isn't offered, for example by an older model |
+| Codex       | Auto review, or Workspace access if that isn't offered                                               |
+| Kiro CLI    | Approve for me if Kiro has it turned on for the session, or else Ask before commands                 |
+| omp         | Ask before commands: omp reads and edits files on its own. It has no automatic review                |
 
-A mode that is not one of the asking modes, such as Claude Code's `plan`, is left alone. To change the mode, use the drop-down under the message field, or `⇧Tab`. A session you open again keeps the mode you chose for it. When an agent does ask, its question appears as a card in the conversation.
+The drop-down under the message field shows the mode that is really on. In Kiro CLI, Ask for approval there means that your version asks about everything your permission rules don't allow.
 
-There is no setting that turns this off.
+To change the mode, use the drop-down, or `⇧Tab`. Modes without any questions, such as Bypass permissions, Full access or YOLO, stay in the list, but you have to choose them yourself for each session, even if they are the default in the agent's own settings. Claude Code offers Bypass permissions only where its settings allow it. A mode such as `plan` that the agent's settings turn on is left alone. A session you open again keeps its mode.
+
+When an agent asks, its question appears as a card in the conversation, and the session gets a warning sign in the sidebar until you answer. In omp, the agents that a task starts don't ask on their own: allowing the task allows what they do.
 
 ## Write messages
 
@@ -87,22 +95,22 @@ To copy the address of a link in an answer, right-click it and choose Copy Link.
 
 ## Keys
 
-| Key               | Action                                |
-| ----------------- | ------------------------------------- |
-| ``⌘` ``, ``⇧⌘` `` | Next or previous window               |
-| `⌘N`              | New session                           |
-| `⌘W`              | Close the session                     |
-| `⇧⌘]`, `⇧⌘[`      | Next or previous session              |
-| `⇧⌘J`             | Next session that needs you           |
-| `⌃Tab`            | Switch between recent sessions        |
-| `F2`              | Rename the session                    |
-| `⇧⌘H`             | History                               |
+| Key               | Action                                  |
+| ----------------- | --------------------------------------- |
+| ``⌘` ``, ``⇧⌘` `` | Next or previous window                 |
+| `⌘N`              | New session                             |
+| `⌘W`              | Close the session                       |
+| `⇧⌘]`, `⇧⌘[`      | Next or previous session                |
+| `⇧⌘J`             | Next session that needs you             |
+| `⌃Tab`            | Switch between recent sessions          |
+| `F2`              | Rename the session                      |
+| `⇧⌘H`             | History                                 |
 | `⇧⌘O`             | Open the session's folder in the editor |
-| `⌘Enter`          | Start the session                     |
-| `Enter`, `⇧Enter` | Send the message, or start a new line |
-| `⇧Tab`            | Change the mode                       |
-| `Esc`, `⌘.`       | Stop the agent                        |
-| `⇧⌘R`             | Review the changes                    |
+| `⌘Enter`          | Start the session                       |
+| `Enter`, `⇧Enter` | Send the message, or start a new line   |
+| `⇧Tab`            | Change the mode                         |
+| `Esc`, `⌘.`       | Stop the agent                          |
+| `⇧⌘R`             | Review the changes                      |
 
 ## Agents in the terminal
 

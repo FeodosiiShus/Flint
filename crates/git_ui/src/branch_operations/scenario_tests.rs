@@ -166,6 +166,16 @@ async fn asked(fixture: &mut GitFixture) {
         .await;
 }
 
+/// Waits for the git commands that were started so far.
+async fn git_jobs_finished(fixture: &mut GitFixture) {
+    let barrier = fixture
+        .context
+        .repository
+        .update(&mut fixture.cx, |repository, _| repository.barrier());
+    barrier.await.expect("the repository is open");
+    fixture.cx.run_until_parked();
+}
+
 async fn answer(fixture: &mut GitFixture, button: &str) {
     asked(fixture).await;
     fixture.cx.simulate_prompt_answer(button);
@@ -1054,7 +1064,7 @@ async fn restoring_a_deleted_merged_branch_brings_back_its_tip_and_upstream(
     fixture
         .wait_for("the upstream to return", |_| {
             std::fs::read_to_string(root.join(".git/config"))
-                .is_ok_and(|config| config.contains("[branch \"topic\"]"))
+                .is_ok_and(|config| config.contains("merge = refs/heads/topic"))
         })
         .await;
 
@@ -1337,6 +1347,10 @@ async fn updating_by_merge_keeps_staged_work(cx: &mut TestAppContext) {
     let (_fixture, root) = update_with_staged_work(cx, UpdateMethod::Merge).await;
 
     assert_eq!(read_file(root.join("file.txt")), LAST_LINE_CHANGED);
+    assert_eq!(
+        git(&root, &["diff", "--cached", "--name-only"]).await,
+        "file.txt"
+    );
     assert!(root.join("remote.txt").exists());
     assert_eq!(stashes(&root).await, "");
 }
@@ -1346,6 +1360,10 @@ async fn updating_by_rebase_keeps_staged_work(cx: &mut TestAppContext) {
     let (_fixture, root) = update_with_staged_work(cx, UpdateMethod::Rebase).await;
 
     assert_eq!(read_file(root.join("file.txt")), LAST_LINE_CHANGED);
+    assert_eq!(
+        git(&root, &["diff", "--cached", "--name-only"]).await,
+        "file.txt"
+    );
     assert!(root.join("remote.txt").exists());
     assert_eq!(stashes(&root).await, "");
 }
@@ -2085,6 +2103,10 @@ async fn pushing_without_a_remote_keeps_the_dialog_and_does_nothing(cx: &mut Tes
 
     menu(&mut fixture, MenuAction::Push, RefTarget::local("main"));
     let dialog = modal::<PushDialog>(&mut fixture).await;
+    // The dialog asks git twice, for all remotes and then for the preferred ones.
+    for _ in 0..2 {
+        git_jobs_finished(&mut fixture).await;
+    }
     submit_push(&mut fixture, &dialog);
 
     assert!(has_modal(&mut fixture));
