@@ -804,9 +804,11 @@ fn read_dir_entries(path: PathBuf) -> Result<impl Send + Iterator<Item = Result<
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )
+    .map_err(io::Error::from)
     .with_context(|| format!("failed to open directory {path:?}"))?;
-    let directory =
-        Dir::new(directory_fd).with_context(|| format!("failed to read directory {path:?}"))?;
+    let directory = Dir::new(directory_fd)
+        .map_err(io::Error::from)
+        .with_context(|| format!("failed to read directory {path:?}"))?;
 
     Ok(directory.filter_map(move |entry| {
         let entry = match entry {

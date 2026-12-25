@@ -1,4 +1,4 @@
-use futures::{Stream, StreamExt as _};
+use futures::{FutureExt as _, Stream, StreamExt as _, future::Shared};
 use gpui::{BackgroundExecutor, Task};
 use notify::{Event, EventKind};
 use parking_lot::Mutex;
@@ -593,7 +593,7 @@ async fn poll_path_until_created(
     pending_registrations: Arc<Mutex<HashMap<Arc<Path>, Task<()>>>>,
 ) {
     loop {
-        executor.timer(poll_interval()).await;
+        native_watcher.next_missing_path_check(&executor).await;
 
         if !pending_registrations.lock().contains_key(path.as_ref()) {
             return;
@@ -931,6 +931,7 @@ pub struct OsWatcher {
     backend: Mutex<Option<Box<dyn WatchBackend>>>,
     event_tx: async_channel::Sender<notify::Result<notify::Event>>,
     _dispatch_task: Task<()>,
+    missing_path_check: Mutex<Option<Shared<Task<()>>>>,
     diagnostics: Arc<diagnostics::DiagnosticRecorder>,
 }
 
@@ -971,6 +972,7 @@ impl OsWatcher {
             backend: Mutex::new(backend),
             event_tx,
             _dispatch_task: dispatch_task,
+            missing_path_check: Default::default(),
             diagnostics: Default::default(),
         })
     }
@@ -996,6 +998,20 @@ impl OsWatcher {
             });
             enqueue(&event_tx, event);
         }
+    }
+
+    /// One timer for all paths that don't exist yet. A timer for each of them would wake an
+    /// idle app many times between two checks of the same path.
+    fn next_missing_path_check(&self, executor: &BackgroundExecutor) -> Shared<Task<()>> {
+        let mut next_check = self.missing_path_check.lock();
+        if let Some(check) = next_check.as_ref()
+            && check.peek().is_none()
+        {
+            return check.clone();
+        }
+        let check = executor.timer(poll_interval()).shared();
+        *next_check = Some(check.clone());
+        check
     }
 
     pub(crate) fn is_recursive(&self) -> bool {
@@ -1535,6 +1551,7 @@ mod tests {
             ),
             event_tx,
             _dispatch_task: Task::ready(()),
+            missing_path_check: Default::default(),
             diagnostics: Default::default(),
         }
     }
@@ -1728,6 +1745,44 @@ mod tests {
                 path: path.clone(),
                 kind: Some(PathEventKind::Created),
             }]
+        );
+    }
+
+    #[gpui::test]
+    async fn missing_paths_are_checked_together(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().expect("create temp dir");
+        let native_watcher = OsWatcher::new(OsWatcherKind::Native, cx.executor());
+        let poll_watcher = OsWatcher::new(OsWatcherKind::Poll, cx.executor());
+        let fs = crate::RealFs::new(None, cx.executor());
+        // Every open project has a watcher of its own.
+        let watchers = [0, 1].map(|_| {
+            let (tx, rx) = async_channel::unbounded();
+            let watcher = FsWatcher::new(
+                native_watcher.clone(),
+                poll_watcher.clone(),
+                fs.clone(),
+                cx.executor(),
+                tx,
+                Default::default(),
+            );
+            (watcher, rx)
+        });
+        for index in 0..10 {
+            let path = directory.path().join(format!("missing-{index}"));
+            watchers[index % 2].0.add(&path).expect("add missing path");
+            cx.executor().advance_clock(Duration::from_millis(150));
+        }
+
+        let end = cx.executor().now() + poll_interval() * 30;
+        let mut wakeups = 0;
+        while cx.executor().now() < end {
+            assert!(cx.dispatcher.advance_clock_to_next_timer());
+            cx.run_until_parked();
+            wakeups += 1;
+        }
+        assert!(
+            wakeups <= 31,
+            "woke up {wakeups} times in 30 intervals for 10 missing paths"
         );
     }
 
@@ -2189,6 +2244,7 @@ mod tests {
             })),
             backend: Mutex::new(None),
             event_tx,
+            missing_path_check: Default::default(),
             _dispatch_task: gpui::Task::ready(()),
             diagnostics: Default::default(),
         }
