@@ -93,6 +93,10 @@ use crate::{
 const PROJECT_PANEL_KEY: &str = "ProjectPanel";
 const NEW_ENTRY_ID: ProjectEntryId = ProjectEntryId::MAX;
 
+/// While files keep changing, the tree waits between two updates for as long as an update takes,
+/// so that a large one keeps a thread busy at most half of the time, but never longer than this.
+const MAX_REFRESH_DELAY: Duration = Duration::from_millis(500);
+
 struct VisibleEntriesForWorktree {
     worktree_id: WorktreeId,
     entries: VisibleEntries,
@@ -4835,6 +4839,29 @@ impl ProjectPanel {
         }
     }
 
+    /// Counts as a running update, so further changes wait for it too. What the user does still
+    /// starts an update at once.
+    fn update_visible_entries_after(
+        &mut self,
+        delay: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if delay.is_zero() {
+            self.update_visible_entries(None, false, false, window, cx);
+            return;
+        }
+        self.update_visible_entries_task.is_running = true;
+        self.update_visible_entries_task._visible_entries_task =
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                this.update_in(cx, |this, window, cx| {
+                    this.update_visible_entries(None, false, false, window, cx);
+                })
+                .ok();
+            });
+    }
+
     fn update_visible_entries(
         &mut self,
         new_selected_entry: Option<(WorktreeId, ProjectEntryId)>,
@@ -4868,6 +4895,7 @@ impl ProjectPanel {
         let hide_root = settings.hide_root && visible_worktrees.len() == 1;
         let hide_hidden = settings.hide_hidden;
 
+        let started_at = cx.background_executor().now();
         let visible_entries_task = cx.spawn_in(window, async move |this, cx| {
             let (new_state, old_ancestors) = cx
                 .background_spawn(async move {
@@ -5138,7 +5166,12 @@ impl ProjectPanel {
                 }
                 cx.notify();
                 if this.update_visible_entries_task.needs_refresh {
-                    this.update_visible_entries(None, false, false, window, cx);
+                    let update_duration = cx.background_executor().now() - started_at;
+                    this.update_visible_entries_after(
+                        update_duration.min(MAX_REFRESH_DELAY),
+                        window,
+                        cx,
+                    );
                 }
             })
             .ok();
