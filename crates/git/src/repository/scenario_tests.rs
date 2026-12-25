@@ -3084,11 +3084,11 @@ async fn a_pull_asks_for_each_password_once(cx: &mut TestAppContext) {
             .unwrap();
 
         assert_eq!(head(&remotes.local), theirs);
+        let prompts = prompts.lock();
         assert_eq!(
-            prompts.lock().len(),
+            prompts.len(),
             answers.len(),
-            "the user answered {answers:?} and was asked for {:?}",
-            prompts.lock()
+            "the user would answer {answers:?} and was asked for {prompts:?}"
         );
     }
 }
