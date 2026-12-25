@@ -912,7 +912,12 @@ impl SyntaxSnapshot {
                                 let start_row = range.start.to_point(text).row.saturating_sub(1);
                                 let end_row = range.end.to_point(text).row.saturating_add(2);
                                 text.point_to_offset(Point::new(start_row, 0))
-                                    ..text.point_to_offset(Point::new(end_row, 0)).min(text.len())
+                                    .max(step_start_byte)
+                                    ..text
+                                        .point_to_offset(Point::new(end_row, 0))
+                                        .min(step_end_byte)
+                                // Only this layer's injections are looked up again, so the
+                                // injections of a neighboring layer must stay valid.
                             })
                             .collect();
                         expanded_ranges.sort_unstable_by_key(|r| r.start);
@@ -1115,11 +1120,6 @@ impl SyntaxSnapshot {
 
     pub fn languages<'a>(
         &'a self,
-        buffer: &'a BufferSnapshot,
-        include_hidden: bool,
-    ) -> impl Iterator<Item = &'a Arc<Language>> {
-        let mut cursor = self.layers.cursor::<()>(buffer);
-        cursor.next();
     /// Runs a query on the nodes that begin or end in `range` and are too long for a query limited
     /// to [`MAX_BYTES_TO_QUERY`]. Matches that start at a child of such a node can be reported too.
     ///
@@ -1184,6 +1184,11 @@ impl SyntaxSnapshot {
         }
     }
 
+        buffer: &'a BufferSnapshot,
+        include_hidden: bool,
+    ) -> impl Iterator<Item = &'a Arc<Language>> {
+        let mut cursor = self.layers.cursor::<()>(buffer);
+        cursor.next();
         iter::from_fn(move || {
             while let Some(layer) = cursor.item() {
                 let mut info = None;
@@ -2377,12 +2382,12 @@ struct LogPoint(Point);
 struct LogAnchorRange<'a>(&'a Range<Anchor>, &'a text::BufferSnapshot);
 struct LogOffsetRanges<'a>(&'a [Range<usize>], &'a text::BufferSnapshot);
 struct LogChangedRegions<'a>(&'a ChangeRegionSet, &'a text::BufferSnapshot);
+        cursor.set_max_start_depth(None);
 
 impl fmt::Debug for LogIncludedRanges<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list()
             .entries(self.0.iter().map(|range| {
-        cursor.set_max_start_depth(None);
                 let start = range.start_point;
                 let end = range.end_point;
                 (start.row, start.column)..(end.row, end.column)
