@@ -5223,6 +5223,16 @@ async fn a_command_of_kiros_panel_gives_the_message_back(cx: &mut TestAppContext
         "it comes back when the command is given up, too"
     );
     assert_eq!(pictures(&view, cx), 1);
+
+    click_at(cx, "kiro-context-add");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("run the tests first");
+    let saved = area.read_with(cx, |area, cx| area.draft(cx));
+    assert_eq!(
+        (saved.text.as_str(), saved.images.len()),
+        ("run the tests first\n\nfix the build [Image #1]", 1),
+        "a message typed over the command is kept, too"
+    );
 }
 
 #[gpui::test]
