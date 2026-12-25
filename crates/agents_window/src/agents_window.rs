@@ -2932,6 +2932,9 @@ impl AgentsWindow {
         if let Some(id) = id {
             self.load_session(id, window, cx);
             self.read_checkout(id, CHECKOUT_MAX_AGE, cx);
+            if let Some(view) = self.session(id).map(|session| session.view.clone()) {
+                view.update(cx, |view, cx| view.read_review_again(window, cx));
+            }
             self.hold_content_of(previous, CONTENT_HOLD, cx);
         }
     }
