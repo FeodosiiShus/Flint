@@ -167,6 +167,16 @@ pub(crate) struct VisibleCodeVisionLine {
     author: Option<CodeAuthorLabel>,
 }
 
+#[cfg(test)]
+impl VisibleCodeVisionLine {
+    pub(crate) fn labels(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .map(|entry| entry.text.to_string())
+            .collect()
+    }
+}
+
 struct CodeAuthorContext {
     blame: Entity<GitBlame>,
     project: Entity<Project>,

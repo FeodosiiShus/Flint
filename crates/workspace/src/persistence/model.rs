@@ -124,6 +124,12 @@ pub struct SerializedMultiWorkspace {
     pub state: MultiWorkspaceState,
 }
 
+impl SerializedMultiWorkspace {
+    pub(crate) fn workspaces(&self) -> impl Iterator<Item = &SessionWorkspace> {
+        std::iter::once(&self.active_workspace).chain(&self.other_workspaces)
+    }
+}
+
 #[derive(Debug, PartialEq, Clone)]
 pub(crate) struct SerializedWorkspace {
     pub(crate) id: WorkspaceId,

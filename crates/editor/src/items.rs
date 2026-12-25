@@ -46,6 +46,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use text::{BufferId, BufferSnapshot, OffsetRangeExt, Selection, ToPoint as _};
 use ui::{IconDecorationKind, prelude::*};
@@ -71,6 +72,10 @@ use workspace::{
     notifications::NotificationId,
     searchable::SearchOptions,
 };
+
+/// How long opening a file may wait for its syntax tree. Without it the first frame has no syntax
+/// highlighting. Most files are parsed by then; a larger one is highlighted when it is ready.
+const FIRST_FRAME_PARSE_TIMEOUT: Duration = Duration::from_millis(5);
 
 pub const MAX_TAB_TITLE_LEN: usize = 24;
 
@@ -887,7 +892,15 @@ impl Item for Editor {
     }
 
     fn is_dirty(&self, cx: &App) -> bool {
-        self.buffer().read(cx).read(cx).is_dirty()
+        let is_dirty = self.buffer().read(cx).read(cx).is_dirty();
+        // Nothing is lost with an untitled file that was emptied again.
+        let is_empty_untitled_file = || {
+            self.buffer().read(cx).as_singleton().is_some_and(|buffer| {
+                let buffer = buffer.read(cx);
+                buffer.file().is_none() && buffer.is_empty()
+            })
+        };
+        is_dirty && !is_empty_untitled_file()
     }
 
     fn capability(&self, cx: &App) -> Capability {
@@ -1580,6 +1593,9 @@ impl ProjectItem for Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        buffer.update(cx, |buffer, cx| {
+            buffer.wait_for_parsing(FIRST_FRAME_PARSE_TIMEOUT, cx)
+        });
         let mut editor = Self::for_buffer(buffer.clone(), Some(project), window, cx);
         let multibuffer_snapshot = editor.buffer().read(cx).snapshot(cx);
 

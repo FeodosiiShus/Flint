@@ -770,6 +770,7 @@ impl Editor {
                         if position_matches {
                             // Preserve markdown cache before `set_filter_results` because it will
                             // try to populate the documentation cache.
+                            menu.preserve_documentation(&prev_menu);
                             menu.preserve_markdown_cache(prev_menu);
                         }
                     };
