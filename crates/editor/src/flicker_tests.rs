@@ -1005,6 +1005,22 @@ async fn a_file_is_highlighted_in_its_first_frame(cx: &mut TestAppContext) {
     assert_eq!(first_frame, settled);
 }
 
+#[gpui::test(iterations = 5)]
+async fn a_new_line_has_its_indentation_in_the_first_frame_of_a_large_file(
+    cx: &mut TestAppContext,
+) {
+    configure(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(lsp::ServerCapabilities::default(), cx).await;
+    // A large file isn't parsed within the millisecond that typing waits for.
+    singleton_buffer(&mut cx).update(&mut cx.cx.cx, |buffer, _| {
+        buffer.set_sync_parse_timeout(None)
+    });
+    cx.set_state("fn main() {\n    if true {ˇ\n    }\n}\n");
+    let film = Film::shoot(&mut cx, |cx| act(cx, Newline));
+    film.assert_steady("a new line");
+    cx.assert_editor_state("fn main() {\n    if true {\n        ˇ\n    }\n}\n");
+}
+
 /// The syntax nodes in the first line, as the highlighter sees them.
 fn syntax_ids(
     editor: &mut Editor,
