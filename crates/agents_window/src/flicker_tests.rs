@@ -871,7 +871,7 @@ fn the_conversation_left_on_screen_takes_no_input() {
                 .is_some()
         };
         assert!(is_held(&mut window), "the last conversation is on screen");
-        for keystrokes in ["cmd-y", "cmd-.", "escape", "h i enter"] {
+        for keystrokes in ["cmd-y", "cmd-.", "escape"] {
             window.press(keystrokes);
         }
         for button in [
@@ -888,8 +888,8 @@ fn the_conversation_left_on_screen_takes_no_input() {
                 "a click on {button} reached the agent of the last session"
             );
         }
-        window.press("h i enter");
         assert!(is_held(&mut window), "all of it came before the session");
+        window.press("h i enter");
 
         assert_eq!(
             old_agent.received.lock().len(),
@@ -901,6 +901,81 @@ fn the_conversation_left_on_screen_takes_no_input() {
             assert!(!view.review_open);
             assert_eq!(view.composer().read(cx).text(cx), "");
         });
+    });
+}
+
+/// The text of the last prompt an agent got, and what is in the shown composer.
+fn sent_and_written(window: &TestWindow) -> (Option<String>, String) {
+    let sent = requests(&window.launcher, "session/prompt")
+        .last()
+        .and_then(|prompt| Some(prompt["prompt"][0]["text"].as_str()?.to_string()));
+    let written = window.view.read_with(&window.cx, |this, cx| {
+        let session = this.active_session().expect("the session is shown");
+        session.view.read(cx).composer().read(cx).text(cx)
+    });
+    (sent, written)
+}
+
+#[test]
+fn what_is_typed_while_a_session_opens_is_written_there() {
+    run(SEEDS, async |cx| {
+        for opens in ["cmd-}", "a click"] {
+            let loads = Arc::default();
+            let (mut window, id) = with_stored_session(&loads, cx).await;
+            // Nothing runs between the keys, so the session has no composer for any of them.
+            if opens == "cmd-}" {
+                press(&mut window.cx, opens);
+            } else {
+                click(&mut window.cx, &row(id));
+            }
+            for keystroke in ["h", "o", "backspace", "i"] {
+                press(&mut window.cx, keystroke);
+            }
+            settle(&mut window);
+            assert_eq!(window.active(), Some(id));
+            assert_eq!(
+                sent_and_written(&window),
+                (Some("other work".into()), "hi".into()),
+                "after {opens}"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_message_sent_while_a_session_opens_waits_for_it() {
+    run(SEEDS, async |cx| {
+        let loads = Arc::default();
+        let (mut window, _) = with_stored_session(&loads, cx).await;
+        press(&mut window.cx, "cmd-}");
+        for keystroke in ["h", "i", "enter", "y", "o"] {
+            press(&mut window.cx, keystroke);
+        }
+        settle(&mut window);
+        assert_eq!(
+            sent_and_written(&window),
+            (Some("other work".into()), "yo".into()),
+            "the session is not there yet"
+        );
+        finish_load(&loads);
+        settle(&mut window);
+        assert_eq!(sent_and_written(&window), (Some("hi".into()), "yo".into()));
+    });
+}
+
+#[test]
+fn what_is_typed_in_a_session_the_user_leaves_is_kept_there() {
+    run(0..1, async |cx| {
+        let loads = Arc::default();
+        let (mut window, id) = with_stored_session(&loads, cx).await;
+        for keystroke in ["cmd-}", "h", "i", "cmd-}"] {
+            press(&mut window.cx, keystroke);
+        }
+        settle(&mut window);
+        assert_ne!(window.active(), Some(id));
+        click(&mut window.cx, &row(id));
+        settle(&mut window);
+        assert_eq!(sent_and_written(&window).1, "hi");
     });
 }
 

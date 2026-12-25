@@ -36,10 +36,10 @@ use git_ui_core::worktree_dialog::{
 use gpui::{
     Anchor, AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, AsyncApp,
     BorrowAppContext as _, Context, Corners, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, Global, KeyContext, MouseButton, MouseUpEvent, PathPromptOptions,
-    Pixels, PromptLevel, Render, SharedString, StyleRefinement, Subscription, Task,
-    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowControlArea, WindowHandle, WindowId,
-    WindowOptions, actions, deferred, point, px, size,
+    FocusHandle, Focusable, Global, KeyContext, KeyDownEvent, MouseButton, MouseUpEvent,
+    PathPromptOptions, Pixels, PromptLevel, Render, SharedString, StyleRefinement, Subscription,
+    Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowControlArea, WindowHandle,
+    WindowId, WindowOptions, actions, deferred, point, px, size,
 };
 use picker::Picker;
 use theme::ActiveTheme as _;
@@ -601,8 +601,18 @@ struct SessionLoad {
     id: ThreadId,
     /// Whether it goes on once the harnesses are known.
     waits_for_harness: bool,
+    /// Whether the user may only pass this session on the way to another one.
+    waits_for_rest: bool,
     problem: Option<SharedString>,
     _task: Task<()>,
+}
+
+/// The user pressed Enter in a session that was still being read. Its draft is sent when it is
+/// there.
+struct EarlyEnter {
+    id: ThreadId,
+    /// What was typed after that.
+    typed_after: String,
 }
 
 /// The agent of the session the window came up with. It starts once the agents that are installed
@@ -764,6 +774,7 @@ pub struct AgentsWindow {
     sessions: Vec<AgentSession>,
     active_session: Option<ThreadId>,
     session_load: Option<SessionLoad>,
+    early_enter: Option<EarlyEnter>,
     held_content: Option<HeldContent>,
     opening: Option<Opening>,
     open_timer: Option<OpenTimer>,
@@ -986,6 +997,7 @@ impl AgentsWindow {
             sessions: Vec::new(),
             active_session: None,
             session_load: None,
+            early_enter: None,
             held_content: None,
             opening: None,
             open_timer: None,
@@ -2594,6 +2606,7 @@ impl AgentsWindow {
         self.active_session = id;
         self.session_load = None;
         self.held_content = None;
+        self.keep_early_enter(cx);
         self.schedule_state_save(cx);
         self.sync_sidebar(cx);
         cx.notify();
@@ -2648,6 +2661,7 @@ impl AgentsWindow {
         self.session_load = Some(SessionLoad {
             id,
             waits_for_harness,
+            waits_for_rest: false,
             problem,
             _task: task,
         });
@@ -2698,12 +2712,107 @@ impl AgentsWindow {
             window,
             cx,
         );
-        if let Some(draft) = stored.draft {
+        // Read again, because the user may have typed since the session was chosen.
+        let draft = self
+            .store
+            .read(cx)
+            .entry(stored.id)
+            .and_then(|stored| stored.draft.clone());
+        if let Some(draft) = draft {
             self.restore_session_draft(stored.id, draft, window, cx);
         }
+        let early_enter = self.early_enter.take_if(|enter| enter.id == stored.id);
         self.show_session(Some(stored.id), cx);
         if takes_focus {
             window.focus(&self.focus_handle(cx), cx);
+        }
+        if let Some(enter) = early_enter
+            && let Some(session) = self.session(stored.id)
+        {
+            let composer_area = session.view.read(cx).composer_area.clone();
+            composer_area.update(cx, |composer_area, cx| {
+                composer_area.send_or_accept_suggestion(window, cx)
+            });
+            if !enter.typed_after.is_empty() {
+                self.restore_session_draft(stored.id, enter.typed_after, window, cx);
+            }
+        }
+    }
+
+    /// Takes what the user types while the session is read, which has no composer yet: it is in
+    /// the session's draft when that comes up.
+    fn type_ahead(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(load) = self
+            .session_load
+            .as_ref()
+            .filter(|load| load.problem.is_none())
+        else {
+            return;
+        };
+        let (id, waits_for_rest) = (load.id, load.waits_for_rest);
+        if self.session(id).is_some() || !self.focus_handle.is_focused(window) {
+            return;
+        }
+        let Some(stored_draft) = self
+            .store
+            .read(cx)
+            .entry(id)
+            .map(|stored| stored.draft.clone().unwrap_or_default())
+        else {
+            return;
+        };
+        let has_entered = self.early_enter.is_some();
+        let mut text = match &self.early_enter {
+            Some(enter) => enter.typed_after.clone(),
+            None => stored_draft,
+        };
+        let modifiers = event.keystroke.modifiers;
+        let is_command = modifiers.platform || modifiers.control || modifiers.function;
+        match event.keystroke.key.as_str() {
+            "enter" if modifiers.shift && !is_command => text.push('\n'),
+            "enter" if !modifiers.control && !modifiers.alt => {
+                if !has_entered && !text.trim().is_empty() {
+                    self.early_enter = Some(EarlyEnter {
+                        id,
+                        typed_after: String::new(),
+                    });
+                    text.clear();
+                }
+            }
+            "backspace" if !is_command && !modifiers.alt => {
+                text.pop();
+            }
+            "tab" | "escape" => return,
+            _ => match &event.keystroke.key_char {
+                Some(typed) if !is_command => text.push_str(typed),
+                Some(_) | None => return,
+            },
+        }
+        match &mut self.early_enter {
+            Some(enter) => enter.typed_after = text,
+            None => self
+                .store
+                .update(cx, |store, cx| store.set_draft(id, text, cx)),
+        }
+        cx.stop_propagation();
+        if waits_for_rest {
+            // Who types here does not go on to the next session.
+            self.load_session(id, window, cx);
+        }
+    }
+
+    /// Leaves what was typed in a session that is not shown any more in its draft.
+    fn keep_early_enter(&mut self, cx: &mut Context<Self>) {
+        if let Some(enter) = self.early_enter.take()
+            && !enter.typed_after.is_empty()
+        {
+            self.store.update(cx, |store, cx| {
+                let draft = store
+                    .entry(enter.id)
+                    .and_then(|stored| stored.draft.clone());
+                let draft = draft.unwrap_or_default();
+                store.set_draft(enter.id, format!("{draft}\n{}", enter.typed_after), cx);
+            });
         }
     }
 
@@ -2908,6 +3017,7 @@ impl AgentsWindow {
             self.session_load = Some(SessionLoad {
                 id,
                 waits_for_harness: false,
+                waits_for_rest: true,
                 problem: None,
                 _task: task,
             });
@@ -5374,6 +5484,7 @@ impl Render for AgentsWindow {
             .on_action(cx.listener(Self::rename_selected_session))
             .on_action(cx.listener(Self::toggle_review))
             .on_action(cx.listener(Self::stop_turn))
+            .on_key_down(cx.listener(Self::type_ahead))
             .on_action(cx.listener(|this, _: &ToggleAgentsWindow, window, cx| {
                 this.show_code_window(window, cx)
             }))
