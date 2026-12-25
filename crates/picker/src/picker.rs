@@ -1948,6 +1948,52 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn escape_takes_back_an_enter_that_still_waits_for_matches(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.bind_keys([
+                gpui::KeyBinding::new("enter", menu::Confirm, None),
+                gpui::KeyBinding::new("cmd-enter", menu::SecondaryConfirm, None),
+                gpui::KeyBinding::new("escape", menu::Cancel, None),
+            ])
+        });
+
+        for confirm in ["enter", "cmd-enter"] {
+            // The picker outlives its dismissal, as in a dialog that `ReopenLastPicker` can show
+            // again.
+            let (picker, cx) = cx.add_window_view(|window, cx| {
+                Picker::uniform_list(TestDelegate::new(vec![true, true]), window, cx)
+            });
+            picker.update_in(cx, |picker, window, cx| picker.focus(window, cx));
+            cx.run_until_parked();
+            picker.update(cx, |picker, _| {
+                picker.delegate.match_update = Some((Duration::from_millis(100), 1));
+            });
+
+            cx.simulate_input("q");
+            cx.simulate_keystrokes(confirm);
+            picker.read_with(cx, |picker, _| {
+                assert!(
+                    picker.confirm_on_update.is_some(),
+                    "{confirm} waits for the matches"
+                );
+            });
+            cx.simulate_keystrokes("escape");
+
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+            picker.read_with(cx, |picker, _| {
+                assert_eq!(picker.delegate.selected_index, 1, "the matches arrived");
+                assert_eq!(
+                    picker.delegate.confirmations,
+                    Vec::new(),
+                    "{confirm} was cancelled"
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
     async fn test_clicking_non_selectable_item_does_not_confirm(cx: &mut TestAppContext) {
         init_test(cx);
 
