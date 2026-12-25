@@ -55,6 +55,7 @@ use smallvec::{SmallVec, smallvec};
 use std::{
     any::Any,
     borrow::Borrow as _,
+    cell::RefCell,
     cmp::Ordering,
     collections::hash_map,
     convert::TryFrom,
@@ -77,6 +78,7 @@ use text::{LineEnding, Rope};
 use util::{
     ResultExt, maybe,
     paths::{PathMatcher, PathStyle, SanitizedPath, home_dir},
+    post_inc,
     rel_path::{RelPath, RelPathBuf},
 };
 pub use worktree_settings::{IdeExcludedDirectories, WorktreeSettings};
@@ -162,6 +164,7 @@ pub struct LocalWorktree {
     snapshot: LocalSnapshot,
     scan_requests_tx: async_channel::Sender<ScanRequest>,
     path_prefixes_to_scan_tx: async_channel::Sender<PathPrefixScanRequest>,
+    unanswered_requests: RefCell<UnansweredRequests>,
     is_scanning: (watch::Sender<bool>, watch::Receiver<bool>),
     snapshot_subscriptions: VecDeque<(usize, oneshot::Sender<()>)>,
     _background_scanner_tasks: Vec<Task<()>>,
@@ -178,12 +181,45 @@ pub struct LocalWorktree {
 
 pub struct PathPrefixScanRequest {
     path: Arc<RelPath>,
-    done: SmallVec<[barrier::Sender; 1]>,
+    id: RequestId,
 }
 
 struct ScanRequest {
     relative_paths: Vec<Arc<RelPath>>,
-    done: SmallVec<[barrier::Sender; 1]>,
+    ids: RequestIds,
+}
+
+type RequestId = usize;
+type RequestIds = SmallVec<[RequestId; 1]>;
+
+/// The requests whose result has not arrived yet. They are kept here and not by the scanner,
+/// so that the next scanner can answer them when a restart drops this one.
+#[derive(Default)]
+struct UnansweredRequests {
+    next_id: RequestId,
+    requests: BTreeMap<RequestId, (RequestKind, barrier::Sender)>,
+}
+
+#[derive(Clone)]
+enum RequestKind {
+    RefreshPaths(Vec<Arc<RelPath>>),
+    ScanPathPrefix(Arc<RelPath>),
+}
+
+impl UnansweredRequests {
+    fn add(&mut self, kind: RequestKind) -> (RequestId, barrier::Receiver) {
+        let (sender, receiver) = barrier::channel();
+        let id = post_inc(&mut self.next_id);
+        self.requests.insert(id, (kind, sender));
+        (id, receiver)
+    }
+
+    /// Dropping the sender wakes up whoever waits for the request.
+    fn remove(&mut self, ids: &[RequestId]) {
+        for id in ids {
+            self.requests.remove(id);
+        }
+    }
 }
 
 pub struct RemoteWorktree {
@@ -472,7 +508,7 @@ enum ScanState {
     Updated {
         snapshot: LocalSnapshot,
         changes: UpdatedEntriesSet,
-        barrier: SmallVec<[barrier::Sender; 1]>,
+        answered_requests: RequestIds,
         scanning: bool,
     },
     ExcludedPathsUpdated(UpdatedExcludedPathsSet),
@@ -626,6 +662,7 @@ impl Worktree {
                 update_observer: None,
                 scan_requests_tx,
                 path_prefixes_to_scan_tx,
+                unanswered_requests: Default::default(),
                 _background_scanner_tasks: Vec::new(),
                 fs,
                 fs_case_sensitive,
@@ -1384,6 +1421,20 @@ impl LocalWorktree {
         self.path_prefixes_to_scan_tx = path_prefixes_to_scan_tx;
 
         self.start_background_scanner(scan_requests_rx, path_prefixes_to_scan_rx, cx);
+        let unanswered_requests = self
+            .unanswered_requests
+            .borrow()
+            .requests
+            .iter()
+            .map(|(id, (kind, _))| (*id, kind.clone()))
+            .collect::<Vec<_>>();
+        for (id, mut kind) in unanswered_requests {
+            if let RequestKind::RefreshPaths(paths) = &mut kind {
+                paths.retain(|path| !self.settings.is_path_excluded(path));
+            }
+            self.send_request(id, kind);
+        }
+
         let always_included_entries = self
             .snapshot
             .entries(true, 0)
@@ -1473,12 +1524,14 @@ impl LocalWorktree {
                         ScanState::Updated {
                             snapshot,
                             changes,
-                            barrier,
+                            answered_requests,
                             scanning,
                         } => {
                             *this.is_scanning.0.borrow_mut() = scanning;
                             this.set_snapshot(snapshot, changes, cx);
-                            drop(barrier);
+                            this.unanswered_requests
+                                .borrow_mut()
+                                .remove(&answered_requests);
                         }
                         ScanState::ExcludedPathsUpdated(changes) => {
                             cx.emit(Event::UpdatedExcludedPaths(changes));
@@ -2256,14 +2309,32 @@ impl LocalWorktree {
     }
 
     pub fn refresh_entries_for_paths(&self, paths: Vec<Arc<RelPath>>) -> barrier::Receiver {
-        let (tx, rx) = barrier::channel();
-        self.scan_requests_tx
-            .try_send(ScanRequest {
-                relative_paths: paths,
-                done: smallvec![tx],
-            })
-            .ok();
-        rx
+        self.request(RequestKind::RefreshPaths(paths))
+    }
+
+    fn request(&self, kind: RequestKind) -> barrier::Receiver {
+        let (id, receiver) = self.unanswered_requests.borrow_mut().add(kind.clone());
+        self.send_request(id, kind);
+        receiver
+    }
+
+    fn send_request(&self, id: RequestId, kind: RequestKind) {
+        let is_sent = match kind {
+            RequestKind::RefreshPaths(paths) => self
+                .scan_requests_tx
+                .try_send(ScanRequest {
+                    relative_paths: paths,
+                    ids: smallvec![id],
+                })
+                .is_ok(),
+            RequestKind::ScanPathPrefix(path) => self
+                .path_prefixes_to_scan_tx
+                .try_send(PathPrefixScanRequest { path, id })
+                .is_ok(),
+        };
+        if !is_sent {
+            self.unanswered_requests.borrow_mut().remove(&[id]);
+        }
     }
 
     #[cfg(feature = "test-support")]
@@ -2275,14 +2346,7 @@ impl LocalWorktree {
     }
 
     pub fn add_path_prefix_to_scan(&self, path_prefix: Arc<RelPath>) -> barrier::Receiver {
-        let (tx, rx) = barrier::channel();
-        self.path_prefixes_to_scan_tx
-            .try_send(PathPrefixScanRequest {
-                path: path_prefix,
-                done: smallvec![tx],
-            })
-            .ok();
-        rx
+        self.request(RequestKind::ScanPathPrefix(path_prefix))
     }
 
     pub fn refresh_entry(
@@ -2305,12 +2369,17 @@ impl LocalWorktree {
         cx.spawn(async move |this, cx| {
             refresh.recv().await;
             log::trace!("refreshed entry {path:?} in {:?}", t0.elapsed());
-            let new_entry = this.read_with(cx, |this, _| {
-                this.entry_for_path(&path).cloned().with_context(|| {
-                    format!("Could not find entry in worktree for {path:?} after refresh")
-                })
-            })??;
-            Ok(Some(new_entry))
+            this.read_with(cx, |this, _| {
+                let entry = this.entry_for_path(&path).cloned();
+                let is_excluded = this
+                    .as_local()
+                    .is_some_and(|this| this.settings.is_path_excluded(&path));
+                anyhow::ensure!(
+                    entry.is_some() || is_excluded,
+                    "Could not find entry in worktree for {path:?} after refresh"
+                );
+                Ok(entry)
+            })?
         })
     }
 
@@ -4854,7 +4923,7 @@ impl BackgroundScanner {
                     let Ok(request) = path_prefix_request else { break };
 
                     if self.state.lock().await.path_prefixes_to_scan.contains(&request.path) {
-                        self.send_status_update(false, request.done, &[]).await;
+                        self.send_status_update(false, smallvec![request.id], &[]).await;
                         continue;
                     }
 
@@ -4877,7 +4946,7 @@ impl BackgroundScanner {
                             .await;
                         }
                     }
-                    self.send_status_update(false, request.done, &[]).await;
+                    self.send_status_update(false, smallvec![request.id], &[]).await;
                 }
 
                 paths = fs_events_rx.next().fuse() => {
@@ -4944,7 +5013,7 @@ impl BackgroundScanner {
             Ok(path) => SanitizedPath::new(path),
             Err(err) => {
                 log::error!("failed to canonicalize root path {root_path:?}: {err:#}");
-                return true;
+                return self.send_status_update(scanning, request.ids, &[]).await;
             }
         };
         let abs_paths = request
@@ -4977,7 +5046,7 @@ impl BackgroundScanner {
         )
         .await;
 
-        self.send_status_update(scanning, request.done, &[]).await
+        self.send_status_update(scanning, request.ids, &[]).await
     }
 
     /// Takes the events inside excluded directories out of `events` and returns them as
@@ -5667,7 +5736,7 @@ impl BackgroundScanner {
     async fn send_status_update(
         &self,
         scanning: bool,
-        barrier: SmallVec<[barrier::Sender; 1]>,
+        answered_requests: RequestIds,
         event_roots: &[EventRoot],
     ) -> bool {
         let mut state = self.state.lock().await;
@@ -5676,7 +5745,7 @@ impl BackgroundScanner {
         if state.changed_paths.is_empty()
             && event_roots.is_empty()
             && scanning
-            && barrier.is_empty()
+            && answered_requests.is_empty()
         {
             return true;
         }
@@ -5698,7 +5767,7 @@ impl BackgroundScanner {
                 snapshot: new_snapshot,
                 changes,
                 scanning,
-                barrier,
+                answered_requests,
             })
             .is_ok()
     }
@@ -6636,7 +6705,7 @@ impl BackgroundScanner {
         let mut request = self.scan_requests_rx.recv().await?;
         while let Ok(next_request) = self.scan_requests_rx.try_recv() {
             request.relative_paths.extend(next_request.relative_paths);
-            request.done.extend(next_request.done);
+            request.ids.extend(next_request.ids);
         }
         Ok(request)
     }
