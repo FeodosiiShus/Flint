@@ -8630,7 +8630,7 @@ async fn omp_background_command_survives_stop_and_waits_before_the_next_answer(
     let first_prompt = Arc::new(Mutex::new(None::<Value>));
     let second_prompt = Arc::new(Mutex::new(None::<Value>));
     let launcher = omp_agent({
-        let first = first_prompt.clone();
+        let first = first_prompt;
         let second = second_prompt.clone();
         move |message, agent| {
             let session = session_id();
@@ -8779,40 +8779,37 @@ async fn omp_background_command_survives_stop_and_waits_before_the_next_answer(
 #[gpui::test]
 async fn stopping_omp_background_work_sends_jobs_kill_all(cx: &mut TestAppContext) {
     let prompt_id = Arc::new(Mutex::new(None::<Value>));
-    let launcher = omp_agent({
-        let prompt_id = prompt_id.clone();
-        move |message, agent| {
-            let session = session_id();
-            match method(message) {
-                Some("session/prompt") => {
-                    let text = message["params"]["prompt"][0]["text"]
-                        .as_str()
-                        .unwrap_or_default();
-                    if text == "run sleep 47" {
-                        *prompt_id.lock() = Some(message["id"].clone());
-                        agent.update(
-                            &session,
-                            json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_A",
+    let launcher = omp_agent(move |message, agent| {
+        let session = session_id();
+        match method(message) {
+            Some("session/prompt") => {
+                let text = message["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default();
+                if text == "run sleep 47" {
+                    *prompt_id.lock() = Some(message["id"].clone());
+                    agent.update(
+                        &session,
+                        json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_A",
                                 "name": "bash", "title": "$ sleep 47", "kind": "execute",
                                 "status": "in_progress",
                                 "rawInput": {"command": "sleep 47"}}),
-                        );
-                    } else if text == "/jobs kill all" {
-                        agent.update(
+                    );
+                } else if text == "/jobs kill all" {
+                    agent.update(
                             &session,
                             json!({"sessionUpdate": "agent_message_chunk",
                                 "content": {"type": "text", "text": "Cancelled 1 background job."}}),
                         );
-                        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
-                    }
+                    agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
                 }
-                Some("session/cancel") => {
-                    if let Some(id) = prompt_id.lock().take() {
-                        agent.respond(&id, json!({"stopReason": "cancelled"}));
-                    }
-                }
-                _ => {}
             }
+            Some("session/cancel") => {
+                if let Some(id) = prompt_id.lock().take() {
+                    agent.respond(&id, json!({"stopReason": "cancelled"}));
+                }
+            }
+            _ => {}
         }
     });
     let thread = start_omp(&launcher, cx);

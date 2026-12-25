@@ -251,6 +251,16 @@ impl TestWindow {
         })
     }
 
+    pub(crate) fn history_filter_is_focused(&mut self) -> bool {
+        let sidebar = self.sidebar();
+        self.cx.update(|window, cx| {
+            let history = &sidebar.read(cx).history;
+            history
+                .as_ref()
+                .is_some_and(|(history, _)| history.read(cx).filter_is_focused(window, cx))
+        })
+    }
+
     pub(crate) fn filter_is_focused(&mut self) -> bool {
         let sidebar = self.sidebar();
         self.cx.update(|window, cx| {
@@ -1356,8 +1366,9 @@ async fn a_session_out_of_sight_editing_files_draws_only_its_row(cx: &mut TestAp
     let_time_pass(&mut window, 5);
     let agent = window.launcher.agents.lock()[0].clone();
     let shown = |window: &TestWindow| {
-        let [_, content, timeline, composer, title] = render_counts(window);
-        (content, timeline, composer, title)
+        // What is around the conversation is laid out again with the sidebar, which has news.
+        let [_, _, timeline, composer, title] = render_counts(window);
+        (timeline, composer, title)
     };
     let before = shown(&window);
     for index in 0..20 {

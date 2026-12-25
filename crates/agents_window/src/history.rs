@@ -301,6 +301,11 @@ impl HistoryView {
         self.focus_filter(window, cx);
     }
 
+    #[cfg(test)]
+    pub(crate) fn filter_is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.filter_editor.focus_handle(cx).is_focused(window)
+    }
+
     pub(crate) fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selection = None;
         window.focus(&self.filter_editor.focus_handle(cx), cx);

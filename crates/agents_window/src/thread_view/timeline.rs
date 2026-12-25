@@ -800,7 +800,7 @@ impl Timeline {
                 }
                 _ => false,
             };
-        if should_open && let Some(key) = key.clone() {
+        if should_open && let Some(key) = key {
             self.disclosed.insert(key.clone(), true);
             if matches!(key, EntryKey::User(_))
                 && let Some(message) = self.messages.get_mut(row).and_then(Option::as_mut)

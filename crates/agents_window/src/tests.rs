@@ -7217,8 +7217,8 @@ pub(crate) mod shell {
 
         window.press("cmd-shift-h");
         window.press("cmd-f");
-        assert!(window.filter_is_focused(), "from the history");
-        window.press("cmd-n");
+        assert!(window.history_filter_is_focused(), "from the history");
+        window.press("cmd-shift-h cmd-n");
         assert_eq!(window.active(), None);
         window.press("cmd-f");
         assert!(window.filter_is_focused(), "from the start page");

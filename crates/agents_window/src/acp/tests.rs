@@ -138,17 +138,14 @@ impl AgentLauncher for FakeLauncher {
         };
         self.agents.lock().push(handle.clone());
         let script = self.script.clone();
-        let agent = executor.spawn({
-            let alive = alive.clone();
-            async move {
-                let _alive = AliveGuard(alive);
-                while let Some(line) = from_client.next().await {
-                    let Ok(message) = serde_json::from_str::<Value>(&line) else {
-                        continue;
-                    };
-                    handle.received.lock().push(message.clone());
-                    script(&message, &handle);
-                }
+        let agent = executor.spawn(async move {
+            let _alive = AliveGuard(alive);
+            while let Some(line) = from_client.next().await {
+                let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                handle.received.lock().push(message.clone());
+                script(&message, &handle);
             }
         });
         Ok(AgentTransport {

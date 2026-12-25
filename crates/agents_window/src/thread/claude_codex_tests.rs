@@ -2105,6 +2105,11 @@ async fn a_claude_background_command_keeps_running_until_its_exit_arrives(cx: &m
     let agent = launcher.agent();
     agent.update(
         "session-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_1", "title": "Terminal",
+            "kind": "execute", "status": "pending", "rawInput": {}}),
+    );
+    agent.update(
+        "session-1",
         json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1",
             "rawInput": {"command": "echo start; sleep 15; echo woke",
                 "run_in_background": true}}),
@@ -2185,6 +2190,11 @@ async fn a_claude_background_command_that_fails_shows_failed(cx: &mut TestAppCon
         thread.update(cx, |thread, cx| thread.send("run it".into(), cx));
         cx.run_until_parked();
         let agent = launcher.agent();
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_1", "title": "Terminal",
+                "kind": "execute", "status": "pending", "rawInput": {}}),
+        );
         agent.update(
             "session-1",
             json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1",

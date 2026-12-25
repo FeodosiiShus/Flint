@@ -1092,7 +1092,7 @@ async fn f2_while_a_title_is_typed_keeps_it(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
     let mut window = open(app_state, echo_agent(), cx);
     add_session(&window.view, Harness::Omp, "first", &mut window.cx);
-    window.press("cmd-f down down f2");
+    window.press("cmd-alt-; down down f2");
     window.type_text("renamed");
     window.press("f2");
     window.type_text("again");
@@ -1132,7 +1132,7 @@ async fn a_session_is_renamed_from_the_keyboard(cx: &mut TestAppContext) {
     window.press("backspace backspace backspace backspace backspace");
     assert_eq!(composer_text(&window), "");
 
-    window.press("cmd-f down down f2");
+    window.press("cmd-alt-; down down f2");
     window.type_text("my");
     window.press("space");
     window.type_text("build");
@@ -1164,7 +1164,7 @@ async fn a_session_is_renamed_from_the_keyboard(cx: &mut TestAppContext) {
 async fn the_agent_learns_a_new_title_when_the_session_loads(cx: &mut TestAppContext) {
     let launcher = agent(Harness::ClaudeCode, |_, _| false);
     let (mut window, id) = restarted(Harness::ClaudeCode, launcher.clone(), cx).await;
-    window.press("cmd-f down down f2");
+    window.press("cmd-alt-; down down f2");
     window.type_text("Green");
     window.press("enter");
     assert_eq!(window.rows(), ["app", "  Green"]);
