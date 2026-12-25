@@ -122,6 +122,8 @@ pub struct GitStore {
         HashMap<(BufferId, DiffKind), Shared<Task<Result<Entity<BufferDiff>, Arc<anyhow::Error>>>>>,
     diffs: HashMap<BufferId, Entity<BufferGitState>>,
     buffer_ids_by_index_text_buffer_id: HashMap<BufferId, BufferId>,
+    /// Buffers whose committed text a view may show, see [`GitStore::open_uncommitted_diff`].
+    buffers_with_shown_head_text: HashSet<BufferId>,
     shared_diffs: HashMap<proto::PeerId, HashMap<BufferId, SharedDiffs>>,
     object_read_limiter: Arc<Semaphore>,
     console_lines: Vec<GitConsoleLine>,
@@ -181,6 +183,7 @@ struct QueuedIndexWrite {
 }
 
 struct BufferGitState {
+    git_store: WeakEntity<GitStore>,
     unstaged_diff: Option<WeakEntity<BufferDiff>>,
     staged_diff: Option<(WeakEntity<BufferDiff>, Entity<Buffer>)>,
     uncommitted_diff: Option<WeakEntity<BufferDiff>>,
@@ -227,9 +230,23 @@ struct BufferGitState {
     head_text_buffer: WeakEntity<Buffer>,
     index_text_buffer: WeakEntity<Buffer>,
     index_text_buffer_language_enabled: bool,
+    /// Whether the committed text is parsed even if the buffer has the same text, because a view
+    /// shows all of it.
+    head_text_buffer_language_enabled: bool,
+    /// Set while the committed text is the text of the buffer and isn't parsed on its own.
+    head_text_shared_with_buffer: Option<SharedHeadText>,
+    share_syntax_with_head_task: Task<()>,
+    head_language_changed: bool,
     head_changed: bool,
     index_changed: bool,
     language_changed: bool,
+}
+
+#[derive(Clone, PartialEq)]
+struct SharedHeadText {
+    buffer_version: clock::Global,
+    head_text_buffer_id: BufferId,
+    head_text_buffer_version: clock::Global,
 }
 
 fn first_line_ending(text: &str) -> Option<text::LineEnding> {
@@ -266,6 +283,16 @@ fn index_base_changed(
 ) -> bool {
     !matches_normalized_text(loaded, current)
         || loaded.and_then(first_line_ending) != current_line_ending
+}
+
+fn rope_equals(rope: &Rope, text: &str) -> bool {
+    let mut rest = text.as_bytes();
+    rope.len() == text.len()
+        && rope.chunks().all(|chunk| {
+            let (start, end) = rest.split_at(chunk.len());
+            rest = end;
+            start == chunk.as_bytes()
+        })
 }
 
 fn matches_normalized_text(loaded: Option<&str>, current: Option<&str>) -> bool {
@@ -1157,6 +1184,7 @@ impl GitStore {
             object_read_limiter: Arc::new(Semaphore::new(MAX_CONCURRENT_OBJECT_READS)),
             diffs: HashMap::default(),
             buffer_ids_by_index_text_buffer_id: HashMap::default(),
+            buffers_with_shown_head_text: HashSet::default(),
             console_lines: Vec::new(),
             _console_task: console_task,
         }
@@ -2242,12 +2270,30 @@ impl GitStore {
         }
         match branch_base {
             Some((repo, oid)) => self.open_diff_since(oid, buffer, repo, cx),
-            None => self.open_uncommitted_diff(buffer, cx),
+            None => self.load_uncommitted_diff(buffer, cx),
         }
     }
 
-    #[ztracing::instrument(skip_all)]
+    /// Opens the uncommitted diff for a view that can show all of the committed text, so that it
+    /// is highlighted from the start. See [`Self::open_display_diff`] for editors.
     pub fn open_uncommitted_diff(
+        &mut self,
+        buffer: Entity<Buffer>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<BufferDiff>>> {
+        let buffer_id = buffer.read(cx).remote_id();
+        self.buffers_with_shown_head_text.insert(buffer_id);
+        if let Some(diff_state) = self.diffs.get(&buffer_id) {
+            let text_snapshot = buffer.read(cx).text_snapshot();
+            diff_state.update(cx, |diff_state, cx| {
+                diff_state.enable_head_text_language(text_snapshot, cx)
+            });
+        }
+        self.load_uncommitted_diff(buffer, cx)
+    }
+
+    #[ztracing::instrument(skip_all)]
+    fn load_uncommitted_diff(
         &mut self,
         buffer: Entity<Buffer>,
         cx: &mut Context<Self>,
@@ -2341,6 +2387,12 @@ impl GitStore {
                 .diffs
                 .entry(buffer_id)
                 .or_insert_with(|| cx.new(|cx| BufferGitState::new(git_store.clone(), cx)));
+
+            if this.buffers_with_shown_head_text.contains(&buffer_id) {
+                diff_state.update(cx, |diff_state, _| {
+                    diff_state.head_text_buffer_language_enabled = true;
+                });
+            }
 
             let existing_unstaged_diff = diff_state.read(cx).unstaged_diff();
 
@@ -3574,13 +3626,19 @@ impl GitStore {
             BufferStoreEvent::BufferAdded(buffer) => {
                 self.activate_parked_repositories_for_buffer(buffer, cx);
                 cx.subscribe(buffer, |this, buffer, event, cx| {
-                    if let BufferEvent::LanguageChanged(_) = event {
-                        let buffer_id = buffer.read(cx).remote_id();
-                        if let Some(diff_state) = this.diffs.get(&buffer_id) {
-                            diff_state.update(cx, |diff_state, cx| {
+                    let is_language_change = matches!(event, BufferEvent::LanguageChanged(_));
+                    if !is_language_change && !matches!(event, BufferEvent::Reparsed) {
+                        return;
+                    }
+                    let buffer_id = buffer.read(cx).remote_id();
+                    if let Some(diff_state) = this.diffs.get(&buffer_id) {
+                        diff_state.update(cx, |diff_state, cx| {
+                            if is_language_change {
                                 diff_state.buffer_language_changed(buffer, cx);
-                            });
-                        }
+                            } else {
+                                diff_state.share_syntax_with_head(&buffer, cx);
+                            }
+                        });
                     }
                 })
                 .detach();
@@ -3592,6 +3650,7 @@ impl GitStore {
             }
             BufferStoreEvent::BufferDropped(buffer_id) => {
                 self.diffs.remove(buffer_id);
+                self.buffers_with_shown_head_text.remove(buffer_id);
                 self.buffer_ids_by_index_text_buffer_id
                     .retain(|_, main_buffer_id| main_buffer_id != buffer_id);
                 for diffs in self.shared_diffs.values_mut() {
@@ -5896,8 +5955,9 @@ impl BufferGitState {
         }
     }
 
-    fn new(_git_store: WeakEntity<GitStore>, _cx: &mut Context<Self>) -> Self {
+    fn new(git_store: WeakEntity<GitStore>, _cx: &mut Context<Self>) -> Self {
         Self {
+            git_store,
             unstaged_diff: Default::default(),
             staged_diff: Default::default(),
             uncommitted_diff: Default::default(),
@@ -5918,6 +5978,10 @@ impl BufferGitState {
             head_text_buffer: WeakEntity::new_invalid(),
             index_text_buffer: WeakEntity::new_invalid(),
             index_text_buffer_language_enabled: Default::default(),
+            head_text_buffer_language_enabled: Default::default(),
+            head_text_shared_with_buffer: None,
+            share_syntax_with_head_task: Task::ready(()),
+            head_language_changed: Default::default(),
             head_changed: Default::default(),
             index_changed: Default::default(),
             language_changed: Default::default(),
@@ -6247,6 +6311,57 @@ impl BufferGitState {
         self.recalculate_diffs(buffer, cx)
     }
 
+    fn enable_head_text_language(&mut self, buffer: text::BufferSnapshot, cx: &mut Context<Self>) {
+        if mem::replace(&mut self.head_text_buffer_language_enabled, true) {
+            return;
+        }
+        let is_highlighted = self
+            .head_text_buffer
+            .upgrade()
+            .is_none_or(|head_text_buffer| head_text_buffer.read(cx).language().is_some());
+        if !is_highlighted && self.language.is_some() {
+            self.recalculate_diffs(buffer, cx);
+        }
+    }
+
+    /// Gives the committed text the syntax of the buffer, which has the same text. That way it
+    /// doesn't have to be parsed, and the first change of a large file doesn't wait for it.
+    fn share_syntax_with_head(&mut self, buffer: &Entity<Buffer>, cx: &mut Context<Self>) {
+        let Some(shared) = self.head_text_shared_with_buffer.clone() else {
+            return;
+        };
+        let Some(head_text_buffer) = self.head_text_buffer.upgrade() else {
+            return;
+        };
+        let head_text = head_text_buffer.read(cx).text_snapshot();
+        let snapshot = buffer.read(cx).snapshot();
+        if shared.buffer_version != *snapshot.text.version()
+            || shared.head_text_buffer_id != head_text.remote_id()
+            || shared.head_text_buffer_version != *head_text.version()
+        {
+            return;
+        }
+        let language_registry = buffer.read(cx).language_registry();
+        self.share_syntax_with_head_task = cx.spawn(async move |this, cx| {
+            let parsed = cx
+                .background_spawn(async move {
+                    snapshot.syntax_for_same_text(language_registry, &head_text)
+                })
+                .await;
+            let Some(parsed) = parsed else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if this.head_text_shared_with_buffer.as_ref() == Some(&shared) {
+                    head_text_buffer.update(cx, |head_text_buffer, cx| {
+                        head_text_buffer.set_parsed_language(parsed, cx)
+                    });
+                }
+            })
+            .ok();
+        });
+    }
+
     #[ztracing::instrument(skip_all)]
     fn recalculate_diffs(&mut self, buffer: text::BufferSnapshot, cx: &mut Context<Self>) {
         *self.recalculating_tx.borrow_mut() = true;
@@ -6264,6 +6379,9 @@ impl BufferGitState {
         let index_changed = self.index_changed;
         let head_changed = self.head_changed;
         let language_changed = self.language_changed;
+        let mut head_language_changed = self.head_language_changed;
+        let head_text_buffer_language_enabled = self.head_text_buffer_language_enabled;
+        let git_store = self.git_store.clone();
         let prev_hunk_staging_operation_count = self.hunk_staging_operation_count_as_of_write;
         let index_matches_head = self.index_matches_head();
 
@@ -6318,13 +6436,34 @@ impl BufferGitState {
                     index_text_buffer.set_language_async(language.clone(), cx);
                 });
             }
+            let mut head_shares_syntax = false;
             if let Some(head_text_buffer) = &head_text_buffer {
-                head_text_buffer.update(cx, |head_text_buffer, cx| {
-                    if let Some(language_registry) = language_registry.clone() {
-                        head_text_buffer.set_language_registry(language_registry);
-                    }
-                    head_text_buffer.set_language_async(language.clone(), cx);
-                });
+                let is_highlighted =
+                    head_text_buffer.read_with(cx, |buffer, _| buffer.language().is_some());
+                if !is_highlighted
+                    && !head_text_buffer_language_enabled
+                    && staged_diff.is_none()
+                    && language.is_some()
+                    && let Some(head) = head.clone()
+                {
+                    let buffer_text = buffer.as_rope().clone();
+                    head_shares_syntax = cx
+                        .background_spawn(async move { rope_equals(&buffer_text, &head) })
+                        .await;
+                }
+                if !head_shares_syntax {
+                    this.update(cx, |this, _| {
+                        this.head_text_shared_with_buffer = None;
+                        this.head_language_changed |= !is_highlighted;
+                        head_language_changed = this.head_language_changed;
+                    })?;
+                    head_text_buffer.update(cx, |head_text_buffer, cx| {
+                        if let Some(language_registry) = language_registry.clone() {
+                            head_text_buffer.set_language_registry(language_registry);
+                        }
+                        head_text_buffer.set_language_async(language.clone(), cx);
+                    });
+                }
             }
 
             for (_, _, base_text_buffer, _) in &oid_diffs {
@@ -6409,6 +6548,11 @@ impl BufferGitState {
                     edited_head_text = Some(edited);
                     snapshot
                 } else {
+                    if head_language_changed {
+                        head_text_buffer
+                            .read_with(cx, |buffer, _| buffer.parsing_idle())
+                            .await;
+                    }
                     head_text_buffer.read_with(cx, |buffer, _| buffer.snapshot())
                 };
                 if let (Some(staged_diff), Some(index_base_text_snapshot)) =
@@ -6614,8 +6758,29 @@ impl BufferGitState {
                     this.index_changed = false;
                     this.head_changed = false;
                     this.language_changed = false;
+                    this.head_language_changed = false;
                     *this.recalculating_tx.borrow_mut() = false;
                 });
+
+                if head_shares_syntax && let Some(head_text_buffer) = &head_text_buffer {
+                    let main_buffer = git_store
+                        .read_with(cx, |git_store, cx| {
+                            git_store.buffer_store.read(cx).get(buffer.remote_id())
+                        })
+                        .ok()
+                        .flatten();
+                    if let Some(main_buffer) = main_buffer {
+                        this.update(cx, |this, cx| {
+                            let head_text_buffer = head_text_buffer.read(cx);
+                            this.head_text_shared_with_buffer = Some(SharedHeadText {
+                                buffer_version: buffer.version().clone(),
+                                head_text_buffer_id: head_text_buffer.remote_id(),
+                                head_text_buffer_version: head_text_buffer.version(),
+                            });
+                            this.share_syntax_with_head(&main_buffer, cx);
+                        });
+                    }
+                }
             }
 
             Ok(())

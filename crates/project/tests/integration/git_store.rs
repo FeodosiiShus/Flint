@@ -3933,3 +3933,298 @@ mod repository_operation_tests {
         );
     }
 }
+
+mod committed_text_syntax_tests {
+    use std::{cell::Cell, path::Path, rc::Rc};
+
+    use buffer_diff::BufferDiff;
+    use fs::{FakeFs, Fs as _, RemoveOptions};
+    use gpui::{Entity, Subscription, TestAppContext};
+    use language::{BYTES_PARSED_FROM_SCRATCH, Buffer, rust_lang};
+    use project::Project;
+    use serde_json::json;
+    use std::sync::Arc;
+    use unindent::Unindent as _;
+    use util::path;
+
+    const GIT_DIRECTORY: &str = path!("/dir/.git");
+    const FILE: &str = path!("/dir/main.rs");
+
+    fn committed_text() -> String {
+        "
+        fn first() -> usize {
+            let value = 1;
+            value
+        }
+
+        fn second() -> usize {
+            let other = 2;
+            other
+        }
+        "
+        .unindent()
+    }
+
+    fn changed_text() -> String {
+        committed_text().replace("let value = 1;", "let value = 100;")
+    }
+
+    async fn open_project(
+        file_text: &str,
+        committed_text: &str,
+        cx: &mut TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<Project>) {
+        crate::init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/dir"), json!({ ".git": {}, "main.rs": file_text }))
+            .await;
+        commit(&fs, committed_text);
+        let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+        project.read_with(cx, |project, _| project.languages().add(rust_lang()));
+        cx.run_until_parked();
+        (fs, project)
+    }
+
+    fn commit(fs: &FakeFs, text: &str) {
+        fs.set_head_and_index_for_repo(Path::new(GIT_DIRECTORY), &[("main.rs", text.to_string())]);
+    }
+
+    async fn open_buffer(project: &Entity<Project>, cx: &mut TestAppContext) -> Entity<Buffer> {
+        project
+            .update(cx, |project, cx| project.open_local_buffer(FILE, cx))
+            .await
+            .unwrap()
+    }
+
+    /// What an editor does for the marks in its gutter.
+    async fn open_display_diff(
+        project: &Entity<Project>,
+        buffer: &Entity<Buffer>,
+        cx: &mut TestAppContext,
+    ) -> Entity<BufferDiff> {
+        let git_store = project.read_with(cx, |project, _| project.git_store().clone());
+        git_store
+            .update(cx, |git_store, cx| {
+                git_store.open_display_diff(buffer.clone(), cx)
+            })
+            .await
+            .unwrap()
+    }
+
+    fn hunk_count(
+        diff: &Entity<BufferDiff>,
+        buffer: &Entity<Buffer>,
+        cx: &TestAppContext,
+    ) -> usize {
+        cx.read(|cx| {
+            let buffer = buffer.read(cx).text_snapshot();
+            diff.read(cx).snapshot(cx).hunks(&buffer).count()
+        })
+    }
+
+    #[track_caller]
+    fn assert_highlighted(diff: &Entity<BufferDiff>, committed_text: &str, cx: &TestAppContext) {
+        cx.read(|cx| {
+            let snapshot = diff.read(cx).snapshot(cx);
+            let committed = snapshot.base_text();
+            assert_eq!(committed.text(), committed_text);
+            let layer = committed
+                .syntax_layers()
+                .next()
+                .expect("the committed text has syntax");
+            assert_eq!(layer.node().byte_range(), 0..committed_text.len());
+            assert_eq!(layer.node().kind(), "source_file");
+            assert!(!layer.node().has_error());
+        });
+    }
+
+    /// Checks at every update of the diff that a change is never there before the syntax of the
+    /// text it replaced, which would be drawn without colors first. Counts the updates with one.
+    fn watch_changes(
+        diff: &Entity<BufferDiff>,
+        buffer: &Entity<Buffer>,
+        cx: &mut TestAppContext,
+    ) -> (Rc<Cell<usize>>, Subscription) {
+        let updates = Rc::new(Cell::new(0));
+        let subscription = cx.update(|cx| {
+            let updates = updates.clone();
+            let buffer = buffer.clone();
+            cx.subscribe(diff, move |diff, _, cx| {
+                let snapshot = diff.read(cx).snapshot(cx);
+                if snapshot
+                    .hunks(&buffer.read(cx).text_snapshot())
+                    .next()
+                    .is_some()
+                {
+                    assert!(
+                        snapshot.base_text().syntax_layers().next().is_some(),
+                        "a change is shown before the committed text has syntax"
+                    );
+                    updates.set(updates.get() + 1);
+                }
+            })
+        });
+        (updates, subscription)
+    }
+
+    fn replace(buffer: &Entity<Buffer>, old: &str, new: &str, cx: &mut TestAppContext) {
+        buffer.update(cx, |buffer, cx| {
+            let start = buffer.text().find(old).unwrap();
+            buffer.edit([(start..start + old.len(), new)], None, cx);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_committed_text_of_an_unchanged_file_is_not_parsed(cx: &mut TestAppContext) {
+        let text = committed_text();
+        let (_fs, project) = open_project(&text, &text, cx).await;
+        BYTES_PARSED_FROM_SCRATCH.set(0);
+        let buffer = open_buffer(&project, cx).await;
+        let diff = open_display_diff(&project, &buffer, cx).await;
+        let (updates, _subscription) = watch_changes(&diff, &buffer, cx);
+        cx.run_until_parked();
+
+        assert_eq!(hunk_count(&diff, &buffer, cx), 0);
+        assert_eq!(
+            BYTES_PARSED_FROM_SCRATCH.get(),
+            text.len(),
+            "only the file is parsed"
+        );
+
+        // The first change doesn't have to wait for a parse either.
+        BYTES_PARSED_FROM_SCRATCH.set(0);
+        replace(&buffer, "let value = 1;", "let value = 100;", cx);
+        cx.run_until_parked();
+        assert_eq!(hunk_count(&diff, &buffer, cx), 1);
+        assert_highlighted(&diff, &text, cx);
+        assert_eq!(BYTES_PARSED_FROM_SCRATCH.get(), 0);
+        assert!(updates.get() > 0);
+    }
+
+    #[gpui::test]
+    async fn test_change_before_the_file_is_parsed(cx: &mut TestAppContext) {
+        let text = committed_text();
+        let (_fs, project) = open_project(&text, &text, cx).await;
+        let buffer = open_buffer(&project, cx).await;
+        buffer.update(cx, |buffer, cx| {
+            // Parse it again in the background, so that it isn't ready below.
+            buffer.set_sync_parse_timeout(None);
+            buffer.set_language(None, cx);
+            buffer.set_language_async(Some(rust_lang()), cx);
+        });
+        let diff = open_display_diff(&project, &buffer, cx).await;
+        let (updates, _subscription) = watch_changes(&diff, &buffer, cx);
+        replace(&buffer, "let value = 1;", "let value = 100;", cx);
+        cx.run_until_parked();
+
+        assert_eq!(hunk_count(&diff, &buffer, cx), 1);
+        assert_highlighted(&diff, &text, cx);
+        assert!(updates.get() > 0);
+    }
+
+    #[gpui::test]
+    async fn test_committed_text_keeps_its_syntax_when_a_change_is_undone_and_made_again(
+        cx: &mut TestAppContext,
+    ) {
+        let text = committed_text();
+        for file_text in [text.clone(), changed_text()] {
+            let (_fs, project) = open_project(&file_text, &text, cx).await;
+            let buffer = open_buffer(&project, cx).await;
+            let diff = open_display_diff(&project, &buffer, cx).await;
+            let (updates, _subscription) = watch_changes(&diff, &buffer, cx);
+            cx.run_until_parked();
+
+            for _ in 0..2 {
+                if buffer.read_with(cx, |buffer, _| buffer.text()) == text {
+                    replace(&buffer, "let value = 1;", "let value = 100;", cx);
+                    cx.run_until_parked();
+                }
+                assert_eq!(hunk_count(&diff, &buffer, cx), 1);
+                assert_highlighted(&diff, &text, cx);
+
+                replace(&buffer, "let value = 100;", "let value = 1;", cx);
+                cx.run_until_parked();
+                assert_eq!(hunk_count(&diff, &buffer, cx), 0);
+                assert_highlighted(&diff, &text, cx);
+            }
+            assert!(updates.get() > 0);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_committed_text_has_syntax_after_a_commit_and_a_checkout(cx: &mut TestAppContext) {
+        let text = committed_text();
+        for file_text in [text.clone(), changed_text()] {
+            let (fs, project) = open_project(&file_text, &text, cx).await;
+            let buffer = open_buffer(&project, cx).await;
+            let diff = open_display_diff(&project, &buffer, cx).await;
+            let (updates, _subscription) = watch_changes(&diff, &buffer, cx);
+            cx.run_until_parked();
+
+            commit(&fs, &file_text);
+            cx.run_until_parked();
+            assert_eq!(hunk_count(&diff, &buffer, cx), 0);
+
+            let other_branch = file_text.replace("let other = 2;", "let other = 3;");
+            commit(&fs, &other_branch);
+            cx.run_until_parked();
+            assert_eq!(hunk_count(&diff, &buffer, cx), 1);
+            assert_highlighted(&diff, &other_branch, cx);
+
+            commit(&fs, &file_text);
+            cx.run_until_parked();
+            assert_eq!(hunk_count(&diff, &buffer, cx), 0);
+
+            replace(&buffer, "let other = 2;", "let other = 4;", cx);
+            cx.run_until_parked();
+            assert_eq!(hunk_count(&diff, &buffer, cx), 1);
+            assert_highlighted(&diff, &file_text, cx);
+            assert!(updates.get() > 0);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_committed_text_has_syntax_when_the_file_is_deleted(cx: &mut TestAppContext) {
+        let text = committed_text();
+        let (fs, project) = open_project(&text, &text, cx).await;
+        let buffer = open_buffer(&project, cx).await;
+        let diff = open_display_diff(&project, &buffer, cx).await;
+        let (updates, _subscription) = watch_changes(&diff, &buffer, cx);
+        cx.run_until_parked();
+
+        fs.remove_file(Path::new(FILE), RemoveOptions::default())
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        buffer.update(cx, |buffer, cx| buffer.set_text("", cx));
+        cx.run_until_parked();
+
+        assert_eq!(hunk_count(&diff, &buffer, cx), 1);
+        assert_highlighted(&diff, &text, cx);
+        assert!(updates.get() > 0);
+    }
+
+    #[gpui::test]
+    async fn test_view_of_an_unchanged_file_highlights_the_committed_text_at_once(
+        cx: &mut TestAppContext,
+    ) {
+        let text = committed_text();
+        for editor_is_open in [false, true] {
+            let (_fs, project) = open_project(&text, &text, cx).await;
+            let buffer = open_buffer(&project, cx).await;
+            let _display_diff = if editor_is_open {
+                Some(open_display_diff(&project, &buffer, cx).await)
+            } else {
+                None
+            };
+            // Side by side the committed text is visible without any change.
+            let diff = project
+                .update(cx, |project, cx| {
+                    project.open_uncommitted_diff(buffer.clone(), cx)
+                })
+                .await
+                .unwrap();
+            assert_highlighted(&diff, &text, cx);
+        }
+    }
+}
