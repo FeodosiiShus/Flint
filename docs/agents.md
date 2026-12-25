@@ -28,6 +28,8 @@ If Flint says that Claude Code or Codex was not found although it is installed, 
 2. In a Git repository, choose where the agent works: in the folder itself, in an existing worktree, or in a new worktree. A new worktree keeps the agent's changes away from yours.
 3. Type a task, or leave it empty, and press `⌘Enter`.
 
+Kiro CLI loads its models from its service, so its list can take some seconds, also in a session that has just started. If the models don't come, or Kiro doesn't offer the one you chose, the session says so. `kiro-cli chat --list-models` in a terminal shows what Kiro itself gets.
+
 The sidebar lists your sessions, grouped by folder. They are still there after a restart: click one and the end of its conversation shows at once, while its agent loads the rest. A message you send meanwhile goes out when the agent is ready. Double-click a session or press `F2` to rename it.
 
 `⌘N` starts the next session with the folder and the agent of the one you were in, or with the project you just came from in the editor. Choose others on the page if you want them.
