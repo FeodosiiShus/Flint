@@ -1509,6 +1509,28 @@ async fn a_message_typed_after_stop_waits_for_the_turn_to_end(cx: &mut TestAppCo
     );
 }
 
+#[gpui::test]
+async fn a_message_typed_after_stop_goes_before_the_ones_that_waited(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "one", cx);
+    send(&thread, "queued", cx);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    send(&thread, "two", cx);
+    let sent = || {
+        prompts(&launcher)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+    };
+    answer_prompt(&launcher, 0, "cancelled");
+    cx.run_until_parked();
+    assert_eq!(sent(), ["one", "two"]);
+    answer_prompt(&launcher, 1, "end_turn");
+    cx.run_until_parked();
+    assert_eq!(sent(), ["one", "two", "queued"]);
+}
+
 fn report(launcher: &FakeLauncher, update: Value) {
     launcher.agent().update("session-1", update);
 }
