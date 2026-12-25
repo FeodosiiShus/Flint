@@ -1967,13 +1967,21 @@ impl AgentThread {
             self.start_stored(self.agent_command.clone(), cx);
             return;
         }
-        let transport = self.launcher.launch(
-            &self.agent_command,
-            &self.directory,
-            cx.background_executor(),
-        );
-        let program = self.agent_command.program.clone();
-        self.connect(transport.map(|transport| (program, transport)), cx);
+        let launcher = self.launcher.clone();
+        let command = self.agent_command.clone();
+        let directory = self.directory.clone();
+        let executor = cx.background_executor().clone();
+        let program = command.program.clone();
+        self._turn = cx.spawn(async move |this, cx| {
+            let launched = cx
+                .background_spawn(async move {
+                    launcher
+                        .launch(&command, &directory, &executor)
+                        .map(|transport| (program, transport))
+                })
+                .await;
+            this.update(cx, |this, cx| this.connect(launched, cx)).ok();
+        });
     }
 
     /// `launched` is the agent and the program it runs.

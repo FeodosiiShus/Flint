@@ -1210,6 +1210,37 @@ async fn a_row_chosen_before_the_harnesses_are_known_loads_once_they_are(cx: &mu
 }
 
 #[gpui::test]
+async fn a_session_shows_what_was_said_before_the_harnesses_are_known(cx: &mut TestAppContext) {
+    let launcher = agent(Harness::Codex, |_, _| false);
+    let (mut window, id) = restarted(Harness::Codex, launcher.clone(), cx).await;
+    window.view.update(&mut window.cx, |this, _| {
+        this.harnesses_detected = false;
+        for (_, command) in &mut this.installed {
+            *command = None;
+        }
+    });
+    window.click(&row(id));
+    assert_eq!(
+        shown(&window),
+        ["user: fix the build", "agent: It builds again."],
+        "the end of the conversation is there before any agent is looked for"
+    );
+    assert_eq!(status(&window), Some(ThreadStatus::Starting));
+    assert_eq!(launch_count(&launcher), 0);
+
+    window
+        .view
+        .update(&mut window.cx, |this, cx| this.detect_harnesses(cx));
+    window.draw();
+    window.expect_bounds("thread-failure");
+    assert_eq!(launch_count(&launcher), 0);
+    assert_eq!(
+        shown(&window),
+        ["user: fix the build", "agent: It builds again."]
+    );
+}
+
+#[gpui::test]
 async fn closing_a_working_session_asks_and_moves_it_to_the_history(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
     let launcher = silent_agent();

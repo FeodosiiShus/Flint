@@ -425,6 +425,38 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    async fn a_new_session_is_there_before_its_checkout_is_read(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/code/app", json!({"src": {"main.rs": ""}}))
+            .await;
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update_in(&mut cx, |this, window, cx| {
+            this.installed = vec![(Harness::KiroCli, Some(kiro_command()))];
+            this.selected_harness = Harness::KiroCli;
+            this.prompt_editor.update(cx, |editor, cx| {
+                editor.set_text("fix the build", window, cx)
+            });
+            this.start_session(&StartSession, window, cx);
+            assert_eq!(
+                this.sessions.len(),
+                1,
+                "the new session is shown without waiting for its checkout"
+            );
+            assert!(this.active_session.is_some());
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
     async fn a_started_session_chats_with_the_agent(cx: &mut TestAppContext) {
         let app_state = init(cx);
         app_state
@@ -2451,6 +2483,43 @@ pub(crate) mod window {
                 Some(PathBuf::from("/code/trees/topic"))
             );
         });
+    }
+
+    #[gpui::test]
+    async fn the_start_page_does_not_build_the_model_list_on_every_frame(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/code/app", json!({"src": {"main.rs": ""}}))
+            .await;
+        let launcher = start_page_models_agent();
+        let (view, mut cx) = open(app_state, vec![PathBuf::from("/code/app")], launcher, cx);
+        cx.run_until_parked();
+        view.update(&mut cx, |this, cx| {
+            this.installed = vec![(Harness::KiroCli, Some(kiro_command()))];
+            this.select_harness(Harness::KiroCli, cx);
+        });
+        cx.run_until_parked();
+        let before = view.read_with(&cx, |this, _| this.model_lists_built.get());
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            view.read_with(&cx, |this, _| this.model_lists_built.get()),
+            before,
+            "drawing the start page leaves the model list as it was"
+        );
+
+        open_start_model_picker(&view, &mut cx);
+        assert!(
+            view.read_with(&cx, |this, _| this.model_lists_built.get()) > before,
+            "the list is built when the menu opens"
+        );
     }
 
     #[gpui::test]
