@@ -22,7 +22,7 @@ use crate::{
 
 mod frames;
 
-use frames::{Frame, Recording, click, press, record, run};
+use frames::{Frame, Recording, click, press, record, run, run_moving};
 
 /// Longer than the pauses that answer typing, such as the search for files.
 const QUIET: Duration = Duration::from_millis(120);
@@ -845,5 +845,146 @@ fn a_session_that_moves_up_the_list_does_not_scroll_it() {
                 "the same sessions are in sight"
             );
         }
+    });
+}
+
+/// A session at rest that changed one file, in a window of this width.
+async fn with_a_change(width: f32, cx: &mut TestAppContext) -> TestWindow {
+    let mut window = working(Harness::ClaudeCode, cx).await;
+    window.cx.simulate_resize(size(px(width), px(900.)));
+    window
+        .app_state
+        .fs
+        .as_fake()
+        .insert_file("/code/app/src/main.rs", lines(0..6).into_bytes())
+        .await;
+    update(&window, edit("edit", &lines(0..4), &lines(0..6)));
+    stream(&window, &"A paragraph of the answer.\n\n".repeat(40));
+    end_turn(&window.launcher.agent());
+    settle(&mut window);
+    window
+}
+
+/// Whether `name` has its own solid island in every frame it is in.
+#[track_caller]
+fn assert_has_an_island(recording: &Recording, name: &str) {
+    let fills = recording
+        .0
+        .iter()
+        .filter(|frame| frame.place(name).is_some())
+        .map(|frame| frame.fill_of(name))
+        .collect::<Vec<_>>();
+    let settled = fills.last().copied().unwrap_or_default();
+    assert!(settled > 0, "{name} is an island in the end: {fills:?}");
+    assert!(
+        fills.iter().all(|fill| *fill == settled),
+        "the window behind {name} shows through: {fills:?}"
+    );
+}
+
+#[test]
+fn an_opening_panel_leaves_no_hole_in_the_window() {
+    run_moving(0..1, async |cx| {
+        let mut window = with_a_change(1900., cx).await;
+        let opened = record(&mut window.cx, QUIET, |cx| click(cx, "toggle-review"));
+        assert!(opened.0.len() > 3, "the panel comes in over several frames");
+        assert_has_an_island(&opened, "review-slot");
+        record(&mut window.cx, QUIET, |cx| press(cx, "cmd-shift-r"));
+        let reopened = record(&mut window.cx, QUIET, |cx| press(cx, "cmd-shift-r"));
+        assert_has_an_island(&reopened, "review-slot");
+
+        record(&mut window.cx, QUIET, |cx| press(cx, "cmd-alt-j"));
+        let sidebar = record(&mut window.cx, QUIET, |cx| press(cx, "cmd-alt-j"));
+        assert!(
+            sidebar.0.len() > 3,
+            "the sidebar comes in over several frames"
+        );
+        assert_has_an_island(&sidebar, "agents-window-sidebar");
+    });
+}
+
+#[test]
+fn the_panels_open_and_close_in_one_step() {
+    // The last width is one at which the changes cover the conversation, but only beside the
+    // sidebar.
+    for width in [1900., 900., 1020.] {
+        run(0..2, async |cx| {
+            let mut window = with_a_change(width, cx).await;
+            for keystroke in [
+                "cmd-shift-r", // the changes open for the first time
+                "cmd-alt-j",
+                "cmd-alt-j",
+                "cmd-shift-r",
+                "cmd-shift-r",
+                "cmd-shift-r",
+            ] {
+                let recording = record(&mut window.cx, LONG_QUIET, |cx| press(cx, keystroke));
+                assert!(recording.0.len() > 1, "{keystroke} does something");
+                recording.assert_direct(&format!("{keystroke} at {width}"));
+            }
+            for button in ["toggle-review", "toggle-review", "browse-session-files"] {
+                let recording = record(&mut window.cx, LONG_QUIET, |cx| click(cx, button));
+                recording.assert_direct(&format!("{button} at {width}"));
+            }
+        });
+    }
+}
+
+#[test]
+fn a_file_opened_in_the_panel_takes_the_place_of_the_changes_at_once() {
+    run(SEEDS, async |cx| {
+        let mut window = with_a_change(1900., cx).await;
+        click(&mut window.cx, "toggle-review");
+        settle(&mut window);
+        let recording = record(&mut window.cx, LONG_QUIET, |cx| {
+            click(cx, "inspector-change-name-0")
+        });
+        for frame in &recording.0 {
+            assert!(
+                frame.place("inspector-changes").is_some()
+                    || !frame.text_in("inspector-file-body").is_empty(),
+                "the panel is never empty"
+            );
+        }
+        let last = recording.0.last().expect("a frame");
+        assert!(last.text_in("inspector-file-body").contains("line5"));
+
+        for tab in [
+            "inspector-changes-tab",
+            "inspector-file-tab-0",
+            "inspector-close-tab-0",
+            "inspector-change-0",
+            "inspector-change-0",
+        ] {
+            let recording = record(&mut window.cx, LONG_QUIET, |cx| click(cx, tab));
+            recording.assert_direct(tab);
+        }
+    });
+}
+
+#[test]
+fn a_file_the_agent_changes_stays_in_its_place_in_the_panel() {
+    run(SEEDS, async |cx| {
+        let mut window = with_a_change(1900., cx).await;
+        click(&mut window.cx, "toggle-review");
+        settle(&mut window);
+        click(&mut window.cx, "inspector-change-name-0");
+        settle(&mut window);
+        window
+            .app_state
+            .fs
+            .as_fake()
+            .insert_file("/code/app/src/main.rs", lines(0..8).into_bytes())
+            .await;
+        let recording = record(&mut window.cx, LONG_QUIET, |_| {
+            window
+                .launcher
+                .agent()
+                .update("s", edit("edit", &lines(0..4), &lines(0..8)));
+        });
+        assert_stays(&recording, "inspector-file-body", "line5");
+        recording.assert_steady("the open file is written");
+        let last = recording.0.last().expect("a frame");
+        assert!(last.text_in("inspector-file-body").contains("line7"));
     });
 }

@@ -230,6 +230,19 @@ impl PlatformHeadlessRenderer for SceneReader {
 
 /// Runs `test` with each of the seeds, which decide in which order background work answers.
 pub(crate) fn run(seeds: std::ops::Range<u64>, test: impl AsyncFn(&mut TestAppContext)) {
+    run_with_motion(false, seeds, test)
+}
+
+/// Like [`run`], with surfaces that fade and slide as they do by default.
+pub(crate) fn run_moving(seeds: std::ops::Range<u64>, test: impl AsyncFn(&mut TestAppContext)) {
+    run_with_motion(true, seeds, test)
+}
+
+fn run_with_motion(
+    is_moving: bool,
+    seeds: std::ops::Range<u64>,
+    test: impl AsyncFn(&mut TestAppContext),
+) {
     for seed in seeds {
         let dispatcher = TestDispatcher::new(seed);
         let mut cx = TestAppContext::build_with_headless_renderer(
@@ -243,7 +256,10 @@ pub(crate) fn run(seeds: std::ops::Range<u64>, test: impl AsyncFn(&mut TestAppCo
                 })))
             },
         );
-        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update(|cx| {
+            cx.set_reduce_motion(!is_moving);
+            ui::enable_surface_motion(is_moving, cx);
+        });
         let executor = cx.foreground_executor().clone();
         executor.block_test(test(&mut cx));
         cx.run_until_parked();
@@ -262,6 +278,8 @@ pub(crate) struct Frame {
     painted: Painted,
     /// Where each named element is, in half pixels.
     places: BTreeMap<String, [i32; 4]>,
+    /// Where one color fills a rectangle, and how opaque it is in percent.
+    fills: Vec<([i32; 4], i32)>,
 }
 
 impl Frame {
@@ -282,11 +300,47 @@ impl Frame {
                 ],
             );
         }
-        Self { painted, places }
+        let fills = cx.update(|window, _| window.painted_quads());
+        let fills = fills
+            .into_iter()
+            .filter_map(|quad| {
+                let opacity = (quad.background.as_solid()?.a * 100.).round() as i32;
+                let edges = [
+                    quad.bounds.left(),
+                    quad.bounds.top(),
+                    quad.bounds.right(),
+                    quad.bounds.bottom(),
+                ];
+                (opacity > 0).then(|| (edges.map(|edge| edge.as_f32().round() as i32), opacity))
+            })
+            .collect();
+        Self {
+            painted,
+            places,
+            fills,
+        }
     }
 
     pub(crate) fn place(&self, name: &str) -> Option<[i32; 4]> {
         self.places.get(name).copied()
+    }
+
+    /// How opaque the strongest fill is that covers exactly the element, in percent.
+    pub(crate) fn fill_of(&self, name: &str) -> i32 {
+        let Some(place) = self.place(name) else {
+            return 0;
+        };
+        self.fills
+            .iter()
+            .filter(|(bounds, _)| {
+                bounds
+                    .iter()
+                    .zip(place)
+                    .all(|(edge, wanted)| (edge - wanted).abs() <= 1)
+            })
+            .map(|(_, opacity)| *opacity)
+            .max()
+            .unwrap_or_default()
     }
 
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
