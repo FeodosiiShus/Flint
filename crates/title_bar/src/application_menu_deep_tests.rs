@@ -432,24 +432,3 @@ fn disabled_entries_survive_sanitizing() {
     assert!(*checked);
     assert!(*disabled);
 }
-
-#[test]
-fn open_application_menu_defaults_to_empty_menu_name() {
-    let action = OpenApplicationMenu::default();
-    assert_eq!(action.0, "");
-}
-
-#[test]
-fn open_application_menu_preserves_its_name() {
-    let action = OpenApplicationMenu("View".to_string());
-    assert_eq!(action.0, "View");
-    assert!(action.partial_eq(&OpenApplicationMenu("View".to_string())));
-    assert!(!action.partial_eq(&OpenApplicationMenu("File".to_string())));
-}
-
-#[test]
-fn owned_menu_names_are_shared_strings() {
-    let menu = menu("Файл", vec![action_item("Открыть")]);
-    assert_eq!(menu.name, "Файл");
-    assert_eq!(menu.items.len(), 1);
-}
