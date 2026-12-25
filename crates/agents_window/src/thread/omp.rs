@@ -1815,6 +1815,23 @@ impl AgentThread {
         }
     }
 
+    /// Whether [`Self::run_omp_local_command`] runs `text`.
+    pub(super) fn is_omp_local_command(&self, text: &str) -> bool {
+        if self.harness != Harness::Omp {
+            return false;
+        }
+        let Some((typed, _)) = parse_command(text) else {
+            return false;
+        };
+        let name = canonical_name(typed);
+        !self.agent_lists_command(typed)
+            && !self.agent_lists_command(name)
+            && [FLINT_RUN_COMMANDS, APP_COMMANDS, TERMINAL_ONLY_COMMANDS]
+                .into_iter()
+                .flatten()
+                .any(|(command, _)| *command == name)
+    }
+
     /// Runs a command of omp's terminal that its ACP server leaves out.
     /// Returns whether `text` was one.
     pub(super) fn run_omp_local_command(&mut self, text: &str, cx: &mut Context<Self>) -> bool {

@@ -507,7 +507,10 @@ async fn a_queued_message_can_be_removed_and_changed(cx: &mut TestAppContext) {
         assert_eq!(removed, Some("third".to_string().into()));
         assert_eq!(thread.remove_queued_message(ids[1], cx), None);
         assert_eq!(
-            thread.begin_queued_edit(ids[0], cx).as_deref(),
+            thread
+                .begin_queued_edit(ids[0], cx)
+                .map(|message| message.text)
+                .as_deref(),
             Some("second")
         );
         assert_eq!(thread.queue().edited(), Some(ids[0]));
@@ -519,7 +522,7 @@ async fn a_queued_message_can_be_removed_and_changed(cx: &mut TestAppContext) {
         "a message being changed holds up the ones behind it"
     );
     thread.update(cx, |thread, cx| {
-        thread.finish_queued_edit(Some(" changed "), cx)
+        thread.finish_queued_edit(Some(" changed ".to_string().into()), cx)
     });
     cx.run_until_parked();
     assert_eq!(sent_texts(&launcher), ["first", "changed"]);
@@ -532,7 +535,7 @@ async fn a_queued_message_can_be_removed_and_changed(cx: &mut TestAppContext) {
     assert_eq!(queued(&thread, cx), ["fourth"], "it was left as it was");
     thread.update(cx, |thread, cx| {
         thread.begin_queued_edit(ids[2], cx);
-        thread.finish_queued_edit(Some(" "), cx);
+        thread.finish_queued_edit(Some(" ".to_string().into()), cx);
     });
     assert!(queued(&thread, cx).is_empty());
 }
@@ -1283,6 +1286,74 @@ async fn each_message_of_a_turn_has_its_own_speed_and_the_exact_tokens_scale_the
         assert_eq!(turn.generating, Some(Duration::from_secs(3)));
         assert_eq!(turn.tokens_per_second(), Some(43.));
         assert_eq!(turn.estimated_output_tokens, None);
+    });
+}
+
+#[gpui::test]
+async fn an_answer_beside_a_running_command_is_not_timed_with_it(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    wait(4, cx);
+    update(&launcher, run_tool("run-1"), cx);
+    wait(14, cx);
+    say(&launcher, &"a".repeat(40), cx);
+    wait(1, cx);
+    say(&launcher, &"b".repeat(40), cx);
+    answer_first_prompt(
+        &launcher,
+        json!({"stopReason": "end_turn",
+        "usage": {"inputTokens": 5, "outputTokens": 100, "totalTokens": 105}}),
+        cx,
+    );
+    thread.read_with(cx, |thread, _| {
+        let turn = thread.last_turn.as_ref().expect("the turn's numbers");
+        assert_eq!(turn.generating, Some(Duration::from_secs(5)));
+    });
+}
+
+#[gpui::test]
+async fn an_answer_to_a_steering_message_is_timed_from_when_it_was_taken(cx: &mut TestAppContext) {
+    let launcher = steering_agent("injected");
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    wait(4, cx);
+    update(&launcher, run_tool("run-1"), cx);
+    wait(14, cx);
+    send(&thread, "say queued", cx);
+    wait(2, cx);
+    say(&launcher, "queued", cx);
+    answer_first_prompt(
+        &launcher,
+        json!({"stopReason": "end_turn",
+        "usage": {"inputTokens": 5, "outputTokens": 100, "totalTokens": 105}}),
+        cx,
+    );
+    thread.read_with(cx, |thread, _| {
+        let turn = thread.last_turn.as_ref().expect("the turn's numbers");
+        assert_eq!(turn.generating, Some(Duration::from_secs(6)));
+    });
+}
+
+#[gpui::test]
+async fn a_turn_that_used_no_tokens_has_no_line_of_numbers(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "/compact", cx);
+    answer_first_prompt(
+        &launcher,
+        json!({"stopReason": "end_turn", "usage": {"inputTokens": 0, "outputTokens": 0,
+            "cachedReadTokens": 0, "cachedWriteTokens": 0, "totalTokens": 0}}),
+        cx,
+    );
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.last_turn.is_none());
+        assert!(
+            !thread
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, ThreadEntry::TurnEnd(_)))
+        );
     });
 }
 

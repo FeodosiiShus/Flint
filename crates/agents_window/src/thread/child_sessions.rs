@@ -65,6 +65,18 @@ pub struct ChildSession {
     pub started: Instant,
     pub duration: Option<Duration>,
     pub timed: bool,
+    /// Which of the agent's messages the last thought chunk belonged to.
+    pub thought_message_id: Option<String>,
+}
+
+/// Adds a chunk to a thought. Codex starts each heading in bold, and leaves out the blank line
+/// between two of its reasoning items, and in a replay also between the headings of one.
+pub(super) fn append_thought(thought: &mut String, chunk: &str, is_new_item: bool) {
+    let headings_meet = thought.ends_with("**") && chunk.starts_with("**");
+    if (is_new_item || headings_meet) && !thought.ends_with("\n\n") && !chunk.starts_with('\n') {
+        thought.push_str("\n\n");
+    }
+    thought.push_str(chunk);
 }
 
 impl ChildSession {
@@ -72,6 +84,7 @@ impl ChildSession {
         Self {
             id,
             parent,
+            thought_message_id: None,
             title: None,
             description: None,
             state: ChildState::Running,
@@ -467,8 +480,13 @@ impl ChildSessions {
             }
             SessionUpdate::AgentThoughtChunk(chunk) => {
                 if let Some(text) = text_of(&chunk.content) {
+                    let item = chunk.message_id.map(|id| id.0.to_string());
+                    let is_new_item = item.is_some() && item != child.thought_message_id;
+                    child.thought_message_id = item;
                     match child.entries.last_mut() {
-                        Some(ChildEntry::Thought(thought)) => thought.push_str(&text),
+                        Some(ChildEntry::Thought(thought)) => {
+                            append_thought(thought, &text, is_new_item)
+                        }
                         _ => child.entries.push(ChildEntry::Thought(text)),
                     }
                 }
@@ -1036,6 +1054,30 @@ mod tests {
         assert_eq!(
             children.get("c").unwrap().task.as_deref(),
             Some("read\n[a.rs](file:///a.rs)")
+        );
+    }
+
+    #[test]
+    fn thoughts_of_a_child_stay_apart() {
+        let mut children = with_child("c");
+        for (item, text) in [
+            ("rs_1", "**Identifying ambiguity**"),
+            ("rs_1", "**Confirming the plan**"),
+            ("rs_2", "Planning "),
+            ("rs_2", "verification"),
+        ] {
+            let chunk = json!({"sessionUpdate": "agent_thought_chunk", "messageId": item,
+                "content": {"type": "text", "text": text}});
+            assert!(children.apply("c", update(chunk), start()));
+        }
+        let entries = &children.get("c").unwrap().entries;
+        assert!(
+            matches!(
+                entries.as_slice(),
+                [ChildEntry::Thought(thought)] if thought
+                    == "**Identifying ambiguity**\n\n**Confirming the plan**\n\nPlanning verification"
+            ),
+            "{entries:?}"
         );
     }
 

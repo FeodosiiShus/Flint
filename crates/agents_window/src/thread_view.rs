@@ -36,6 +36,8 @@ pub(crate) mod model_picker;
 mod omp_panel;
 mod omp_tools;
 mod permission_prompts;
+mod pictures;
+mod prompt_history;
 mod pulse;
 mod row_menu;
 mod session_controls;
@@ -483,7 +485,7 @@ impl ThreadView {
             window,
             |this, _, event: &InspectorEvent, window, cx| match event {
                 InspectorEvent::OpenInFlint(path) => {
-                    open_in_editor::show_in_editor(path.clone(), window, cx);
+                    open_in_editor::show_file_in_editor(path.clone(), window, cx);
                 }
                 InspectorEvent::Close => this.toggle_review(&ToggleReview, window, cx),
             },
@@ -500,8 +502,21 @@ impl ThreadView {
         if let Some(inspector) = self.inspector(window, cx) {
             inspector.update(cx, |inspector, cx| inspector.show_changes(cx));
         }
-        self.review_open = true;
+        self.open_review(window, cx);
+    }
+
+    fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.review_open, true) {
+            self.read_review_again(window, cx);
+        }
         cx.notify();
+    }
+
+    /// Files may have changed while the side panel was out of sight.
+    pub(crate) fn read_review_again(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(inspector) = self.review_panel() {
+            inspector.update(cx, |inspector, cx| inspector.read_disk_again(window, cx));
+        }
     }
 
     /// Shows the side panel with the folder's files beside what it shows, or hides the files
@@ -512,8 +527,7 @@ impl ThreadView {
             inspector.update(cx, |inspector, cx| {
                 inspector.request_tree(!hide, window, cx)
             });
-            self.review_open = true;
-            cx.notify();
+            self.open_review(window, cx);
         }
     }
 
@@ -734,6 +748,8 @@ impl Render for ThreadView {
             .when(!covered, |this| {
                 this.child(
                     self.with_scroll_actions(div())
+                        .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
+                        .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
                         .key_context("AgentThread")
                         .track_focus(&self.transcript_focus)
                         .debug_selector(|| "thread-island".into())

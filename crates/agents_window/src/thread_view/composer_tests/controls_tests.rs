@@ -9,8 +9,8 @@ use parking_lot::Mutex;
 
 use super::{
     view_tests::{
-        answer, copied, edit_tool, open_popover, queued_messages, read_tool, sent_messages,
-        show_inspector, user,
+        answer, copied, edit_tool, open_popover, opened_editor, queued_messages, read_tool,
+        sent_messages, show_inspector, user,
     },
     *,
 };
@@ -670,6 +670,236 @@ async fn a_queued_message_that_grows_keeps_the_composer_in_the_window(cx: &mut T
     assert_eq!(assert_bounds(cx, "session-footer"), footer);
 }
 
+#[gpui::test]
+async fn a_picture_taken_out_of_a_waiting_message_does_not_go_with_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first"]);
+    cx.simulate_input("see ");
+    paste_image(cx, b"one");
+    paste_image(cx, b"two");
+    cx.simulate_keystrokes("enter");
+    paste_image(cx, b"three");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        queued_messages(&view, cx),
+        ["see [Image #1] [Image #2]", "[Image #1]"]
+    );
+
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    cx.simulate_keystrokes(&["backspace"; 11].join(" "));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(queued_messages(&view, cx), ["see [Image #1]", "[Image #1]"]);
+    click_at(cx, "thread-queue-change-1");
+    draw(cx);
+    cx.simulate_keystrokes("cmd-a backspace enter");
+    let waiting = queued_messages(&view, cx);
+
+    end_turn(&launcher, "end_turn", cx);
+    end_turn(&launcher, "end_turn", cx);
+    assert_eq!(
+        sent_prompts(&launcher),
+        [
+            ("first".to_string(), Vec::new()),
+            ("see [Image #1]".to_string(), vec!["b25l".to_string()]),
+        ]
+    );
+    assert_eq!(waiting, ["see [Image #1]"], "nothing was left of the other");
+}
+
+#[gpui::test]
+async fn a_picture_pasted_into_a_waiting_message_goes_with_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first"]);
+    cx.simulate_input("see ");
+    paste_image(cx, b"one");
+    cx.simulate_keystrokes("enter");
+    type_and_send(cx, &["third"]);
+    cx.simulate_input("draft ");
+    paste_image(cx, b"draft");
+
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    cx.simulate_input(" and ");
+    paste_image(cx, b"two");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        queued_messages(&view, cx),
+        ["see [Image #1] and [Image #2]", "third"]
+    );
+    click_at(cx, "thread-queue-change-1");
+    draw(cx);
+    paste_image(cx, b"not this");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        queued_messages(&view, cx),
+        ["see [Image #1] and [Image #2]", "third"]
+    );
+
+    for _ in 0..3 {
+        end_turn(&launcher, "end_turn", cx);
+    }
+    assert_eq!(composer_text(&view, cx), "draft [Image #1] ");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        sent_prompts(&launcher),
+        [
+            ("first".to_string(), Vec::new()),
+            (
+                "see [Image #1] and [Image #2]".to_string(),
+                vec!["b25l".to_string(), "dHdv".to_string()]
+            ),
+            ("third".to_string(), Vec::new()),
+            ("draft [Image #1]".to_string(), vec!["ZHJhZnQ=".to_string()]),
+        ]
+    );
+}
+
+#[gpui::test]
+async fn the_pictures_of_a_waiting_message_show_while_it_is_changed(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first"]);
+    cx.simulate_input("see ");
+    paste_image(cx, b"one");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert!(!has_bounds(cx, "attached-image-1"));
+
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    let edit = assert_bounds(cx, "thread-queue-edit-0");
+    assert!(edit.contains(&assert_bounds(cx, "attached-image-1").center()));
+    click_at(cx, "remove-attached-image-1");
+    draw(cx);
+    assert!(!has_bounds(cx, "attached-image-1"));
+    cx.simulate_input("nothing");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(queued_messages(&view, cx), ["see nothing"]);
+
+    end_turn(&launcher, "end_turn", cx);
+    assert_eq!(
+        sent_prompts(&launcher).last(),
+        Some(&("see nothing".to_string(), Vec::new()))
+    );
+}
+
+#[gpui::test]
+async fn waiting_messages_are_put_in_another_order(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first", "second"]);
+    draw(cx);
+    assert_bounds(cx, "thread-queue-item-0");
+    assert!(
+        !has_bounds(cx, "thread-queue-up-0") && !has_bounds(cx, "thread-queue-down-0"),
+        "one message has no other place"
+    );
+
+    type_and_send(cx, &["third", "fourth"]);
+    click_at(cx, "thread-queue-down-0");
+    assert_eq!(queued_messages(&view, cx), ["third", "second", "fourth"]);
+    click_at(cx, "thread-queue-up-2");
+    assert_eq!(queued_messages(&view, cx), ["third", "fourth", "second"]);
+    click_at(cx, "thread-queue-up-0");
+    click_at(cx, "thread-queue-down-2");
+    assert_eq!(
+        queued_messages(&view, cx),
+        ["third", "fourth", "second"],
+        "there is nothing before the first and after the last"
+    );
+
+    for _ in 0..3 {
+        end_turn(&launcher, "end_turn", cx);
+    }
+    assert_eq!(
+        sent_messages(&view, cx),
+        ["first", "third", "fourth", "second"]
+    );
+}
+
+#[gpui::test]
+async fn a_message_moved_before_the_one_being_changed_goes_out(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first", "second", "third"]);
+    click_at(cx, "thread-queue-change-0");
+    end_turn(&launcher, "end_turn", cx);
+    assert_eq!(sent_messages(&view, cx), ["first"]);
+
+    click_at(cx, "thread-queue-up-1");
+    assert_eq!(sent_messages(&view, cx), ["first", "third"]);
+    draw(cx);
+    assert_bounds(cx, "thread-queue-edit-0");
+    cx.simulate_input(" changed");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(queued_messages(&view, cx), ["second changed"]);
+}
+
+/// Presses and releases a key: a button with the focus is clicked when it is released.
+fn press_and_release(cx: &mut VisualTestContext, key: &str) {
+    let keystroke = gpui::Keystroke::parse(key).expect("a key");
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    draw(cx);
+}
+
+#[gpui::test]
+async fn waiting_messages_are_moved_with_the_keyboard(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first", "second", "third", "fourth"]);
+    focus_transcript(cx);
+
+    // The first message cannot go up, so the first button is the one that moves it down.
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    press_and_release(cx, "enter");
+    assert_eq!(queued_messages(&view, cx), ["third", "second", "fourth"]);
+    press_and_release(cx, "space");
+    assert_eq!(
+        queued_messages(&view, cx),
+        ["third", "fourth", "second"],
+        "the focus stays on the message"
+    );
+    cx.simulate_keystrokes("shift-tab");
+    draw(cx);
+    press_and_release(cx, "enter");
+    assert_eq!(queued_messages(&view, cx), ["third", "second", "fourth"]);
+}
+
+#[gpui::test]
+async fn folding_the_waiting_messages_ends_the_change_of_one(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first", "second"]);
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    cx.simulate_input(" changed");
+    click_at(cx, "thread-queue-header");
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-queue-item-0"));
+
+    cx.simulate_input("a draft");
+    assert_eq!(composer_text(&view, cx), "a draft", "the keys are not lost");
+    assert_eq!(queued_messages(&view, cx), ["second changed"]);
+    end_turn(&launcher, "end_turn", cx);
+    assert_eq!(sent_messages(&view, cx), ["first", "second changed"]);
+}
+
 fn notices(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<String> {
     view.read_with(cx, |view, cx| {
         view.thread
@@ -1204,6 +1434,33 @@ async fn a_tools_file_opens_in_the_editor(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_steps_file_opens_at_the_line_the_agent_sent(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    cx.update(|cx| workspace::init(app_state.clone(), cx));
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code/app", json!({"a.rs": "one\ntwo\nthree\nfour\n"}))
+        .await;
+    let launcher = idle_agent();
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "read", "title": "Read a.rs",
+            "kind": "read", "status": "completed",
+            "locations": [{"path": "/code/app/a.rs", "line": 2}]}),
+    );
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "read",
+            "locations": [{"path": "/code/app/a.rs", "line": 3}]}),
+    );
+    cx.run_until_parked();
+    click_at(cx, "thread-tool-location-0");
+    assert_eq!(opened_editor(cx), ("a.rs".to_string(), 2), "the third line");
+}
+
+#[gpui::test]
 async fn a_permission_card_for_an_edit_names_the_file_before_it_is_allowed(
     cx: &mut TestAppContext,
 ) {
@@ -1386,6 +1643,34 @@ async fn a_plan_in_a_tool_card_is_read_as_markdown(cx: &mut TestAppContext) {
     click_first_line(cx, "thread-plan-0");
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/plan"));
     assert!(!has_bounds(cx, "thread-output"));
+}
+
+#[gpui::test]
+async fn a_refused_plan_stays_in_its_card(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let plan = "[The plan](https://example.com/plan)\n\n- add `mul`";
+    let refusal = "The user doesn't want to proceed with this tool use.";
+    for update in [
+        json!({"sessionUpdate": "tool_call", "toolCallId": "plan", "title": "Approve Plan",
+            "kind": "switch_mode", "status": "pending", "rawInput": {}, "content": []}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "plan",
+            "rawInput": {"plan": plan},
+            "content": [{"type": "content", "content": {"type": "text", "text": plan}}]}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "plan", "status": "failed",
+            "rawOutput": refusal,
+            "content": [{"type": "content", "content": {"type": "text", "text": refusal}}]}),
+    ] {
+        launcher.agent().update("session-1", update);
+    }
+    cx.run_until_parked();
+    draw(cx);
+    if !has_bounds(cx, "thread-plan-0") {
+        click_at(cx, "thread-tool-header-0");
+    }
+    click_first_line(cx, "thread-plan-0");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/plan"));
 }
 
 #[gpui::test]
@@ -2395,6 +2680,407 @@ async fn the_history_says_that_it_loads_and_why_listing_failed(cx: &mut TestAppC
     assert_bounds(cx, "session-row-0");
     assert_bounds(cx, "session-list-error");
     assert!(!has_bounds(cx, "session-list-loading"));
+}
+
+/// The next answer to what is typed after `@`.
+fn find_files(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(MENTION_SEARCH_DELAY);
+    cx.run_until_parked();
+}
+
+async fn add_files_to_mention(app_state: &Arc<AppState>) {
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            "/code/app",
+            json!({"src": {"main.rs": "", "main_window.rs": "", "lib.rs": ""}}),
+        )
+        .await;
+}
+
+#[gpui::test]
+async fn enter_waits_for_the_files_that_are_searched_for(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    add_files_to_mention(&app_state).await;
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+
+    cx.simulate_input("explain @lib");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(prompts(&launcher), Vec::<Value>::new());
+    assert_eq!(composer_text(&view, cx), "explain @lib");
+    find_files(cx);
+    assert_eq!(composer_text(&view, cx), "explain @src/lib.rs ");
+    assert_eq!(prompts(&launcher), Vec::<Value>::new());
+
+    cx.simulate_input("and @main_w");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(composer_text(&view, cx), "explain @src/lib.rs and @main_w");
+    find_files(cx);
+    assert_eq!(
+        composer_text(&view, cx),
+        "explain @src/lib.rs and @src/main_window.rs "
+    );
+}
+
+#[gpui::test]
+async fn enter_never_takes_a_file_found_for_an_older_search(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    add_files_to_mention(&app_state).await;
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    for key in ["enter", "tab"] {
+        clear(&view, cx);
+        cx.simulate_input("explain @main.rs");
+        find_files(cx);
+        assert_eq!(suggested(&view, cx)[0], "@src/main.rs");
+        cx.simulate_keystrokes("backspace backspace backspace");
+        cx.simulate_input("_w");
+        cx.simulate_keystrokes(key);
+        assert_eq!(composer_text(&view, cx), "explain @main_w", "{key}");
+        find_files(cx);
+        assert_eq!(
+            composer_text(&view, cx),
+            "explain @src/main_window.rs ",
+            "{key}"
+        );
+    }
+    assert_eq!(prompts(&launcher), Vec::<Value>::new());
+}
+
+#[gpui::test]
+async fn enter_sends_once_no_file_has_the_name_that_was_typed(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    add_files_to_mention(&app_state).await;
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("ask @nobody");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(prompts(&launcher), Vec::<Value>::new());
+    find_files(cx);
+    assert_eq!(
+        prompts(&launcher),
+        [json!([{"type": "text", "text": "ask @nobody"}])]
+    );
+    assert_eq!(composer_text(&view, cx), "");
+
+    cx.simulate_input("ask @nobody");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input(" else");
+    find_files(cx);
+    assert_eq!(composer_text(&view, cx), "ask @nobody else");
+    assert_eq!(prompts(&launcher).len(), 1, "the user went on writing");
+}
+
+#[gpui::test]
+async fn escape_stops_the_agent_when_no_list_is_in_sight(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    add_files_to_mention(&app_state).await;
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first"]);
+    cx.simulate_input("explain @main");
+    find_files(cx);
+    draw(cx);
+    assert_bounds(cx, "suggestion-0");
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(!has_bounds(cx, "suggestion-0"));
+    assert!(requests(&launcher, "session/cancel").is_empty());
+
+    clear(&view, cx);
+    cx.simulate_input("ask @nobody");
+    find_files(cx);
+    draw(cx);
+    assert!(!has_bounds(cx, "suggestion-0"));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(requests(&launcher, "session/cancel").len(), 1);
+    assert_eq!(composer_text(&view, cx), "ask @nobody");
+}
+
+#[gpui::test]
+async fn a_slash_before_the_text_lists_the_commands(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(named_commands(&["review", "compact"]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("fix the tests");
+    cx.simulate_keystrokes("cmd-left");
+    cx.simulate_input("/");
+    assert_eq!(
+        suggested(&view, cx).first().map(String::as_str),
+        Some("/review")
+    );
+    cx.simulate_input("re");
+    assert_eq!(suggested(&view, cx), ["/review"]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(composer_text(&view, cx), "/review fix the tests");
+    assert!(prompts(&launcher).is_empty());
+
+    // Within a command that is complete there is nothing to choose.
+    cx.simulate_keystrokes("left left left");
+    assert!(suggested(&view, cx).is_empty());
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        prompts(&launcher),
+        [json!([{"type": "text", "text": "/review fix the tests"}])]
+    );
+
+    cx.simulate_input("/re the tests");
+    assert!(suggested(&view, cx).is_empty());
+    cx.simulate_keystrokes("cmd-left right right right tab");
+    assert_eq!(composer_text(&view, cx), "/review the tests");
+}
+
+fn hold(cx: &mut VisualTestContext, key: &str) {
+    for _ in 0..2 {
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).expect("a key"),
+            is_held: true,
+            prefer_character_input: false,
+        });
+    }
+}
+
+#[gpui::test]
+async fn enter_that_is_held_down_sends_nothing(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = talking_agent(named_commands(&["review"]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("/rev");
+    cx.simulate_keystrokes("enter");
+    hold(cx, "enter");
+    assert_eq!(composer_text(&view, cx), "/review ");
+    assert!(prompts(&launcher).is_empty());
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        prompts(&launcher),
+        [json!([{"type": "text", "text": "/review"}])],
+        "pressed again, it sends"
+    );
+
+    type_and_send(cx, &["second"]);
+    cx.simulate_input("a draft");
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    cx.simulate_keystrokes("enter");
+    hold(cx, "enter");
+    assert_eq!(composer_text(&view, cx), "a draft");
+    assert_eq!(queued_messages(&view, cx), ["second"]);
+}
+
+/// The arrow button says that the message goes out now; a message that waits has another one.
+fn button_sends_now(cx: &mut VisualTestContext) -> bool {
+    draw(cx);
+    has_bounds(cx, "ICON-ArrowUp")
+}
+
+#[gpui::test]
+async fn the_send_button_says_when_a_message_waits(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "_meta": {"steering": {"supported": true}}}),
+            ),
+            Some("session/new") => {
+                agent.respond(id, json!({"sessionId": "session-1"}));
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "available_commands_update",
+                        "availableCommands": named_commands(&["compact"])}),
+                );
+            }
+            Some("_session/steering") => agent.respond(id, json!({"outcome": "injected"})),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("/compact ");
+    assert!(button_sends_now(cx), "no turn runs");
+    clear(&view, cx);
+    type_and_send(cx, &["first"]);
+
+    cx.simulate_input("this too");
+    assert!(button_sends_now(cx), "it joins the turn");
+    clear(&view, cx);
+    cx.simulate_input("/diff ");
+    assert!(button_sends_now(cx), "Flint runs it at once");
+    clear(&view, cx);
+    cx.simulate_input("/compact ");
+    assert!(!button_sends_now(cx), "a command waits for the turn's end");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(queued_messages(&view, cx), ["/compact"]);
+    cx.simulate_input("this too");
+    assert!(!button_sends_now(cx), "it waits behind the command");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(queued_messages(&view, cx), ["/compact", "this too"]);
+}
+
+#[gpui::test]
+async fn kiros_send_button_says_that_a_picture_waits(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    type_and_send(cx, &["first"]);
+    cx.simulate_input("/context ");
+    assert!(button_sends_now(cx), "Flint runs it at once");
+    clear(&view, cx);
+    cx.simulate_input("look ");
+    assert!(button_sends_now(cx), "it joins the turn");
+    paste_image(cx, b"shot");
+    assert!(!button_sends_now(cx), "Kiro takes only text into a turn");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(queued_messages(&view, cx), ["look [Image #1]"]);
+}
+
+/// Presses the keys one by one, and says what the composer shows after each.
+fn shown_after(
+    view: &Entity<ThreadView>,
+    keys: &[&str],
+    cx: &mut VisualTestContext,
+) -> Vec<String> {
+    keys.iter()
+        .map(|key| {
+            cx.simulate_keystrokes(key);
+            composer_text(view, cx)
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn the_arrows_walk_through_earlier_prompts(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    assert_eq!(shown_after(&view, &["up", "down"], cx), ["", ""]);
+    type_and_send(cx, &["first", "second", "third", "third"]);
+
+    assert_eq!(
+        shown_after(
+            &view,
+            &["up", "up", "up", "up", "down", "down", "down", "down"],
+            cx
+        ),
+        [
+            "third", "second", "first", "first", "second", "third", "", ""
+        ],
+        "a prompt sent twice in a row counts once"
+    );
+    cx.simulate_keystrokes("up up enter");
+    assert_eq!(
+        sent_messages(&view, cx),
+        ["first", "second", "third", "third", "second"]
+    );
+    assert_eq!(composer_text(&view, cx), "");
+
+    // An earlier prompt that was changed is a draft of its own.
+    cx.simulate_keystrokes("up");
+    cx.simulate_input("!");
+    assert_eq!(
+        shown_after(&view, &["up", "up", "down", "down"], cx),
+        ["second", "third", "second", "second!"]
+    );
+}
+
+#[gpui::test]
+async fn the_unsent_draft_comes_back_after_the_earlier_prompts(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = file_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("look at ");
+    paste_image(cx, b"one");
+    cx.simulate_input("this");
+    cx.simulate_keystrokes("enter");
+    paste_image(cx, b"two");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("a draft ");
+    paste_image(cx, b"three");
+
+    cx.simulate_keystrokes("up");
+    assert_eq!(
+        composer_text(&view, cx),
+        "look at this",
+        "the pictures of a prompt do not come back, so neither do their places"
+    );
+    draw(cx);
+    assert!(!has_bounds(cx, "attached-image-1"));
+    cx.simulate_keystrokes("down");
+    assert_eq!(composer_text(&view, cx), "a draft [Image #1] ");
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        sent_prompts(&launcher).last(),
+        Some(&(
+            "a draft [Image #1]".to_string(),
+            vec!["dGhyZWU=".to_string()]
+        ))
+    );
+}
+
+#[gpui::test]
+async fn the_arrows_move_the_cursor_until_the_first_or_last_line(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["earlier"]);
+    cx.simulate_input("one");
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("two");
+    cx.simulate_keystrokes("enter");
+
+    assert_eq!(
+        shown_after(&view, &["up", "up", "up", "down"], cx),
+        ["one\ntwo", "one\ntwo", "earlier", "one\ntwo"]
+    );
+    // The cursor is at the end again, and Down leads to what was not sent.
+    assert_eq!(shown_after(&view, &["down"], cx), [""]);
+
+    // A line that is wrapped has more than one row.
+    let long = "word ".repeat(60);
+    cx.simulate_input(&long);
+    draw(cx);
+    let rows = view.update(cx, |view, cx| {
+        view.composer.update(cx, |editor, cx| {
+            editor.display_snapshot(cx).max_point().row().0 + 1
+        })
+    });
+    assert!(rows > 1, "the text is wrapped");
+    for _ in 1..rows {
+        cx.simulate_keystrokes("up");
+        assert_eq!(composer_text(&view, cx), long);
+    }
+    cx.simulate_keystrokes("up");
+    assert_eq!(composer_text(&view, cx), "one\ntwo");
+}
+
+#[gpui::test]
+async fn an_open_list_keeps_the_arrows_and_an_earlier_prompt_opens_none(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    add_files_to_mention(&app_state).await;
+    let launcher = agent(named_commands(&["review", "compact"]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first", "/compact"]);
+
+    cx.simulate_input("/");
+    let last = suggested(&view, cx).len() - 1;
+    cx.simulate_keystrokes("up");
+    assert_eq!(composer_text(&view, cx), "/");
+    assert_eq!(selected(&view, cx), Some(last));
+    clear(&view, cx);
+    cx.simulate_input("@li");
+    cx.simulate_keystrokes("up");
+    assert_eq!(composer_text(&view, cx), "@li", "the list is on its way");
+    clear(&view, cx);
+
+    cx.simulate_keystrokes("up");
+    assert_eq!(composer_text(&view, cx), "/compact");
+    assert!(suggested(&view, cx).is_empty());
+    assert_eq!(shown_after(&view, &["up"], cx), ["first"]);
 }
 
 // Signing in
@@ -4577,6 +5263,109 @@ async fn open_review(
     draw(cx);
     assert_bounds(cx, "agents-inspector");
     (view, cx)
+}
+
+#[gpui::test]
+async fn opening_the_review_panel_again_shows_new_files(cx: &mut TestAppContext) {
+    let (_, cx) = open_review(1600., cx).await;
+    cx.simulate_keystrokes("cmd-shift-r");
+    settle_motion(cx);
+    let app_state = cx.update(|_, cx| AppState::global(cx));
+    app_state
+        .fs
+        .as_fake()
+        .insert_file("/code/app/c.rs", b"three\n".to_vec())
+        .await;
+    cx.simulate_keystrokes("cmd-shift-r");
+    draw(cx);
+    assert_bounds(cx, "inspector-tree-c.rs");
+}
+
+fn is_selected(cx: &mut VisualTestContext, row: &str) -> bool {
+    draw(cx);
+    let row = assert_bounds(cx, row);
+    bounds_for(cx, "inspector-tree-selected")
+        .is_some_and(|selected| selected.contains(&row.center()))
+}
+
+#[gpui::test]
+async fn files_are_found_and_opened_with_the_keyboard(cx: &mut TestAppContext) {
+    let (view, cx) = open_review(1600., cx).await;
+    let shown = |cx: &mut VisualTestContext| {
+        shown_inspector(&view, cx).read_with(cx, |inspector, cx| inspector.active_file_text(cx))
+    };
+    click_at(cx, "inspector-find-file");
+    cx.simulate_input("rs");
+    assert!(is_selected(cx, "inspector-tree-a.rs"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(shown(cx).as_deref(), Some("one\n"));
+    cx.simulate_keystrokes("down");
+    assert!(is_selected(cx, "inspector-tree-b.rs"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(shown(cx).as_deref(), Some("two\n"));
+    cx.simulate_keystrokes("down");
+    assert!(
+        is_selected(cx, "inspector-tree-a.rs"),
+        "the list wraps around"
+    );
+    cx.simulate_keystrokes("up");
+    assert!(is_selected(cx, "inspector-tree-b.rs"));
+
+    cx.simulate_input("x");
+    draw(cx);
+    assert!(!has_bounds(cx, "inspector-tree-a.rs"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(shown(cx).as_deref(), Some("two\n"), "nothing was found");
+
+    assert_bounds(cx, "CLOSE_BUTTON-inspector-clear-filter");
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(!has_bounds(cx, "CLOSE_BUTTON-inspector-clear-filter"));
+    assert_bounds(cx, "inspector-tree-a.rs");
+    assert!(!has_bounds(cx, "inspector-tree-selected"));
+
+    cx.simulate_input("b.");
+    draw(cx);
+    assert!(!has_bounds(cx, "inspector-tree-a.rs"));
+    click_at(cx, "CLOSE_BUTTON-inspector-clear-filter");
+    draw(cx);
+    assert_bounds(cx, "inspector-tree-a.rs");
+    cx.simulate_input("a.");
+    draw(cx);
+    assert!(
+        !has_bounds(cx, "inspector-tree-b.rs"),
+        "the field keeps the keyboard"
+    );
+}
+
+#[gpui::test]
+async fn the_arrows_walk_through_the_tree_of_files(cx: &mut TestAppContext) {
+    let (view, cx) = open_review(1600., cx).await;
+    let app_state = cx.update(|_, cx| AppState::global(cx));
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code/app/docs", json!({"guide.md": "guide\n"}))
+        .await;
+    cx.simulate_keystrokes("cmd-shift-r");
+    settle_motion(cx);
+    cx.simulate_keystrokes("cmd-shift-r");
+    click_at(cx, "inspector-find-file");
+    cx.simulate_keystrokes("down");
+    assert!(is_selected(cx, "inspector-tree-docs"));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("down");
+    assert!(is_selected(cx, "inspector-tree-guide.md"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        shown_inspector(&view, cx)
+            .read_with(cx, |inspector, cx| inspector.active_file_text(cx))
+            .as_deref(),
+        Some("guide\n")
+    );
+    cx.simulate_keystrokes("up enter");
+    draw(cx);
+    assert!(!has_bounds(cx, "inspector-tree-guide.md"));
 }
 
 #[gpui::test]

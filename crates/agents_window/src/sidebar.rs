@@ -146,6 +146,7 @@ struct ProjectHeader {
     highlight_positions: Vec<usize>,
     has_running_sessions: bool,
     waiting_session_count: usize,
+    has_failed_sessions: bool,
     has_notifications: bool,
     is_active: bool,
 }
@@ -269,6 +270,14 @@ impl AgentsSidebar {
 
     pub(crate) fn shows_history(&self) -> bool {
         self.history.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reported_problem(&self, cx: &App) -> Option<SharedString> {
+        self.history
+            .as_ref()
+            .and_then(|(history, _)| history.read(cx).reported_problem())
+            .or_else(|| self.problem.clone())
     }
 
     pub(crate) fn rename_session(
@@ -467,6 +476,9 @@ impl AgentsSidebar {
                     .clone()
                     .filter(|session| session.status == AgentThreadStatus::WaitingForConfirmation)
                     .count(),
+                has_failed_sessions: sessions
+                    .clone()
+                    .any(|session| session.status == AgentThreadStatus::Error),
                 has_notifications: sessions
                     .clone()
                     .any(|session| session.activity == Some(ActivityIndicatorKind::Completed)),
@@ -755,6 +767,14 @@ impl AgentsSidebar {
     }
 
     fn start_renaming(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .renaming
+            .as_ref()
+            .is_some_and(|renaming| renaming.id == id)
+        {
+            return;
+        }
+        self.finish_renaming(true, window, cx);
         let Some(title) = self.summary(id).map(|session| session.title.clone()) else {
             return;
         };
@@ -968,13 +988,8 @@ impl AgentsSidebar {
                 .truncate()
                 .into_any_element()
         };
-        let status = if header.has_running_sessions {
-            Some(
-                ActivityIndicator::new(ActivityIndicatorKind::Running)
-                    .size(IconSize::XSmall)
-                    .into_any_element(),
-            )
-        } else if header.waiting_session_count > 0 {
+        // What needs the user comes first.
+        let status = if header.waiting_session_count > 0 {
             let message = if header.waiting_session_count == 1 {
                 "1 session is waiting for you".to_string()
             } else {
@@ -983,7 +998,8 @@ impl AgentsSidebar {
                     header.waiting_session_count
                 )
             };
-            Some(
+            Some((
+                "waiting",
                 div()
                     .id(waiting_id)
                     .child(
@@ -993,17 +1009,39 @@ impl AgentsSidebar {
                     )
                     .tooltip(Tooltip::text(message))
                     .into_any_element(),
-            )
+            ))
+        } else if header.has_failed_sessions {
+            Some((
+                "failed",
+                ActivityIndicator::new(ActivityIndicatorKind::Failed)
+                    .size(IconSize::XSmall)
+                    .into_any_element(),
+            ))
+        } else if header.has_running_sessions {
+            Some((
+                "running",
+                ActivityIndicator::new(ActivityIndicatorKind::Running)
+                    .size(IconSize::XSmall)
+                    .into_any_element(),
+            ))
         } else if header.has_notifications {
-            Some(
+            Some((
+                "finished",
                 Icon::new(IconName::Check)
                     .size(IconSize::XSmall)
                     .color(Color::Success)
                     .into_any_element(),
-            )
+            ))
         } else {
             None
         };
+        let status = status.filter(|_| is_collapsed).map(|(mark, icon)| {
+            let selector = format!("{prefix}agent-project-{mark}-{path}");
+            div()
+                .flex_none()
+                .debug_selector(move || selector)
+                .child(icon)
+        });
         let fills = row_fills(cx);
         let focus_border = colors.panel_focused_border;
 
@@ -1037,7 +1075,7 @@ impl AgentsSidebar {
                     .flex_1()
                     .gap_1()
                     .child(label)
-                    .children(status.filter(|_| is_collapsed))
+                    .children(status)
                     .when(!has_filter, |this| {
                         this.child(
                             div()

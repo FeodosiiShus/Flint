@@ -512,33 +512,40 @@ impl ElicitationCard {
         }
     }
 
+    /// The question to go on with after the one at `start`. One that may stay open is passed only
+    /// once, on the way to the last question.
     fn next_unanswered_field(&self, start: usize, cx: &App) -> Option<usize> {
-        let count = self.elicitation.fields().len();
-        (1..=count)
-            .map(|step| (start + step) % count)
-            .find(|field_index| !self.is_field_answered(*field_index, cx))
+        let fields = self.elicitation.fields();
+        let is_open = |field_index: &usize| !self.is_field_answered(*field_index, cx);
+        (start + 1..fields.len()).find(is_open).or_else(|| {
+            (0..start.min(fields.len()))
+                .filter(|field_index| fields[*field_index].required)
+                .find(is_open)
+        })
+    }
+
+    fn go_to_field(&mut self, field_index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.current_field = field_index;
+        let editor = self
+            .text_editors
+            .get(field_index)
+            .and_then(Option::as_ref)
+            .or_else(|| self.other_editors.get(field_index).and_then(Option::as_ref));
+        let handle = editor.map_or_else(
+            || self.focus_handle.clone(),
+            |editor| editor.focus_handle(cx),
+        );
+        window.focus(&handle, cx);
+        cx.notify();
     }
 
     fn advance_or_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.has_submit() {
             return;
         }
-        if let Some(next) = self.next_unanswered_field(self.current_field, cx) {
-            self.current_field = next;
-            let editor = self
-                .text_editors
-                .get(next)
-                .and_then(Option::as_ref)
-                .or_else(|| self.other_editors.get(next).and_then(Option::as_ref))
-                .cloned();
-            let handle = editor.map_or_else(
-                || self.focus_handle.clone(),
-                |editor| editor.focus_handle(cx),
-            );
-            window.focus(&handle, cx);
-            cx.notify();
-        } else {
-            self.submit(cx);
+        match self.next_unanswered_field(self.current_field, cx) {
+            Some(next) => self.go_to_field(next, window, cx),
+            None => self.submit(cx),
         }
     }
 
@@ -550,8 +557,11 @@ impl ElicitationCard {
         }
     }
 
+    /// Enter in the empty message field. It shows an open question before it passes it.
     pub(super) fn press_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.has_submit() {
+        if self.has_submit() && !self.is_field_answered(self.current_field, cx) {
+            self.go_to_field(self.current_field, window, cx);
+        } else {
             self.advance_or_submit(window, cx);
         }
     }
