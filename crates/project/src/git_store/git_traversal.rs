@@ -1,6 +1,6 @@
 use collections::HashMap;
 use git::{repository::RepoPath, status::GitSummary};
-use std::{borrow::Cow, ops::Deref, sync::Arc};
+use std::{collections::BTreeMap, ops::Deref, path::Path};
 use sum_tree::Cursor;
 use text::Bias;
 use util::rel_path::RelPath;
@@ -8,18 +8,11 @@ use worktree::{Entry, PathProgress, PathTarget, Traversal};
 
 use super::{RepositoryId, RepositorySnapshot, StatusEntry};
 
-/// The innermost repository that contains the whole worktree.
-struct OuterRepository<'a> {
-    repo: &'a RepositorySnapshot,
-    worktree_path: RepoPath,
-}
-
 /// Walks the worktree entries and their associated git statuses.
 pub struct GitTraversal<'a> {
     traversal: Traversal<'a>,
     current_entry_summary: Option<GitSummary>,
-    outer_repo: Option<OuterRepository<'a>>,
-    nested_repos: HashMap<Arc<RelPath>, &'a RepositorySnapshot>,
+    repo_root_to_snapshot: BTreeMap<&'a Path, &'a RepositorySnapshot>,
     repo_location: Option<(
         RepositoryId,
         Cursor<'a, 'static, StatusEntry, PathProgress<'a>>,
@@ -31,58 +24,44 @@ impl<'a> GitTraversal<'a> {
         repo_snapshots: &'a HashMap<RepositoryId, RepositorySnapshot>,
         traversal: Traversal<'a>,
     ) -> GitTraversal<'a> {
-        let worktree_abs_path = traversal.snapshot().abs_path();
-        let path_style = traversal.snapshot().path_style();
-        let mut outer_repo: Option<OuterRepository> = None;
-        let mut nested_repos = HashMap::default();
-        for repo in repo_snapshots.values() {
-            if let Some(worktree_path) = repo.abs_path_to_repo_path(worktree_abs_path) {
-                if outer_repo
-                    .as_ref()
-                    .is_none_or(|outer| worktree_path.len() < outer.worktree_path.len())
-                {
-                    outer_repo = Some(OuterRepository {
-                        repo,
-                        worktree_path,
-                    });
-                }
-            } else if let Some(path) =
-                path_style.strip_prefix(&repo.work_directory_abs_path, worktree_abs_path)
-            {
-                nested_repos.insert(path.into_arc(), repo);
-            }
-        }
+        let repo_root_to_snapshot = repo_snapshots
+            .values()
+            .map(|snapshot| (&*snapshot.work_directory_abs_path, snapshot))
+            .collect();
         let mut this = GitTraversal {
             traversal,
             current_entry_summary: None,
             repo_location: None,
-            outer_repo,
-            nested_repos,
+            repo_root_to_snapshot,
         };
         this.synchronize_statuses(true);
         this
     }
 
-    /// The innermost repository that contains the entry, and the path of the entry in it.
-    fn repo_for_path<'b>(
-        &self,
-        path: &'b RelPath,
-    ) -> Option<(&'a RepositorySnapshot, Cow<'b, RelPath>)> {
-        if !self.nested_repos.is_empty() {
-            for ancestor in path.ancestors() {
-                if let Some(repo) = self.nested_repos.get(ancestor) {
-                    let repo_path = path.strip_prefix(ancestor).ok()?;
-                    return Some((*repo, Cow::Borrowed(repo_path)));
-                }
+    fn repo_root_for_path(&self, path: &Path) -> Option<(&'a RepositorySnapshot, RepoPath)> {
+        // We might need to perform a range search multiple times, as there may be a nested repository inbetween
+        // the target and our path. E.g:
+        // /our_root_repo/
+        //   .git/
+        //   other_repo/
+        //     .git/
+        //   our_query.txt
+        let query = path.ancestors();
+        for query in query {
+            let (_, snapshot) = self
+                .repo_root_to_snapshot
+                .range(Path::new("")..=query)
+                .last()?;
+
+            let stripped = snapshot
+                .abs_path_to_repo_path(path)
+                .map(|repo_path| (*snapshot, repo_path));
+            if stripped.is_some() {
+                return stripped;
             }
         }
-        let outer = self.outer_repo.as_ref()?;
-        let repo_path = if outer.worktree_path.is_empty() {
-            Cow::Borrowed(path)
-        } else {
-            Cow::Owned(outer.worktree_path.join(path))
-        };
-        Some((outer.repo, repo_path))
+
+        None
     }
 
     fn synchronize_statuses(&mut self, reset: bool) {
@@ -92,8 +71,9 @@ impl<'a> GitTraversal<'a> {
             return;
         };
 
-        // This runs for every entry of the worktree, so it must not build absolute paths.
-        let Some((repo, repo_path)) = self.repo_for_path(&entry.entry.path) else {
+        let abs_path = self.traversal.snapshot().absolutize(&entry.path);
+
+        let Some((repo, repo_path)) = self.repo_root_for_path(&abs_path) else {
             self.repo_location = None;
             return;
         };
