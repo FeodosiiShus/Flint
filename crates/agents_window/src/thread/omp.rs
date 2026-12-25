@@ -921,14 +921,13 @@ pub fn decorate_options(options: &mut [ThreadOption]) {
                 }
             }
         }
-        if option.id != "mode" && option.category != OptionCategory::Mode {
-            continue;
-        }
-        for choice in &mut option.choices {
-            if choice.value == "default" {
-                choice.name = "YOLO".into();
-                choice.description = Some("Auto-approve all tools".into());
-            }
+        if option.id == "mode" || option.category == OptionCategory::Mode {
+            super::offer_yolo(
+                option,
+                "default",
+                "Ask before commands",
+                "Read and edit files, ask before running commands",
+            );
         }
     }
 }

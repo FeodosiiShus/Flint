@@ -621,10 +621,7 @@ pub(crate) mod window {
                 None,
                 cx,
             );
-            thread.update(cx, |thread, cx| {
-                assert!(thread.kiro().expect("kiro state").trust_all_tools);
-                thread.set_trust_all_tools(false, cx);
-            });
+            assert!(!thread.read(cx).approves_all_tools());
             this.add_session(
                 NewAgentSession {
                     harness: Harness::KiroCli,

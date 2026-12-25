@@ -2483,7 +2483,7 @@ async fn a_new_session_asks_before_commands(
         })
     };
     let names = |value: &str, name: &str| Some((value.to_string(), name.to_string()));
-    assert_eq!(chosen(&window), names(asking, "Approve for me"));
+    assert_eq!(chosen(&window), names(asking, "Ask before commands"));
     window.view.update(&mut window.cx, |this, cx| {
         let thread = this.active_session().expect("the session").thread.clone();
         thread.update(cx, |thread, cx| {
@@ -2515,7 +2515,7 @@ async fn a_new_session_asks_before_commands(
     add_session(&window.view, harness, "another", &mut window.cx);
     assert_eq!(
         chosen(&window),
-        names(asking, "Approve for me"),
+        names(asking, "Ask before commands"),
         "it is chosen for one session"
     );
 }
@@ -2778,4 +2778,46 @@ fn the_sign_in_of_codex_and_omp_is_told_from_their_files() {
         std::fs::write(&file, "").expect("the file is written");
         assert!(crate::sign_in_changed_at(harness, &environment).is_some());
     }
+}
+
+async fn an_older_session_goes_on_in_yolo(
+    harness: Harness,
+    option: &'static str,
+    choices: Vec<thread::sessions::ChosenOption>,
+    cx: &mut TestAppContext,
+) {
+    let app_state = app(cx).await;
+    let models: &[&str] = &["anthropic/claude"];
+    let mut window = open(app_state, agent_with_models(harness, models), cx);
+    let id = add_session(&window.view, harness, "fix the build", &mut window.cx);
+    window.view.update(&mut window.cx, |this, cx| {
+        this.store
+            .update(cx, |store, cx| store.set_choices(id, choices, cx));
+    });
+    let launcher = agent_with_models(harness, models);
+    let mut window = restart(window, launcher.clone());
+    window.click(&row(id));
+    window.cx.run_until_parked();
+    ask_to_run_tests(&launcher, "first", "new");
+    window.cx.run_until_parked();
+    assert_eq!(answer_to(&launcher, "first").as_deref(), Some("yes"));
+    window.view.read_with(&window.cx, |this, cx| {
+        let thread = this.active_session().expect("the session").thread.read(cx);
+        let mode = thread.options.iter().find(|each| each.id == option);
+        assert_eq!(mode.expect("the option").current, "yolo");
+    });
+}
+
+#[gpui::test]
+async fn an_omp_session_stored_without_a_mode_goes_on_in_yolo(cx: &mut TestAppContext) {
+    an_older_session_goes_on_in_yolo(Harness::Omp, "mode", Vec::new(), cx).await;
+}
+
+#[gpui::test]
+async fn a_kiro_session_stored_with_autopilot_alone_goes_on_in_yolo(cx: &mut TestAppContext) {
+    let autopilot = thread::sessions::ChosenOption {
+        option: "autopilot".into(),
+        value: "on".into(),
+    };
+    an_older_session_goes_on_in_yolo(Harness::KiroCli, "autopilot", vec![autopilot], cx).await;
 }

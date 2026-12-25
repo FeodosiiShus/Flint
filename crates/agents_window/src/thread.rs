@@ -1153,6 +1153,8 @@ pub struct AgentThread {
     /// picks the ones of the model's provider.
     pub quota_reports: Option<Value>,
     has_agent_title: bool,
+    /// Whether Flint allows every tool call the agent asks about.
+    approves_all_tools: bool,
     quota_unsupported: bool,
     /// The prompt the agent works on.
     turn: Option<RunningTurn>,
@@ -1412,6 +1414,7 @@ impl AgentThread {
             effort_raise: None,
             pending_choices: Vec::new(),
             option_changes: 0,
+            approves_all_tools: false,
             options_have_changed: false,
             kiro: (harness == Harness::KiroCli).then(|| {
                 kiro::KiroState::new(Arc::new(kiro::commands::ProcessKiroCli::new(
@@ -2184,6 +2187,13 @@ impl AgentThread {
         if option.current != value {
             self.options_have_changed = true;
         }
+        if offers_yolo(option) {
+            if value == YOLO {
+                self.approves_all_tools = true;
+            } else if Some(value.as_ref()) == asking_value(self.harness) {
+                self.approves_all_tools = false;
+            }
+        }
         Some(std::mem::replace(&mut option.current, value))
     }
 
@@ -2195,6 +2205,9 @@ impl AgentThread {
     ) -> Option<OptionRequest> {
         let connection = self.connection.as_ref()?;
         let session_id = self.session_id.clone()?;
+        let value = asking_value(self.harness)
+            .filter(|_| value == YOLO)
+            .map_or(value, SharedString::from);
         // Sent now, so that the answer is waited for without the connection.
         Some(match source {
             OptionSource::LegacyMode => {
@@ -2259,7 +2272,7 @@ impl AgentThread {
         match result {
             Ok(Some(config_options)) => {
                 self.replace_config_options(&config_options);
-                self.kiro_auto_approve(cx);
+                self.auto_approve(cx);
             }
             Ok(None) => {}
             Err(error) => {
@@ -2304,8 +2317,8 @@ impl AgentThread {
                 let option = self.permission_mode_option()?;
                 let value = preferred_mode_choice(
                     option,
-                    &["bypassPermissions", "auto", "acceptEdits"],
-                    &["default", "manual"],
+                    &["auto", "acceptEdits", "default"],
+                    &["default", "manual", "bypassPermissions"],
                 )?;
                 (option.id.clone(), value)
             }
@@ -2313,8 +2326,14 @@ impl AgentThread {
                 let option = self.permission_mode_option()?;
                 let value = preferred_mode_choice(
                     option,
-                    &["agent", "agent-full-access"],
-                    &["default", "manual", "read-only", "workspace-write"],
+                    &["agent", "workspace-write", "read-only"],
+                    &[
+                        "default",
+                        "manual",
+                        "read-only",
+                        "workspace-write",
+                        "agent-full-access",
+                    ],
                 )?;
                 (option.id.clone(), value)
             }
@@ -2571,7 +2590,7 @@ impl AgentThread {
                 };
                 self.note_permission_update(&permission);
                 self.permissions.push(permission);
-                self.kiro_auto_approve(cx);
+                self.auto_approve(cx);
                 self.settle_status(cx);
             }
             AgentEvent::Elicitation { request_id, params } => {
@@ -2786,12 +2805,13 @@ impl AgentThread {
                 }) {
                     self.options_have_changed |= option.current != mode;
                     option.current = mode;
+                    self.show_yolo();
                     cx.notify();
                 }
             }
             SessionUpdate::ConfigOptionUpdate(update) => {
                 self.replace_config_options(&update.config_options);
-                self.kiro_auto_approve(cx);
+                self.auto_approve(cx);
                 cx.notify();
             }
             SessionUpdate::SessionInfoUpdate(update) => {
@@ -2918,6 +2938,24 @@ impl AgentThread {
                 }
             }
             _ => log::debug!("skipping the agent's {method} notification"),
+        }
+    }
+
+    /// Shows whether Flint answers the agent's questions, of which the agent knows nothing.
+    fn show_yolo(&mut self) {
+        let Some(asking_value) = asking_value(self.harness) else {
+            return;
+        };
+        let (from, to) = if self.approves_all_tools {
+            (asking_value, YOLO)
+        } else {
+            (YOLO, asking_value)
+        };
+        for option in &mut self.options {
+            if offers_yolo(option) && option.current == from {
+                option.current = to.into();
+                self.options_have_changed = true;
+            }
         }
     }
 
@@ -3352,16 +3390,62 @@ fn filesystem_path(path: PathBuf) -> PathBuf {
     file_path
 }
 
+/// The choice Flint adds for an agent that has no mode without questions while it runs: Flint
+/// answers yes to all of them.
+const YOLO: &str = "yolo";
+
+/// The value of the option with the [`YOLO`] choice under which the agent does the ordinary work
+/// by itself and asks about the rest. The agent runs under it in either case.
+fn asking_value(harness: Harness) -> Option<&'static str> {
+    match harness {
+        Harness::KiroCli => Some("on"),
+        Harness::Omp => Some("default"),
+        Harness::ClaudeCode | Harness::Codex => None,
+    }
+}
+
+fn offers_yolo(option: &ThreadOption) -> bool {
+    option.choices.iter().any(|choice| choice.value == YOLO)
+}
+
+/// Names what the agent does under `asking_value`, and adds [`YOLO`] beside it.
+fn offer_yolo(
+    option: &mut ThreadOption,
+    asking_value: &str,
+    name: &'static str,
+    description: &'static str,
+) {
+    let mut group = None;
+    for choice in &mut option.choices {
+        if choice.value == asking_value {
+            choice.name = name.into();
+            choice.description = Some(description.into());
+            group = Some(choice.group.clone());
+        }
+    }
+    if let Some(group) = group
+        && !offers_yolo(option)
+    {
+        option.choices.push(OptionChoice {
+            value: YOLO.into(),
+            name: "YOLO".into(),
+            description: Some("Auto-approve all tools".into()),
+            group,
+        });
+    }
+}
+
+/// `replaced` are the modes the choice is made in place of.
 fn preferred_mode_choice(
     option: &ThreadOption,
     candidates: &[&str],
-    restrictive: &[&str],
+    replaced: &[&str],
 ) -> Option<SharedString> {
     let matches = |choice: &OptionChoice, candidate: &str| {
         choice.value.as_ref().eq_ignore_ascii_case(candidate)
             || choice.name.as_ref().eq_ignore_ascii_case(candidate)
     };
-    let current_is_restrictive = restrictive
+    let current_is_replaced = replaced
         .iter()
         .copied()
         .any(|value| option.current.eq_ignore_ascii_case(value))
@@ -3369,13 +3453,8 @@ fn preferred_mode_choice(
             .choices
             .iter()
             .find(|choice| choice.value == option.current || choice.name == option.current)
-            .is_some_and(|choice| {
-                restrictive
-                    .iter()
-                    .copied()
-                    .any(|value| matches(choice, value))
-            });
-    if !current_is_restrictive {
+            .is_some_and(|choice| replaced.iter().copied().any(|value| matches(choice, value)));
+    if !current_is_replaced {
         return None;
     }
     candidates.iter().copied().find_map(|candidate| {

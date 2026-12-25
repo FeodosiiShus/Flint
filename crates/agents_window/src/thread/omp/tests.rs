@@ -2646,7 +2646,7 @@ fn an_empty_command_line_still_opens_the_terminal() {
 }
 
 #[test]
-fn omp_decorate_options_shows_yolo_for_the_default_mode_choice() {
+fn omp_decorate_options_offers_yolo_beside_the_asking_mode() {
     let mut options = vec![crate::thread::ThreadOption {
         id: "mode".into(),
         name: "Mode".into(),
@@ -2669,20 +2669,21 @@ fn omp_decorate_options_shows_yolo_for_the_default_mode_choice() {
         source: crate::thread::OptionSource::ConfigOption,
     }];
     decorate_options(&mut options);
-    assert_eq!(options[0].current_name().as_ref(), "YOLO");
-    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+    assert_eq!(options[0].current_name().as_ref(), "Ask before commands");
+    assert_eq!(options[0].choices[0].name.as_ref(), "Ask before commands");
     assert_eq!(
         options[0].choices[0].description.as_deref(),
-        Some("Auto-approve all tools")
+        Some("Read and edit files, ask before running commands")
     );
     assert_eq!(options[0].choices[1].name.as_ref(), "Plan");
     assert_eq!(options[0].choices[1].value.as_ref(), "plan");
+    assert_eq!(options[0].choices[2].name.as_ref(), "YOLO");
     decorate_options(&mut options);
-    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+    assert_eq!(options[0].choices[0].name.as_ref(), "Ask before commands");
 }
 
 #[gpui::test]
-async fn omp_mode_displays_yolo_and_sends_protocol_values(cx: &mut TestAppContext) {
+async fn omp_mode_names_its_choices_and_sends_protocol_values(cx: &mut TestAppContext) {
     let changes = Arc::new(Mutex::new(Vec::new()));
     let launcher = omp_agent({
         let changes = changes.clone();
@@ -2710,16 +2711,16 @@ async fn omp_mode_displays_yolo_and_sends_protocol_values(cx: &mut TestAppContex
             .option(crate::thread::OptionCategory::Mode)
             .expect("a mode option");
         assert_eq!(mode.current.as_ref(), "default");
-        assert_eq!(mode.current_name().as_ref(), "YOLO");
+        assert_eq!(mode.current_name().as_ref(), "Ask before commands");
         let default = mode
             .choices
             .iter()
             .find(|choice| choice.value == "default")
             .expect("the default choice");
-        assert_eq!(default.name.as_ref(), "YOLO");
+        assert_eq!(default.name.as_ref(), "Ask before commands");
         assert_eq!(
             default.description.as_deref(),
-            Some("Auto-approve all tools")
+            Some("Read and edit files, ask before running commands")
         );
     });
 
@@ -2743,7 +2744,7 @@ async fn omp_mode_displays_yolo_and_sends_protocol_values(cx: &mut TestAppContex
             .option(crate::thread::OptionCategory::Mode)
             .expect("a mode option");
         assert_eq!(mode.current.as_ref(), "default");
-        assert_eq!(mode.current_name().as_ref(), "YOLO");
+        assert_eq!(mode.current_name().as_ref(), "Ask before commands");
     });
     assert_eq!(
         changes.lock().as_slice(),
@@ -2765,7 +2766,7 @@ async fn omp_mode_displays_yolo_and_sends_protocol_values(cx: &mut TestAppContex
         let mode = thread
             .option(crate::thread::OptionCategory::Mode)
             .expect("a mode option");
-        assert_eq!(mode.current_name().as_ref(), "YOLO");
+        assert_eq!(mode.current_name().as_ref(), "Ask before commands");
     });
 }
 
@@ -2776,7 +2777,7 @@ async fn probing_omp_model_is_unaffected_by_yolo_mode(cx: &mut TestAppContext) {
         Harness::Omp,
         AgentCommand {
             program: PathBuf::from("omp"),
-            arguments: vec!["--approval-mode=yolo".into(), "acp".into()],
+            arguments: vec!["--approval-mode=write".into(), "acp".into()],
             environment: Vec::new(),
         },
         PathBuf::from("/code/app"),
@@ -6028,11 +6029,11 @@ fn decorate_options_renames_default_choice() {
         &[("default", "Default"), ("plan", "Plan")],
     )];
     decorate_options(&mut options);
-    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+    assert_eq!(options[0].choices[0].name.as_ref(), "Ask before commands");
 }
 
 #[test]
-fn decorate_options_sets_yolo_description() {
+fn decorate_options_describes_the_asking_choice() {
     let mut options = vec![decorated_option(
         "mode",
         crate::thread::OptionCategory::Mode,
@@ -6041,7 +6042,7 @@ fn decorate_options_sets_yolo_description() {
     decorate_options(&mut options);
     assert_eq!(
         options[0].choices[0].description.as_deref(),
-        Some("Auto-approve all tools")
+        Some("Read and edit files, ask before running commands")
     );
 }
 
@@ -6082,7 +6083,7 @@ fn decorate_options_matches_id_even_with_other_category() {
         &[("default", "Default")],
     )];
     decorate_options(&mut options);
-    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+    assert_eq!(options[0].choices[0].name.as_ref(), "Ask before commands");
 }
 
 #[test]
@@ -6093,7 +6094,7 @@ fn decorate_options_matches_mode_category_with_other_id() {
         &[("default", "Default")],
     )];
     decorate_options(&mut options);
-    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+    assert_eq!(options[0].choices[0].name.as_ref(), "Ask before commands");
 }
 
 #[test]
@@ -6108,8 +6109,8 @@ fn decorate_options_rewrites_every_default_choice() {
         ],
     )];
     decorate_options(&mut options);
-    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
-    assert_eq!(options[0].choices[2].name.as_ref(), "YOLO");
+    assert_eq!(options[0].choices[0].name.as_ref(), "Ask before commands");
+    assert_eq!(options[0].choices[2].name.as_ref(), "Ask before commands");
 }
 
 #[test]

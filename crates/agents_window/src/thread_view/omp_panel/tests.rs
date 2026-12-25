@@ -735,7 +735,7 @@ fn parse_extensions_handles_missing_array() {
 }
 
 #[test]
-fn decorate_options_renames_mode_default_to_yolo() {
+fn decorate_options_renames_the_default_mode() {
     let mut options = vec![ThreadOption {
         id: "mode".into(),
         name: "Mode".into(),
@@ -758,10 +758,10 @@ fn decorate_options_renames_mode_default_to_yolo() {
         source: crate::thread::OptionSource::ConfigOption,
     }];
     omp_module::decorate_options(&mut options);
-    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+    assert_eq!(options[0].choices[0].name.as_ref(), "Ask before commands");
     assert_eq!(
         options[0].choices[0].description.as_deref(),
-        Some("Auto-approve all tools")
+        Some("Read and edit files, ask before running commands")
     );
     assert_eq!(options[0].choices[1].name.as_ref(), "Plan");
 }

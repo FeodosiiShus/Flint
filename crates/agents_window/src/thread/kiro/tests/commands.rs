@@ -2116,7 +2116,7 @@ async fn the_terminals_simple_commands_answer_in_the_transcript(cx: &mut TestApp
         ("Usage: /tools [trust-all]".to_string(), true)
     );
     send(&thread, "/tools trust-all", cx);
-    assert!(thread.read_with(cx, |thread, _| thread.kiro().unwrap().trust_all_tools));
+    assert!(thread.read_with(cx, |thread, _| thread.approves_all_tools()));
     assert!(
         last_notice(&thread, cx)
             .0

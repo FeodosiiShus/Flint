@@ -3839,6 +3839,7 @@ impl AgentsWindow {
         let mut unanswered = if multiple { unanswered } else { Vec::new() };
         let model = session.model.clone();
         let shown = TranscriptTail::of(thread.shown_entries());
+        let approval = thread.chosen_approval();
         let choices = match thread.chosen_options() {
             choices if choices.is_empty() => self
                 .store
@@ -3875,7 +3876,11 @@ impl AgentsWindow {
         };
         let thread = match (message, stored) {
             // A message the agent never answered is sent again, to a new session.
-            (Some(message), _) => self.resend(options, message, cx),
+            (Some(message), _) => {
+                let thread = self.resend(options, message, cx);
+                thread.update(cx, |thread, _| thread.restore_options(approval));
+                thread
+            }
             (None, Some(stored)) => {
                 let thread = self.restore_thread(options, stored, cx);
                 thread.update(cx, |thread, cx| {
