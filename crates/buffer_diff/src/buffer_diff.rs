@@ -7,6 +7,7 @@ use language::{
 use rope::Rope;
 use std::{
     cmp::Ordering,
+    hash::{DefaultHasher, Hash as _, Hasher as _},
     iter,
     ops::{Range, RangeInclusive},
     sync::Arc,
@@ -173,6 +174,8 @@ pub struct DiffHunk {
 struct InternalDiffHunk {
     buffer_range: Range<Anchor>,
     diff_base_byte_range: Range<usize>,
+    /// Tells whether hunks of two diffs replace the same text without reading it in every frame.
+    base_text_hash: u64,
     added_rows: u32,
     removed_rows: u32,
     base_word_diffs: Vec<Range<usize>>,
@@ -1107,7 +1110,10 @@ impl BufferDiffSnapshot {
                             && secondary_hunk.diff_base_byte_range.is_empty()
                         {
                             // ignore
-                        } else if secondary_range == (start_point..end_point) {
+                        } else if secondary_range == (start_point..end_point)
+                            // Otherwise an older version of these lines is staged.
+                            && secondary_hunk.base_text_hash == hunk.base_text_hash
+                        {
                             secondary_status = DiffHunkSecondaryStatus::HasSecondaryHunk;
                         } else if secondary_range.start <= end_point {
                             secondary_status = DiffHunkSecondaryStatus::OverlapsWithSecondaryHunk;
@@ -1196,6 +1202,7 @@ fn compute_hunks(
                 InternalDiffHunk {
                     buffer_range: buffer.anchor_before(0)..buffer.anchor_before(0),
                     diff_base_byte_range: 0..diff_base.len() - 1,
+                    base_text_hash: hash_text(&diff_base[..diff_base.len() - 1]),
                     added_rows: 0,
                     removed_rows: lines(&diff_base[..diff_base.len() - 1]).count() as u32,
                     base_word_diffs: Vec::default(),
@@ -1228,6 +1235,7 @@ fn compute_hunks(
             InternalDiffHunk {
                 buffer_range: Anchor::min_max_range_for_buffer(buffer.remote_id()),
                 diff_base_byte_range: 0..0,
+                base_text_hash: hash_text(""),
                 added_rows: max_point.row + u32::from(max_point.column > 0),
                 removed_rows: 0,
                 base_word_diffs: Vec::default(),
@@ -1239,7 +1247,15 @@ fn compute_hunks(
 
     tree
 }
+
+fn hash_text(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
 struct HunkSink<'a> {
+    diff_base: &'a str,
     diff_base_rope: &'a Rope,
     buffer: &'a text::BufferSnapshot,
     diff_options: Option<&'a DiffOptions>,
@@ -1256,6 +1272,7 @@ impl<'a> HunkSink<'a> {
     ) -> Self {
         let old_line_offsets = Self::compute_line_offsets(diff_base);
         Self {
+            diff_base,
             diff_base_rope,
             buffer,
             diff_options,
@@ -1328,9 +1345,11 @@ impl HunkSink<'_> {
             (Vec::default(), Vec::default())
         };
 
+        let base_text_hash = hash_text(&self.diff_base[diff_base_byte_range.clone()]);
         self.hunks.push(InternalDiffHunk {
             buffer_range,
             diff_base_byte_range,
+            base_text_hash,
             added_rows: buffer_line_count as u32,
             removed_rows: base_line_count as u32,
             base_word_diffs,
