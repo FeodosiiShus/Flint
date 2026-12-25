@@ -2224,3 +2224,64 @@ async fn the_files_of_a_commit_are_listed_without_reading_their_contents(cx: &mu
         })
         .await;
 }
+
+#[gpui::test]
+async fn the_log_stays_near_the_selected_commit_when_a_rewrite_removes_it(cx: &mut TestAppContext) {
+    const COMMIT_COUNT: usize = 2_000;
+
+    let sandbox = Sandbox::new(cx);
+    let repository = long_history(&sandbox, COMMIT_COUNT);
+    let mut scenario = Scenario::open(cx, sandbox, &[&repository]).await;
+    let displayed = |scenario: &mut Scenario| {
+        scenario.tab.read_with(&scenario.cx, |tab, cx| {
+            tab.commit_table().read(cx).displayed_commit_count()
+        })
+    };
+    scenario
+        .wait_for("the whole history", |scenario| {
+            displayed(scenario) == COMMIT_COUNT
+        })
+        .await;
+    let selected = git(&repository, &["rev-parse", "HEAD~1500"]);
+    let survivor = git(&repository, &["rev-parse", "HEAD~1501"]);
+    let table = scenario
+        .tab
+        .read_with(&scenario.cx, |tab, _| tab.commit_table().clone());
+    table.update_in(&mut scenario.cx, |table, window, cx| {
+        table.jump_to_revision(selected.clone().into(), window, cx)
+    });
+    let row = format!("COMMIT_ROW-{survivor}");
+    let before = scenario.center_of(&row).await;
+
+    // Like a rebase that rewrote the selected commit and squashed those after it.
+    let mut parent = survivor.clone();
+    for index in 0..3 {
+        parent = git(
+            &repository,
+            &[
+                "commit-tree",
+                &format!("{survivor}^{{tree}}"),
+                "-p",
+                &parent,
+                "-m",
+                &format!("rewritten {index}"),
+            ],
+        );
+    }
+    let kept = git(&repository, &["rev-list", "--count", &parent])
+        .parse::<usize>()
+        .expect("git counts commits");
+    git(&repository, &["reset", "-q", "--hard", &parent]);
+    scenario
+        .wait_for("the rewritten history", |scenario| {
+            displayed(scenario) == kept
+        })
+        .await;
+
+    assert!(scenario.selected().is_empty());
+    let after = scenario.bounds_center(&row);
+    assert!(
+        after.is_some_and(|after| after.y <= before.y),
+        "the commit next to the removed one moved from {before:?} to {after:?}"
+    );
+}

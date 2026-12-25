@@ -183,8 +183,9 @@ struct ColumnResize {
 }
 
 struct ScrollAnchor {
-    sha: Oid,
-    top_gap: Pixels,
+    /// The commits on screen with the distance of their rows from its top, the preferred first.
+    /// A rebase or an amend can remove any of them.
+    candidates: Vec<(Oid, Pixels)>,
     at_top: bool,
 }
 
@@ -806,18 +807,15 @@ impl CommitTable {
             .map_or(Pixels::ZERO, |bounds| bounds.size.height);
         let visible_count = ((viewport_height / row_height).ceil().max(1.) as usize).max(1);
         let visible_end = (first_visible + visible_count).min(row_count);
-        let target_row = (first_visible..visible_end)
-            .find(|row| {
-                displayed
-                    .graph
-                    .sha_at_row(*row)
-                    .is_some_and(|sha| self.selection.contains(&sha))
+        let mut candidates = (first_visible..visible_end)
+            .filter_map(|row| {
+                let sha = displayed.graph.sha_at_row(row)?;
+                Some((sha, row_height * row as f32 - scroll_top))
             })
-            .unwrap_or(first_visible);
-        let sha = displayed.graph.sha_at_row(target_row)?;
+            .collect::<Vec<_>>();
+        candidates.sort_by_key(|(sha, _)| !self.selection.contains(sha));
         Some(ScrollAnchor {
-            sha,
-            top_gap: row_height * target_row as f32 - scroll_top,
+            candidates,
             at_top: scroll_top <= Pixels::ZERO,
         })
     }
@@ -829,12 +827,16 @@ impl CommitTable {
         if anchor.at_top {
             return;
         }
-        let Some(row) = self.row_of(&anchor.sha) else {
+        let Some((row, top_gap)) = anchor
+            .candidates
+            .iter()
+            .find_map(|(sha, top_gap)| Some((self.row_of(sha)?, *top_gap)))
+        else {
             return;
         };
         let base_handle = self.scroll_handle.0.borrow().base_handle.clone();
         let offset = base_handle.offset();
-        let top = (self.row_height() * row as f32 - anchor.top_gap).max(Pixels::ZERO);
+        let top = (self.row_height() * row as f32 - top_gap).max(Pixels::ZERO);
         base_handle.set_offset(point(offset.x, -top));
     }
 
