@@ -168,3 +168,71 @@ fn a_tabbed_diff_is_measured_wide_and_copied_as_written() {
     assert_eq!(diff.longest_line, 28);
     assert_eq!(diff.text(), "+\tlet value = 1;\t// end\n");
 }
+
+fn prepared_output_the_old_way(output: &str, max_lines: usize) -> PreparedOutput {
+    let original: SharedString = output.to_string().into();
+    let output = crate::thread::printed(&original).map_or(original, SharedString::from);
+    let lines = output.lines().collect::<Vec<_>>();
+    let skipped = lines.len().saturating_sub(max_lines);
+    let shown = lines.get(skipped..).unwrap_or_default().join("\n").into();
+    PreparedOutput {
+        full: output,
+        shown,
+        skipped,
+    }
+}
+
+#[test]
+fn prepared_output_matches_the_old_way_for_every_edge() {
+    let long = (0..30)
+        .map(|index| format!("line {index}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let cases = vec![
+        ("", 4),
+        ("", 0),
+        ("a", 4),
+        ("a\n", 4),
+        ("a\nb\nc", 2),
+        ("a\nb\nc\n", 2),
+        ("a\r\nb\r\nc\r\n", 2),
+        ("a\r\nb\r\nc", 2),
+        ("a\r\nb\r\nc", 4),
+        ("a\n\nb\n", 2),
+        ("a\nb\nc", 3),
+        ("a\nb\nc\n", 3),
+        ("a\nb\nc", 0),
+        ("\n", 1),
+        ("\r\n", 1),
+        (long.as_str(), 400),
+        (long.as_str(), 4),
+        ("a\nb\nc\n", 400),
+    ];
+    for (text, max_lines) in cases {
+        assert_eq!(
+            PreparedOutput::new(text.to_string().into(), max_lines),
+            prepared_output_the_old_way(text, max_lines),
+            "{text:?} with {max_lines} lines"
+        );
+    }
+    let with_controls = "\x1b[31mred\x1b[0m\nsecond\nthird";
+    assert_eq!(
+        PreparedOutput::new(with_controls.into(), 2),
+        prepared_output_the_old_way(with_controls, 2)
+    );
+    let with_crlf = format!("{long}\r\n");
+    assert_eq!(
+        PreparedOutput::new(with_crlf.clone().into(), 4),
+        prepared_output_the_old_way(&with_crlf, 4)
+    );
+}
+
+#[test]
+fn prepared_output_shares_the_text_when_nothing_is_skipped() {
+    let text = "line ".repeat(40);
+    let output = PreparedOutput::new(text.clone().into(), 400);
+    assert_eq!(output.shown, text);
+    let full: &str = &output.full;
+    let shown: &str = &output.shown;
+    assert!(std::ptr::eq(full, shown));
+}

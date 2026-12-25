@@ -252,9 +252,10 @@ async fn resolve(
 ) -> anyhow::Result<ResolvedCheckout> {
     cx.executor().allow_parking();
     let fs = fs::RealFs::new(None, cx.executor());
+    let fs_handle: Arc<dyn fs::Fs> = fs;
     let git_binary = which::which("git").expect("git is installed");
     resolve_checkout(
-        fs.as_ref(),
+        &fs_handle,
         folder,
         checkout,
         Some(&git_binary),

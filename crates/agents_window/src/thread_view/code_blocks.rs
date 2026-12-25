@@ -446,9 +446,65 @@ pub(super) struct PreparedOutput {
 impl PreparedOutput {
     pub(super) fn new(output: SharedString, max_lines: usize) -> Self {
         let output = crate::thread::printed(&output).map_or(output, SharedString::from);
-        let lines = output.lines().collect::<Vec<_>>();
-        let skipped = lines.len().saturating_sub(max_lines);
-        let shown = lines.get(skipped..).unwrap_or_default().join("\n").into();
+        let text = output.as_ref();
+        let body_end = if text.ends_with('\n') {
+            text.len() - 1
+        } else {
+            text.len()
+        };
+        let (start, skipped) = if max_lines == 0 {
+            let skipped = if text.is_empty() {
+                0
+            } else {
+                1 + text.as_bytes()[..body_end]
+                    .iter()
+                    .filter(|byte| **byte == b'\n')
+                    .count()
+            };
+            (text.len(), skipped)
+        } else if text.is_empty() {
+            (0, 0)
+        } else {
+            let mut remaining = max_lines;
+            let mut search_end = body_end;
+            let mut start = 0;
+            loop {
+                let line_start = text[..search_end]
+                    .rfind('\n')
+                    .map_or(0, |newline| newline + 1);
+                remaining = remaining.saturating_sub(1);
+                if remaining == 0 {
+                    start = line_start;
+                    break;
+                }
+                if line_start == 0 {
+                    break;
+                }
+                search_end = line_start - 1;
+            }
+            let skipped = if start == 0 {
+                0
+            } else {
+                text[..start]
+                    .as_bytes()
+                    .iter()
+                    .filter(|byte| **byte == b'\n')
+                    .count()
+            };
+            (start, skipped)
+        };
+        let shown = if skipped == 0 && !output.ends_with('\n') && !output.contains("\r\n") {
+            output.clone()
+        } else {
+            let mut shown = String::new();
+            for (index, line) in output[start..].lines().enumerate() {
+                if index > 0 {
+                    shown.push('\n');
+                }
+                shown.push_str(line);
+            }
+            shown.into()
+        };
         Self {
             full: output,
             shown,

@@ -1771,6 +1771,8 @@ pub struct AgentThread {
     /// Whether a thought was opened since the open ones were last closed.
     thoughts_may_be_open: bool,
     streaming_text: Option<StreamingText>,
+    /// Whether the session is shown and its window is visible.
+    on_screen: bool,
     /// The message a new session starts with, which shows while the session is
     /// being opened.
     opening_prompt: Option<UserMessage>,
@@ -2015,6 +2017,7 @@ impl AgentThread {
             next_diff_job: 0,
             thoughts_may_be_open: false,
             streaming_text: None,
+            on_screen: true,
             opening_prompt: None,
             lost_prompt: None,
             picked_model: None,
@@ -2374,7 +2377,7 @@ impl AgentThread {
         self.entries.iter().find_map(|entry| match entry {
             ThreadEntry::Tool(tool) if tool.background => Some(match self.harness {
                 Harness::Omp => {
-                    omp::tool_view(tool).map_or_else(|| tool.title.clone(), |view| view.label)
+                    omp::tool_header(tool).map_or_else(|| tool.title.clone(), |view| view.label)
                 }
                 Harness::ClaudeCode | Harness::Codex | Harness::KiroCli => tool.title.clone(),
             }),

@@ -94,6 +94,39 @@ pub struct OmpTool {
     pub body: OmpToolBody,
 }
 
+/// The line of one of omp's tool calls, without its body.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OmpToolHeader {
+    pub label: SharedString,
+    pub summary: Option<SharedString>,
+    pub has_body: bool,
+}
+
+struct OmpToolParts {
+    label: SharedString,
+    summary: Option<SharedString>,
+    has_body: bool,
+    body: OmpToolBody,
+}
+
+impl OmpToolParts {
+    fn into_header(self) -> OmpToolHeader {
+        OmpToolHeader {
+            label: self.label,
+            summary: self.summary,
+            has_body: self.has_body,
+        }
+    }
+
+    fn into_view(self) -> OmpTool {
+        OmpTool {
+            label: self.label,
+            summary: self.summary,
+            body: self.body,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum OmpToolBody {
     /// The diffs and output every tool shows.
@@ -275,8 +308,68 @@ fn clean_result_text(text: String) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static RESULT_TEXT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_result_text_calls() {
+    RESULT_TEXT_CALLS.set(0);
+}
+
+#[cfg(test)]
+pub(crate) fn result_text_calls() -> usize {
+    RESULT_TEXT_CALLS.get()
+}
+
+fn has_clean_text(text: &str) -> bool {
+    text.lines()
+        .any(|line| !(line.starts_with("[took ") && line.ends_with(']')) && !line.trim().is_empty())
+}
+
+fn has_clean_text_in_blocks(blocks: &[Value]) -> bool {
+    let mut texts = blocks
+        .iter()
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .peekable();
+    while let Some(text) = texts.next() {
+        let is_last = texts.peek().is_none();
+        let mut lines = text.lines().peekable();
+        while let Some(line) = lines.next() {
+            let is_last_line = lines.peek().is_none();
+            let line = if is_last_line && !is_last && !text.ends_with('\n') {
+                line.strip_suffix('\r').unwrap_or(line)
+            } else {
+                line
+            };
+            if !(line.starts_with("[took ") && line.ends_with(']')) && !line.trim().is_empty() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_result_text(tool: &ToolEntry) -> bool {
+    if tool
+        .raw_output
+        .as_ref()
+        .and_then(|output| output.get("content"))
+        .and_then(Value::as_array)
+        .is_some_and(|blocks| has_clean_text_in_blocks(blocks))
+    {
+        return true;
+    }
+    tool.output
+        .as_ref()
+        .is_some_and(|output| has_clean_text(output))
+}
+
 /// The text omp returned to the model, without its `[took …]` notes.
 fn result_text(tool: &ToolEntry) -> Option<String> {
+    #[cfg(test)]
+    RESULT_TEXT_CALLS.set(RESULT_TEXT_CALLS.get() + 1);
     tool.raw_output
         .as_ref()
         .and_then(|output| output.get("content"))
@@ -356,7 +449,7 @@ fn waited_view(details: Option<&Value>, done: bool) -> (String, Option<String>) 
     (format!("{verb} for {}", name_list(&names)), outcome)
 }
 
-fn eval_view(tool: &ToolEntry, done: bool) -> Option<OmpTool> {
+fn eval_view(tool: &ToolEntry, done: bool, with_body: bool) -> Option<OmpToolParts> {
     let input = tool.raw_input.as_ref();
     let code = string_at(input, "code")?.trim_end();
     let title = string_at(input, "title")
@@ -369,37 +462,56 @@ fn eval_view(tool: &ToolEntry, done: bool) -> Option<OmpTool> {
         _ => None,
     };
     let verb = if done { "Ran" } else { "Running" };
-    Some(OmpTool {
+    Some(OmpToolParts {
         label: format!("{verb} {title}").into(),
         summary: language.map(Into::into),
-        body: OmpToolBody::Command {
-            command: code.to_string().into(),
-            output: result_text(tool).map(Into::into),
+        has_body: true,
+        body: if with_body {
+            OmpToolBody::Command {
+                command: code.to_string().into(),
+                output: result_text(tool).map(Into::into),
+            }
+        } else {
+            OmpToolBody::Default
         },
     })
+}
+
+/// The line of one of omp's tool calls, without working out its body.
+pub fn tool_header(tool: &ToolEntry) -> Option<OmpToolHeader> {
+    parse_tool(tool, false).map(OmpToolParts::into_header)
 }
 
 /// Reads one of omp's tool calls the way its terminal shows it. Tools Flint
 /// knows nothing special about, and `edit` and `task`, whose diffs and
 /// subagents already show, read as every other agent's.
 pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
+    parse_tool(tool, true).map(OmpToolParts::into_view)
+}
+
+fn parse_tool(tool: &ToolEntry, with_body: bool) -> Option<OmpToolParts> {
     let name = tool.tool_name.as_deref()?;
     let input = tool.raw_input.as_ref();
     let details = tool
         .raw_output
         .as_ref()
         .and_then(|output| output.get("details"));
-    // A failed call reads in the past tense too, marked by its icon.
     let done = !matches!(
         tool.status,
         ToolCallStatus::Pending | ToolCallStatus::InProgress
     );
     let failed = tool.status == ToolCallStatus::Failed;
-    let view = |label: String, summary: Option<String>, body: OmpToolBody| OmpTool {
-        label: label.into(),
-        summary: summary.map(Into::into),
-        // A failed call shows the error omp gave, as any agent's does.
-        body: if failed { OmpToolBody::Default } else { body },
+    let view = |label: String,
+                summary: Option<String>,
+                has_body: bool,
+                body: OmpToolBody|
+     -> OmpToolParts {
+        OmpToolParts {
+            label: label.into(),
+            summary: summary.map(Into::into),
+            has_body: has_body && !failed,
+            body: if failed { OmpToolBody::Default } else { body },
+        }
     };
     match name {
         "bash" => {
@@ -423,22 +535,30 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                 .filter(|code| *code != 0)
                 .map(|code| format!("exit {code}"));
             let summary = [took, exit].into_iter().flatten().collect::<Vec<_>>();
-            Some(OmpTool {
+            Some(OmpToolParts {
                 label: command_label(&command, done).into(),
                 summary: (!summary.is_empty()).then(|| summary.join(" · ").into()),
-                body: OmpToolBody::Command {
-                    command: command.into(),
-                    output: result_text(tool).map(Into::into),
+                has_body: true,
+                body: if with_body {
+                    OmpToolBody::Command {
+                        command: command.into(),
+                        output: result_text(tool).map(Into::into),
+                    }
+                } else {
+                    OmpToolBody::Default
                 },
             })
         }
-        "eval" => eval_view(tool, done),
-        "edit" if failed && &*tool.title == name => {
-            Some(view("Edit failed".into(), None, OmpToolBody::Default))
-        }
+        "eval" => eval_view(tool, done, with_body),
+        "edit" if failed && &*tool.title == name => Some(view(
+            "Edit failed".into(),
+            None,
+            false,
+            OmpToolBody::Default,
+        )),
         "wait" => {
             let (label, outcome) = waited_view(details, done);
-            Some(view(label, outcome, OmpToolBody::Default))
+            Some(view(label, outcome, false, OmpToolBody::Default))
         }
         "read" => {
             let path = string_at(input, "path")?;
@@ -460,10 +580,12 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                 .and_then(Value::as_u64)
                 .map(|total| plural(total, "line", "lines"));
             let display = details.and_then(|details| details.get("displayContent"));
-            let lines = display
+            let text = display
                 .and_then(|display| display.get("text"))
-                .and_then(Value::as_str)
-                .map(|text| {
+                .and_then(Value::as_str);
+            let has_body = text.is_some();
+            let lines = if with_body && !failed {
+                text.map(|text| {
                     let numbers = display
                         .and_then(|display| display.get("lineNumbers"))
                         .and_then(Value::as_array);
@@ -480,10 +602,14 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                             text: line.to_string().into(),
                         })
                         .collect::<Vec<_>>()
-                });
+                })
+            } else {
+                None
+            };
             Some(view(
                 format!("{verb} {}", file_name(file)),
                 range.or(total),
+                has_body,
                 lines.map_or(OmpToolBody::Default, OmpToolBody::Lines),
             ))
         }
@@ -493,19 +619,25 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
             let verb = if done { "Wrote" } else { "Writing" };
             let summary =
                 content.map(|content| plural(content.lines().count() as u64, "line", "lines"));
-            let lines = content.map(|content| {
-                content
-                    .lines()
-                    .enumerate()
-                    .map(|(index, line)| NumberedLine {
-                        number: Some(index as u64 + 1),
-                        text: line.to_string().into(),
-                    })
-                    .collect()
-            });
+            let has_body = content.is_some();
+            let lines = if with_body && !failed {
+                content.map(|content| {
+                    content
+                        .lines()
+                        .enumerate()
+                        .map(|(index, line)| NumberedLine {
+                            number: Some(index as u64 + 1),
+                            text: line.to_string().into(),
+                        })
+                        .collect()
+                })
+            } else {
+                None
+            };
             Some(view(
                 format!("{verb} {}", file_name(path)),
                 summary,
+                has_body,
                 lines.map_or(OmpToolBody::Default, OmpToolBody::Lines),
             ))
         }
@@ -537,23 +669,30 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                 (Some(matches), None) => Some(plural(matches, "match", "matches")),
                 _ => None,
             };
-            let display = details
+            let display_content = details
                 .and_then(|details| details.get("displayContent"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-                .or_else(|| result_text(tool));
-            let lines = display.map(|display| {
-                display
-                    .lines()
-                    .map(|line| NumberedLine {
-                        number: None,
-                        text: line.to_string().into(),
+                .and_then(Value::as_str);
+            let has_body = !failed && (display_content.is_some() || has_result_text(tool));
+            let lines = if with_body && !failed {
+                display_content
+                    .map(ToOwned::to_owned)
+                    .or_else(|| result_text(tool))
+                    .map(|display| {
+                        display
+                            .lines()
+                            .map(|line| NumberedLine {
+                                number: None,
+                                text: line.to_string().into(),
+                            })
+                            .collect()
                     })
-                    .collect()
-            });
+            } else {
+                None
+            };
             Some(view(
                 label,
                 summary,
+                has_body,
                 lines.map_or(OmpToolBody::Default, OmpToolBody::Lines),
             ))
         }
@@ -574,10 +713,17 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                 .and_then(|details| details.get("fileCount"))
                 .and_then(Value::as_u64)
                 .or_else(|| files.as_ref().map(|files| files.len() as u64));
+            let has_body = files.is_some();
+            let body = if with_body && !failed {
+                files.map_or(OmpToolBody::Default, OmpToolBody::Files)
+            } else {
+                OmpToolBody::Default
+            };
             Some(view(
                 format!("{verb} files matching {pattern}"),
                 count.map(|count| plural(count, "file", "files")),
-                files.map_or(OmpToolBody::Default, OmpToolBody::Files),
+                has_body,
+                body,
             ))
         }
         "todo" => {
@@ -602,14 +748,17 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                 (Some("append"), _) => "Added to the todo list".to_string(),
                 _ => "Updated the todo list".to_string(),
             };
+            let has_body = !phases.is_empty();
+            let body = if with_body && !failed && has_body {
+                OmpToolBody::Todo(phases)
+            } else {
+                OmpToolBody::Default
+            };
             Some(view(
                 label,
                 (total > 0).then(|| format!("{finished}/{total} done")),
-                if phases.is_empty() {
-                    OmpToolBody::Default
-                } else {
-                    OmpToolBody::Todo(phases)
-                },
+                has_body,
+                body,
             ))
         }
         "ask" => {
@@ -637,10 +786,17 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                         .collect::<Vec<_>>()
                 })
                 .filter(|answers| !answers.is_empty());
+            let has_body = answers.is_some();
+            let body = if with_body && !failed {
+                answers.map_or(OmpToolBody::Default, OmpToolBody::Answers)
+            } else {
+                OmpToolBody::Default
+            };
             Some(view(
                 if done { "Asked you" } else { "Asking you" }.to_string(),
                 None,
-                answers.map_or(OmpToolBody::Default, OmpToolBody::Answers),
+                has_body,
+                body,
             ))
         }
         "web_search" => {
@@ -674,7 +830,14 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
             } else {
                 "Searching the web for"
             };
-            Some(OmpTool {
+            let source_count = sources.len();
+            let has_body = !failed && source_count > 0;
+            let body = if with_body && has_body {
+                OmpToolBody::Sources(sources)
+            } else {
+                OmpToolBody::Default
+            };
+            Some(OmpToolParts {
                 label: format!("{verb} “{query}”").into(),
                 summary: if error {
                     Some("failed".into())
@@ -682,22 +845,24 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                     string_at(response, "provider").map(|provider| {
                         format!(
                             "{} · {provider}",
-                            plural(sources.len() as u64, "source", "sources")
+                            plural(source_count as u64, "source", "sources")
                         )
                         .into()
                     })
                 },
-                body: if sources.is_empty() || failed {
-                    OmpToolBody::Default
-                } else {
-                    OmpToolBody::Sources(sources)
-                },
+                has_body,
+                body,
             })
         }
         "fetch" | "web_fetch" => {
             let url = string_at(input, "url")?;
             let verb = if done { "Fetched" } else { "Fetching" };
-            Some(view(format!("{verb} {url}"), None, OmpToolBody::Default))
+            Some(view(
+                format!("{verb} {url}"),
+                None,
+                false,
+                OmpToolBody::Default,
+            ))
         }
         _ => None,
     }

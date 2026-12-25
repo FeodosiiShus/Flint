@@ -1008,6 +1008,155 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    async fn a_hidden_session_shows_its_text_at_once(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let next_session = Arc::new(parking_lot::Mutex::new(0usize));
+        let handles: Arc<parking_lot::Mutex<std::collections::HashMap<String, FakeAgentHandle>>> =
+            Default::default();
+        let launcher = Arc::new(FakeLauncher::new({
+            let next_session = next_session.clone();
+            let handles = handles.clone();
+            move |message, agent| {
+                let id = &message["id"];
+                match method(message) {
+                    Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                    Some("session/new") => {
+                        let mut next_session = next_session.lock();
+                        *next_session += 1;
+                        let session = format!("session-{next_session}");
+                        handles.lock().insert(session.clone(), agent.clone());
+                        agent.respond(id, json!({"sessionId": session}));
+                    }
+                    _ => {}
+                }
+            }
+        }));
+        let (view, mut cx) = open(app_state, Vec::new(), launcher, cx);
+        let hidden = add_session(&view, Harness::KiroCli, "hidden", &mut cx);
+        let shown = add_session(&view, Harness::KiroCli, "shown", &mut cx);
+        view.read_with(&cx, |this, _| {
+            assert_eq!(this.active_session, Some(shown));
+        });
+
+        let hidden_handle = handles
+            .lock()
+            .get("session-1")
+            .cloned()
+            .expect("the hidden session's agent");
+        let say = |text: &str, cx: &mut VisualTestContext| {
+            hidden_handle.update(
+                "session-1",
+                json!({"sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": text}}),
+            );
+            cx.run_until_parked();
+        };
+        say("First. ", &mut cx);
+        let hidden_thread = view.read_with(&cx, |this, _| {
+            this.session(hidden)
+                .expect("the hidden session is there")
+                .thread
+                .clone()
+        });
+        let hidden_markdown =
+            hidden_thread.read_with(&cx, |thread, _| match thread.entries.last() {
+                Some(thread::ThreadEntry::Assistant { markdown, .. }) => markdown.clone(),
+                _ => panic!("the hidden session answered"),
+            });
+        let changes = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        cx.update(|_, cx| {
+            let changes = changes.clone();
+            cx.observe(&hidden_markdown, move |_, _| changes.set(changes.get() + 1))
+                .detach();
+        });
+
+        let burst = "words that would take steps to show ".repeat(20);
+        say("Second. ", &mut cx);
+        say(&burst, &mut cx);
+        let full = format!("First. Second. {burst}");
+        hidden_thread.read_with(&cx, |thread, _| {
+            let Some(thread::ThreadEntry::Assistant { text, .. }) = thread.entries.last() else {
+                panic!("the hidden session has an answer");
+            };
+            assert_eq!(text, &full);
+        });
+        hidden_markdown.read_with(&cx, |markdown, _| {
+            assert_eq!(
+                markdown.source().to_string(),
+                full,
+                "the hidden session is complete at once"
+            );
+        });
+        let after_streaming = changes.get();
+        assert!(after_streaming > 0);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(
+            changes.get(),
+            after_streaming,
+            "no reveal steps run while hidden"
+        );
+        hidden_markdown.read_with(&cx, |markdown, _| {
+            assert_eq!(markdown.source().to_string(), full);
+        });
+
+        cx.dispatch_action(NextSession);
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert_eq!(this.active_session, Some(hidden));
+        });
+        hidden_markdown.read_with(&cx, |markdown, _| {
+            assert_eq!(
+                markdown.source().to_string(),
+                full,
+                "complete in the first frame"
+            );
+        });
+        draw_agents_window(&mut cx);
+
+        say(" Later.", &mut cx);
+        let later = format!("{full} Later.");
+        hidden_markdown.read_with(&cx, |markdown, _| {
+            assert_ne!(
+                markdown.source().to_string(),
+                later,
+                "later text is revealed in steps"
+            );
+        });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        hidden_markdown.read_with(&cx, |markdown, _| {
+            assert_eq!(markdown.source().to_string(), later);
+        });
+
+        cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+        cx.run_until_parked();
+        let before = changes.get();
+        say(" Out of sight.", &mut cx);
+        let all = format!("{later} Out of sight.");
+        hidden_markdown.read_with(&cx, |markdown, _| {
+            assert_eq!(
+                markdown.source().to_string(),
+                all,
+                "a hidden window takes the text at once"
+            );
+        });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(
+            changes.get(),
+            before + 1,
+            "only the appended text changed the markdown"
+        );
+        cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+        cx.run_until_parked();
+        draw_agents_window(&mut cx);
+        hidden_markdown.read_with(&cx, |markdown, _| {
+            assert_eq!(markdown.source().to_string(), all);
+        });
+    }
+
+    #[gpui::test]
     async fn committed_files_leave_the_changes(cx: &mut TestAppContext) {
         let app_state = init(cx);
         let fs = app_state.fs.clone();
@@ -1367,6 +1516,104 @@ pub(crate) mod window {
             .expect("the window is open");
         let cx = VisualTestContext::from_window(handle.into(), cx);
         (view, cx)
+    }
+
+    fn install_program(directory: &Path, program: &str) {
+        let path = directory.join(program);
+        std::fs::write(&path, "#!/bin/sh\n").expect("the program is written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("the program can be run");
+        }
+    }
+
+    fn reactivate(cx: &mut VisualTestContext) {
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn agents_found_recently_are_not_looked_for_again_on_activation(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let programs = FakePrograms::new("harness-activation");
+        let (view, mut cx) = open_with_services(
+            app_state,
+            Vec::new(),
+            echo_agent(),
+            Arc::new(RecordingCommands::default()),
+            Some(programs.0.clone().into_os_string()),
+            cx,
+        );
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert!(this.harnesses_detected);
+            for harness in Harness::ALL {
+                assert!(this.is_installed(harness), "{harness:?} was found");
+            }
+        });
+        std::fs::remove_file(programs.0.join("omp")).expect("the program is there");
+        reactivate(&mut cx);
+        view.read_with(&cx, |this, _| {
+            assert!(this.is_installed(Harness::Omp), "the search was skipped");
+        });
+
+        view.update(&mut cx, |this, cx| this.detect_harnesses(cx));
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert!(
+                !this.is_installed(Harness::Omp),
+                "other callers still search at once"
+            );
+        });
+
+        install_program(&programs.0, "omp");
+        view.update(&mut cx, |this, cx| this.detect_harnesses(cx));
+        cx.run_until_parked();
+        std::fs::remove_file(programs.0.join("omp")).expect("the program is there");
+        cx.executor().advance_clock(Duration::from_secs(30));
+        reactivate(&mut cx);
+        view.read_with(&cx, |this, _| {
+            assert!(
+                !this.is_installed(Harness::Omp),
+                "an old search is done again"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn a_missing_agent_is_looked_for_on_every_activation(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let programs = FakePrograms::new("harness-missing");
+        std::fs::remove_file(programs.0.join("omp")).expect("the program is there");
+        let (view, mut cx) = open_with_services(
+            app_state,
+            Vec::new(),
+            echo_agent(),
+            Arc::new(RecordingCommands::default()),
+            Some(programs.0.clone().into_os_string()),
+            cx,
+        );
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            assert!(!this.is_installed(Harness::Omp), "omp is missing");
+            assert!(
+                Harness::ALL
+                    .iter()
+                    .filter(|harness| **harness != Harness::Omp)
+                    .all(|harness| this.is_installed(*harness))
+            );
+        });
+        install_program(&programs.0, "omp");
+        reactivate(&mut cx);
+        view.read_with(&cx, |this, _| {
+            assert!(
+                this.is_installed(Harness::Omp),
+                "a missing agent is looked for on every activation"
+            );
+        });
     }
 
     fn usage_was_fetched(
@@ -3854,9 +4101,10 @@ pub(crate) mod window {
             })
         };
         let web = Path::new("/code/app/packages/web");
+        let fs_handle: Arc<dyn fs::Fs> = fs.clone();
 
         let checkout = resolve_checkout(
-            fs.as_ref(),
+            &fs_handle,
             web,
             new_branch(
                 "/code/app",
@@ -3879,7 +4127,7 @@ pub(crate) mod window {
         assert!(checkout.is_linked_worktree);
 
         let checkout = resolve_checkout(
-            fs.as_ref(),
+            &fs_handle,
             web,
             new_branch(
                 "/code/lib",
@@ -3900,7 +4148,7 @@ pub(crate) mod window {
         );
 
         let main = resolve_checkout(
-            fs.as_ref(),
+            &fs_handle,
             Path::new("/code/app"),
             CheckoutChoice::ExistingWorktree {
                 path: PathBuf::from("/code/app"),
@@ -3915,7 +4163,7 @@ pub(crate) mod window {
         assert!(!main.is_linked_worktree);
 
         let error = resolve_checkout(
-            fs.as_ref(),
+            &fs_handle,
             Path::new("/code/app"),
             CheckoutChoice::ExistingWorktree {
                 path: PathBuf::from("/code/trees/gone"),
@@ -3933,7 +4181,7 @@ pub(crate) mod window {
         );
 
         let local = resolve_checkout(
-            fs.as_ref(),
+            &fs_handle,
             Path::new("/notes"),
             CheckoutChoice::Local,
             None,
@@ -3956,7 +4204,7 @@ pub(crate) mod window {
         .await
         .expect("the repository is deleted");
         let error = resolve_checkout(
-            fs.as_ref(),
+            &fs_handle,
             web,
             new_branch("/code/lib", "/code/trees/late", "late", "refs/heads/trunk"),
             None,
@@ -3968,7 +4216,7 @@ pub(crate) mod window {
         .expect("the repository is gone");
         assert_eq!(format!("{error:#}"), "/code/lib is not in a git repository");
         let error = resolve_checkout(
-            fs.as_ref(),
+            &fs_handle,
             Path::new("/notes"),
             CheckoutChoice::ExistingWorktree {
                 path: PathBuf::from("/notes"),
@@ -4073,9 +4321,10 @@ pub(crate) mod window {
     ) -> anyhow::Result<ResolvedCheckout> {
         cx.executor().allow_parking();
         let fs = fs::RealFs::new(None, cx.executor());
+        let fs_handle: Arc<dyn fs::Fs> = fs;
         let git_binary = which::which("git").expect("git is installed");
         resolve_checkout(
-            fs.as_ref(),
+            &fs_handle,
             folder,
             checkout,
             Some(&git_binary),
