@@ -2405,9 +2405,7 @@ async fn a_stored_session_names_its_model_before_its_agent_answers(cx: &mut Test
     });
 
     let mut window = restart(window, Arc::new(FakeLauncher::new(|_, _| {})));
-    if window.active() != Some(id) {
-        window.click(&row(id));
-    }
+    window.click(&row(id));
     assert_eq!(status(&window), Some(ThreadStatus::Starting));
     assert!(window.bounds("stored-model").is_some());
     let label = window.view.read_with(&window.cx, |this, cx| {

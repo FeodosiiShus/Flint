@@ -307,7 +307,7 @@ async fn pressing_the_shortcut_again_waits_for_nothing(cx: &mut TestAppContext) 
 async fn an_agent_waits_for_the_path_of_the_shell(cx: &mut TestAppContext) {
     let left = app_with_left_session(cx).await;
     let full_path = left.programs.path().as_os_str().to_owned();
-    let search_path = Rc::new(std::cell::RefCell::new(std::ffi::OsString::new()));
+    let search_path = Arc::new(parking_lot::Mutex::new(std::ffi::OsString::new()));
     let (shell_is_ready, shell_ready) = futures::channel::oneshot::channel::<()>();
     cx.update(|cx| {
         let launcher = left.launcher.clone();
@@ -322,7 +322,7 @@ async fn an_agent_waits_for_the_path_of_the_shell(cx: &mut TestAppContext) {
                 data_home: None,
                 use_keychain: false,
             },
-            search_path: Some(search_path.borrow().clone()),
+            search_path: Some(search_path.lock().clone()),
             git_binary: None,
         })));
         crate::wait_for_shell_environment(
@@ -350,7 +350,7 @@ async fn an_agent_waits_for_the_path_of_the_shell(cx: &mut TestAppContext) {
     assert_eq!(status, ThreadStatus::Starting, "nothing is called missing");
     assert!(left.launcher.launched.lock().is_empty());
 
-    *search_path.borrow_mut() = full_path;
+    *search_path.lock() = full_path;
     shell_is_ready
         .send(())
         .expect("the app waits for the shell");

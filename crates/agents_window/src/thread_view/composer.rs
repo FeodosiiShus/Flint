@@ -993,7 +993,10 @@ impl ComposerArea {
 
     #[cfg(test)]
     pub(crate) fn footer_status(&self, cx: &App) -> Option<SharedString> {
-        Some(self.footer_parts(cx).first()?.text.clone())
+        self.footer_parts(cx)
+            .into_iter()
+            .find(|part| part.selector == "footer-status")
+            .map(|part| part.text)
     }
 
     /// Reads like omp's status line: what runs and what is left of the
