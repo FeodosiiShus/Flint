@@ -360,9 +360,12 @@ impl SettingsStore {
             .block_on(user_settings_file_rx.next())
             .unwrap();
 
+        let mut reported_results = BTreeMap::default();
         let result = self.set_user_settings(&user_content, cx);
+        reported_results.insert(SettingsFile::User, result.clone());
         settings_changed(SettingsFile::User, result, cx);
         let result = self.set_global_settings(&global_content, cx);
+        reported_results.insert(SettingsFile::Global, result.clone());
         settings_changed(SettingsFile::Global, result, cx);
 
         self._settings_files_watcher = Some(cx.spawn(async move |cx| {
@@ -375,11 +378,23 @@ impl SettingsStore {
 
             while let Some((settings_file, content)) = settings_streams.next().await {
                 cx.update(|cx| {
-                    if cx
-                        .global::<SettingsStore>()
-                        .has_loaded(&settings_file, &content)
-                    {
-                        settings_changed(settings_file, SettingsParseResult::unchanged(), cx);
+                    let store = cx.global::<SettingsStore>();
+                    if store.has_loaded(&settings_file, &content) {
+                        // The app loads what it writes at once, so this can be the first chance
+                        // to report that the write fixed or broke something.
+                        let result = store
+                            .file_errors
+                            .get(&settings_file)
+                            .filter(|result| reported_results.get(&settings_file) != Some(result))
+                            .cloned();
+                        let result = match result {
+                            Some(result) => {
+                                reported_results.insert(settings_file.clone(), result.clone());
+                                result
+                            }
+                            None => SettingsParseResult::unchanged(),
+                        };
+                        settings_changed(settings_file, result, cx);
                         return;
                     }
                     cx.update_global(|store: &mut SettingsStore, cx| {
@@ -388,6 +403,7 @@ impl SettingsStore {
                             SettingsFile::Global => store.set_global_settings(&content, cx),
                             _ => return,
                         };
+                        reported_results.insert(settings_file.clone(), result.clone());
                         settings_changed(settings_file, result, cx);
                         cx.refresh_windows();
                     });
