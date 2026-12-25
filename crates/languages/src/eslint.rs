@@ -1519,7 +1519,7 @@ mod extra_tests {
     use std::collections::BTreeSet;
     use std::path::MAIN_SEPARATOR;
     use std::str::FromStr as _;
-    use util::path;
+    use util::{path, rel_path::rel_path};
 
     fn version(text: &str) -> Version {
         Version::parse(text).expect("valid version")
@@ -1823,17 +1823,20 @@ mod extra_tests {
         );
 
         let mut handles = Vec::new();
-        for (folder, file) in [
-            (path!("/repository"), path!("/repository/main.ts")),
-            (
-                path!("/repository/worktrees/feature"),
-                path!("/repository/worktrees/feature/main.ts"),
-            ),
-        ] {
+        for folder in [path!("/repository"), path!("/repository/worktrees/feature")] {
+            // Looked up by its absolute path, the nested file would open in the repository's folder.
+            let folder_id = project.read_with(cx, |project, cx| {
+                project
+                    .worktrees(cx)
+                    .find(|worktree| worktree.read(cx).abs_path().as_ref() == Path::new(folder))
+                    .expect("both folders are open")
+                    .read(cx)
+                    .id()
+            });
             handles.push(
                 project
                     .update(cx, |project, cx| {
-                        project.open_local_buffer_with_lsp(file, cx)
+                        project.open_buffer_with_lsp((folder_id, rel_path("main.ts")), cx)
                     })
                     .await
                     .unwrap(),
