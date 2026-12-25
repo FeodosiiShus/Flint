@@ -471,6 +471,10 @@ impl ElicitationCard {
         }
     }
 
+    pub(super) fn submit_label(&self, _: &App) -> SharedString {
+        "Submit".into()
+    }
+
     pub(super) fn pick(&mut self, field_index: usize, value: &str, cx: &mut Context<Self>) {
         let Some(slot) = self.values.get_mut(field_index) else {
             return;
@@ -723,7 +727,13 @@ impl ElicitationCard {
             .get(field_index)
             .cloned()
             .flatten()
-            .map(|editor| text_box(editor, cx));
+            .map(|editor| {
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .debug_selector(move || format!("elicitation-other-{field_index}"))
+                    .child(text_box(editor, cx))
+            });
         Some(
             v_flex()
                 .w_full()
@@ -891,7 +901,7 @@ impl ElicitationCard {
                     })
                     .child(named(
                         "elicitation-submit",
-                        Button::new("elicitation-submit", "Submit")
+                        Button::new("elicitation-submit", self.submit_label(cx))
                             .style(ButtonStyle::Tinted(TintColor::Accent))
                             .size(ButtonSize::Medium)
                             .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),

@@ -1102,6 +1102,34 @@ async fn a_background_subagents_permission_outlives_the_turn(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn a_message_refuses_nothing_a_subagent_asks(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "build", cx);
+    start_tools(&launcher);
+    for (id, session) in [("child-ask", "child-1"), ("own-ask", "session-1")] {
+        launcher.agent().ask(
+            id,
+            "session/request_permission",
+            json!({
+                "sessionId": session,
+                "toolCall": {"toolCallId": format!("tool-of-{id}"), "title": "Run it"},
+                "options": [
+                    {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+                ],
+            }),
+        );
+    }
+    cx.run_until_parked();
+    send(&thread, "use pnpm", cx);
+    assert!(answers(&launcher, "child-ask").is_empty());
+    let own = answers(&launcher, "own-ask");
+    assert_eq!(own.len(), 1, "the main conversation's request is refused");
+    assert_eq!(own[0]["result"]["outcome"]["optionId"], "no");
+}
+
+#[gpui::test]
 async fn a_request_the_agent_takes_back_leaves_no_card(cx: &mut TestAppContext) {
     let launcher = agent(|_, _| false);
     let thread = start(&launcher, cx);

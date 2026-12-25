@@ -608,6 +608,68 @@ async fn enter_submits_a_form_and_tab_moves_between_its_fields(cx: &mut TestAppC
 }
 
 #[gpui::test]
+async fn enter_goes_to_the_next_unanswered_question_before_it_submits(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = asking_agent(ask_form(3));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    let card = view.read_with(cx, |view, cx| {
+        view.composer_area.read(cx).elicitation_cards[0].clone()
+    });
+    let submit_label = |cx: &mut VisualTestContext| {
+        card.read_with(cx, |card, cx| card.submit_label(cx).to_string())
+    };
+    let answers = |launcher: &Arc<FakeLauncher>| {
+        launcher
+            .agent()
+            .received
+            .lock()
+            .iter()
+            .filter(|message| message["id"] == "ask-1")
+            .map(|message| message["result"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(submit_label(cx), "Submit, 3 unanswered");
+    click_at(cx, "elicitation-text-1");
+    cx.simulate_input("two");
+    click_at(cx, "elicitation-text-0");
+    cx.simulate_input("one");
+    assert_eq!(submit_label(cx), "Submit, 1 unanswered");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(answers(&launcher), Vec::<Value>::new());
+    cx.simulate_input("three");
+    assert_eq!(submit_label(cx), "Submit");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        answers(&launcher),
+        [json!({"action": "accept",
+            "content": {"field0": "one", "field1": "two", "field2": "three"}})]
+    );
+}
+
+#[gpui::test]
+async fn typing_takes_the_error_of_a_form_away(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let mut form = ask_form(1);
+    form["requestedSchema"]["properties"]["field0"]["minLength"] = json!(3);
+    let launcher = asking_agent(form);
+    let (_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    click_at(cx, "elicitation-text-0");
+    cx.simulate_input("a");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert_bounds(cx, "elicitation-error");
+    cx.simulate_input("b");
+    draw(cx);
+    assert!(!has_bounds(cx, "elicitation-error"));
+}
+
+#[gpui::test]
 async fn tall_cards_scroll_and_leave_the_composer_and_transcript_in_sight(cx: &mut TestAppContext) {
     let app_state = init(cx);
     {

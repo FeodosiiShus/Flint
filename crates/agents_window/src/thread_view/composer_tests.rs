@@ -1957,6 +1957,121 @@ async fn footer_shows_the_limits_the_agent_tells(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn footer_says_that_kiros_limits_are_old(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let fs = fs::FakeFs::new(cx.executor());
+    for data in [".local/share", "Library/Application Support"] {
+        fs.insert_tree(
+            format!("/home/dev/{data}/kiro-cli"),
+            json!({"data.sqlite3": ""}),
+        )
+        .await;
+    }
+    let is_offline = Arc::new(parking_lot::Mutex::new(false));
+    let http_client = http_client::FakeHttpClient::create({
+        let is_offline = is_offline.clone();
+        move |_| {
+            let is_offline = *is_offline.lock();
+            async move {
+                anyhow::ensure!(!is_offline, "the network is down");
+                Ok(http_client::Response::builder().status(200).body(
+                    http_client::AsyncBody::from(
+                        json!({"usageBreakdownList": [{"resourceType": "CREDIT",
+                            "currentUsage": 250, "usageLimit": 1000}]})
+                        .to_string(),
+                    ),
+                )?)
+            }
+        }
+    });
+    let sign_in = json!([{"key": "kirocli:odic:token",
+        "value": json!({"access_token": "token"}).to_string()}]);
+    let sources = UsageSources::new(
+        http_client,
+        fs,
+        FakeCommands::new([("sqlite3", Ok(sign_in.to_string()))]),
+        UsageEnvironment {
+            home: PathBuf::from("/home/dev"),
+            claude_config_dir: None,
+            codex_home: None,
+            data_home: None,
+            use_keychain: false,
+        },
+    );
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    let usage = cx.new(|cx| UsageMonitor::new(sources, cx));
+    view.read_with(cx, |view, _| view.composer_area.clone())
+        .update(cx, |area, _| area.usage = usage.clone());
+    usage.update(cx, |usage, cx| {
+        usage.watch_harnesses(vec![Harness::KiroCli], cx)
+    });
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "footer-quota");
+    assert!(!has_bounds(cx, "footer-usage-stale"));
+
+    *is_offline.lock() = true;
+    cx.executor().advance_clock(Duration::from_secs(600));
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "footer-quota");
+    assert_bounds(cx, "footer-usage-stale");
+
+    *is_offline.lock() = false;
+    cx.executor().advance_clock(Duration::from_secs(600));
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "footer-quota");
+    assert!(!has_bounds(cx, "footer-usage-stale"));
+}
+
+#[gpui::test]
+async fn footer_says_that_omps_limits_are_old(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let is_offline = Arc::new(parking_lot::Mutex::new(false));
+    let launcher = Arc::new(FakeLauncher::new({
+        let is_offline = is_offline.clone();
+        move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => agent.respond(
+                    id,
+                    json!({"sessionId": "session-1", "configOptions": omp_models()}),
+                ),
+                Some("_omp/usage") if *is_offline.lock() => agent.fail(id, "offline"),
+                Some("_omp/usage") => agent.respond(
+                    id,
+                    json!({"reports": [{"provider": "openai-codex", "limits": [{
+                        "id": "codex:5h",
+                        "scope": {"provider": "openai-codex", "windowId": "5h"},
+                        "amount": {"usedFraction": 0.09, "unit": "percent"}}]}]}),
+                ),
+                _ => {}
+            }
+        }
+    }));
+    let (_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    draw(cx);
+    assert_bounds(cx, "footer-quota");
+    assert!(!has_bounds(cx, "footer-usage-stale"));
+
+    *is_offline.lock() = true;
+    cx.executor().advance_clock(Duration::from_secs(600));
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "footer-quota");
+    assert_bounds(cx, "footer-usage-stale");
+
+    *is_offline.lock() = false;
+    cx.executor().advance_clock(Duration::from_secs(600));
+    cx.run_until_parked();
+    draw(cx);
+    assert!(!has_bounds(cx, "footer-usage-stale"));
+}
+
+#[gpui::test]
 async fn limits_move_nothing_else_in_the_footer_when_they_arrive(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = Arc::new(FakeLauncher::new(|message, agent| {
