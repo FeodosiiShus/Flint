@@ -476,8 +476,6 @@ async fn test_realfs_save_without_enough_space_keeps_the_file(cx: &mut TestAppCo
     let fs = RealFs::new(None, cx.executor());
 
     let saved = with_file_size_limit(1_000_000, fs.save(&file, &new_text, LineEnding::Unix)).await;
-    let error = saved.unwrap_err().to_string();
-    assert!(error.contains("The file was not changed"), "{error}");
     let content = std::fs::read_to_string(&file).unwrap();
     assert!(
         content == old_content,
@@ -485,6 +483,8 @@ async fn test_realfs_save_without_enough_space_keeps_the_file(cx: &mut TestAppCo
         content.len(),
         old_content.len()
     );
+    let error = saved.unwrap_err().to_string();
+    assert!(error.contains("The file was not changed"), "{error}");
 
     let written = with_file_size_limit(1_000_000, fs.write(&file, new_content.as_bytes())).await;
     assert!(written.is_err());
