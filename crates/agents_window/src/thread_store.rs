@@ -119,6 +119,8 @@ pub(crate) struct ModelCatalog {
     pub models: ThreadOption,
     /// Tells the installed program from the ones before it.
     pub agent_version: String,
+    /// Where the agent ran, since a project can have settings of its own for it.
+    pub directory: PathBuf,
     pub fetched_at: DateTime<Utc>,
 }
 
@@ -274,6 +276,7 @@ impl Domain for ThreadDatabase {
                 harness TEXT PRIMARY KEY,
                 format INTEGER NOT NULL,
                 agent_version TEXT NOT NULL,
+                directory BLOB NOT NULL,
                 fetched_at TEXT NOT NULL,
                 models TEXT NOT NULL
             ) STRICT;
@@ -311,13 +314,14 @@ impl ThreadDatabase {
 
     /// One that cannot be read is fetched from the agent again.
     fn model_catalogs(&self) -> Result<HashMap<Harness, ModelCatalog>> {
-        let stored = self.select_bound::<i64, (String, String, String, String)>(
-            "SELECT harness, agent_version, fetched_at, models FROM agents_window_models \
+        let stored = self.select_bound::<i64, (String, String, PathBuf, String, String)>(
+            "SELECT harness, agent_version, directory, fetched_at, models \
+             FROM agents_window_models \
              WHERE format = ?",
         )?(CATALOG_FORMAT)?;
         Ok(stored
             .into_iter()
-            .filter_map(|(program, agent_version, fetched_at, models)| {
+            .filter_map(|(program, agent_version, directory, fetched_at, models)| {
                 let read = || {
                     let harness = Harness::from_program(&program).context("no such harness")?;
                     let fetched_at = DateTime::parse_from_rfc3339(&fetched_at)?.to_utc();
@@ -327,6 +331,7 @@ impl ThreadDatabase {
                         ModelCatalog {
                             models,
                             agent_version,
+                            directory,
                             fetched_at,
                         },
                     ))
@@ -424,11 +429,13 @@ fn save_models(connection: &Connection, harness: Harness, catalog: &ModelCatalog
     let mut statement = Statement::prepare(
         connection,
         "INSERT OR REPLACE INTO agents_window_models\
-            (harness, format, agent_version, fetched_at, models) VALUES (?, ?, ?, ?, ?)",
+            (harness, format, agent_version, directory, fetched_at, models) \
+         VALUES (?, ?, ?, ?, ?, ?)",
     )?;
     let next = statement.bind(&harness.program(), 1)?;
     let next = statement.bind(&CATALOG_FORMAT, next)?;
     let next = statement.bind(&catalog.agent_version, next)?;
+    let next = statement.bind(&catalog.directory, next)?;
     let next = statement.bind(&catalog.fetched_at.to_rfc3339(), next)?;
     statement.bind(&serde_json::to_string(&catalog.models)?, next)?;
     statement.exec()

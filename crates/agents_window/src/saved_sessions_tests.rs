@@ -2400,6 +2400,11 @@ async fn omp_offers_the_models_of_three_providers(cx: &mut TestAppContext) {
     let_menu_open(&mut window);
     let listed = listed_models(&mut window);
     assert_eq!(listed, OFFERED, "on the start page");
+    assert_eq!(
+        launcher.launched.lock()[0].0.arguments[0],
+        "--session-dir",
+        "the probe leaves nothing in omp's history"
+    );
     window
         .view
         .update(&mut window.cx, |this, cx| this.model_menu.hide(cx));
@@ -2747,7 +2752,7 @@ async fn the_list_says_why_there_are_no_models(cx: &mut TestAppContext) {
 async fn a_new_sign_in_makes_the_models_old(cx: &mut TestAppContext) {
     let launcher = agent_with_models(Harness::ClaudeCode, &["default", "sonnet"]);
     let mut window = window_with_stored_models(launcher.clone(), cx).await;
-    age_models(&mut window, crate::CHANGED_SIGN_IN_MODELS_MAX_AGE * 2);
+    age_models(&mut window, crate::CHANGED_MODELS_MAX_AGE * 2);
     wait(&mut window, crate::CLOCK_TICK);
     assert_eq!(launch_count(&launcher), 0);
     window.view.update(&mut window.cx, |this, _| {

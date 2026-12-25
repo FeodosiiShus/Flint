@@ -357,6 +357,7 @@ async fn models_come_back_and_broken_ones_are_left_out(cx: &mut TestAppContext) 
             source: crate::thread::OptionSource::ConfigOption,
         },
         agent_version: "/bin/claude@1".to_string(),
+        directory: PathBuf::from("/code/app"),
         fetched_at: Utc::now(),
     };
     let store = open(cx);

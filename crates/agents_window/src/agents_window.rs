@@ -142,9 +142,9 @@ const CLOCK_TICK: Duration = Duration::from_secs(1);
 const MODELS_MAX_AGE: Duration = Duration::from_secs(60 * 60);
 /// The same for when the user opens the list and may look for a new model or account.
 const OPENED_MODELS_MAX_AGE: Duration = Duration::from_secs(5 * 60);
-/// The same for when the sign-in of the agent changed after it listed them. omp keeps it in a file
-/// that changes with its other work too.
-const CHANGED_SIGN_IN_MODELS_MAX_AGE: Duration = Duration::from_secs(60);
+/// The same for when the sign-in of the agent changed after it listed them, or it listed them in
+/// another folder. omp keeps its sign-in in a file that changes with its other work too.
+const CHANGED_MODELS_MAX_AGE: Duration = Duration::from_secs(60);
 /// How long an agent that did not list its models is left alone. It doubles with every failure.
 const MODELS_RETRY_DELAY: Duration = Duration::from_secs(15);
 const MAX_MODELS_RETRY_DELAY: Duration = Duration::from_secs(10 * 60);
@@ -1795,7 +1795,11 @@ impl AgentsWindow {
             || age.to_std().map_or(true, |age| {
                 let sign_in = self.sign_ins_changed_at.get(&harness);
                 let is_changed = sign_in.is_some_and(|sign_in| *sign_in > catalog.fetched_at);
-                age > max_age || is_changed && age > CHANGED_SIGN_IN_MODELS_MAX_AGE
+                let is_elsewhere = self
+                    .selected_folder
+                    .as_ref()
+                    .is_some_and(|folder| *folder != catalog.directory);
+                age > max_age || (is_changed || is_elsewhere) && age > CHANGED_MODELS_MAX_AGE
             })
     }
 
@@ -1860,12 +1864,23 @@ impl AgentsWindow {
         {
             return;
         }
-        let Some(command) = self.agent_command(harness).cloned() else {
+        let Some(mut command) = self.agent_command(harness).cloned() else {
             return;
         };
         let Some(directory) = self.selected_folder.clone() else {
             return;
         };
+        if harness == Harness::Omp {
+            // omp can't delete a session, so the one of the probe is kept out of its history.
+            let sessions = std::env::temp_dir().join("flint-omp-model-lists");
+            command.arguments.splice(
+                0..0,
+                [
+                    "--session-dir".to_string(),
+                    sessions.to_string_lossy().into_owned(),
+                ],
+            );
+        }
         let launcher = self.services.launcher.clone();
         let client_version = release_channel::AppVersion::global(cx).to_string();
         let executor = cx.background_executor().clone();
@@ -1878,7 +1893,7 @@ impl AgentsWindow {
             let models = thread::probe_model_option(
                 harness,
                 command,
-                directory,
+                directory.clone(),
                 client_version,
                 launcher,
                 &executor,
@@ -1898,7 +1913,7 @@ impl AgentsWindow {
                 match models {
                     Ok(models) => {
                         this.failed_model_probes.remove(&harness);
-                        this.keep_models(harness, models, cx);
+                        this.keep_models(harness, models, directory, cx);
                     }
                     Err(error) => {
                         log::warn!("{} did not list its models: {error:#}", harness.name());
@@ -1927,7 +1942,13 @@ impl AgentsWindow {
         cx.notify();
     }
 
-    fn keep_models(&mut self, harness: Harness, models: ThreadOption, cx: &mut Context<Self>) {
+    fn keep_models(
+        &mut self,
+        harness: Harness,
+        models: ThreadOption,
+        directory: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
         let catalog = ModelCatalog {
             models: models.clone(),
             agent_version: self
@@ -1935,6 +1956,7 @@ impl AgentsWindow {
                 .get(&harness)
                 .cloned()
                 .unwrap_or_default(),
+            directory,
             fetched_at: Utc::now(),
         };
         self.store
@@ -1952,6 +1974,7 @@ impl AgentsWindow {
             return;
         };
         let harness = session.harness;
+        let directory = session.project.to_path_buf();
         let thread = session.thread.read(cx);
         let is_opened = thread.session_id() == session.opened_session.as_deref();
         let option = thread.option(OptionCategory::Model).cloned();
@@ -1966,7 +1989,7 @@ impl AgentsWindow {
             && (self.model_catalogs.get(&harness) != Some(option)
                 || self.are_models_stale(harness, OPENED_MODELS_MAX_AGE, cx))
         {
-            self.keep_models(harness, option.clone(), cx);
+            self.keep_models(harness, option.clone(), directory, cx);
         }
         let Some(previous) = previous else {
             return;
