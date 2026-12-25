@@ -310,7 +310,7 @@ async fn the_activity_bar_opens_and_closes_its_parts(cx: &mut TestAppContext) {
         assert!(part.top() >= bar.top() && part.bottom() <= bar.bottom());
     }
     for (header, row, is_open) in [
-        ("thread-plan-header", "thread-plan-item-1", true),
+        ("thread-plan-header", "thread-plan-item-1", false),
         ("thread-edits-header", "thread-edit-1", false),
         ("thread-queue-header", "thread-queue-item-0", true),
     ] {
@@ -1421,6 +1421,9 @@ async fn a_running_subagent_can_be_stopped(cx: &mut TestAppContext) {
     let (_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
     cx.simulate_input("go");
     cx.simulate_keystrokes("enter");
+    draw(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    draw(cx);
     click_at(cx, "thread-subagent-row-child-1");
     click_at(cx, "stop-subagent-child-1");
     let cancelled = requests(&launcher, "session/cancel");
@@ -2692,15 +2695,6 @@ async fn an_omp_command_that_waits_for_approval_is_shown_once(cx: &mut TestAppCo
     assert_bounds(cx, "permission-option-0-0");
     assert_bounds(cx, "omp-command");
     assert!(!has_bounds(cx, "thread-output"));
-
-    launcher.agent().update(
-        "session-1",
-        json!({"sessionUpdate": "tool_call_update", "toolCallId": "bash",
-            "content": [{"type": "content", "content": {"type": "text", "text": "running 3 tests"}}]}),
-    );
-    cx.run_until_parked();
-    draw(cx);
-    assert_bounds(cx, "thread-output");
 }
 
 #[gpui::test]

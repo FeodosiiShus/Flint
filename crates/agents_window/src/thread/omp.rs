@@ -20,6 +20,7 @@ use super::{
     AgentThread, FileDiff, OptionCategory, ThreadEntry, ThreadOption, ThreadStatus, ToolCallStatus,
     ToolEntry,
     activity::{Loading, LoadingEnd},
+    command_summary::{command_label, cut_to, first_line, name_list},
     sessions::{AgentFeatures, SignIn, shell_quote},
 };
 use crate::{acp::AgentCommand, harness::Harness};
@@ -207,7 +208,7 @@ fn string_at<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> {
     value?.get(key)?.as_str()
 }
 
-fn file_name(path: &str) -> &str {
+pub(super) fn file_name(path: &str) -> &str {
     path.trim_end_matches('/')
         .rsplit(['/', '\\'])
         .next()
@@ -270,6 +271,72 @@ fn split_range(path: &str) -> (&str, Option<&str>) {
     }
 }
 
+const MAX_JOB_NAME_CHARS: usize = 60;
+
+fn job_name(job: &Value) -> Option<String> {
+    let name = [string_at(Some(job), "label"), string_at(Some(job), "id")]
+        .into_iter()
+        .flatten()
+        .map(first_line)
+        .find(|name| !name.is_empty())?;
+    Some(cut_to(name.to_string(), MAX_JOB_NAME_CHARS))
+}
+
+fn job_outcome(job: &Value) -> Option<String> {
+    let outcome = match string_at(Some(job), "status")? {
+        "completed" => "finished",
+        "failed" => "failed",
+        "cancelled" => "cancelled",
+        _ => return None,
+    };
+    Some(format!("{} {outcome}", job_name(job)?))
+}
+
+fn waited_view(details: Option<&Value>, done: bool) -> (String, Option<String>) {
+    let jobs = details
+        .and_then(|details| details.get("jobs"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let names = jobs.iter().filter_map(job_name).collect::<Vec<_>>();
+    let verb = if done { "Waited" } else { "Waiting" };
+    if names.is_empty() {
+        return (verb.to_string(), None);
+    }
+    let outcome = done.then(|| {
+        let settled = jobs.iter().filter_map(job_outcome).collect::<Vec<_>>();
+        if settled.is_empty() {
+            "still running".to_string()
+        } else {
+            name_list(&settled)
+        }
+    });
+    (format!("{verb} for {}", name_list(&names)), outcome)
+}
+
+fn eval_view(tool: &ToolEntry, done: bool) -> Option<OmpTool> {
+    let input = tool.raw_input.as_ref();
+    let code = string_at(input, "code")?.trim_end();
+    let title = string_at(input, "title")
+        .map(first_line)
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| first_line(code));
+    let language = match string_at(input, "language") {
+        Some("py") => Some("Python"),
+        Some("js") => Some("JavaScript"),
+        _ => None,
+    };
+    let verb = if done { "Ran" } else { "Running" };
+    Some(OmpTool {
+        label: format!("{verb} {title}").into(),
+        summary: language.map(Into::into),
+        body: OmpToolBody::Command {
+            command: code.to_string().into(),
+            output: result_text(tool).map(Into::into),
+        },
+    })
+}
+
 /// Reads one of omp's tool calls the way its terminal shows it. Tools Flint
 /// knows nothing special about, and `edit` and `task`, whose diffs and
 /// subagents already show, read as every other agent's.
@@ -314,15 +381,19 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                 .filter(|code| *code != 0)
                 .map(|code| format!("exit {code}"));
             let summary = [took, exit].into_iter().flatten().collect::<Vec<_>>();
-            let first_line = command.lines().next().unwrap_or_default();
-            Some(view(
-                format!("$ {first_line}"),
-                (!summary.is_empty()).then(|| summary.join(" · ")),
-                OmpToolBody::Command {
-                    command: command.clone().into(),
+            Some(OmpTool {
+                label: command_label(&command, done).into(),
+                summary: (!summary.is_empty()).then(|| summary.join(" · ").into()),
+                body: OmpToolBody::Command {
+                    command: command.into(),
                     output: result_text(tool).map(Into::into),
                 },
-            ))
+            })
+        }
+        "eval" => eval_view(tool, done),
+        "wait" => {
+            let (label, outcome) = waited_view(details, done);
+            Some(view(label, outcome, OmpToolBody::Default))
         }
         "read" => {
             let path = string_at(input, "path")?;

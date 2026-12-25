@@ -5,7 +5,7 @@ use serde_json::Value;
 use ui::prelude::*;
 
 use super::format::tool_label;
-use crate::thread::ToolEntry;
+use crate::thread::{ToolEntry, command_summary::command_label};
 
 pub(super) fn kiro_fallback_label(tool: &ToolEntry) -> SharedString {
     let label = tool_label(tool);
@@ -243,18 +243,6 @@ fn kiro_file_name(path: &str) -> String {
         .to_string()
 }
 
-fn kiro_truncate(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    let mut truncated = text
-        .chars()
-        .take(max_chars.saturating_sub(1))
-        .collect::<String>();
-    truncated.push('…');
-    truncated
-}
-
 fn kiro_range_summary(input: &Value) -> Option<SharedString> {
     let offset = kiro_number(input, &["offset"]).map(|offset| offset.max(1));
     let limit = kiro_number(input, &["limit"]);
@@ -297,8 +285,11 @@ pub(crate) fn kiro_tool_view(tool: &ToolEntry) -> Option<KiroToolView> {
         .map(str::trim)
         .filter(|command| !command.is_empty())
     {
-        let first_line = command.lines().next().unwrap_or(command);
-        let label = format!("$ {}", kiro_truncate(first_line, 96)).into();
+        let is_done = !matches!(
+            tool.status,
+            ToolCallStatus::Pending | ToolCallStatus::InProgress
+        );
+        let label = command_label(command, is_done).into();
         let summary = kiro_exit_code(tool)
             .filter(|code| *code != 0)
             .map(|code| format!("exit {code}").into());

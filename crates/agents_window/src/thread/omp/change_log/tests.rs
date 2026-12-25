@@ -33,7 +33,9 @@ impl Session {
             .home_directory()
             .join(".omp/agent/sessions/-code-app")
             .join(format!("2026-01-01_{}", session_id()));
-        fs.create_dir(&directory).await.unwrap();
+        fs.create_dir(&directory.join(TEXTS_DIRECTORY))
+            .await
+            .unwrap();
         Self {
             fs,
             directory,

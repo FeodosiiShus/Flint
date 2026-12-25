@@ -769,6 +769,15 @@ impl ThreadStore {
         });
     }
 
+    pub(crate) fn set_branch(
+        &mut self,
+        id: ThreadId,
+        branch: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(id, cx, |thread| thread.branch = branch);
+    }
+
     pub(crate) fn set_title(&mut self, id: ThreadId, title: SharedString, cx: &mut Context<Self>) {
         if title != UNTITLED {
             self.edit(id, cx, |thread| thread.title = Some(title));

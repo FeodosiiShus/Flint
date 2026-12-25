@@ -1409,7 +1409,7 @@ async fn kiro_turns_autopilot_on_before_the_first_prompt(cx: &mut TestAppContext
             .iter()
             .find(|option| option.id == "autopilot")
             .expect("autopilot option");
-        assert_eq!(option.current.as_ref(), "on");
+        assert_eq!(option.current.as_ref(), "yolo");
         assert_eq!(thread.status, ThreadStatus::Idle);
     });
 }

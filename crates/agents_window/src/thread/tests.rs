@@ -303,10 +303,11 @@ async fn approvals_pause_the_turn_until_answered(cx: &mut TestAppContext) {
         let _ = message;
     });
     let thread = start(&launcher, None, None, cx);
-    thread.update(cx, |thread, _| {
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
         thread.approves_all_tools = false;
+        thread.send("run the tests".into(), cx);
     });
-    thread.update(cx, |thread, cx| thread.send("run the tests".into(), cx));
     cx.run_until_parked();
 
     let request_id = thread.read_with(cx, |thread, _| {
@@ -4604,21 +4605,22 @@ async fn user_waiting_is_left_out_of_turn_time_and_rate(cx: &mut TestAppContext)
             match method(message) {
                 Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
                 Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
-                Some("session/prompt") => {
-                    *pending_prompt.lock() = Some(id.clone());
-                    agent.update(
-                        "session-1",
-                        json!({"sessionUpdate": "agent_message_chunk",
-                            "content": {"type": "text", "text": "x".repeat(400)}}),
-                    );
-                    ask_agent_to_run_tests(agent);
-                }
+                Some("session/prompt") => *pending_prompt.lock() = Some(id.clone()),
                 _ => {}
             }
         }
     }));
     let thread = start_harness(Harness::Codex, &launcher, Some("go"), None, cx);
     cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(4));
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "x".repeat(400)}}),
+    );
+    ask_agent_to_run_tests(&launcher.agent());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(6));
     thread.update(cx, |thread, _| {
         let turn = thread.turn.as_mut().expect("the turn runs");
         turn.started = Instant::now() - Duration::from_secs(10);

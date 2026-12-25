@@ -36,6 +36,7 @@ use crate::{
 mod activity;
 pub mod child_sessions;
 pub mod claude;
+pub(crate) mod command_summary;
 pub mod elicitation;
 pub mod keywords;
 pub mod kiro;
@@ -2638,6 +2639,7 @@ impl AgentThread {
     pub fn set_option(&mut self, option_id: &str, value: SharedString, cx: &mut Context<Self>) {
         if let Some(change) = self.change_option(option_id, value, None, cx) {
             change.detach();
+            self.auto_approve(cx);
             self.note_later_approval_mode();
         }
     }

@@ -1538,6 +1538,31 @@ async fn thoughts_expand_by_default_stream_and_collapse_independently(cx: &mut T
 }
 
 #[gpui::test]
+async fn a_finished_thought_shows_its_start_beside_its_label(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let thought = |text: &str| ThreadEntry::Thought {
+        text: text.to_string(),
+        started: Instant::now(),
+        duration: Some(Duration::from_secs(3)),
+    };
+    push_entries(
+        &view,
+        cx,
+        vec![
+            thought("**Reading** the parser\nthen the tests"),
+            thought(" \n"),
+        ],
+    );
+    draw(cx);
+
+    assert_bounds(cx, "thread-thought-preview-0");
+    assert_bounds(cx, "thread-thought-1");
+    assert!(!has_bounds(cx, "thread-thought-preview-1"));
+}
+
+#[gpui::test]
 async fn answer_link_offers_copy_link_without_opening_it(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
@@ -2218,7 +2243,7 @@ async fn kiro_tool_actions_render_command_read_write_and_edit_cards(cx: &mut Tes
     assert_eq!(command_view.output.as_deref(), Some("all green"));
 
     let failing_view = expect_kiro_view(&failing_command);
-    assert_eq!(failing_view.label.as_ref(), "$ cargo test --broken");
+    assert_eq!(failing_view.label.as_ref(), "$ cargo test --broken +1 more");
     assert_eq!(failing_view.summary.as_deref(), Some("exit 2"));
     assert_eq!(failing_view.output.as_deref(), Some("failed"));
 

@@ -1326,7 +1326,9 @@ async fn a_claude_code_subagent_opens_from_the_bar_and_the_conversation_and_stop
     let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     cx.simulate_input("go");
     cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+    draw(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    draw(cx);
 
     click_at(cx, "thread-subagent-row-child-1");
     draw(cx);

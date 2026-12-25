@@ -19,7 +19,7 @@ use super::{
         MAX_SHOWN_LINES, PreparedDiff, PreparedLines, PreparedOutput, render_command,
         render_diff_card, render_lines, render_output,
     },
-    format::{relative_path, tool_label, total_counts_if_known},
+    format::{one_line, relative_path, tool_label, total_counts_if_known},
     kiro_tools::{
         KiroToolKind, KiroToolView, kiro_fallback_label, kiro_tool_has_details, kiro_tool_view,
     },
@@ -29,6 +29,7 @@ use crate::{
     harness::Harness,
     thread::{
         ComputedDiff, Subagent, SubagentStatus, ToolEntry,
+        command_summary::untitled_command,
         omp::{Answer, OmpToolBody, Source, TodoPhase},
     },
 };
@@ -102,7 +103,7 @@ fn summarize(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
         label,
         detail: None,
         counts,
-        expandable: has_plain_body,
+        expandable: has_plain_body || untitled_command(tool).is_some(),
         location: location.clone(),
     };
     match look {
@@ -168,12 +169,22 @@ pub(super) fn tool_sections(look: ToolLook, tool: &ToolEntry) -> Vec<ToolSection
             .and_then(|view| omp_section(view.body))
             .map(|section| vec![section]),
     };
-    let sections = special.unwrap_or_else(|| {
-        diff_sections(tool)
-            .chain(output_section(tool))
-            .collect::<Vec<_>>()
+    let sections = special.unwrap_or_else(|| match untitled_command(tool) {
+        Some(command) => std::iter::once(command_section(command, tool))
+            .chain(diff_sections(tool))
+            .collect(),
+        None => diff_sections(tool).chain(output_section(tool)).collect(),
     });
     without_redundant_edit_output(sections, tool)
+}
+
+fn command_section(command: &str, tool: &ToolEntry) -> ToolSection {
+    ToolSection::Command {
+        selector: "tool-command",
+        command: command.to_string().into(),
+        output: shown_output(tool)
+            .map(|output| PreparedOutput::new(output.clone(), MAX_SHOWN_LINES)),
+    }
 }
 
 fn diff_sections(tool: &ToolEntry) -> impl Iterator<Item = ToolSection> {
@@ -485,11 +496,12 @@ struct ToolVersion;
 impl CachedTool {
     fn new(look: ToolLook, tool: &ToolEntry, version: Rc<ToolVersion>) -> Self {
         let subagents = tool.reading(ToolEntry::subagents);
-        let summary = if subagents.is_empty() {
+        let mut summary = if subagents.is_empty() {
             summarize(look, tool)
         } else {
             started_subagents_summary(&subagents)
         };
+        summary.label = one_line(summary.label);
         Self {
             version,
             prepared: PreparedTool {

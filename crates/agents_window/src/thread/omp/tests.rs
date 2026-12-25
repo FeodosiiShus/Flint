@@ -122,7 +122,7 @@ async fn omps_tools_read_as_its_terminal_shows_them(cx: &mut TestAppContext) {
         assert_eq!(
             tool_views(thread),
             [
-                ("$ echo hello && ls".into(), Some("took 1.24s".into())),
+                ("$ echo hello +1 more".into(), Some("took 1.24s".into())),
                 ("Read README.md".into(), Some("4 lines".into())),
                 ("Read README.md".into(), Some("lines 2-3".into())),
                 ("Wrote notes.txt".into(), Some("2 lines".into())),
@@ -1638,7 +1638,7 @@ fn edit_and_task_read_as_any_agents() {
 #[test]
 fn bash_shows_the_first_line_of_its_command() {
     let view = running("bash", json!({"command": "  cargo test \\\n  --all  "}));
-    assert_eq!(label_and_summary(&view), ("$ cargo test \\", None));
+    assert_eq!(label_and_summary(&view), ("$ cargo test --all", None));
     assert_eq!(
         view.body,
         OmpToolBody::Command {
@@ -1743,7 +1743,125 @@ fn a_failed_tool_shows_the_error_like_any_agent() {
     let view = tool_view(&tool).unwrap();
     assert_eq!(view.label.as_ref(), "$ boom");
     assert_eq!(view.summary.as_deref(), Some("exit 2"));
-    assert_eq!(view.body, OmpToolBody::Default);
+    assert_eq!(
+        view.body,
+        OmpToolBody::Command {
+            command: "boom".into(),
+            output: Some("err".into())
+        }
+    );
+}
+
+#[test]
+fn eval_is_named_after_its_title_and_shows_its_code() {
+    let view = done(
+        "eval",
+        json!({"language": "py", "title": "Count lines\nof code", "code": "print(1)\n"}),
+        json!({"content": [{"type": "text", "text": "1"}]}),
+    );
+    assert_eq!(
+        label_and_summary(&view),
+        ("Ran Count lines", Some("Python"))
+    );
+    assert_eq!(
+        view.body,
+        OmpToolBody::Command {
+            command: "print(1)".into(),
+            output: Some("1".into())
+        }
+    );
+}
+
+#[test]
+fn eval_without_a_title_is_named_after_its_first_line() {
+    let view = running(
+        "eval",
+        json!({"language": "js", "code": "\n  await read('a')\nreturn 1"}),
+    );
+    assert_eq!(
+        label_and_summary(&view),
+        ("Running await read('a')", Some("JavaScript"))
+    );
+    assert_eq!(
+        tool_view(&omp_tool(
+            "eval",
+            ToolCallStatus::Completed,
+            json!({}),
+            None
+        )),
+        None
+    );
+}
+
+#[test]
+fn a_failed_eval_still_shows_its_code() {
+    let tool = omp_tool(
+        "eval",
+        ToolCallStatus::Failed,
+        json!({"code": "boom()"}),
+        Some(json!({"content": [{"type": "text", "text": "NameError"}]})),
+    );
+    let view = tool_view(&tool).unwrap();
+    assert_eq!(label_and_summary(&view), ("Ran boom()", None));
+    assert_eq!(
+        view.body,
+        OmpToolBody::Command {
+            command: "boom()".into(),
+            output: Some("NameError".into())
+        }
+    );
+}
+
+#[test]
+fn wait_says_whom_it_waited_for_and_what_came_of_it() {
+    let job = |id: &str, status: &str| json!({"id": id, "label": id, "type": "task", "status": status, "durationMs": 7801});
+    let waited = |jobs: Value| done("wait", json!({}), json!({"details": {"jobs": jobs}}));
+    assert_eq!(
+        label_and_summary(&waited(json!([
+            job("Editor", "completed"),
+            job("Reader", "running")
+        ]))),
+        ("Waited for Editor, Reader", Some("Editor finished"))
+    );
+    assert_eq!(
+        label_and_summary(&waited(json!([job("Reader", "failed")]))),
+        ("Waited for Reader", Some("Reader failed"))
+    );
+    assert_eq!(
+        label_and_summary(&waited(json!([job("Reader", "cancelled")]))),
+        ("Waited for Reader", Some("Reader cancelled"))
+    );
+    assert_eq!(
+        label_and_summary(&waited(json!([
+            job("A", "running"),
+            job("B", "running"),
+            job("C", "running"),
+            job("D", "running"),
+            job("E", "running")
+        ]))),
+        ("Waited for A, B, C and 2 more", Some("still running"))
+    );
+}
+
+#[test]
+fn a_running_wait_names_its_jobs_without_an_outcome() {
+    let tool = omp_tool(
+        "wait",
+        ToolCallStatus::InProgress,
+        json!({}),
+        Some(json!({"details": {"jobs": [{"id": "bg_1", "type": "bash", "status": "running"}]}})),
+    );
+    let view = tool_view(&tool).unwrap();
+    assert_eq!(label_and_summary(&view), ("Waiting for bg_1", None));
+}
+
+#[test]
+fn a_wait_without_jobs_only_says_that_it_waits() {
+    assert_eq!(running("wait", json!({})).label.as_ref(), "Waiting");
+    assert_eq!(
+        label_and_summary(&done("wait", json!({}), json!({"details": {"jobs": []}}))),
+        ("Waited", None)
+    );
 }
 
 #[test]
@@ -3268,7 +3386,7 @@ mt_label_case!(
     ToolCallStatus::Completed,
     json!({"command": "ls"}),
     Some(json!({"details": {"wallTimeMs": 0.0}})),
-    "$ ls",
+    "Listed files",
     Some("took 0ms")
 );
 mt_label_case!(
@@ -3277,7 +3395,7 @@ mt_label_case!(
     ToolCallStatus::Completed,
     json!({"command": "ls"}),
     Some(json!({"details": {"wallTimeMs": -1.0}})),
-    "$ ls",
+    "Listed files",
     Some("took -1ms")
 );
 mt_label_case!(
@@ -3286,7 +3404,7 @@ mt_label_case!(
     ToolCallStatus::Completed,
     json!({"command": "ls"}),
     Some(json!({"details": {"wallTimeMs": 0.5}})),
-    "$ ls",
+    "Listed files",
     Some("took 1ms")
 );
 mt_label_case!(
@@ -3295,7 +3413,7 @@ mt_label_case!(
     ToolCallStatus::Completed,
     json!({"command": "ls"}),
     Some(json!({"details": {"wallTimeMs": 999.5}})),
-    "$ ls",
+    "Listed files",
     Some("took 1.00s")
 );
 mt_label_case!(
@@ -3304,7 +3422,7 @@ mt_label_case!(
     ToolCallStatus::Completed,
     json!({"command": "ls"}),
     Some(json!({"details": {"wallTimeMs": 123456.7}})),
-    "$ ls",
+    "Listed files",
     Some("took 123.46s")
 );
 mt_label_case!(
@@ -3313,7 +3431,7 @@ mt_label_case!(
     ToolCallStatus::Completed,
     json!({"command": "ls"}),
     Some(json!({"details": {"wallTimeMs": "100"}})),
-    "$ ls",
+    "Listed files",
     None
 );
 mt_label_case!(
@@ -3349,7 +3467,7 @@ mt_label_case!(
     ToolCallStatus::InProgress,
     json!({"command": "  first line\nsecond line  "}),
     None,
-    "$ first line",
+    "$ first line +1 more",
     None
 );
 mt_label_case!(
@@ -3358,7 +3476,7 @@ mt_label_case!(
     ToolCallStatus::Pending,
     json!({"command": "ls"}),
     Some(json!({"details": {"wallTimeMs": 500.0}})),
-    "$ ls",
+    "Listing files",
     None
 );
 mt_label_case!(

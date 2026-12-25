@@ -422,6 +422,43 @@ fn running_and_finished_file_tools_name_their_files() {
 }
 
 #[test]
+fn a_thought_preview_is_its_first_line_without_markdown_marks() {
+    let preview = |text: &str| thought_preview(text).map(|preview| preview.to_string());
+    assert_eq!(
+        preview("\n  ## **Plan** for `omp.rs`\nmore").as_deref(),
+        Some("Plan for omp.rs")
+    );
+    assert_eq!(
+        preview("```rust\nlet a = 1;").as_deref(),
+        Some("let a = 1;")
+    );
+    assert_eq!(preview("#12 is broken").as_deref(), Some("#12 is broken"));
+    assert_eq!(preview("**\n\n  "), None);
+    assert_eq!(preview(""), None);
+}
+
+#[test]
+fn a_command_is_read_in_plain_words_unless_the_title_says_more() {
+    let mut tool = labelled_tool(ToolKind::Execute, ToolCallStatus::Completed, &[]);
+    tool.raw_input = Some(serde_json::json!({"command": "cat src/a.rs"}));
+    for title in [
+        "cat src/a.rs",
+        "`cat src/a.rs`",
+        "Terminal",
+        "$ cat src/a.rs",
+    ] {
+        tool.title = title.into();
+        assert_eq!(tool_label(&tool).as_ref(), "Read a.rs", "{title}");
+    }
+    tool.title = "Show the module".into();
+    assert_eq!(tool_label(&tool).as_ref(), "Ran Show the module");
+    tool.raw_input =
+        Some(serde_json::json!({"command": ["bash", "-lc", "cargo check\ncargo test"]}));
+    tool.title = "bash -lc 'cargo check\ncargo test'".into();
+    assert_eq!(tool_label(&tool).as_ref(), "$ cargo check +1 more");
+}
+
+#[test]
 fn a_finished_command_says_it_ran() {
     let tool = labelled_tool(ToolKind::Execute, ToolCallStatus::Completed, &[]);
     assert_eq!(tool_label(&tool).as_ref(), "Ran Agent title");

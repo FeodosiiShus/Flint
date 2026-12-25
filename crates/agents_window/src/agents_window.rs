@@ -152,6 +152,7 @@ const STEP_LOAD_DELAY: Duration = Duration::from_millis(300);
 const CONTENT_HOLD: Duration = Duration::from_millis(100);
 /// How often timers of working agents update.
 const CLOCK_TICK: Duration = Duration::from_secs(1);
+const BRANCH_MAX_AGE: Duration = Duration::from_secs(3);
 /// How old the stored models of the chosen agent get before the start page fetches them again.
 /// That starts the agent for a moment, so it is not done more often than needed.
 const MODELS_MAX_AGE: Duration = Duration::from_secs(60 * 60);
@@ -537,7 +538,13 @@ struct AgentSession {
     model: Option<SharedString>,
     /// The stored session the agent opened last.
     opened_session: Option<SharedString>,
+    branch_read: Option<BranchRead>,
     _subscriptions: Vec<Subscription>,
+}
+
+struct BranchRead {
+    started: std::time::Instant,
+    _task: Task<()>,
 }
 
 impl AgentSession {
@@ -2918,6 +2925,7 @@ impl AgentsWindow {
         self.visit_session(id, window, cx);
         if let Some(id) = id {
             self.load_session(id, window, cx);
+            self.read_branch(id, BRANCH_MAX_AGE, cx);
             self.hold_content_of(previous, CONTENT_HOLD, cx);
         }
     }
@@ -4653,6 +4661,7 @@ impl AgentsWindow {
                     cx.update_default_global::<AgentActivity, _>(|activity, _| {
                         activity.session_turn_finished(activity_id)
                     });
+                    this.read_branch(id, Duration::ZERO, cx);
                 }
                 if this.active_session == Some(id) {
                     this.visit_watched_session(window, cx);
@@ -4691,7 +4700,7 @@ impl AgentsWindow {
                     .session(id)
                     .is_some_and(|session| session.thread.read(cx).should_restart_for_approvals());
                 if restarts {
-                    this.restart_session(id, window, cx);
+                    this.restart_session(id, Unanswered::Leave, window, cx);
                 }
                 cx.notify();
             }),
@@ -4702,6 +4711,7 @@ impl AgentsWindow {
                 move |this, thread, cx| {
                     if let Some(id) = this.session_of(&thread) {
                         this.sync_changed_session(id, cx);
+                        this.read_branch(id, BRANCH_MAX_AGE, cx);
                     }
                     let previous = changed_files;
                     changed_files = thread.read(cx).changed_file_count();
@@ -4745,10 +4755,65 @@ impl AgentsWindow {
                 view,
                 model: None,
                 opened_session: None,
+                branch_read: None,
                 _subscriptions: subscriptions,
             },
         );
         self.watch_usage_of_live_sessions(cx);
+    }
+
+    fn read_branch(&mut self, id: ThreadId, min_age: Duration, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let fs = self.app_state.fs.clone();
+        let git_binary = self.services.git_binary.clone();
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        let was_read_lately = session
+            .branch_read
+            .as_ref()
+            .is_some_and(|read| now.saturating_duration_since(read.started) < min_age);
+        if was_read_lately {
+            return;
+        }
+        let directory = session.directory.clone();
+        let task = cx.spawn(async move |this, cx| {
+            match checked_out(fs.as_ref(), &directory, git_binary.as_deref()).await {
+                Ok(Some(checked_out)) => {
+                    this.update(cx, |this, cx| this.set_branch(id, checked_out.branch, cx))
+                        .ok();
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    log::debug!("reading the branch of {}: {error:#}", directory.display())
+                }
+            }
+        });
+        session.branch_read = Some(BranchRead {
+            started: now,
+            _task: task,
+        });
+    }
+
+    fn set_branch(&mut self, id: ThreadId, branch: Option<SharedString>, cx: &mut Context<Self>) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        if session.branch == branch {
+            return;
+        }
+        session.branch = branch.clone();
+        if session.worktree.is_some() {
+            session.worktree = Some(session_worktree(&session.directory, branch.as_ref()));
+        }
+        let composer_area = session.view.read(cx).composer_area.clone();
+        composer_area.update(cx, |composer_area, cx| {
+            composer_area.set_branch(branch.clone(), cx)
+        });
+        self.store
+            .update(cx, |store, cx| store.set_branch(id, branch, cx));
+        self.sync_changed_session(id, cx);
+        cx.notify();
     }
 
     /// Starts `prompt` in a new session beside `source`, with the same agent
@@ -4810,11 +4875,17 @@ impl AgentsWindow {
             return;
         };
         if !is_alive(&session.thread.read(cx).status) {
-            self.restart_session(session.id, window, cx);
+            self.restart_session(session.id, Unanswered::SendAgain, window, cx);
         }
     }
 
-    fn restart_session(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+    fn restart_session(
+        &mut self,
+        id: ThreadId,
+        unanswered: Unanswered,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session) = self.session(id) else {
             return;
         };
@@ -4837,7 +4908,10 @@ impl AgentsWindow {
         if harness == Harness::Omp {
             thread::omp::set_approval_mode(&mut command, thread.approves_all_tools());
         }
-        let unanswered = thread.unanswered_messages();
+        let unanswered = match unanswered {
+            Unanswered::SendAgain => thread.unanswered_messages(),
+            Unanswered::Leave => Vec::new(),
+        };
         let message = match unanswered.as_slice() {
             [message] => Some(message.clone()),
             _ => None,
@@ -5136,22 +5210,33 @@ impl AgentsWindow {
     }
 
     fn render_session_title(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (icon, title, subtitle) = match self.active_session() {
+        let (icon, title, project, branch, is_linked_worktree) = match self.active_session() {
             Some(session) => (
                 session.harness.icon(),
                 session.title(cx),
-                session_subtitle(session),
+                session.project.as_ref(),
+                session.branch.clone(),
+                session.worktree.is_some(),
             ),
             None => {
                 let stored = self.store.read(cx).entry(self.active_session?)?;
                 (
                     stored.harness.icon(),
                     stored.display_title(),
-                    folder_and_branch(&stored.project, stored.branch.as_ref()),
+                    stored.project.as_ref(),
+                    stored.branch.clone(),
+                    stored.is_linked_worktree,
                 )
             }
         };
         let full_title = title.clone();
+        let location = SharedString::from(folder_and_branch(project, branch.as_ref()));
+        let folder = folder_name(project);
+        let branch_icon = if is_linked_worktree {
+            IconName::GitWorktree
+        } else {
+            IconName::GitBranch
+        };
         let title_fills = ToolbarWidgetColors::on_frame(cx);
         Some(
             ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
@@ -5181,21 +5266,34 @@ impl AgentsWindow {
                 )
                 .child(
                     div()
+                        .flex_none()
+                        .w_px()
+                        .h_3p5()
+                        .mx_1()
+                        .bg(cx.theme().colors().border),
+                )
+                .child(
+                    h_flex()
                         .debug_selector(|| "agents-session-subtitle".into())
                         .flex_none()
-                        .max_w(SESSION_TITLE_MAX_WIDTH * 0.4)
-                        .child(
-                            Label::new(subtitle)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                                .truncate(),
-                        ),
+                        .max_w(SESSION_TITLE_MAX_WIDTH * 0.5)
+                        .gap_2()
+                        .child(title_location(
+                            "agents-session-folder",
+                            IconName::Folder,
+                            folder,
+                        ))
+                        .children(branch.map(|branch| {
+                            title_location("agents-session-branch", branch_icon, branch)
+                        })),
                 )
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
                 })
-                .tooltip(Tooltip::text(full_title))
+                .tooltip(move |_, cx| {
+                    Tooltip::with_meta(full_title.clone(), None, location.clone(), cx)
+                })
                 .on_click(|_, window, cx| {
                     window.dispatch_action(Box::new(ToggleSessionSwitcher::default()), cx)
                 })
@@ -5867,6 +5965,12 @@ impl AgentsWindow {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Unanswered {
+    SendAgain,
+    Leave,
+}
+
 struct NewAgentSession {
     harness: Harness,
     project: PathBuf,
@@ -5904,20 +6008,29 @@ async fn local_branch(
     folder: &Path,
     git_binary: Option<&Path>,
 ) -> Option<SharedString> {
-    let repository = worktree::repository_for_folder(fs, folder, git_binary)
-        .await
-        .log_err()??;
-    let work_directory = fs
-        .canonicalize(&repository.work_directory)
-        .await
-        .log_err()?;
-    worktree::list_worktrees(repository.repository.as_ref())
-        .await
-        .log_err()?
+    checked_out(fs, folder, git_binary).await.log_err()??.branch
+}
+
+struct CheckedOut {
+    branch: Option<SharedString>,
+}
+
+async fn checked_out(
+    fs: &dyn Fs,
+    folder: &Path,
+    git_binary: Option<&Path>,
+) -> anyhow::Result<Option<CheckedOut>> {
+    let Some(repository) = worktree::repository_for_folder(fs, folder, git_binary).await? else {
+        return Ok(None);
+    };
+    let work_directory = fs.canonicalize(&repository.work_directory).await?;
+    Ok(worktree::list_worktrees(repository.repository.as_ref())
+        .await?
         .into_iter()
-        .find(|worktree| worktree.path == work_directory)?
-        .branch
-        .map(Into::into)
+        .find(|worktree| worktree.path == work_directory)
+        .map(|worktree| CheckedOut {
+            branch: worktree.branch.map(Into::into),
+        }))
 }
 
 async fn resolve_checkout(
@@ -6231,6 +6344,27 @@ fn missing_harness_message(harness: Harness) -> SharedString {
     .into()
 }
 
+fn title_location(selector: &'static str, icon: IconName, text: SharedString) -> Div {
+    h_flex()
+        .debug_selector(move || selector.into())
+        .min_w_0()
+        .gap_1()
+        .child(
+            div()
+                .flex_none()
+                .child(Icon::new(icon).size(IconSize::XSmall).color(Color::Muted)),
+        )
+        .child(
+            div().min_w_0().child(
+                Label::new(text)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .truncate(),
+            ),
+        )
+}
+
+#[cfg(test)]
 fn session_subtitle(session: &AgentSession) -> String {
     folder_and_branch(&session.project, session.branch.as_ref())
 }

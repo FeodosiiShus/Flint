@@ -286,7 +286,11 @@ pub(super) fn listed_subagents(
                         model: None,
                         doing: state
                             .is_running()
-                            .then(|| child.tools().last().map(super::format::tool_label))
+                            .then(|| {
+                                child.tools().last().map(|tool| {
+                                    SharedString::clone(&tool.reading(super::format::tool_label))
+                                })
+                            })
                             .flatten(),
                         numbers: numbers(child.tool_count() as u64, child_time(child, now)),
                     });

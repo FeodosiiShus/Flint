@@ -436,6 +436,11 @@ impl ComposerArea {
         }
     }
 
+    pub(crate) fn set_branch(&mut self, branch: Option<SharedString>, cx: &mut Context<Self>) {
+        self.branch = branch;
+        cx.notify();
+    }
+
     pub(super) fn set_opened_subagent(&mut self, key: Option<EntryKey>, cx: &mut Context<Self>) {
         self.opened_subagent = key;
         cx.notify();

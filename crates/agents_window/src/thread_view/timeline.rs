@@ -26,7 +26,7 @@ use super::{
     TIMELINE_WIDTH, TextMetrics,
     child_session_view::{OpenedSubagent, SubagentClocks},
     code_blocks::{MAX_SHOWN_LINES, PreparedOutput, copy_button, copyable, render_output},
-    format::{format_duration, message_speed_label},
+    format::{format_duration, message_speed_label, thought_preview},
     links, named,
     permission_prompts::PermissionPrompts,
     pulse::Pulses,
@@ -971,6 +971,7 @@ impl Timeline {
                 .color(Color::Muted)
                 .into_any_element()
         };
+        let preview = duration.and_then(|_| thought_preview(text));
         let body = expanded.then(|| {
             let parsed = key
                 .as_ref()
@@ -1039,7 +1040,19 @@ impl Timeline {
                             .size(LabelSize::Default)
                             .color(Color::Muted),
                     )
-                    .child(div().flex_1())
+                    .child(match preview {
+                        Some(preview) => div()
+                            .debug_selector(move || format!("thread-thought-preview-{index}"))
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                Label::new(preview)
+                                    .size(LabelSize::Default)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            ),
+                        None => div().flex_1(),
+                    })
                     .child(
                         Icon::new(if expanded {
                             IconName::ChevronDown

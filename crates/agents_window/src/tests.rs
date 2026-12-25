@@ -686,10 +686,10 @@ pub(crate) mod window {
         cx.simulate_input("Read ");
 
         draw(&mut cx);
-        let position = cx
+        let start_button = cx
             .debug_bounds("start-agent-session")
-            .expect("the card is painted")
-            .center();
+            .expect("the card is painted");
+        let position = gpui::point(start_button.left() - gpui::px(40.), start_button.center().y);
         cx.simulate_event(gpui::FileDropEvent::Entered {
             position,
             paths: external_paths(&["/code/app/docs/a b.txt", "/outside/shot.png"]),
@@ -969,6 +969,50 @@ pub(crate) mod window {
         view.read_with(&cx, |this, _| assert_eq!(this.active_session, None));
         cx.dispatch_action(NextSession);
         view.read_with(&cx, |this, _| assert_eq!(this.active_session, Some(second)));
+    }
+
+    #[gpui::test]
+    async fn the_title_names_the_folder_and_the_branch_it_is_on_now(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.clone();
+        fs.as_fake()
+            .insert_tree("/code/app", json!({".git": {}, "a.rs": ""}))
+            .await;
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
+        let id = add_session(&view, Harness::ClaudeCode, "refactor", &mut cx);
+        let branches = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |this, cx| {
+                let session = this.active_session().expect("a session is active");
+                let stored = this.store.read(cx).entry(id).expect("it is stored");
+                (
+                    session.branch.as_ref().map(ToString::to_string),
+                    stored.branch.as_ref().map(ToString::to_string),
+                )
+            })
+        };
+        let both = |branch: &str| (Some(branch.to_string()), Some(branch.to_string()));
+        assert_eq!(branches(&mut cx), both("main"));
+
+        draw(&mut cx);
+        let folder = cx
+            .debug_bounds("agents-session-folder")
+            .expect("the folder shows");
+        let branch = cx
+            .debug_bounds("agents-session-branch")
+            .expect("the branch shows");
+        assert!(folder.right() < branch.left(), "{folder:?} {branch:?}");
+
+        fs.as_fake()
+            .set_branch_name(Path::new("/code/app/.git"), Some("feature/next"));
+        crate::sidebar::tests::end_turn(&launcher.agent());
+        cx.run_until_parked();
+        assert_eq!(branches(&mut cx), both("feature/next"));
+        draw(&mut cx);
+        let longer = cx
+            .debug_bounds("agents-session-branch")
+            .expect("the branch shows");
+        assert!(longer.size.width > branch.size.width);
     }
 
     #[gpui::test]
