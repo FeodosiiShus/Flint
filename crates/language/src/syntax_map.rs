@@ -1744,9 +1744,8 @@ impl std::fmt::Display for ParseTimeout {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    /// How many bytes were parsed without the tree of an earlier version of the text. Parses that
-    /// ran out of time don't count, because they start again.
-    pub static BYTES_PARSED_FROM_SCRATCH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The length of all texts that were parsed, for the first time or again after an edit.
+    pub static PARSED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[ztracing::instrument(skip_all)]
@@ -1793,7 +1792,7 @@ fn parse_text(
             )
             .inspect(|_| {
                 #[cfg(any(test, feature = "test-support"))]
-                if old_tree.is_none() {
+                PARSED_BYTES.with(|count| {
                     let bytes = ranges
                         .iter()
                         .map(|range| {
@@ -1802,8 +1801,8 @@ fn parse_text(
                                 .saturating_sub(start_byte + range.start_byte)
                         })
                         .sum::<usize>();
-                    BYTES_PARSED_FROM_SCRATCH.with(|count| count.set(count.get() + bytes));
-                }
+                    count.set(count.get() + bytes);
+                });
                 if let Some(parse_budget) = parse_budget {
                     *parse_budget = parse_budget.saturating_sub(now.elapsed());
                 }

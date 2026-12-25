@@ -3940,7 +3940,7 @@ mod committed_text_syntax_tests {
     use buffer_diff::BufferDiff;
     use fs::{FakeFs, Fs as _, RemoveOptions};
     use gpui::{Entity, Subscription, TestAppContext};
-    use language::{BYTES_PARSED_FROM_SCRATCH, Buffer, rust_lang};
+    use language::{Buffer, PARSED_BYTES, rust_lang};
     use project::Project;
     use serde_json::json;
     use std::sync::Arc;
@@ -4078,26 +4078,26 @@ mod committed_text_syntax_tests {
     async fn test_committed_text_of_an_unchanged_file_is_not_parsed(cx: &mut TestAppContext) {
         let text = committed_text();
         let (_fs, project) = open_project(&text, &text, cx).await;
-        BYTES_PARSED_FROM_SCRATCH.set(0);
+        PARSED_BYTES.set(0);
         let buffer = open_buffer(&project, cx).await;
         let diff = open_display_diff(&project, &buffer, cx).await;
         let (updates, _subscription) = watch_changes(&diff, &buffer, cx);
         cx.run_until_parked();
 
         assert_eq!(hunk_count(&diff, &buffer, cx), 0);
-        assert_eq!(
-            BYTES_PARSED_FROM_SCRATCH.get(),
-            text.len(),
-            "only the file is parsed"
-        );
+        assert_eq!(PARSED_BYTES.get(), text.len(), "only the file is parsed");
 
         // The first change doesn't have to wait for a parse either.
-        BYTES_PARSED_FROM_SCRATCH.set(0);
+        PARSED_BYTES.set(0);
         replace(&buffer, "let value = 1;", "let value = 100;", cx);
         cx.run_until_parked();
         assert_eq!(hunk_count(&diff, &buffer, cx), 1);
         assert_highlighted(&diff, &text, cx);
-        assert_eq!(BYTES_PARSED_FROM_SCRATCH.get(), 0);
+        assert_eq!(
+            PARSED_BYTES.get(),
+            changed_text().len(),
+            "only the changed file is parsed again"
+        );
         assert!(updates.get() > 0);
     }
 

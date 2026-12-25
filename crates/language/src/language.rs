@@ -109,11 +109,11 @@ pub use server_activation::{
     InstalledPackage, ProjectFit, ServerActivationRule, ServerProjectFit, find_installed_package,
     installed_package_in, package_resolution_directories,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use syntax_map::PARSED_BYTES;
 pub use syntax_map::{
     OwnedSyntaxLayer, SyntaxLayer, SyntaxMapMatches, ToTreeSitterPoint, TreeSitterOptions,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use syntax_map::BYTES_PARSED_FROM_SCRATCH;
 pub use text::{AnchorRangeExt, LineEnding};
 pub use tree_sitter::{Node, Parser, QueryCapture, Tree, TreeCursor};
 

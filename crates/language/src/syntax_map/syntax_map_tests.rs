@@ -496,7 +496,7 @@ fn test_syntax_for_another_buffer_with_the_same_text(cx: &mut App) {
     );
     buffer.edit([(0..0, "# Title with `code`\n\n")]);
     let mut syntax_map = SyntaxMap::new(&buffer);
-    syntax_map.set_language_registry(registry);
+    syntax_map.set_language_registry(registry.clone());
     syntax_map.reparse(markdown.clone(), &buffer);
 
     let mut other_buffer = Buffer::new(ReplicaId::LOCAL, BufferId::new(2).unwrap(), buffer.text());
@@ -531,6 +531,7 @@ fn test_syntax_for_another_buffer_with_the_same_text(cx: &mut App) {
 
     // The other buffer goes on from there on its own.
     let mut other_syntax_map = SyntaxMap::new(&other_buffer);
+    other_syntax_map.set_language_registry(registry);
     other_syntax_map.did_parse(other_syntax);
     let line = other_buffer.text().find("fn foo").unwrap();
     other_buffer.edit([(line..line, "fn bar() {}\n")]);
