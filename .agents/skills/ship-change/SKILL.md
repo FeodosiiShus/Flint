@@ -12,7 +12,7 @@ description: >-
 
 The work is finished when the pull request is merged. The app is published once for all planned changes, see step 4. Don't stop earlier and don't ask in between.
 
-Tests run in GitHub Actions, never on this machine, whether that is a Mac or a cloud container. The most to run here is a compile check of the crate you edit: `cargo check -p <crate> --tests` with the prefix from `.rules`.
+Tests run in GitHub Actions, never on this machine, whether that is a Mac or a cloud container. The most to run here is a compile check of the crate you edit: `cargo check -p <crate> --tests` with the prefix from `AGENTS.md`.
 
 ## 1. Test, then code
 
@@ -57,7 +57,7 @@ As soon as the checks are green, merge without asking:
 script/ci-watch merge <number>
 ```
 
-It refuses unless the checks of the latest commit passed. `.claude/settings.json` allows it without a prompt, but only as a command of its own, so don't chain it with others. Don't merge in another way, and never while a job is red, still running or cancelled. The two lines at the top of `README.md` stay where they are and don't hold up the merge.
+It refuses unless the checks of the latest commit passed. `.claude/settings.json` allows it without a prompt, but only as a command of its own, so don't chain it with others. Don't merge in another way, and never while a job is red, still running or cancelled.
 
 ## 4. Publish
 
