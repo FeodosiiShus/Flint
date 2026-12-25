@@ -1249,6 +1249,8 @@ pub struct AgentThread {
     /// The end of the stored conversation, which shows in the place of the entries until the
     /// agent has replayed them.
     stored_tail: Option<Rc<[ThreadEntry]>>,
+    /// The model the stored session ran, to show until the agent tells its options.
+    stored_model: Option<ThreadOption>,
     pub plan: Vec<PlanItem>,
     pub options: Vec<ThreadOption>,
     /// The commands the agent offers, its own and those it lists through an
@@ -1475,6 +1477,7 @@ impl AgentThread {
             status: ThreadStatus::Starting,
             entries: Transcript::default(),
             stored_tail: None,
+            stored_model: None,
             plan: Vec::new(),
             options: Vec::new(),
             commands: Vec::new(),
@@ -2620,6 +2623,17 @@ impl AgentThread {
             let entries = tail.into_entries(self.language_registry.clone(), cx);
             self.stored_tail = Some(entries.into());
         }
+    }
+
+    pub(crate) fn show_model_until_loaded(&mut self, model: ThreadOption) {
+        self.stored_model = Some(model);
+    }
+
+    /// The model to show while the agent has not told its options yet.
+    pub(crate) fn stored_model(&self) -> Option<&ThreadOption> {
+        self.stored_model
+            .as_ref()
+            .filter(|_| self.options.is_empty() && self.status == ThreadStatus::Starting)
     }
 
     pub(crate) fn stored_tail(&self) -> Option<&Rc<[ThreadEntry]>> {

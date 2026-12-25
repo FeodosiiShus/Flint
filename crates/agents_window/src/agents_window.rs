@@ -2646,6 +2646,7 @@ impl AgentsWindow {
         let language_registry = self.app_state.languages.clone();
         let session = PastSession::from(&stored);
         let client_version = release_channel::AppVersion::global(cx).to_string();
+        let model = self.stored_model(&stored, cx);
         let thread = cx.new(|cx| {
             AgentThread::stored(
                 stored.harness,
@@ -2658,6 +2659,9 @@ impl AgentsWindow {
         });
         thread.update(cx, |thread, cx| {
             thread.restore_options(stored.choices.clone());
+            if let Some(model) = model {
+                thread.show_model_until_loaded(model);
+            }
             if let Some(tail) = tail {
                 thread.show_until_loaded(tail, cx);
             }
@@ -2683,6 +2687,19 @@ impl AgentsWindow {
         if takes_focus {
             window.focus(&self.focus_handle(cx), cx);
         }
+    }
+
+    /// The model `stored` ran, if it was chosen and its agent listed it the last time.
+    fn stored_model(&self, stored: &ThreadMetadata, cx: &App) -> Option<ThreadOption> {
+        let models = &self.store.read(cx).model_catalog(stored.harness)?.models;
+        let chosen = stored
+            .choices
+            .iter()
+            .find(|chosen| chosen.option == models.id)?;
+        lists_model(models, &chosen.value).then(|| ThreadOption {
+            current: chosen.value.clone(),
+            ..models.clone()
+        })
     }
 
     /// Starts the agent of a session that already shows the end of its conversation, or says there

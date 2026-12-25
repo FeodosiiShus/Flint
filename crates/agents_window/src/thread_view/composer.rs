@@ -671,6 +671,17 @@ impl ComposerArea {
 
     fn render_options(&self, cx: &App) -> Vec<AnyElement> {
         let thread = self.thread.read(cx);
+        if let Some(model) = thread.stored_model() {
+            // The agent has to run before another one can be chosen.
+            let label = model_button_label(&model.choices, &model.current).text();
+            return vec![
+                div()
+                    .min_w_0()
+                    .debug_selector(|| "stored-model".into())
+                    .child(option_trigger("stored-model", label).disabled(true))
+                    .into_any_element(),
+            ];
+        }
         let is_kiro = thread.harness == Harness::KiroCli;
         let mut options = thread
             .options
