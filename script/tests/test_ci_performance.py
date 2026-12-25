@@ -103,6 +103,11 @@ class CompareTest(PerformanceTest):
         self.assertEqual(status, 1)
         self.assertIn("::error::The comparison ended with status 1", output)
 
+    def test_missing_numbers_of_the_base_branch_are_an_error(self):
+        status, output = self.compare("true", base=self.directory / "missing")
+        self.assertEqual(status, 1)
+        self.assertIn("::error::The two versions have no scenario in common", output)
+
     def test_numbers_without_a_common_scenario_are_an_error(self):
         other = self.numbers("base", "old", NUMBERS.replace("open_file", "other"))
         status, output = self.compare("true", base=other)

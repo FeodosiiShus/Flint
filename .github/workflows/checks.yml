@@ -301,7 +301,8 @@ jobs:
           overwrite: true
 
       - name: Compare this branch with the base branch
-        if: ${{ !cancelled() && (steps.base.outputs.found == 'true' || steps.measure-base.outcome == 'success') }}
+        # Runs without the numbers of the base branch too, because then it has to fail.
+        if: ${{ !cancelled() && steps.head.outcome == 'success' && github.event_name == 'pull_request' }}
         run: >-
           script/ci-performance compare "${RUNNER_TEMP}/head"
           --head "${RUNNER_TEMP}/numbers/head" --base "${RUNNER_TEMP}/numbers/base"
