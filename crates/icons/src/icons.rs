@@ -10,6 +10,7 @@ use strum::{EnumIter, EnumString, IntoStaticStr};
 pub enum IconName {
     AiClaude,
     AiGemini,
+    AiKiro,
     AiOpenAi,
     AiOpenCode,
     AiZed,

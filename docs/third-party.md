@@ -105,6 +105,10 @@ Flint tints an icon with a single color, so each changed icon is split into its 
 
 Tag `idea/243.22562.145`. `vcs_author.svg` is the outline layer of `platform/icons/src/expui/general/user.svg`, without the fill layer.
 
+### Kiro
+
+`ai_kiro.svg` is the ghost of the [Kiro logo](https://kiro.dev/icon.svg) without its purple background, drawn in one color with the eyes cut out. The logo is a trademark of Amazon.
+
 ### Other icons
 
 These also carry the JetBrains copyright header, but their source files and commits weren't recorded when they were added:
