@@ -445,7 +445,7 @@ impl ThreadView {
             window,
             |this, _, event: &InspectorEvent, window, cx| match event {
                 InspectorEvent::OpenInFlint(path) => {
-                    open_in_editor::show_in_editor(path.clone(), window, cx);
+                    open_in_editor::show_file_in_editor(path.clone(), window, cx);
                 }
                 InspectorEvent::Close => this.toggle_review(&ToggleReview, window, cx),
             },

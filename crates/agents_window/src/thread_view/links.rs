@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::Context as _;
 use editor::Editor;
-use gpui::{App, PromptLevel, TaskExt as _, Window};
+use gpui::{App, TaskExt as _, Window};
 use language::Point;
 use url::Url;
 use util::paths::PathWithPosition;
@@ -79,17 +79,13 @@ pub(super) fn open_file(file: PathWithPosition, window: &mut Window, cx: &mut Ap
     };
     window
         .spawn(cx, async move |cx| {
-            let metadata = app_state.fs.metadata(&file.path).await;
-            if !matches!(metadata, Ok(Some(_))) {
-                let detail = file.path.to_string_lossy().into_owned();
-                cx.prompt(
-                    PromptLevel::Warning,
-                    "This file does not exist.",
-                    Some(&detail),
-                    &["OK"],
-                )
-                .await
-                .ok();
+            let is_on_disk = open_in_editor::is_on_disk(
+                app_state.fs.as_ref(),
+                &file.path,
+                open_in_editor::FILE_IS_MISSING,
+                cx,
+            );
+            if !is_on_disk.await {
                 return anyhow::Ok(());
             }
             let opened = cx

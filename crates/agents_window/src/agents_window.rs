@@ -4216,7 +4216,7 @@ impl AgentsWindow {
                 Some(stored.directory.clone())
             });
         if let Some(directory) = directory {
-            open_in_editor::show_in_editor(directory, window, cx);
+            open_in_editor::show_folder_in_editor(directory, window, cx);
         }
     }
 
@@ -4248,7 +4248,7 @@ impl AgentsWindow {
                     .map(|session| session.directory.clone())
                     .or_else(|| self.selected_folder.clone());
                 if let Some(folder) = folder {
-                    open_in_editor::show_in_editor(folder, window, cx);
+                    open_in_editor::show_folder_in_editor(folder, window, cx);
                     return;
                 }
                 workspace::open_new(
