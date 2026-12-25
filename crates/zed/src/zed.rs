@@ -7592,6 +7592,153 @@ mod tests {
         }
     }
 
+    async fn open_file_and_type(
+        window: WindowHandle<MultiWorkspace>,
+        path: &str,
+        text: &str,
+        cx: &mut TestAppContext,
+    ) -> gpui::Entity<Editor> {
+        let open_file = window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    workspace.open_abs_path(PathBuf::from(path), OpenOptions::default(), window, cx)
+                })
+            })
+            .unwrap();
+        let editor = open_file.await.unwrap().downcast::<Editor>().unwrap();
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert(text, window, cx));
+            })
+            .unwrap();
+        editor
+    }
+
+    #[gpui::test]
+    async fn test_text_typed_while_a_closing_tab_is_saved_is_not_lost(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "a.txt": "" }))
+            .await;
+        let window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        let path = Path::new(path!("/root/a.txt"));
+
+        let mut typed_before_closing_finished = 0;
+        for ticks in 0.. {
+            app_state.fs.as_fake().insert_file(path, Vec::new()).await;
+            cx.run_until_parked();
+            let editor = open_file_and_type(window, path!("/root/a.txt"), "first", cx).await;
+            cx.dispatch_action(window.into(), pane::CloseActiveItem::default());
+            for _ in 0..ticks {
+                cx.executor().tick();
+            }
+            let is_open = window
+                .read_with(cx, |multi_workspace, cx| {
+                    let workspace = multi_workspace.workspace().read(cx);
+                    workspace.active_item(cx).is_some()
+                })
+                .unwrap();
+            if !is_open {
+                break;
+            }
+            typed_before_closing_finished += 1;
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| editor.insert(" second", window, cx));
+                })
+                .unwrap();
+            drop(editor);
+            cx.run_until_parked();
+            assert_eq!(
+                app_state.fs.load(path).await.unwrap(),
+                "first second",
+                "typed {ticks} steps after closing the tab"
+            );
+            assert!(!cx.has_pending_prompt());
+        }
+        assert!(typed_before_closing_finished > 0);
+    }
+
+    #[gpui::test]
+    async fn test_discarding_closed_tabs_keeps_the_edits_of_a_file_open_in_another_split(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        disable_autosave(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({ "a.txt": "", "b.txt": "", "c.txt": "" }),
+            )
+            .await;
+        let window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        let in_other_split = open_file_and_type(window, path!("/root/a.txt"), "a", cx).await;
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    let pane = workspace.active_pane().clone();
+                    workspace.split_and_clone(pane, SplitDirection::Right, window, cx)
+                })
+            })
+            .unwrap()
+            .await;
+        cx.run_until_parked();
+        open_file_and_type(window, path!("/root/b.txt"), "b", cx).await;
+        open_file_and_type(window, path!("/root/c.txt"), "c", cx).await;
+        cx.run_until_parked();
+        assert_eq!(unsaved_texts(cx), ["a", "a", "b", "c"]);
+
+        cx.dispatch_action(window.into(), pane::CloseAllItems::default());
+        cx.run_until_parked();
+        let (_, files) = cx.pending_prompt().unwrap();
+        assert_eq!(
+            files, "b.txt\nc.txt",
+            "a.txt is still open in the other split"
+        );
+        cx.simulate_prompt_answer("Discard all");
+        cx.run_until_parked();
+
+        assert_eq!(
+            in_other_split.read_with(cx, |editor, cx| editor.text(cx)),
+            "a"
+        );
+        assert_eq!(unsaved_texts(cx), ["a"]);
+    }
+
+    #[gpui::test]
+    async fn test_saving_a_file_under_its_own_name_keeps_its_tab(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        disable_autosave(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "a.txt": "" }))
+            .await;
+        let window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        let editor = open_file_and_type(window, path!("/root/a.txt"), "edited", cx).await;
+
+        cx.dispatch_action(window.into(), workspace::SaveAs);
+        cx.run_until_parked();
+        let path = PathBuf::from(path!("/root/a.txt"));
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+
+        assert_eq!(app_state.fs.load(&path).await.unwrap(), "edited");
+        window
+            .read_with(cx, |multi_workspace, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                assert_eq!(
+                    workspace.active_item(cx).map(|item| item.item_id()),
+                    Some(editor.entity_id())
+                );
+            })
+            .unwrap();
+    }
+
     #[gpui::test]
     async fn test_two_windows_of_one_project_are_both_restored(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
