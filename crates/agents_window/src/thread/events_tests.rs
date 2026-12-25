@@ -1404,6 +1404,56 @@ async fn an_answer_to_a_steering_message_is_timed_from_when_it_was_taken(cx: &mu
 }
 
 #[gpui::test]
+async fn an_answer_after_a_steered_tool_ends_is_timed_from_when_the_steering_was_taken(
+    cx: &mut TestAppContext,
+) {
+    let launcher = steering_agent("injected");
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    wait(4, cx);
+    update(&launcher, run_tool("run-1"), cx);
+    wait(14, cx);
+    send(&thread, "say queued", cx);
+    wait(1, cx);
+    update(&launcher, finished_tool("run-1"), cx);
+    wait(1, cx);
+    say(&launcher, "queued", cx);
+    answer_first_prompt(
+        &launcher,
+        json!({"stopReason": "end_turn",
+        "usage": {"inputTokens": 5, "outputTokens": 100, "totalTokens": 105}}),
+        cx,
+    );
+    thread.read_with(cx, |thread, _| {
+        let turn = thread.last_turn.as_ref().expect("the turn's numbers");
+        assert_eq!(turn.generating, Some(Duration::from_secs(6)));
+    });
+}
+
+#[gpui::test]
+async fn a_steering_before_a_tool_does_not_stretch_the_answers_time(cx: &mut TestAppContext) {
+    let launcher = steering_agent("injected");
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    wait(2, cx);
+    send(&thread, "steer early", cx);
+    wait(2, cx);
+    update(&launcher, run_tool("run-1"), cx);
+    wait(10, cx);
+    say(&launcher, "queued", cx);
+    answer_first_prompt(
+        &launcher,
+        json!({"stopReason": "end_turn",
+        "usage": {"inputTokens": 5, "outputTokens": 100, "totalTokens": 105}}),
+        cx,
+    );
+    thread.read_with(cx, |thread, _| {
+        let turn = thread.last_turn.as_ref().expect("the turn's numbers");
+        assert_eq!(turn.generating, Some(Duration::from_secs(4)));
+    });
+}
+
+#[gpui::test]
 async fn a_turn_that_used_no_tokens_has_no_line_of_numbers(cx: &mut TestAppContext) {
     let launcher = agent(|_, _| false);
     let thread = start(&launcher, cx);

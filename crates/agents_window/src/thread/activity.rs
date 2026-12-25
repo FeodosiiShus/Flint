@@ -154,7 +154,9 @@ impl Generation {
     }
 
     pub(super) fn note_steered(&mut self, now: Instant) {
-        self.steered = Some(now);
+        if self.tools.values().any(StepTool::holds_step) {
+            self.steered = Some(now);
+        }
     }
 
     pub(super) fn add_thought(
@@ -272,8 +274,7 @@ impl Generation {
 
     fn end_step(&mut self, now: Instant, transcript: &mut Transcript) {
         self.close_response(transcript);
-        self.began = Some(now);
-        self.steered = None;
+        self.began = Some(self.steered.take().unwrap_or(now));
     }
 
     pub(super) fn finish(
@@ -447,6 +448,8 @@ pub(super) struct PreviousSession {
     pub cost: Option<SessionCost>,
     pub credits: Option<f64>,
     pub options: Vec<ThreadOption>,
+    pub picked_model: Option<SharedString>,
+    pub cut_off_at: Option<usize>,
     pub transcript: TranscriptState,
     pub queue: MessageQueue,
     pub opening_prompt: Option<UserMessage>,
@@ -694,7 +697,10 @@ impl AgentThread {
     /// Notes a message handed to the agent, to know it again when the agent
     /// echoes it.
     pub(super) fn note_sent_message(&mut self, text: &str) {
-        self.sent_model_command = text.split_whitespace().next() == Some("/model");
+        self.sent_model_command = text
+            .trim()
+            .strip_prefix("/model ")
+            .map(|model| model.trim().to_string());
         let entry = self
             .entries
             .iter()
@@ -1374,7 +1380,7 @@ impl AgentThread {
         } else if had_lost_prompt || self.opening_prompt.is_some() {
             self.last_user_entry()
         } else {
-            None
+            self.cut_off_at
         };
         if let Some(turn) = self.turn.take() {
             turn.generation.finish(None, &mut self.entries);
@@ -1498,6 +1504,9 @@ impl AgentThread {
                 None
             }
         };
+        if succeeded {
+            self.cut_off_at = None;
+        }
         if succeeded
             && let Some(change) = change
             && let Some(session_id) = &self.session_id
@@ -1523,7 +1532,11 @@ impl AgentThread {
         }
         match &end {
             LoadingEnd::Opened => {}
-            LoadingEnd::Failed(reason) => self.push_notice(reason.clone(), true),
+            LoadingEnd::Failed(reason) => {
+                if self.lost_prompt.is_none() {
+                    self.push_notice(reason.clone(), true);
+                }
+            }
             LoadingEnd::Stopped => self.push_notice(STOPPED_NOTICE, false),
         }
         // Told only below: a thread that goes right on with a waiting message
@@ -1554,6 +1567,8 @@ impl AgentThread {
         self.title = previous.title;
         self.has_agent_title = previous.has_agent_title;
         self.options = previous.options;
+        self.picked_model = previous.picked_model;
+        self.cut_off_at = previous.cut_off_at;
         self.options_have_changed = true;
         self.pending_choices.clear();
         self.restore_transcript(previous.transcript);

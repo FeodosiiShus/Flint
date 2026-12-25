@@ -709,6 +709,7 @@ impl AgentThread {
     /// Empties the thread for another session.
     fn leave_session(&mut self, keeps_queue: bool, change: SessionChange) -> PreviousSession {
         self.lost_prompt = None;
+        self.sent_model_command = None;
         PreviousSession {
             queue: if keeps_queue {
                 MessageQueue::default()
@@ -722,6 +723,8 @@ impl AgentThread {
             cost: self.cost.take(),
             credits: self.credits.take(),
             options: self.options.clone(),
+            picked_model: self.picked_model.clone(),
+            cut_off_at: self.cut_off_at.take(),
             transcript: self.reset_transcript(),
             id: self.session_id.take(),
             session_is_new: self.session_is_new,

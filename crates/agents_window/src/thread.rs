@@ -1662,6 +1662,7 @@ struct PendingChoice {
     /// The last value the agent is known to run, to return to when it
     /// refuses this one.
     previous: SharedString,
+    previous_picked: Option<SharedString>,
     /// The agent has taken a newer value for the option, so the answer to
     /// this one no longer changes what is chosen.
     superseded: bool,
@@ -1780,8 +1781,8 @@ pub struct AgentThread {
     picked_model: Option<SharedString>,
     /// Which of the agent's messages the last thought chunk belonged to.
     thought_message_id: Option<String>,
-    /// Whether the last message was `/model`, which makes the change that follows the user's.
-    sent_model_command: bool,
+    /// What the last message gave to `/model`, which makes the change that follows the user's.
+    sent_model_command: Option<String>,
     queue: MessageQueue,
     /// What waited in the session the thread left last, until its owner stores it.
     left_messages: Vec<UserMessage>,
@@ -2018,7 +2019,7 @@ impl AgentThread {
             lost_prompt: None,
             picked_model: None,
             thought_message_id: None,
-            sent_model_command: false,
+            sent_model_command: None,
             queue: MessageQueue::default(),
             left_messages: Vec::new(),
             cut_off_at: None,
@@ -2584,6 +2585,7 @@ impl AgentThread {
         else {
             return;
         };
+        self.cut_off_at = None;
         self.last_turn_failed = false;
         let mut turn = RunningTurn::new(self.cost.as_ref(), MidTurnMessages::Join);
         turn.message = Some(message.clone());
@@ -2679,6 +2681,13 @@ impl AgentThread {
         let Some(mut turn) = self.turn.take() else {
             return;
         };
+        if let Some(asked) = self.sent_model_command.take()
+            && let Some(model) = self.current_model_if_called(&asked)
+            && self.picked_model.as_ref() != Some(&model)
+        {
+            self.picked_model = Some(model);
+            self.options_have_changed = true;
+        }
         let failed = response.is_err();
         self.followed_changes.fall_behind();
         self.last_turn_failed = failed;
@@ -3108,16 +3117,26 @@ impl AgentThread {
     }
 
     pub fn set_option(&mut self, option_id: &str, value: SharedString, cx: &mut Context<Self>) {
-        // Also when it is the one the agent changed to by itself, which is nothing to tell it.
-        if self.is_model_option(option_id) && self.picked_model.as_ref() != Some(&value) {
-            self.picked_model = Some(value.clone());
-            self.options_have_changed = true;
-            cx.notify();
-        }
-        if let Some(change) = self.change_option(option_id, value, None, cx) {
+        if let Some(change) = self.change_option(option_id, value.clone(), None, cx) {
             change.detach();
             self.auto_approve(cx);
             self.note_later_approval_mode();
+            return;
+        }
+        if !self.is_model_option(option_id) {
+            return;
+        }
+        let previous = self.choose(option_id, value.clone());
+        let mut changed = previous.is_some_and(|previous| previous != value);
+        // Also when it is the one the agent changed to by itself, which is nothing to tell it.
+        if self.picked_model.as_ref() != Some(&value) {
+            self.picked_model = Some(value);
+            self.options_have_changed = true;
+            changed = true;
+        }
+        if changed {
+            self.options_have_changed = true;
+            cx.notify();
         }
     }
 
@@ -3162,6 +3181,19 @@ impl AgentThread {
         }))
     }
 
+    /// The model in use, if it is the one that `/model` was sent with.
+    fn current_model_if_called(&self, asked: &str) -> Option<SharedString> {
+        let option = self.option(OptionCategory::Model)?;
+        let asked = asked.to_lowercase();
+        let is_asked = |name: &str| name.to_lowercase().contains(&asked);
+        let is_called = is_asked(&option.current)
+            || option
+                .choices
+                .iter()
+                .any(|choice| choice.value == option.current && is_asked(&choice.name));
+        is_called.then(|| option.current.clone())
+    }
+
     fn begin_option_change(
         &mut self,
         option_id: &str,
@@ -3174,7 +3206,8 @@ impl AgentThread {
         let option_id = option.id.clone();
         let request = self.option_request(option.source, option_id.clone(), value.clone())?;
         let previous = self.choose(&option_id, value.clone())?;
-        self.sent_model_command = false;
+        let previous_picked = self.picked_model.clone();
+        self.sent_model_command = None;
         if self.is_model_option(&option_id) {
             self.picked_model = Some(value.clone());
         }
@@ -3184,6 +3217,7 @@ impl AgentThread {
             option_id,
             value,
             previous,
+            previous_picked,
             superseded: false,
         });
         Some((self.option_changes, request))
@@ -3292,11 +3326,14 @@ impl AgentThread {
                     .iter_mut()
                     .find(|newer| newer.change > change && newer.option_id == choice.option_id)
                 {
-                    Some(newer) => newer.previous = choice.previous,
+                    Some(newer) => {
+                        newer.previous = choice.previous;
+                        newer.previous_picked = choice.previous_picked;
+                    }
                     None => {
                         if !choice.superseded {
                             if self.is_model_option(&choice.option_id) {
-                                self.picked_model = Some(choice.previous.clone());
+                                self.picked_model = choice.previous_picked;
                             }
                             self.choose(&choice.option_id, choice.previous);
                         }
@@ -3966,8 +4003,11 @@ impl AgentThread {
                 let before = model(self);
                 self.replace_config_options(&update.config_options);
                 let after = model(self);
-                if self.sent_model_command && before != after {
+                if let Some(asked) = &self.sent_model_command
+                    && (before != after || self.current_model_if_called(asked).is_some())
+                {
                     self.picked_model = after;
+                    self.sent_model_command = None;
                 }
                 self.auto_approve(cx);
                 cx.notify();

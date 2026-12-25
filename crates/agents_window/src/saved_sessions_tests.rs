@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use gpui::{Context, Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{Context, Focusable as _, Modifiers, TestAppContext, VisualTestContext, px, size};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use workspace::AppState;
@@ -1904,6 +1904,618 @@ async fn a_model_claude_code_switches_to_by_itself_is_not_remembered(cx: &mut Te
         thread.send("/model opus".into(), cx)
     });
     assert_eq!(models(&mut window), all("opus", "opus"));
+}
+
+fn config_options_with_model(model: &str) -> Value {
+    let mut options = recorded(Harness::ClaudeCode).1["configOptions"].clone();
+    if let Some(option) = options
+        .as_array_mut()
+        .and_then(|options| options.iter_mut().find(|option| option["id"] == "model"))
+    {
+        option["currentValue"] = json!(model);
+    }
+    options
+}
+
+fn lose_session(message: &Value, agent: &FakeAgentHandle) {
+    agent.send(json!({
+        "jsonrpc": "2.0",
+        "id": message["id"],
+        "error": {"code": -32002, "message": "Resource not found",
+            "data": {"sessionId": "session-1"}}
+    }));
+}
+
+fn focus_composer(window: &mut TestWindow) {
+    window.view.update_in(&mut window.cx, |this, window, cx| {
+        let session = this.active_session().expect("the session is shown");
+        let composer = session.view.read(cx).composer().clone();
+        let handle = composer.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+}
+
+#[gpui::test]
+async fn a_refused_model_choice_after_the_agent_switched_keeps_the_users_model(
+    cx: &mut TestAppContext,
+) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |message, agent| {
+        let id = &message["id"];
+        if method(message) == Some("session/set_config_option")
+            && message["params"]["value"] == "opus"
+        {
+            agent.fail(id, "opus is not available");
+            return true;
+        }
+        false
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.cx.run_until_parked();
+    window.click("thread-model-picker");
+    let_menu_open(&mut window);
+    window.click("model-choice-haiku");
+    window.cx.run_until_parked();
+    let models = |window: &mut TestWindow| {
+        let chosen = window.view.read_with(&window.cx, |this, cx| {
+            let session = this.active_session().expect("the session is shown");
+            let thread = session.thread.read(cx);
+            (
+                thread
+                    .option(OptionCategory::Model)
+                    .map(|option| option.current.to_string()),
+                thread.chosen_model().map(|model| model.to_string()),
+            )
+        });
+        let remembered = window.stored(&crate::model_key(Harness::ClaudeCode));
+        let restored = stored(window, id).and_then(|stored| {
+            stored
+                .choices
+                .iter()
+                .find(|choice| choice.option.as_ref() == "model")
+                .map(|choice| choice.value.to_string())
+        });
+        (chosen.0, chosen.1, remembered, restored)
+    };
+    assert_eq!(
+        models(&mut window),
+        (
+            Some("haiku".to_string()),
+            Some("haiku".to_string()),
+            Some("haiku".to_string()),
+            Some("haiku".to_string()),
+        )
+    );
+
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "config_option_update",
+            "configOptions": config_options_with_model("sonnet")}),
+    );
+    window.cx.run_until_parked();
+    assert_eq!(
+        models(&mut window),
+        (
+            Some("sonnet".to_string()),
+            Some("haiku".to_string()),
+            Some("haiku".to_string()),
+            Some("haiku".to_string()),
+        )
+    );
+
+    window.click("thread-model-picker");
+    let_menu_open(&mut window);
+    window.click("model-choice-opus");
+    window.cx.run_until_parked();
+    assert_eq!(
+        models(&mut window),
+        (
+            Some("sonnet".to_string()),
+            Some("haiku".to_string()),
+            Some("haiku".to_string()),
+            Some("haiku".to_string()),
+        )
+    );
+}
+
+#[gpui::test]
+async fn a_model_update_after_a_model_command_is_the_agents(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("session/set_config_option") => {
+                let value = message["params"]["value"].as_str().unwrap_or_default();
+                agent.respond(
+                    id,
+                    json!({"configOptions": config_options_with_model(value)}),
+                );
+                true
+            }
+            Some("session/prompt") if message["params"]["prompt"][0]["text"] == "/model opus" => {
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "config_option_update",
+                        "configOptions": config_options_with_model("opus")}),
+                );
+                true
+            }
+            _ => false,
+        }
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.cx.run_until_parked();
+    window.click("thread-model-picker");
+    let_menu_open(&mut window);
+    window.click("model-choice-haiku");
+    window.cx.run_until_parked();
+    focus_composer(&mut window);
+    window.type_text("/model opus");
+    window.press("enter");
+    window.cx.run_until_parked();
+    let models = |window: &mut TestWindow| {
+        let chosen = window.view.read_with(&window.cx, |this, cx| {
+            let session = this.active_session().expect("the session is shown");
+            let thread = session.thread.read(cx);
+            (
+                thread
+                    .option(OptionCategory::Model)
+                    .map(|option| option.current.to_string()),
+                thread.chosen_model().map(|model| model.to_string()),
+            )
+        });
+        let remembered = window.stored(&crate::model_key(Harness::ClaudeCode));
+        let restored = stored(window, id).and_then(|stored| {
+            stored
+                .choices
+                .iter()
+                .find(|choice| choice.option.as_ref() == "model")
+                .map(|choice| choice.value.to_string())
+        });
+        (chosen.0, chosen.1, remembered, restored)
+    };
+    assert_eq!(
+        models(&mut window),
+        (
+            Some("opus".to_string()),
+            Some("opus".to_string()),
+            Some("opus".to_string()),
+            Some("opus".to_string()),
+        )
+    );
+
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "config_option_update",
+            "configOptions": config_options_with_model("sonnet")}),
+    );
+    window.cx.run_until_parked();
+    assert_eq!(
+        models(&mut window),
+        (
+            Some("sonnet".to_string()),
+            Some("opus".to_string()),
+            Some("opus".to_string()),
+            Some("opus".to_string()),
+        )
+    );
+}
+
+#[gpui::test]
+async fn a_model_command_for_the_active_model_is_remembered(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let commands = Mutex::new(0u8);
+    let pending = Arc::new(Mutex::new(None::<Value>));
+    let launcher = agent(Harness::ClaudeCode, {
+        let pending = pending.clone();
+        move |message, agent| match method(message) {
+            Some("session/prompt") if message["params"]["prompt"][0]["text"] == "/model sonnet" => {
+                let mut commands = commands.lock();
+                *commands += 1;
+                if *commands == 1 {
+                    agent.update(
+                        "session-1",
+                        json!({"sessionUpdate": "config_option_update",
+                            "configOptions": config_options_with_model("sonnet")}),
+                    );
+                    *pending.lock() = Some(message["id"].clone());
+                } else {
+                    agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+                }
+                true
+            }
+            _ => false,
+        }
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.cx.run_until_parked();
+    let models = |window: &mut TestWindow| {
+        let chosen = window.view.read_with(&window.cx, |this, cx| {
+            let session = this.active_session().expect("the session is shown");
+            let thread = session.thread.read(cx);
+            (
+                thread
+                    .option(OptionCategory::Model)
+                    .map(|option| option.current.to_string()),
+                thread.chosen_model().map(|model| model.to_string()),
+            )
+        });
+        let remembered = window.stored(&crate::model_key(Harness::ClaudeCode));
+        let restored = stored(window, id).and_then(|stored| {
+            stored
+                .choices
+                .iter()
+                .find(|choice| choice.option.as_ref() == "model")
+                .map(|choice| choice.value.to_string())
+        });
+        (chosen.0, chosen.1, remembered, restored)
+    };
+
+    window.click("thread-model-picker");
+    let_menu_open(&mut window);
+    window.click("model-choice-haiku");
+    window.cx.run_until_parked();
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "config_option_update",
+            "configOptions": config_options_with_model("sonnet")}),
+    );
+    window.cx.run_until_parked();
+    focus_composer(&mut window);
+    window.type_text("/model sonnet");
+    window.press("enter");
+    window.cx.run_until_parked();
+    assert_eq!(
+        models(&mut window),
+        (
+            Some("sonnet".to_string()),
+            Some("sonnet".to_string()),
+            Some("sonnet".to_string()),
+            Some("sonnet".to_string()),
+        ),
+        "the update carries the active model the user picked"
+    );
+    let prompt = pending.lock().take().expect("the command waits");
+    launcher
+        .agent()
+        .respond(&prompt, json!({"stopReason": "end_turn"}));
+    window.cx.run_until_parked();
+
+    window.click("thread-model-picker");
+    let_menu_open(&mut window);
+    window.click("model-choice-haiku");
+    window.cx.run_until_parked();
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "config_option_update",
+            "configOptions": config_options_with_model("sonnet")}),
+    );
+    window.cx.run_until_parked();
+    focus_composer(&mut window);
+    window.type_text("/model sonnet");
+    window.press("enter");
+    window.cx.run_until_parked();
+    assert_eq!(
+        models(&mut window),
+        (
+            Some("sonnet".to_string()),
+            Some("sonnet".to_string()),
+            Some("sonnet".to_string()),
+            Some("sonnet".to_string()),
+        ),
+        "the end of the command's turn keeps the active model the user picked"
+    );
+}
+
+#[gpui::test]
+async fn a_model_command_the_agent_does_not_know_picks_nothing(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |message, agent| {
+        if message["params"]["prompt"][0]["text"] == "/model unheard-of" {
+            agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+            return true;
+        }
+        false
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.cx.run_until_parked();
+    window.click("thread-model-picker");
+    let_menu_open(&mut window);
+    window.click("model-choice-haiku");
+    window.cx.run_until_parked();
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "config_option_update",
+            "configOptions": config_options_with_model("sonnet")}),
+    );
+    window.cx.run_until_parked();
+    focus_composer(&mut window);
+    window.type_text("/model unheard-of");
+    window.press("enter");
+    window.cx.run_until_parked();
+    let thread = session_thread(&window, id);
+    thread.read_with(&window.cx, |thread, _| {
+        assert_eq!(thread.chosen_model().as_deref(), Some("haiku"));
+    });
+}
+
+#[gpui::test]
+async fn a_failed_switch_gives_back_the_model_that_was_picked(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("session/set_config_option") => {
+                let value = message["params"]["value"].as_str().unwrap_or_default();
+                agent.respond(
+                    id,
+                    json!({"configOptions": config_options_with_model(value)}),
+                );
+                true
+            }
+            Some("session/load") => {
+                agent.respond(id, json!({}));
+                true
+            }
+            _ => false,
+        }
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.cx.run_until_parked();
+    window.click("thread-model-picker");
+    let_menu_open(&mut window);
+    window.click("model-choice-haiku");
+    window.cx.run_until_parked();
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "config_option_update",
+            "configOptions": config_options_with_model("sonnet")}),
+    );
+    window.cx.run_until_parked();
+    let thread = session_thread(&window, id);
+    let checks = Arc::new(Mutex::new(0u32));
+    let running_checks = checks.clone();
+    thread.update(&mut window.cx, |thread, _| {
+        thread.set_show_running_session(move |_, _| {
+            let mut checks = running_checks.lock();
+            *checks += 1;
+            *checks > 1
+        });
+    });
+    thread.update(&mut window.cx, |thread, cx| {
+        thread.resume_session(
+            thread::sessions::PastSession {
+                id: "earlier".into(),
+                cwd: PathBuf::from("/code/app"),
+                title: Some("Earlier".into()),
+                updated_at: None,
+            },
+            cx,
+        )
+    });
+    window.cx.run_until_parked();
+    thread.read_with(&window.cx, |thread, _| {
+        assert_eq!(thread.session_id(), Some("session-1"));
+        assert_eq!(
+            thread
+                .option(OptionCategory::Model)
+                .map(|option| option.current.to_string()),
+            Some("sonnet".to_string())
+        );
+        assert_eq!(thread.chosen_model().as_deref(), Some("haiku"));
+    });
+    assert_eq!(
+        window.stored(&crate::model_key(Harness::ClaudeCode)),
+        Some("haiku".to_string())
+    );
+    let restored = stored(&window, id).and_then(|stored| {
+        stored
+            .choices
+            .iter()
+            .find(|choice| choice.option.as_ref() == "model")
+            .map(|choice| choice.value.to_string())
+    });
+    assert_eq!(restored.as_deref(), Some("haiku"));
+}
+
+#[gpui::test]
+async fn a_message_that_failed_twice_is_kept_for_retry_after_the_agent_closes(
+    cx: &mut TestAppContext,
+) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |message, agent| {
+        if method(message) == Some("session/prompt")
+            && message["params"]["prompt"][0]["text"] == "fix"
+        {
+            lose_session(message, agent);
+            return true;
+        }
+        false
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let _id = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.type_text("fix");
+    window.press("enter");
+    window.cx.run_until_parked();
+    assert!(
+        matches!(status(&window), Some(ThreadStatus::Failed(_))),
+        "{:?}",
+        status(&window)
+    );
+    launcher.agent().exit();
+    window.cx.run_until_parked();
+    assert!(matches!(status(&window), Some(ThreadStatus::Closed(_))));
+    window.click("retry-session");
+    window.cx.run_until_parked();
+    window.draw();
+    window.view.read_with(&window.cx, |this, cx| {
+        let session = this.active_session().expect("the session is shown");
+        let thread = session.thread.read(cx);
+        let queued: Vec<_> = thread
+            .queue()
+            .iter()
+            .map(|queued| queued.message.text.to_string())
+            .collect();
+        assert_eq!(queued, ["fix"]);
+    });
+    window.expect_bounds("thread-queue-item-0");
+}
+
+#[gpui::test]
+async fn a_model_chosen_while_the_agent_is_stopped_shows_and_reaches_the_next_start(
+    cx: &mut TestAppContext,
+) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |message, _| {
+        method(message) == Some("session/prompt")
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    assert!(matches!(
+        status(&window),
+        Some(ThreadStatus::Working { .. })
+    ));
+    window.click("stop-turn");
+    window.cx.executor().advance_clock(Duration::from_secs(10));
+    window.cx.run_until_parked();
+    window.click("stop-turn");
+    window.cx.run_until_parked();
+    assert!(matches!(status(&window), Some(ThreadStatus::Closed(_))));
+
+    window.click("thread-model-picker");
+    let_menu_open(&mut window);
+    window.click("model-choice-opus");
+    window.cx.run_until_parked();
+    window.draw();
+    let thread = session_thread(&window, id);
+    thread.read_with(&window.cx, |thread, _| {
+        assert_eq!(
+            thread
+                .option(OptionCategory::Model)
+                .map(|option| option.current.to_string()),
+            Some("opus".to_string()),
+            "the footer shows the chosen model"
+        );
+        assert_eq!(thread.chosen_model().as_deref(), Some("opus"));
+    });
+    assert_eq!(
+        window.stored(&crate::model_key(Harness::ClaudeCode)),
+        Some("opus".to_string())
+    );
+    let restored = stored(&window, id).and_then(|stored| {
+        stored
+            .choices
+            .iter()
+            .find(|choice| choice.option.as_ref() == "model")
+            .map(|choice| choice.value.to_string())
+    });
+    assert_eq!(restored.as_deref(), Some("opus"));
+
+    window.click("retry-session");
+    window.cx.run_until_parked();
+    let choices = requests(&launcher, "session/set_config_option");
+    assert!(
+        choices
+            .iter()
+            .any(|params| params["configId"] == "model" && params["value"] == "opus"),
+        "{choices:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_lost_session_that_cannot_be_loaded_shows_its_failure_once(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |message, agent| {
+        match method(message) {
+            Some("session/prompt") if message["params"]["prompt"][0]["text"] == "fix" => {
+                lose_session(message, agent);
+                true
+            }
+            Some("session/load") => {
+                agent.fail(&message["id"], "the file is gone");
+                true
+            }
+            _ => false,
+        }
+    });
+    let mut window = open(app_state, launcher, cx);
+    let id = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.type_text("fix");
+    window.press("enter");
+    window.cx.run_until_parked();
+    assert!(
+        matches!(&status(&window), Some(ThreadStatus::Failed(reason))
+            if reason.contains("the file is gone")),
+        "{:?}",
+        status(&window)
+    );
+    let thread = session_thread(&window, id);
+    thread.read_with(&window.cx, |thread, _| {
+        let notices: Vec<_> = thread
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::Notice {
+                    text,
+                    is_error: true,
+                } if text.contains("the file is gone") => Some(text.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            notices.is_empty(),
+            "the failure card shows the reason, not a notice too: {notices:?}"
+        );
+    });
+    window.draw();
+    window.expect_bounds("thread-failure");
+    window.expect_bounds("retry-session");
+    window.expect_bounds("copy-failure");
 }
 
 #[gpui::test]
