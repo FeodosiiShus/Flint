@@ -14584,7 +14584,7 @@ mod tests {
         for path_count in [100, 1_000] {
             let most_paths = most_paths(path_count).await;
             assert!(
-                most_paths.is_some_and(|count| count <= MAX_PATHS_IN_STATUS_UPDATE && count < 100),
+                most_paths.is_some_and(|count| count < 100),
                 "git was given {most_paths:?} of {path_count} paths"
             );
         }
