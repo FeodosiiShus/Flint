@@ -969,11 +969,12 @@ impl AgentsSidebar {
                 .into_any_element()
         };
         let status = if header.has_running_sessions {
-            Some(
+            Some((
+                "running",
                 ActivityIndicator::new(ActivityIndicatorKind::Running)
                     .size(IconSize::XSmall)
                     .into_any_element(),
-            )
+            ))
         } else if header.waiting_session_count > 0 {
             let message = if header.waiting_session_count == 1 {
                 "1 session is waiting for you".to_string()
@@ -983,7 +984,8 @@ impl AgentsSidebar {
                     header.waiting_session_count
                 )
             };
-            Some(
+            Some((
+                "waiting",
                 div()
                     .id(waiting_id)
                     .child(
@@ -993,17 +995,25 @@ impl AgentsSidebar {
                     )
                     .tooltip(Tooltip::text(message))
                     .into_any_element(),
-            )
+            ))
         } else if header.has_notifications {
-            Some(
+            Some((
+                "finished",
                 Icon::new(IconName::Check)
                     .size(IconSize::XSmall)
                     .color(Color::Success)
                     .into_any_element(),
-            )
+            ))
         } else {
             None
         };
+        let status = status.filter(|_| is_collapsed).map(|(mark, icon)| {
+            let selector = format!("{prefix}agent-project-{mark}-{path}");
+            div()
+                .flex_none()
+                .debug_selector(move || selector)
+                .child(icon)
+        });
         let fills = row_fills(cx);
         let focus_border = colors.panel_focused_border;
 
@@ -1037,7 +1047,7 @@ impl AgentsSidebar {
                     .flex_1()
                     .gap_1()
                     .child(label)
-                    .children(status.filter(|_| is_collapsed))
+                    .children(status)
                     .when(!has_filter, |this| {
                         this.child(
                             div()

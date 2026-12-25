@@ -1005,6 +1005,35 @@ fn a_message_sent_while_a_session_opens_waits_for_it() {
 }
 
 #[test]
+fn a_message_sent_while_a_session_opens_stays_there_if_it_cannot_start() {
+    run(SEEDS, async |cx| {
+        let loads = Arc::default();
+        let (mut window, id) = with_stored_session(&loads, cx).await;
+        let fs = window.app_state.fs.clone();
+        fs.remove_dir(
+            Path::new("/code/app"),
+            fs::RemoveOptions {
+                recursive: true,
+                ignore_if_not_exists: false,
+            },
+        )
+        .await
+        .expect("the folder can be deleted");
+        press(&mut window.cx, "cmd-}");
+        for keystroke in ["h", "i", "enter", "y", "o"] {
+            press(&mut window.cx, keystroke);
+        }
+        settle(&mut window);
+        assert_eq!(window.active(), Some(id));
+        assert_eq!(
+            sent_and_written(&window),
+            (Some("other work".into()), "hi\nyo".into()),
+            "nobody takes the message"
+        );
+    });
+}
+
+#[test]
 fn what_is_pasted_while_a_session_opens_goes_with_the_message() {
     run(SEEDS, async |cx| {
         let loads = Arc::default();
