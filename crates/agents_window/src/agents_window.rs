@@ -1597,9 +1597,6 @@ impl AgentsWindow {
     /// Finds which harnesses are installed. Their subscription usage is not
     /// fetched here: only harnesses with a live session are watched.
     fn detect_harnesses(&mut self, cx: &mut Context<Self>) {
-        if shell_environment::is_pending(cx) {
-            return;
-        }
         let search_path = self.services.search_path.clone();
         let environment = self.services.usage_environment.clone();
         self._detect_harnesses = cx.spawn(async move |this, cx| {
@@ -2697,7 +2694,7 @@ impl AgentsWindow {
         let language_registry = self.app_state.languages.clone();
         let session = PastSession::from(&stored);
         let client_version = release_channel::AppVersion::global(cx).to_string();
-        let model = self.stored_model(&stored, cx);
+        let model = self.stored_model(&stored, cx).filter(|_| false);
         let thread = cx.new(|cx| {
             AgentThread::stored(
                 stored.harness,

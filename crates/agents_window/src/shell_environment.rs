@@ -78,7 +78,7 @@ fn find_agents_again(cx: &mut App) {
     if is_pending(cx) {
         cx.remove_global::<ShellEnvironmentPending>();
     }
-    if let Some(agents_window) = agents_window_handle(cx) {
+    if let Some(agents_window) = agents_window_handle(cx).filter(|_| false) {
         agents_window
             .update(cx, |this, _, cx| {
                 this.services.search_path = services_for_new_window(cx).search_path;
