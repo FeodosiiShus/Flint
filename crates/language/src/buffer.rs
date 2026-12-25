@@ -210,6 +210,14 @@ pub enum ParseStatus {
     Parsing,
 }
 
+/// The language of a buffer with the syntax that was parsed for it.
+pub struct ParsedLanguage {
+    language: Arc<Language>,
+    language_registry: Option<Arc<LanguageRegistry>>,
+    syntax: SyntaxSnapshot,
+    version: clock::Global,
+}
+
 struct BufferBranchState {
     base_buffer: Entity<Buffer>,
     merged_operations: Vec<Lamport>,
@@ -1683,6 +1691,27 @@ impl Buffer {
     /// Assign a language to the buffer, blocking for up to 1ms to reparse the buffer.
     pub fn set_language(&mut self, language: Option<Arc<Language>>, cx: &mut Context<Self>) {
         self.set_language_(language, true, cx);
+    }
+
+    /// Assign the language and the syntax of another buffer with the same text, see
+    /// [`BufferSnapshot::syntax_for_same_text`].
+    pub fn set_parsed_language(&mut self, parsed: ParsedLanguage, cx: &mut Context<Self>) {
+        if self.version() != parsed.version {
+            return;
+        }
+        let language_changed = self.language.as_ref() != Some(&parsed.language);
+        if let Some(language_registry) = parsed.language_registry {
+            self.set_language_registry(language_registry);
+        }
+        self.non_text_state_update_count += 1;
+        let old_language = self.language.replace(parsed.language);
+        self.refresh_resolved_settings(cx);
+        self.reparse = None;
+        self.did_finish_parsing(parsed.syntax, None, false, cx);
+        if language_changed {
+            let has_fresh_language = old_language.is_none_or(|old| old == *PLAIN_TEXT);
+            cx.emit(BufferEvent::LanguageChanged(has_fresh_language));
+        }
     }
 
     #[ztracing::instrument(skip_all)]
@@ -4010,6 +4039,25 @@ const IMPORT_NODE_KINDS: &[&str] = &[
 ];
 
 impl BufferSnapshot {
+    /// Returns the syntax of this buffer for `other_text`, a buffer with the same text, so that it
+    /// doesn't have to be parsed again. Returns `None` while this buffer is still being parsed.
+    pub fn syntax_for_same_text(
+        &self,
+        language_registry: Option<Arc<LanguageRegistry>>,
+        other_text: &text::BufferSnapshot,
+    ) -> Option<ParsedLanguage> {
+        let language = self.language.clone()?;
+        if self.syntax.root_language()? != language {
+            return None;
+        }
+        Some(ParsedLanguage {
+            language,
+            language_registry,
+            syntax: self.syntax.for_same_text(&self.text, other_text)?,
+            version: other_text.version().clone(),
+        })
+    }
+
     /// Returns [`IndentSize`] for a given line that respects user settings and
     /// language preferences.
     pub fn indent_size_for_line(&self, row: u32) -> IndentSize {

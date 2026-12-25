@@ -109,6 +109,8 @@ pub use server_activation::{
     InstalledPackage, ProjectFit, ServerActivationRule, ServerProjectFit, find_installed_package,
     installed_package_in, package_resolution_directories,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use syntax_map::PARSED_BYTES;
 pub use syntax_map::{
     OwnedSyntaxLayer, SyntaxLayer, SyntaxMapMatches, ToTreeSitterPoint, TreeSitterOptions,
 };
