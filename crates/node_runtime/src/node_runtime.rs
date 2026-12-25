@@ -60,6 +60,7 @@ struct NodeRuntimeState {
     shell_env_loaded: Shared<oneshot::Receiver<()>>,
     download_retry_delay: Duration,
     retry_download_at: Option<Instant>,
+    install_locks: HashMap<PathBuf, Arc<Mutex<()>>>,
 }
 
 /// Several language servers ask for Node.js at once. While it can't be downloaded, they get the
@@ -80,6 +81,7 @@ impl NodeRuntime {
             shell_env_loaded: shell_env_loaded.unwrap_or(oneshot::channel().1).shared(),
             download_retry_delay: DOWNLOAD_RETRY_DELAY,
             retry_download_at: None,
+            install_locks: HashMap::default(),
         })))
     }
 
@@ -92,6 +94,7 @@ impl NodeRuntime {
             shell_env_loaded: oneshot::channel().1.shared(),
             download_retry_delay: DOWNLOAD_RETRY_DELAY,
             retry_download_at: None,
+            install_locks: HashMap::default(),
         })))
     }
 
@@ -233,8 +236,27 @@ impl NodeRuntime {
         args: &[&str],
     ) -> Result<Output> {
         let http = self.0.lock().await.http.clone();
-        self.instance()
-            .await
+        let instance = self.instance().await;
+        // Of two installs that run in one directory at once, only the packages of the last one
+        // stay in its `package.json`, and the next install removes the others.
+        let install_lock = match directory {
+            Some(directory) if subcommand == "install" => {
+                let mut state = self.0.lock().await;
+                Some(
+                    state
+                        .install_locks
+                        .entry(directory.to_path_buf())
+                        .or_default()
+                        .clone(),
+                )
+            }
+            _ => None,
+        };
+        let _install_guard = match &install_lock {
+            Some(install_lock) => Some(install_lock.lock().await),
+            None => None,
+        };
+        instance
             .run_npm_subcommand(directory, http.proxy(), subcommand, args)
             .await
     }
