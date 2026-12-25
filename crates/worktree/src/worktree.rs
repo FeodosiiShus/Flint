@@ -3990,12 +3990,18 @@ async fn build_gitignore(abs_path: &Path, fs: &dyn Fs) -> Result<Gitignore> {
 
 async fn build_gitignore_with_root(abs_path: &Path, root: &Path, fs: &dyn Fs) -> Result<Gitignore> {
     let contents = fs
-        .load(abs_path)
+        .load_bytes(abs_path)
         .await
         .with_context(|| format!("failed to load gitignore file at {}", abs_path.display()))?;
+    // Like Git, skip a byte order mark and only the lines that make no sense: losing all rules
+    // would show and index everything that the other lines ignore.
+    let contents = String::from_utf8_lossy(&contents);
+    let contents = contents.strip_prefix('\u{feff}').unwrap_or(&contents);
     let mut builder = GitignoreBuilder::new(root);
     for line in contents.lines() {
-        builder.add_line(Some(abs_path.into()), line)?;
+        if let Err(error) = builder.add_line(Some(abs_path.into()), line) {
+            log::warn!("skipping a line of {}: {error}", abs_path.display());
+        }
     }
     Ok(builder.build()?)
 }
