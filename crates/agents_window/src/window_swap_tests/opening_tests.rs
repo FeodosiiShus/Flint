@@ -221,6 +221,11 @@ async fn the_window_never_draws_the_start_page_before_the_last_session(cx: &mut 
         agents.debug_bounds("start-agent-session").is_none(),
         "not even while it was hidden"
     );
+    let row = crate::saved_sessions_tests::row(left.session);
+    assert!(
+        agents.debug_bounds(row.leak()).is_some(),
+        "the list of sessions is there as well"
+    );
 }
 
 /// The conversation went on after it was read ahead.
