@@ -6896,6 +6896,94 @@ pub mod tests {
     }
 
     #[gpui::test]
+    async fn test_undo_of_replace_all_restores_every_file_and_keeps_unsaved_edits(
+        cx: &mut TestAppContext,
+    ) {
+        const FILES: usize = 30;
+        init_test(cx);
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.autosave = Some(settings::AutosaveSetting::Off);
+                });
+            });
+        });
+        let paths = (0..FILES)
+            .map(|index| format!("{}/{index:02}.txt", path!("/dir")))
+            .collect::<Vec<_>>();
+        let paths = paths.iter().map(String::as_str).collect::<Vec<_>>();
+        let on_disk = (0..FILES)
+            .map(|index| format!("old {index}\n{}middle\nold", "line\n".repeat(index)))
+            .collect::<Vec<_>>();
+        let tree = on_disk
+            .iter()
+            .enumerate()
+            .map(|(index, text)| (format!("{index:02}.txt"), json!(text)))
+            .collect::<serde_json::Map<_, _>>();
+        let SearchBarTest {
+            project,
+            search_view,
+            cx,
+            ..
+        } = &mut setup_search_bar_test(tree.into(), cx).await;
+
+        let mut buffers = Vec::new();
+        for path in &paths {
+            let buffer = project
+                .update(cx, |project, cx| project.open_local_buffer(path, cx))
+                .await
+                .unwrap();
+            buffers.push(buffer);
+        }
+        for index in [0, 7, FILES - 1] {
+            buffers[index].update(cx, |buffer, cx| {
+                buffer.edit([(0..0, "unsaved old text\n")], None, cx);
+                // The replacement comes later than the typed text, not in the same moment.
+                buffer.finalize_last_transaction();
+            });
+        }
+        let texts = |cx: &mut VisualTestContext| {
+            buffers
+                .iter()
+                .map(|buffer| buffer.read_with(cx, |buffer, _| buffer.text()))
+                .collect::<Vec<_>>()
+        };
+        let before = texts(cx);
+        let replaced = before
+            .iter()
+            .map(|text| text.replace("old", "newer"))
+            .collect::<Vec<_>>();
+
+        set_search_inputs(search_view, "old", "newer", "", cx);
+        search_view.update(cx, |view, cx| view.search(SearchMode::Manual, cx));
+        cx.run_until_parked();
+        dispatch_replace_all(search_view, cx);
+        cx.run_until_parked();
+        pretty_assertions::assert_eq!(texts(cx), replaced);
+
+        let results_editor = search_view.read_with(cx, |view, _| view.results_editor.clone());
+        results_editor.update_in(cx, |editor, window, cx| {
+            editor.undo(&editor::actions::Undo, window, cx)
+        });
+        cx.run_until_parked();
+        pretty_assertions::assert_eq!(texts(cx), before);
+        pretty_assertions::assert_eq!(read_files(project, &paths, cx).await, on_disk);
+
+        results_editor.update_in(cx, |editor, window, cx| {
+            editor.redo(&editor::actions::Redo, window, cx)
+        });
+        cx.run_until_parked();
+        pretty_assertions::assert_eq!(texts(cx), replaced);
+
+        results_editor.update_in(cx, |editor, window, cx| {
+            editor.undo(&editor::actions::Undo, window, cx)
+        });
+        cx.run_until_parked();
+        save_search_results(project, search_view, cx).await;
+        pretty_assertions::assert_eq!(read_files(project, &paths, cx).await, before);
+    }
+
+    #[gpui::test]
     async fn test_replace_all_uses_the_filters_on_screen(cx: &mut TestAppContext) {
         init_test(cx);
         let SearchBarTest {

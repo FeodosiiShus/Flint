@@ -1,5 +1,11 @@
 mod anchor;
 #[cfg(test)]
+thread_local! {
+    /// How many excerpts [`MultiBufferSnapshot::excerpt_boundaries_in_range`] looked at.
+    static VISITED_BOUNDARIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod multi_buffer_tests;
 mod path_key;
 mod transaction;
@@ -5653,8 +5659,14 @@ impl MultiBufferSnapshot {
                 }
 
                 let (next_excerpt, next_range) = cursor.fetch_excerpt_with_range()?;
+                #[cfg(test)]
+                VISITED_BOUNDARIES.with(|count| count.set(count.get() + 1));
                 cursor.next_excerpt_forwards();
                 if !bounds.contains(&next_range.start.key) {
+                    // Every later excerpt starts after the range too, and there can be thousands.
+                    if next_range.start.key >= start_offset {
+                        return None;
+                    }
                     prev_excerpt = Some(next_excerpt);
                     continue;
                 }
