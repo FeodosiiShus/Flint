@@ -6131,18 +6131,16 @@ impl EditorElement {
                                     if is_symbol_occurrences {
                                         color.fade_out(0.5);
                                     }
-                                    let marker_row_ranges = background_ranges.iter().map(|range| {
-                                        let display_start = range
-                                            .start
-                                            .to_display_point(&snapshot.display_snapshot);
-                                        let display_end =
-                                            range.end.to_display_point(&snapshot.display_snapshot);
-                                        ColoredRange {
-                                            start: display_start.row(),
-                                            end: display_end.row(),
-                                            color,
-                                        }
-                                    });
+                                    let marker_row_ranges = scrollbar_layout.marker_row_ranges(
+                                        background_ranges,
+                                        color,
+                                        &snapshot.display_snapshot,
+                                        |anchor| {
+                                            anchor
+                                                .to_display_point(&snapshot.display_snapshot)
+                                                .row()
+                                        },
+                                    );
                                     marker_quads.extend(scrollbar_layout.marker_quads_for_ranges(
                                         marker_row_ranges,
                                         ScrollbarMarkerLane::Wide,
@@ -10326,6 +10324,58 @@ impl ScrollbarLayout {
             .is_some_and(|bounds| bounds.contains(position))
     }
 
+    /// Returns the rows of the markers for `ranges`, which are sorted and don't overlap.
+    ///
+    /// Finding the display row of a position is slow, and in a long file with many matches most
+    /// markers end up on the same pixels. So ranges that [`Self::marker_quads_for_ranges`] would
+    /// merge into the marker before them are skipped with a binary search.
+    fn marker_row_ranges(
+        &self,
+        ranges: &[Range<Anchor>],
+        color: Hsla,
+        snapshot: &DisplaySnapshot,
+        mut display_row: impl FnMut(&Anchor) -> DisplayRow,
+    ) -> Vec<ColoredRange<DisplayRow>> {
+        let ScrollbarMarkerLaneGeometry {
+            min_height,
+            max_height,
+            ..
+        } = ScrollbarMarkerLane::Wide.geometry(self.hitbox.size.width);
+        let marker_height = self.text_unit_size.max(min_height).min(max_height);
+        let max_row = snapshot.max_point().row();
+        let buffer_snapshot = snapshot.buffer_snapshot();
+
+        let mut rows = Vec::new();
+        let mut remaining = ranges;
+        while let Some((range, rest)) = remaining.split_first() {
+            remaining = rest;
+            let start = display_row(&range.start);
+            let mut end = display_row(&range.end);
+            loop {
+                // Every range that starts above this row touches the marker.
+                let covered_rows = ((end.as_f64() as f32 * self.text_unit_size + marker_height)
+                    / self.text_unit_size)
+                    .floor() as u32;
+                let row = DisplayRow(covered_rows);
+                let covered_count = if row > max_row {
+                    remaining.len()
+                } else {
+                    let row_start = DisplayPoint::new(row, 0).to_offset(snapshot, Bias::Left);
+                    remaining
+                        .partition_point(|range| range.start.to_offset(buffer_snapshot) < row_start)
+                };
+                let (covered, rest) = remaining.split_at(covered_count);
+                let Some(last_covered) = covered.last() else {
+                    break;
+                };
+                remaining = rest;
+                end = end.max(display_row(&last_covered.end));
+            }
+            rows.push(ColoredRange { start, end, color });
+        }
+        rows
+    }
+
     fn marker_quads_for_ranges(
         &self,
         row_ranges: impl IntoIterator<Item = ColoredRange<DisplayRow>>,
@@ -13846,5 +13896,125 @@ mod tests {
             },
             "cursor positions stay exactly 2 px tall"
         );
+    }
+
+    #[gpui::test]
+    fn test_scrollbar_markers_of_many_matches_convert_few_positions(cx: &mut TestAppContext) {
+        const LINES: u32 = 20_000;
+        init_test(cx, |_| {});
+        let window = cx.add_window(|window, cx| {
+            let text = "match match\n".repeat(LINES as usize);
+            let mut editor =
+                Editor::for_multibuffer(MultiBuffer::build_simple(&text, cx), None, window, cx);
+            // Folded matches share a display row.
+            editor.fold_ranges(
+                vec![Point::new(100, 3)..Point::new(4_000, 3)],
+                false,
+                window,
+                cx,
+            );
+            editor
+        });
+        let snapshot = window
+            .update(cx, |editor, window, cx| editor.snapshot(window, cx))
+            .unwrap()
+            .display_snapshot;
+        let buffer = snapshot.buffer_snapshot();
+        let ranges_in = |rows: &mut dyn Iterator<Item = u32>| {
+            rows.flat_map(|row| [0, 6].map(|column| (row, column)))
+                .map(|(row, column)| {
+                    buffer.anchor_after(Point::new(row, column))
+                        ..buffer.anchor_before(Point::new(row, column + 5))
+                })
+                .collect::<Vec<_>>()
+        };
+        let display_row = |anchor: &Anchor| anchor.to_display_point(&snapshot).row();
+        let color = Hsla::black();
+        let track_height = px(800.);
+
+        for (name, ranges, unit) in [
+            (
+                "every line",
+                ranges_in(&mut (0..LINES)),
+                track_height / LINES as f32,
+            ),
+            (
+                "clusters",
+                ranges_in(&mut (0..LINES).filter(|row| row % 1_000 < 300)),
+                track_height / LINES as f32,
+            ),
+            (
+                "a short document",
+                ranges_in(&mut (0..90).step_by(7)),
+                px(20.),
+            ),
+            ("nothing", Vec::new(), px(20.)),
+        ] {
+            let scrollbar = ScrollbarLayout {
+                hitbox: placeholder_hitbox(),
+                visible_range: 0.0..10.0,
+                text_unit_size: unit,
+                thumb_bounds: None,
+                thumb_state: ScrollbarThumbState::Idle,
+            };
+            let all_rows = ranges.iter().map(|range| ColoredRange {
+                start: display_row(&range.start),
+                end: display_row(&range.end),
+                color,
+            });
+            let expected = scrollbar.marker_quads_for_ranges(all_rows, ScrollbarMarkerLane::Wide);
+
+            let mut converted = 0;
+            let rows = scrollbar.marker_row_ranges(&ranges, color, &snapshot, |anchor| {
+                converted += 1;
+                display_row(anchor)
+            });
+            let markers = scrollbar.marker_quads_for_ranges(rows, ScrollbarMarkerLane::Wide);
+
+            assert_eq!(
+                markers.iter().map(|quad| quad.bounds).collect::<Vec<_>>(),
+                expected.iter().map(|quad| quad.bounds).collect::<Vec<_>>(),
+                "{name}"
+            );
+            assert!(
+                converted <= 2_000,
+                "converted {converted} positions of {} ranges for {name}",
+                ranges.len()
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn test_highlighting_the_same_ranges_keeps_the_scrollbar_markers(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let window = cx.add_window(|window, cx| {
+            Editor::for_multibuffer(MultiBuffer::build_simple("one two", cx), None, window, cx)
+        });
+        window
+            .update(cx, |editor, _, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let word = |start, end| {
+                    snapshot.anchor_after(Point::new(0, start))
+                        ..snapshot.anchor_before(Point::new(0, end))
+                };
+                let key = HighlightKey::BufferSearchHighlights;
+                let color_of_first = |editor: &Editor, cx: &App| {
+                    let (color, _) = &editor.background_highlights[&key];
+                    color(&0, cx.theme())
+                };
+
+                let ranges = [word(0, 3), word(4, 7)];
+                editor.highlight_background(key, &ranges, |_, _| Hsla::black(), cx);
+                assert!(editor.scrollbar_marker_state.dirty);
+
+                editor.scrollbar_marker_state.dirty = false;
+                editor.highlight_background(key, &ranges, |_, _| Hsla::white(), cx);
+                assert!(!editor.scrollbar_marker_state.dirty);
+                assert_eq!(color_of_first(editor, cx), Hsla::white());
+
+                editor.highlight_background(key, &ranges[..1], |_, _| Hsla::white(), cx);
+                assert!(editor.scrollbar_marker_state.dirty);
+            })
+            .unwrap();
     }
 }
