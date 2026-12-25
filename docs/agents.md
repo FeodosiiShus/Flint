@@ -97,13 +97,33 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 
 The files and pictures also work on the page where you start a session. The lists behind `/`, `@`, `$` and `^` need a running agent.
 
+## Choose a model with `/model`
+
+In an omp session, `/model` or `/models`, or Models… in the ⋯ menu, opens a card above the message field. It has two tabs:
+
+- **Main model**: the model of this session and of new ones.
+- **Subagents**: the model of the agents that omp's `task` tool starts. `Same as the main model` removes your choice. Some of omp's agents name a model of their own: the card says which, and leads to Task agents, where you can change it.
+
+Type to search, move with the arrows, and press `Enter` to take the model or `Esc` to close. `←` and `→` change the provider while the search field is empty, and `Tab` switches between the two tabs.
+
+With a model name, such as `/model opus`, the command goes to omp. In sessions of the other agents, `/model` opens the model menu under the message field, unless the agent has a command of that name.
+
+In omp, these commands without anything after them open what Flint has for them:
+
+| Command       | Opens           |
+| ------------- | --------------- |
+| `/agents`     | Task agents     |
+| `/extensions` | Extensions      |
+| `/tree`       | Session tree    |
+| `/effort`     | The effort menu |
+
 ## Follow the work
 
 Above the message field you see what the session is busy with. Click a line to open or close it. The plan and the subagents fold while a question waits for your answer.
 
 - **Plan**: the agent's to-do list, and how much of it is done.
 - **Subagents**: the agents that the agent started, what each one does now and how long it has worked. Click one to read its whole conversation in the place of the main one, and Back or `Esc` to return. It stays there until your next message. If omp keeps its sessions in a folder of your own, you see only the last tools and the result.
-- The files that were changed, by the agent or by one of its subagents, and the messages that wait their turn.
+- The files that were changed, by the agent or by one of its subagents, and the messages that wait their turn. A file leaves this list, and the Changes tab, when it is committed. If the agent changes it again, you see only what is new since the commit.
 
 In the conversation, each step is one line that says what the agent did, such as which files it read or what it searched for. Click it to see the whole command and its output. A command that Flint can't put into words is shown as it is. The title of the window names the session, its folder and the branch that is checked out there now.
 

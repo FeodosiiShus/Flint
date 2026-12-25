@@ -38,6 +38,7 @@ use super::{
         format_cost, format_credits, format_duration, format_tokens, live_rate_label,
         turn_rate_label,
     },
+    model_hub::ModelHub,
     model_picker::{ModelPickerDelegate, model_button_label},
     named,
     omp_panel::OmpTab,
@@ -173,6 +174,9 @@ pub(crate) struct ComposerArea {
     max_height: Rc<Cell<Pixels>>,
     pub(super) cards_scroll: ScrollHandle,
     pub(super) history_menu: PopoverMenuHandle<Picker<SessionPickerDelegate>>,
+    pub(super) model_menu: PopoverMenuHandle<Picker<ModelPickerDelegate>>,
+    pub(super) effort_menu: PopoverMenuHandle<ContextMenu>,
+    pub(super) model_hub: Option<(Entity<ModelHub>, Subscription)>,
     pub(super) pasted_images: Vec<PastedImage>,
     /// The tab of Kiro's panel that is open, if any.
     pub(super) kiro_tab: Option<KiroTab>,
@@ -283,6 +287,9 @@ impl ComposerArea {
             max_height,
             cards_scroll: ScrollHandle::new(),
             history_menu: PopoverMenuHandle::default(),
+            model_menu: PopoverMenuHandle::default(),
+            effort_menu: PopoverMenuHandle::default(),
+            model_hub: None,
             pasted_images: Vec::new(),
             kiro_tab: None,
             omp_tab: None,
@@ -461,7 +468,7 @@ impl ComposerArea {
         cx: &mut Context<Self>,
     ) {
         if self.has_open_suggestions(cx) && self.enter_takes_suggestion() {
-            self.accept_selected_suggestion(window, cx);
+            self.choose_selected_suggestion(window, cx);
             return;
         }
         self.send_composer_text(window, cx);
@@ -476,6 +483,10 @@ impl ComposerArea {
         if text.trim().is_empty() {
             return;
         }
+        if self.run_chooser_command(&text, window, cx) {
+            self.clear_composer(window, cx);
+            return;
+        }
         let consumed = self.run_kiro_view_command(&text, window, cx)
             || self.run_flint_command(&text, window, cx);
         if consumed {
@@ -487,9 +498,13 @@ impl ComposerArea {
                 thread.send(text, cx)
             });
         }
+        self.clear_composer(window, cx);
+        cx.emit(ComposerEvent::Sent);
+    }
+
+    pub(super) fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer
             .update(cx, |editor, cx| editor.set_text("", window, cx));
-        cx.emit(ComposerEvent::Sent);
         cx.notify();
     }
 
@@ -742,6 +757,9 @@ impl ComposerArea {
             .debug_selector(move || selector.to_string())
             .child(
                 PopoverMenu::new(id)
+                    .when(option.category == OptionCategory::Thinking, |menu| {
+                        menu.with_handle(self.effort_menu.clone())
+                    })
                     .menu(move |window, cx| {
                         #[cfg(test)]
                         menus_built.set(menus_built.get() + 1);
@@ -775,6 +793,7 @@ impl ComposerArea {
             .debug_selector(|| "thread-model-picker".into())
             .child(
                 PopoverMenu::new(SharedString::from(format!("thread-option-{}", option.id)))
+                    .with_handle(self.model_menu.clone())
                     .menu(move |window, cx| {
                         let delegate = thread
                             .read_with(cx, |current, _| {
@@ -1471,6 +1490,7 @@ impl Render for ComposerArea {
             .is_some_and(|suggestions| suggestions.searching);
         self.suggestions_loading.set_loading(is_searching, cx);
         let suggestions = self.render_suggestions(cx);
+        let model_hub = self.render_model_hub();
         self.fit_placeholder(window, cx);
         let composer = self.render_composer(window, cx);
         let footer = self.render_footer(window, cx);
@@ -1550,7 +1570,8 @@ impl Render for ComposerArea {
                                         .occlude()
                                         .child(suggestions),
                                 )
-                            })),
+                            }))
+                            .children(model_hub),
                     )
                     .child(div().flex_none().child(footer)),
             )

@@ -1183,7 +1183,7 @@ fn omps_local_commands_are_listed_once_and_apart_from_its_reports() {
             .any(|(name, _)| command.name == *name);
         assert_eq!(
             !command.description.ends_with("(in omp's terminal)"),
-            runs_in_flint,
+            runs_in_flint || FLINT_CHOOSER_COMMANDS.contains(&command.name.as_ref()),
             "{}",
             command.name
         );
@@ -2718,6 +2718,7 @@ fn local_commands_run_sessions_here_and_the_rest_in_the_terminal() {
         commands
             .iter()
             .skip(FLINT_RUN_COMMANDS.len())
+            .filter(|command| !FLINT_CHOOSER_COMMANDS.contains(&command.name.as_ref()))
             .all(|command| command.description.ends_with("(in omp's terminal)"))
     );
     assert!(commands.iter().all(|command| command.hint.is_none()));
@@ -5796,6 +5797,7 @@ fn local_commands_terminal_commands_are_suffixed() {
         commands
             .iter()
             .skip(FLINT_RUN_COMMANDS.len())
+            .filter(|command| !FLINT_CHOOSER_COMMANDS.contains(&command.name.as_ref()))
             .all(|command| command.description.ends_with("(in omp's terminal)"))
     );
     assert!(

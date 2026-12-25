@@ -25,6 +25,7 @@ use super::{
 };
 use crate::{acp::AgentCommand, harness::Harness};
 
+pub(crate) mod catalog;
 pub(crate) mod change_log;
 pub(crate) mod session_file;
 mod settled_subagents;
@@ -792,7 +793,9 @@ const DISABLED_AGENTS_KEY: &str = "task.disabledAgents";
 /// `:level` for the thinking it runs at.
 pub fn split_thinking(model: &str) -> (&str, Option<&str>) {
     match model.rsplit_once(':') {
-        Some((model, level)) if ROLE_THINKING_LEVELS.contains(&level) || level == "auto" => {
+        Some((model, level))
+            if ROLE_THINKING_LEVELS.contains(&level) || level == "auto" || level == "max" =>
+        {
             (model, Some(level))
         }
         _ => (model, None),
@@ -833,6 +836,12 @@ impl OmpConfig {
 
     pub fn agent_override(&self, agent: &str) -> Option<&str> {
         self.agent_models.get(agent).and_then(Value::as_str)
+    }
+
+    pub fn follows_task_role(&self, agent: &TaskAgent) -> bool {
+        self.agent_override(&agent.name)
+            .or_else(|| agent.models.first().map(|model| model.as_ref()))
+            .is_some_and(|model| matches!(split_thinking(model).0, "@task" | "pi/task"))
     }
 
     /// The model an agent runs on: its override, else the first model its
@@ -1088,6 +1097,10 @@ pub(super) fn is_offered_model(model: &str) -> bool {
     !model.contains('/') || offered_provider(model).is_some()
 }
 
+pub(crate) fn offered_provider_names() -> impl Iterator<Item = &'static str> {
+    OFFERED_PROVIDERS.iter().map(|(_, name)| *name)
+}
+
 /// The roles panel's view of omp's settings, and the work that keeps it.
 #[derive(Default)]
 pub struct OmpState {
@@ -1101,6 +1114,9 @@ pub struct OmpState {
     /// open the terminal for.
     pub wants_terminal: Option<SharedString>,
     pub extensions: Option<Vec<OmpExtension>>,
+    pub catalog: Option<Arc<[catalog::CatalogModel]>>,
+    pub catalog_error: Option<SharedString>,
+    catalog_loading: bool,
     /// What Flint's extension for omp read and left for the view.
     pub extension: extension::ExtensionState,
     pub scheduling: scheduling::SchedulingState,
@@ -1269,6 +1285,8 @@ pub struct OmpAction {
     pub command: &'static str,
 }
 
+pub(crate) const MODELS_COMMAND: &str = "/model";
+
 /// omp's builtin commands, grouped as the session menu lists them. Each runs
 /// in omp itself, the same as typing it.
 pub const SESSION_ACTIONS: &[(&str, &[OmpAction])] = &[
@@ -1354,8 +1372,8 @@ pub const SESSION_ACTIONS: &[(&str, &[OmpAction])] = &[
         "Model",
         &[
             OmpAction {
-                label: "Current model",
-                command: "/model",
+                label: "Models…",
+                command: MODELS_COMMAND,
             },
             OmpAction {
                 label: "Model presets",
@@ -1445,6 +1463,16 @@ pub const TERMINAL_ONLY_COMMANDS: &[(&str, &str)] = &[
     ("cleanse", "Fix the project's diagnostics with subagents"),
 ];
 
+pub(crate) const FLINT_CHOOSER_COMMANDS: &[&str] = &["agents", "extensions"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OmpChooser {
+    Models,
+    Agents,
+    Extensions,
+    Effort,
+}
+
 /// The terminal's session commands Flint runs itself over ACP. The tree
 /// ones and `/btw` need Flint's extension, and go to the terminal without
 /// it.
@@ -1523,11 +1551,14 @@ pub fn local_commands() -> Vec<super::SlashCommand> {
     FLINT_RUN_COMMANDS
         .iter()
         .map(|(name, description)| (*name, (*description).to_string()))
-        .chain(
-            TERMINAL_ONLY_COMMANDS
-                .iter()
-                .map(|(name, description)| (*name, format!("{description} (in omp's terminal)"))),
-        )
+        .chain(TERMINAL_ONLY_COMMANDS.iter().map(|(name, description)| {
+            let description = if FLINT_CHOOSER_COMMANDS.contains(name) {
+                (*description).to_string()
+            } else {
+                format!("{description} (in omp's terminal)")
+            };
+            (*name, description)
+        }))
         .map(|(name, description)| super::SlashCommand {
             name: name.into(),
             description: description.into(),
@@ -1698,6 +1729,28 @@ pub fn terminal_command(
 }
 
 impl AgentThread {
+    pub(crate) fn agent_lists_command(&self, name: &str) -> bool {
+        self.agent_commands
+            .iter()
+            .any(|command| command.name == name)
+    }
+
+    pub(crate) fn omp_chooser(&self, text: &str) -> Option<OmpChooser> {
+        let (typed, arguments) = parse_command(text)?;
+        if self.harness != Harness::Omp || !arguments.is_empty() {
+            return None;
+        }
+        let name = canonical_name(typed);
+        match name {
+            "model" | "models" => Some(OmpChooser::Models),
+            "effort" => Some(OmpChooser::Effort),
+            _ if self.agent_lists_command(typed) || self.agent_lists_command(name) => None,
+            "agents" => Some(OmpChooser::Agents),
+            "extensions" => Some(OmpChooser::Extensions),
+            _ => None,
+        }
+    }
+
     /// Runs a command of omp's terminal that its ACP server leaves out.
     /// Returns whether `text` was one.
     pub(super) fn run_omp_local_command(&mut self, text: &str, cx: &mut Context<Self>) -> bool {

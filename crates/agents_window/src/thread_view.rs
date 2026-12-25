@@ -31,6 +31,7 @@ mod format;
 mod kiro_panel;
 mod kiro_tools;
 mod links;
+mod model_hub;
 pub(crate) mod model_picker;
 mod omp_panel;
 mod omp_tools;

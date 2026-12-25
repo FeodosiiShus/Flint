@@ -1878,5 +1878,23 @@
       "shift-pageup": "menu::SelectFirst",
       "shift-pagedown": "menu::SelectLast"
     }
+  },
+  {
+    "context": "AgentModelHub > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "menu::Confirm",
+      "escape": "menu::Cancel",
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "home": "menu::SelectFirst",
+      "end": "menu::SelectLast",
+      "pageup": "agents_window::ModelHubPageUp",
+      "pagedown": "agents_window::ModelHubPageDown",
+      "left": "agents_window::ModelHubPreviousProvider",
+      "right": "agents_window::ModelHubNextProvider",
+      "tab": "agents_window::ModelHubNextTab",
+      "shift-tab": "agents_window::ModelHubNextTab"
+    }
   }
 ]
