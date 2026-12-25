@@ -30,7 +30,7 @@ use collections::{HashMap, hash_map::Entry};
 use encoding_rs::Encoding;
 use file_content::{ByteContent, decode_byte_header};
 use fs::{ContentDigest, MTime};
-use futures::channel::oneshot;
+use futures::{FutureExt as _, channel::oneshot, future::Shared};
 use futures_lite::future::yield_now;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, HighlightStyle, SharedString, StyledText,
@@ -98,6 +98,14 @@ impl Capability {
 
 pub type BufferRow = u32;
 
+struct Reparse {
+    parse_task: Shared<Task<SyntaxSnapshot>>,
+    language: Arc<Language>,
+    language_registry: Option<Arc<LanguageRegistry>>,
+    parsed_version: clock::Global,
+    _apply_task: Task<()>,
+}
+
 /// An in-memory representation of a source code file, including its text,
 /// syntax trees, git status, and diagnostics.
 pub struct Buffer {
@@ -127,7 +135,7 @@ pub struct Buffer {
     pending_autoindent: Option<Task<()>>,
     sync_parse_timeout: Option<Duration>,
     syntax_map: Mutex<SyntaxMap>,
-    reparse: Option<Task<()>>,
+    reparse: Option<Reparse>,
     parse_status: (watch::Sender<ParseStatus>, watch::Receiver<ParseStatus>),
     non_text_state_update_count: usize,
     diagnostics: TreeMap<LanguageServerId, DiagnosticSet>,
@@ -2008,40 +2016,71 @@ impl Buffer {
             }
         }
 
-        let parse_task = cx.background_spawn({
-            let language = language.clone();
-            let language_registry = language_registry.clone();
-            futures::future::lazy(move |_| {
-                syntax_snapshot.reparse(&text, language_registry, language);
-                syntax_snapshot
+        let parse_task = cx
+            .background_spawn({
+                let language = language.clone();
+                let language_registry = language_registry.clone();
+                futures::future::lazy(move |_| {
+                    syntax_snapshot.reparse(&text, language_registry, language);
+                    syntax_snapshot
+                })
             })
-        });
+            .shared();
 
-        self.reparse = Some(cx.spawn(async move |this, cx| {
-            let new_syntax_map = parse_task.await;
-            this.update(cx, move |this, cx| {
-                let grammar_changed = || {
-                    this.language
-                        .as_ref()
-                        .is_none_or(|current_language| !Arc::ptr_eq(&language, current_language))
-                };
-                let language_registry_changed = || {
-                    new_syntax_map.contains_unknown_injections()
-                        && language_registry.is_some_and(|registry| {
-                            registry.version() != new_syntax_map.language_registry_version()
-                        })
-                };
-                let parse_again = this.version.changed_since(&parsed_version)
-                    || language_registry_changed()
-                    || grammar_changed();
-                this.did_finish_parsing(new_syntax_map, None, parse_again, cx);
-                this.reparse = None;
-                if parse_again {
-                    this.reparse(cx, false);
-                }
-            })
-            .ok();
-        }));
+        let apply_task = cx.spawn({
+            let parse_task = parse_task.clone();
+            async move |this, cx| {
+                let new_syntax_map = parse_task.await;
+                this.update(cx, move |this, cx| this.apply_reparse(new_syntax_map, cx))
+                    .ok();
+            }
+        });
+        self.reparse = Some(Reparse {
+            parse_task,
+            language,
+            language_registry,
+            parsed_version,
+            _apply_task: apply_task,
+        });
+    }
+
+    fn apply_reparse(&mut self, new_syntax_map: SyntaxSnapshot, cx: &mut Context<Self>) {
+        let Some(reparse) = self.reparse.take() else {
+            return;
+        };
+        let grammar_changed = || {
+            self.language
+                .as_ref()
+                .is_none_or(|current_language| !Arc::ptr_eq(&reparse.language, current_language))
+        };
+        let language_registry_changed = || {
+            new_syntax_map.contains_unknown_injections()
+                && reparse.language_registry.as_ref().is_some_and(|registry| {
+                    registry.version() != new_syntax_map.language_registry_version()
+                })
+        };
+        let parse_again = self.version.changed_since(&reparse.parsed_version)
+            || language_registry_changed()
+            || grammar_changed();
+        self.did_finish_parsing(new_syntax_map, None, parse_again, cx);
+        if parse_again {
+            self.reparse(cx, false);
+        }
+    }
+
+    /// Blocks for up to `timeout` until the parse that runs in the background is done, so that a
+    /// file which is about to be shown has its syntax. Does nothing if no parse is running.
+    pub fn wait_for_parsing(&mut self, timeout: Duration, cx: &mut Context<Self>) {
+        let Some(reparse) = self.reparse.as_ref() else {
+            return;
+        };
+        let parse_task = reparse.parse_task.clone();
+        if let Ok(new_syntax_map) = cx
+            .foreground_executor()
+            .block_with_timeout(timeout, parse_task)
+        {
+            self.apply_reparse(new_syntax_map, cx);
+        }
     }
 
     fn did_finish_parsing(
