@@ -61,6 +61,7 @@ const CONTROLS_GAP: f32 = 16.;
 const TABLE_VERTICAL_PADDING: f32 = 6.;
 const ALL_RESOLVED_ICON_GAP: f32 = 4.;
 const ALL_RESOLVED_ICON_DEBUG_SELECTOR: &str = "conflicts-all-resolved-icon";
+pub(crate) const RESOLVE_ALL_DEBUG_SELECTOR: &str = "conflicts-resolve-all";
 const ALL_RESOLVED_TEXT_DEBUG_SELECTOR: &str = "conflicts-all-resolved-text";
 
 enum Description {
@@ -372,13 +373,16 @@ impl ConflictsDialog {
         } else {
             button.icon(IconName::DiffMagicResolve)
         };
-        button
+        let button = button
             .when_some(tooltip, |button, text| button.tooltip(Tooltip::text(text)))
             .when(enabled, |button| {
                 button.on_click(cx.listener(|this, _, window, cx| {
                     this.resolve_all_simple_conflicts(window, cx);
                 }))
-            })
+            });
+        div()
+            .debug_selector(|| RESOLVE_ALL_DEBUG_SELECTOR.into())
+            .child(button)
             .into_any_element()
     }
 
