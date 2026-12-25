@@ -7268,7 +7268,7 @@ impl Workspace {
             futures::future::join_all(clean_up_tasks).await;
 
             workspace
-                .update_in(cx, |workspace, window, cx| {
+                .update_in(cx, |workspace, window, _| {
                     // Ensure that we mark the window as edited if we did load dirty items
                     workspace.update_window_edited(window);
                 })
