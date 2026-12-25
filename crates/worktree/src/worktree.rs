@@ -1424,9 +1424,7 @@ impl LocalWorktree {
         self.path_prefixes_to_scan_tx = path_prefixes_to_scan_tx;
 
         self.start_background_scanner(scan_requests_rx, path_prefixes_to_scan_rx, cx);
-        let unanswered_requests = self
-            .unanswered_requests
-            .borrow()
+        let unanswered_requests = RefCell::borrow(&self.unanswered_requests)
             .requests
             .iter()
             .map(|(id, (kind, _))| (*id, kind.clone()))
