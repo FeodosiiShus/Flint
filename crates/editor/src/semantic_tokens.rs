@@ -1,4 +1,4 @@
-use std::{collections::hash_map, sync::Arc, time::Duration};
+use std::{collections::hash_map, ops::Range, sync::Arc, time::Duration};
 
 use collections::{HashMap, HashSet};
 use futures::future::join_all;
@@ -6,8 +6,11 @@ use gpui::{
     App, Context, FontStyle, FontWeight, HighlightStyle, StrikethroughStyle, Task, UnderlineStyle,
 };
 use itertools::Itertools;
-use language::{LanguageName, LanguageRegistry, language_settings::LanguageSettings};
+use language::{
+    BufferSnapshot, LanguageName, LanguageRegistry, language_settings::LanguageSettings,
+};
 use lsp::LanguageServerId;
+use multi_buffer::MultiBufferSnapshot;
 use project::{
     LspStore,
     lsp_store::{BufferSemanticToken, BufferSemanticTokens, SemanticTokenStylizer, TokenType},
@@ -24,7 +27,7 @@ use ui::ActiveTheme as _;
 use crate::{
     Editor,
     actions::ToggleSemanticHighlights,
-    display_map::{HighlightStyleInterner, SemanticTokenHighlight},
+    display_map::{HighlightStyleInterner, SemanticTokenHighlight, TypedLetters},
 };
 
 pub(super) struct SemanticTokenState {
@@ -32,6 +35,8 @@ pub(super) struct SemanticTokenState {
     enabled: bool,
     update_task: Task<()>,
     fetched_for_buffers: HashMap<BufferId, clock::Global>,
+    /// The version of each buffer that its displayed tokens were computed for.
+    displayed_versions: HashMap<BufferId, clock::Global>,
 }
 
 impl SemanticTokenState {
@@ -44,6 +49,7 @@ impl SemanticTokenState {
             enabled,
             update_task: Task::ready(()),
             fetched_for_buffers: HashMap::default(),
+            displayed_versions: HashMap::default(),
         }
     }
 
@@ -110,6 +116,39 @@ impl Editor {
             Some(for_buffer) => self.semantic_token_state.invalidate_buffer(&for_buffer),
             None => self.semantic_token_state.fetched_for_buffers.clear(),
         }
+    }
+
+    /// Finds the letters that were typed next to a word since the tokens were computed. Until
+    /// the server answers they are shown in the color of that word.
+    pub(super) fn update_letters_typed_at_semantic_tokens(
+        &mut self,
+        buffer_id: Option<BufferId>,
+        cx: &mut Context<Self>,
+    ) {
+        let multi_buffer = self.buffer.read(cx);
+        let multi_buffer_snapshot = multi_buffer.snapshot(cx);
+        let typed_letters = self
+            .semantic_token_state
+            .displayed_versions
+            .iter()
+            .filter(|(id, _)| buffer_id.is_none_or(|buffer_id| buffer_id == **id))
+            .filter_map(|(id, version)| {
+                let buffer = multi_buffer.buffer(*id)?;
+                Some((
+                    *id,
+                    typed_letters_since(
+                        &buffer.read(cx).snapshot(),
+                        version,
+                        &multi_buffer_snapshot,
+                    ),
+                ))
+            })
+            .collect::<Vec<_>>();
+        self.display_map.update(cx, |display_map, _| {
+            for (buffer_id, typed_letters) in typed_letters {
+                display_map.set_letters_typed_at_semantic_tokens(buffer_id, typed_letters);
+            }
+        });
     }
 
     pub(super) fn refresh_semantic_tokens(
@@ -243,8 +282,14 @@ impl Editor {
                         let tokens = match tokens {
                             Ok(BufferSemanticTokens {
                                 tokens: Some(tokens),
-                                ..
-                            }) => tokens,
+                                version,
+                            }) => {
+                                editor.semantic_token_state.displayed_versions.insert(
+                                    buffer_id,
+                                    version.unwrap_or_else(|| query_version.clone()),
+                                );
+                                tokens
+                            }
                             Ok(BufferSemanticTokens { tokens: None, .. }) => {
                                 editor.display_map.update(cx, |display_map, _| {
                                     display_map.invalidate_semantic_highlights(buffer_id);
@@ -331,6 +376,7 @@ impl Editor {
                                 );
                             });
                         });
+                        editor.update_letters_typed_at_semantic_tokens(Some(buffer_id), cx);
                     }
 
                     cx.notify();
@@ -338,6 +384,60 @@ impl Editor {
                 .ok();
         });
     }
+}
+
+/// Runs of word characters that were inserted next to a word character since `version`.
+fn typed_letters_since(
+    snapshot: &BufferSnapshot,
+    version: &clock::Global,
+    multi_buffer_snapshot: &MultiBufferSnapshot,
+) -> TypedLetters {
+    let anchor_range = |range: Range<usize>| {
+        multi_buffer_snapshot
+            .buffer_anchor_range_to_anchor_range(snapshot.anchor_range_inside(range))
+    };
+    let mut typed_letters = TypedLetters::default();
+    for edit in snapshot.edits_since::<usize>(version) {
+        let inserted = edit.new;
+        if inserted.is_empty() {
+            continue;
+        }
+        let classifier = snapshot.char_classifier_at(inserted.start);
+        let is_word = |character: &char| classifier.is_word(*character);
+        let follows_a_word = snapshot
+            .reversed_chars_at(inserted.start)
+            .next()
+            .is_some_and(|character| is_word(&character));
+        if follows_a_word {
+            let length = snapshot
+                .chars_for_range(inserted.clone())
+                .take_while(is_word)
+                .map(char::len_utf8)
+                .sum::<usize>();
+            if length > 0 {
+                typed_letters
+                    .after_words
+                    .extend(anchor_range(inserted.start..inserted.start + length));
+            }
+        }
+        let precedes_a_word = snapshot
+            .chars_at(inserted.end)
+            .next()
+            .is_some_and(|character| is_word(&character));
+        if precedes_a_word {
+            let length = snapshot
+                .reversed_chars_for_range(inserted.clone())
+                .take_while(is_word)
+                .map(char::len_utf8)
+                .sum::<usize>();
+            if length > 0 {
+                typed_letters
+                    .before_words
+                    .extend(anchor_range(inserted.end - length..inserted.end));
+            }
+        }
+    }
+    typed_letters
 }
 
 fn server_precedences(

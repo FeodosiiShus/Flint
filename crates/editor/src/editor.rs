@@ -9721,6 +9721,13 @@ impl Editor {
                 self.refresh_outline_symbols_at_cursor(cx);
                 self.refresh_sticky_headers(&snapshot, cx);
 
+                self.update_letters_typed_at_semantic_tokens(
+                    edited_buffer
+                        .as_ref()
+                        .map(|buffer| buffer.read(cx).remote_id()),
+                    cx,
+                );
+
                 if let Some(buffer) = edited_buffer {
                     if buffer.read(cx).file().is_none() {
                         cx.emit(EditorEvent::TitleChanged);
