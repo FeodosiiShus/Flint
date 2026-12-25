@@ -1059,6 +1059,79 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    async fn only_what_is_new_since_a_commit_is_shown(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.clone();
+        let fake_fs = fs.as_fake();
+        let dot_git = Path::new("/code/app/.git");
+        fake_fs
+            .insert_tree(
+                "/code/app",
+                json!({".git": {}, "a.rs": "one\ntwo\nthree\n",
+                    "b.go": "\tone()\n\ttwo()\n\tthree()\n", "c.rs": "one\ntwo\n"}),
+            )
+            .await;
+        fake_fs.set_head_and_index_for_repo(
+            dot_git,
+            &[
+                ("a.rs", "one\ntwo\n".to_string()),
+                ("b.go", "\tone()\n\ttwo()\n".to_string()),
+                ("c.rs", "one\n".to_string()),
+            ],
+        );
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
+        let id = add_session(&view, Harness::ClaudeCode, "edit", &mut cx);
+        let agent = launcher.agent();
+        // Both edits of a.rs and b.go are known before Flint looks at the repository, as in a
+        // conversation that was loaded again. Claude Code shows tabs as spaces.
+        for (call, path, old_text, new_text) in [
+            ("a1", "/code/app/a.rs", "one\n", "one\ntwo\n"),
+            ("a2", "/code/app/a.rs", "two\n", "two\nthree\n"),
+            ("b1", "/code/app/b.go", "  one()", "  one()\n  two()"),
+            ("b2", "/code/app/b.go", "  two()", "  two()\n  three()"),
+            ("c1", "/code/app/c.rs", "one\n", "one\ntwo\n"),
+        ] {
+            agent.update(
+                "s",
+                json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Edit",
+                    "kind": "edit", "status": "completed",
+                    "content": [{"type": "diff", "path": path,
+                        "oldText": old_text, "newText": new_text}]}),
+            );
+        }
+        crate::sidebar::tests::end_turn(&agent);
+        cx.run_until_parked();
+        let shown = view.read_with(&cx, |this, cx| {
+            let session = this.session(id).expect("the session is there");
+            session
+                .thread
+                .read(cx)
+                .changed_diffs()
+                .iter()
+                .map(|diff| {
+                    let added = diff.lines.iter().filter_map(|line| match line {
+                        thread::DiffLine::Added(text) => Some(text.trim().to_string()),
+                        thread::DiffLine::Hunk(_)
+                        | thread::DiffLine::Context(_)
+                        | thread::DiffLine::Removed(_) => None,
+                    });
+                    (diff.path().display().to_string(), added.collect())
+                })
+                .collect::<Vec<(String, Vec<String>)>>()
+        });
+        let file = |path: &str, added: &str| (path.to_string(), vec![added.to_string()]);
+        assert_eq!(
+            shown,
+            [
+                file("/code/app/a.rs", "three"),
+                file("/code/app/b.go", "three()"),
+                file("/code/app/c.rs", "two"),
+            ]
+        );
+    }
+
+    #[gpui::test]
     async fn closing_in_the_changes_panel_takes_its_tab_before_the_session(
         cx: &mut TestAppContext,
     ) {

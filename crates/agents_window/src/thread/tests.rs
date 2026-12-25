@@ -2183,6 +2183,223 @@ async fn a_larger_edit_takes_in_the_one_it_changes(cx: &mut TestAppContext) {
     });
 }
 
+/// The lines of the only changed file, as a diff prints them, without the hunk headers.
+fn changed_lines(thread: &AgentThread) -> Vec<String> {
+    let [diff] = thread.changed_diffs() else {
+        panic!("one file changed");
+    };
+    assert_eq!(diff.state, DiffState::Ready);
+    diff.lines
+        .iter()
+        .filter_map(|line| match line {
+            DiffLine::Hunk(_) => None,
+            DiffLine::Context(text) => Some(format!(" {text}")),
+            DiffLine::Added(text) => Some(format!("+{text}")),
+            DiffLine::Removed(text) => Some(format!("-{text}")),
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn edits_that_overlap_become_one_hunk(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let excerpt = |lines: Range<usize>, changed: &[(usize, &str)]| {
+        lines
+            .map(|number| {
+                changed
+                    .iter()
+                    .find(|(changed, _)| *changed == number)
+                    .map_or_else(|| format!("line {number}"), |(_, text)| text.to_string())
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    // Claude Code sends three lines around each change and no line break at the end.
+    let edits = [
+        (excerpt(7..14, &[]), excerpt(7..14, &[(10, "TEN")])),
+        (excerpt(21..28, &[]), excerpt(21..28, &[(24, "LAST")])),
+        (
+            excerpt(9..16, &[(10, "TEN")]),
+            excerpt(9..16, &[(10, "X"), (12, "Y")]),
+        ),
+        (
+            excerpt(19..26, &[(24, "LAST")]),
+            excerpt(19..26, &[(22, "Z"), (24, "LAST")]),
+        ),
+    ];
+    for (index, (old_text, new_text)) in edits.iter().enumerate() {
+        launcher.agent().update(
+            "session-1",
+            diff_update(
+                &format!("edit-{index}"),
+                "completed",
+                "/code/app/a.ts",
+                Some(old_text),
+                new_text,
+            ),
+        );
+        cx.run_until_parked();
+    }
+    thread.read_with(cx, |thread, _| {
+        let diff = &thread.changed_diffs()[0];
+        assert_eq!((diff.added, diff.removed), (4, 4));
+        assert_eq!(
+            changed_lines(thread),
+            [
+                " line 7", " line 8", " line 9", "-line 10", "+X", " line 11", "-line 12", "+Y",
+                " line 13", " line 14", " line 15", " line 19", " line 20", " line 21", "-line 22",
+                "+Z", " line 23", "-line 24", "+LAST", " line 25", " line 26", " line 27",
+            ]
+        );
+    });
+}
+
+proptest::proptest! {
+    #[test]
+    fn excerpts_add_up_to_the_difference_of_the_whole_file(
+        changes in proptest::collection::vec((0usize..60, 0usize..4, 0usize..4), 1..12),
+    ) {
+        let first = (0..60).map(|number| format!("line {number}")).collect::<Vec<_>>();
+        let mut lines = first.clone();
+        let mut edits = Vec::new();
+        for (index, (start, removed, added)) in changes.into_iter().enumerate() {
+            let start = start.min(lines.len());
+            let end = (start + removed).min(lines.len());
+            let shown = |lines: &[String], end: usize| {
+                lines[start.saturating_sub(3)..(end + 3).min(lines.len())].join("\n")
+            };
+            let old_text = shown(&lines, end);
+            lines.splice(start..end, (0..added).map(|line| format!("edit {index} line {line}")));
+            let new_text = shown(&lines, start + added);
+            if old_text != new_text {
+                edits.push(ComputedDiff::new(file_diff(Some(&old_text), &new_text)));
+            }
+        }
+        let combined = combined_excerpts(&edits.iter().collect::<Vec<_>>(), None);
+        let counts = combined
+            .iter()
+            .map(|(edit, file)| match file {
+                Some(file) => file.line_counts(),
+                None => edits[*edit].file.line_counts(),
+            })
+            .fold((0, 0), |total, counts| (total.0 + counts.0, total.1 + counts.1));
+        let whole = file_diff(Some(&first.join("\n")), &lines.join("\n"));
+        proptest::prop_assert_eq!(counts, whole.line_counts());
+        let shown = combined
+            .iter()
+            .flat_map(|(edit, file)| match file {
+                Some(file) => file.new_text.lines(),
+                None => edits[*edit].file.new_text.lines(),
+            });
+        for line in shown {
+            proptest::prop_assert!(lines.iter().any(|present| present == line), "{} is gone", line);
+        }
+    }
+}
+
+#[gpui::test]
+async fn a_file_written_again_shows_only_its_last_text(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    // A conversation that was loaded again has no old text of a written file.
+    for (tool, old_text, new_text, expected) in [
+        ("write-1", None, "a\nb\n", ["+a", "+b"].as_slice()),
+        ("write-2", None, "a\nc\n", ["+a", "+c"].as_slice()),
+        ("edit", Some("c\n"), "d\ne\n", ["+a", "+d", "+e"].as_slice()),
+        ("write-3", None, "f\n", ["+f"].as_slice()),
+    ] {
+        launcher.agent().update(
+            "session-1",
+            diff_update(tool, "completed", "/code/app/a.ts", old_text, new_text),
+        );
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            assert_eq!(changed_lines(thread), expected, "after {tool}");
+        });
+    }
+}
+
+#[gpui::test]
+async fn a_file_that_is_as_it_was_leaves_the_changes(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::Codex, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let update = |tool: &str, path: &str, old_text: Option<&str>, new_text: &str| {
+        launcher.agent().update(
+            "session-1",
+            diff_update(tool, "completed", path, old_text, new_text),
+        );
+    };
+    let paths = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            thread
+                .changed_files()
+                .into_iter()
+                .map(|file| file.path.display().to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    let (whole, excerpts, empty) = ("/code/app/whole", "/code/app/excerpts", "/code/app/empty");
+
+    update("whole-1", whole, Some("a\nb\n"), "a\nc\n");
+    update("excerpt-1", excerpts, Some("b\n"), "c\n");
+    update("excerpt-2", excerpts, Some("one\ntwo\n"), "one\n2\n");
+    update("empty", empty, None, "");
+    assert_eq!(paths(cx), [whole, excerpts, empty]);
+
+    update("whole-2", whole, Some("a\nc\n"), "a\nb\n");
+    update("excerpt-3", excerpts, Some("c\n"), "b\n");
+    assert_eq!(paths(cx), [excerpts, empty]);
+    thread.read_with(cx, |thread, _| {
+        let diff = &thread.changed_diffs()[0];
+        assert_eq!((diff.added, diff.removed), (1, 1));
+    });
+
+    update("excerpt-4", excerpts, Some("2\n"), "two\n");
+    assert_eq!(paths(cx), [empty], "an empty file is new all the same");
+
+    update("whole-3", whole, Some("a\nb\n"), "a\nd\n");
+    assert_eq!(paths(cx), [whole, empty]);
+}
+
+#[gpui::test]
+async fn a_relative_path_is_in_the_folder_of_the_session(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    for (tool, path, old_text, new_text) in [
+        ("edit-1", "src/a.ts", "one\n", "two\n"),
+        ("edit-2", "/code/app/src/a.ts", "two\n", "three\n"),
+        ("edit-3", "../lib/b.ts", "one\n", "two\n"),
+        ("edit-4", "file:///code/app/c.ts", "one\n", "two\n"),
+    ] {
+        launcher.agent().update(
+            "session-1",
+            diff_update(tool, "completed", path, Some(old_text), new_text),
+        );
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let files = thread
+            .changed_files()
+            .into_iter()
+            .map(|file| (file.path.display().to_string(), file.new_text))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            files,
+            [
+                ("/code/app/src/a.ts".to_string(), "three\n".to_string()),
+                ("/code/lib/b.ts".to_string(), "two\n".to_string()),
+                ("/code/app/c.ts".to_string(), "two\n".to_string()),
+            ]
+        );
+    });
+}
+
 fn hunk_headers(thread: &AgentThread, tool: &str) -> Vec<String> {
     tool_diff(thread, tool)
         .lines
@@ -2233,6 +2450,112 @@ async fn an_excerpt_is_numbered_by_its_place_in_the_file(cx: &mut TestAppContext
         assert_eq!(hunk_headers(thread, "gone"), ["@@"]);
         assert_eq!(hunk_headers(thread, "twice"), ["@@"]);
         assert_eq!(hunk_headers(thread, "created"), ["@@ -0,0 +1,1 @@"]);
+    });
+}
+
+/// Claude Code shows a tab before a line as two spaces, and CRLF as LF.
+#[gpui::test]
+async fn a_claude_excerpt_is_found_in_a_file_with_tabs(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let text = (1..=40)
+        .map(|number| match number {
+            10 | 20 => "\treturn\n".to_string(),
+            35 => "\t\tLINE 35\n".to_string(),
+            _ => format!("\tline {number}\n"),
+        })
+        .collect::<String>();
+    let fs = fs::FakeFs::new(cx.executor());
+    fs.insert_tree(
+        "/code/app",
+        json!({"tabs.go": text, "crlf.txt": "one\r\nTWO\r\nthree\r\n"}),
+    )
+    .await;
+    thread.update(cx, |thread, _| thread.fs = Some(fs));
+    let hunk = |path: &str, old_text: &str, new_text: &str| json!({"type": "diff", "path": path, "oldText": old_text, "newText": new_text});
+    let update = |tool: &str, content: Value, lines: &[usize]| {
+        let locations = lines
+            .iter()
+            .map(|line| json!({"path": "/code/app/tabs.go", "line": line}))
+            .collect::<Vec<_>>();
+        launcher.agent().update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": tool,
+                "status": "completed", "content": content, "locations": locations}),
+        );
+    };
+    let tabs = "/code/app/tabs.go";
+    update(
+        "found",
+        json!([hunk(
+            tabs,
+            "  line 34\n  line 35\n  line 36",
+            "  line 34\n    LINE 35\n  line 36"
+        )]),
+        &[],
+    );
+    update(
+        "crlf",
+        json!([hunk(
+            "/code/app/crlf.txt",
+            "one\ntwo\nthree",
+            "one\nTWO\nthree"
+        )]),
+        &[],
+    );
+    update(
+        "twice",
+        json!([
+            hunk(tabs, "  goto", "  return"),
+            hunk(tabs, "  goto", "  return")
+        ]),
+        &[10, 20],
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(hunk_headers(thread, "found"), ["@@ -34,3 +34,3 @@"]);
+        assert_eq!(hunk_headers(thread, "crlf"), ["@@ -1,3 +1,3 @@"]);
+        let headers = thread
+            .tool("twice")
+            .expect("the tool")
+            .diffs
+            .iter()
+            .map(|diff| diff.lines[0].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            headers,
+            ["@@ -10,1 +10,1 @@", "@@ -20,1 +20,1 @@"]
+                .map(|header| DiffLine::Hunk(header.to_string())),
+            "the agent says where a text is that is there twice"
+        );
+    });
+}
+
+#[gpui::test]
+async fn an_edit_of_a_new_file_with_tabs_is_part_of_it(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    for (tool, old_text, new_text) in [
+        ("write", None, "func a() {\r\n\tone()\r\n\ttwo()\r\n}\r\n"),
+        (
+            "edit",
+            Some("func a() {\n  one()\n  two()\n}"),
+            "func a() {\n  one()\n  2()\n  three()\n}",
+        ),
+    ] {
+        launcher.agent().update(
+            "session-1",
+            diff_update(tool, "completed", "/code/app/a.go", old_text, new_text),
+        );
+        cx.run_until_parked();
+    }
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            changed_lines(thread),
+            ["+func a() {", "+  one()", "+  2()", "+  three()", "+}"]
+        );
     });
 }
 
