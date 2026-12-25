@@ -3512,6 +3512,30 @@ impl BackgroundScannerState {
         }
     }
 
+    /// Remembers where a link leads, so that a change there also updates the link.
+    ///
+    /// A link that is gone stays remembered: its target may only be missing while another
+    /// program replaces it. An event for a link that doesn't exist changes nothing.
+    fn remember_symlink(
+        &mut self,
+        target: &Path,
+        path: &Arc<RelPath>,
+        is_dir: bool,
+        is_external: bool,
+    ) {
+        // Nothing watches a single file outside the worktree.
+        if is_external && !is_dir {
+            return;
+        }
+        let paths = self
+            .symlink_paths_by_target
+            .entry(target.into())
+            .or_default();
+        if !paths.contains(path) {
+            paths.push(path.clone());
+        }
+    }
+
     fn reuse_entry_id(&mut self, entry: &mut Entry) {
         let Some(mtime) = entry.mtime else {
             return;
@@ -3966,12 +3990,18 @@ async fn build_gitignore(abs_path: &Path, fs: &dyn Fs) -> Result<Gitignore> {
 
 async fn build_gitignore_with_root(abs_path: &Path, root: &Path, fs: &dyn Fs) -> Result<Gitignore> {
     let contents = fs
-        .load(abs_path)
+        .load_bytes(abs_path)
         .await
         .with_context(|| format!("failed to load gitignore file at {}", abs_path.display()))?;
+    // Like Git, skip a byte order mark and only the lines that make no sense: losing all rules
+    // would show and index everything that the other lines ignore.
+    let contents = String::from_utf8_lossy(&contents);
+    let contents = contents.strip_prefix('\u{feff}').unwrap_or(&contents);
     let mut builder = GitignoreBuilder::new(root);
     for line in contents.lines() {
-        builder.add_line(Some(abs_path.into()), line)?;
+        if let Err(error) = builder.add_line(Some(abs_path.into()), line) {
+            log::warn!("skipping a line of {}: {error}", abs_path.display());
+        }
     }
     Ok(builder.build()?)
 }
@@ -4992,8 +5022,11 @@ impl BackgroundScanner {
         changes
     }
 
+    /// Adds events for the links that lead to the changed paths, since the file system reports
+    /// a change only for the path where it happened.
     fn normalized_events_for_worktree(
         state: &BackgroundScannerState,
+        root_path: &SanitizedPath,
         root_canonical_path: &SanitizedPath,
         mut events: Vec<PathEvent>,
     ) -> Vec<PathEvent> {
@@ -5005,49 +5038,35 @@ impl BackgroundScanner {
         events.retain(|event| {
             let abs_path = SanitizedPath::new(&event.path);
 
-            let mut best_match: Option<(&Arc<Path>, &SmallVec<[Arc<RelPath>; 1]>)> = None;
-            let mut best_depth = 0;
-            for (target_root, symlink_paths) in &state.symlink_paths_by_target {
-                if abs_path.as_path().starts_with(target_root.as_ref()) {
-                    let depth = target_root.as_ref().components().count();
-                    if depth > best_depth {
-                        best_depth = depth;
-                        best_match = Some((target_root, symlink_paths));
+            let mut is_behind_link = false;
+            for target in abs_path.as_path().ancestors() {
+                let Some(symlink_paths) = state.symlink_paths_by_target.get(target) else {
+                    continue;
+                };
+                let Ok(suffix) = abs_path.as_path().strip_prefix(target) else {
+                    continue;
+                };
+                is_behind_link = true;
+                for symlink_path in symlink_paths {
+                    let mut mapped_path = root_canonical_path
+                        .as_path()
+                        .join(symlink_path.as_std_path());
+                    if !suffix.as_os_str().is_empty() {
+                        mapped_path.push(suffix);
+                    }
+                    if mapped_path != event.path {
+                        mapped_events.push(PathEvent {
+                            path: mapped_path,
+                            kind: event.kind,
+                        });
                     }
                 }
             }
 
-            let Some((target_root, symlink_paths)) = best_match else {
-                return true;
-            };
-
-            let Ok(suffix) = abs_path.as_path().strip_prefix(target_root.as_ref()) else {
-                return true;
-            };
-
-            // If the symlink's real target is outside this worktree, the original path
-            // isn't visible to the worktree. Keep only the remapped symlink events.
-            let keep_original = target_root.starts_with(root_canonical_path.as_path());
-
-            for symlink_path in symlink_paths {
-                let mapped_path = if suffix.as_os_str().is_empty() {
-                    root_canonical_path
-                        .as_path()
-                        .join(symlink_path.as_std_path())
-                } else {
-                    root_canonical_path
-                        .as_path()
-                        .join(symlink_path.as_std_path())
-                        .join(suffix)
-                };
-                if mapped_path != event.path {
-                    mapped_events.push(PathEvent {
-                        path: mapped_path,
-                        kind: event.kind,
-                    });
-                }
-            }
-            keep_original
+            // Outside the worktree, only the path through the link is visible to it.
+            !is_behind_link
+                || abs_path.starts_with(root_canonical_path)
+                || abs_path.starts_with(root_path)
         });
         events.extend(mapped_events);
         events
@@ -5117,7 +5136,12 @@ impl BackgroundScanner {
 
         {
             let state = self.state.lock().await;
-            events = Self::normalized_events_for_worktree(&state, &root_canonical_path, events);
+            events = Self::normalized_events_for_worktree(
+                &state,
+                &root_path,
+                root_canonical_path,
+                events,
+            );
             let excluded_path_changes = self.take_excluded_path_changes(
                 &state.snapshot,
                 &root_path,
@@ -5883,16 +5907,12 @@ impl BackgroundScanner {
                     child_entry.is_external = true;
                 }
 
-                if child_metadata.is_dir {
-                    let mut state = self.state.lock().await;
-                    let paths = state
-                        .symlink_paths_by_target
-                        .entry(Arc::from(canonical_path.clone()))
-                        .or_default();
-                    if !paths.iter().any(|path| path == &child_path) {
-                        paths.push(child_path.clone());
-                    }
-                }
+                self.state.lock().await.remember_symlink(
+                    &canonical_path,
+                    &child_path,
+                    child_metadata.is_dir,
+                    child_entry.is_external,
+                );
 
                 child_entry.canonical_path = Some(canonical_path.into());
             }
@@ -6065,6 +6085,14 @@ impl BackgroundScanner {
                         )
                         .await;
                     let is_external = !canonical_path.starts_with(&root_canonical_path);
+                    if metadata.is_symlink {
+                        state.remember_symlink(
+                            canonical_path.as_path(),
+                            path,
+                            metadata.is_dir,
+                            is_external,
+                        );
+                    }
                     let entry_id = state.entry_id_for(self.next_entry_id.as_ref(), path, &metadata);
                     let mut fs_entry = Entry::new(
                         path.clone(),
