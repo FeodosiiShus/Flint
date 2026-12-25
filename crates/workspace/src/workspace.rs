@@ -3553,10 +3553,14 @@ impl Workspace {
                 }
             })?;
 
-            let (remaining_workspaces, closing_last_window_quits) = cx.update(|window, cx| {
-                let current_window = window.window_handle();
-                let remaining_workspaces =
-                    cx.windows()
+            let (remaining_workspaces, closing_last_window_quits, restores_last_session) = cx
+                .update(|window, cx| {
+                    let current_window = window.window_handle();
+                    let restores_last_session = WorkspaceSettings::get_global(cx)
+                        .restore_on_startup
+                        == RestoreOnStartupBehavior::LastSession;
+                    let remaining_workspaces = cx
+                        .windows()
                         .into_iter()
                         .filter(|window| *window != current_window)
                         .filter_map(|window| window.downcast::<MultiWorkspace>())
@@ -3568,8 +3572,12 @@ impl Workspace {
                         .filter(|removing| !removing)
                         .count();
 
-                (remaining_workspaces, closing_last_window_quits_app(cx))
-            })?;
+                    (
+                        remaining_workspaces,
+                        closing_last_window_quits_app(cx),
+                        restores_last_session,
+                    )
+                })?;
 
             let save_last_workspace = close_intent != CloseIntent::ReplaceWindow
                 && remaining_workspaces == 0
@@ -3578,17 +3586,20 @@ impl Workspace {
             // Hot-exit silently writes dirty buffers to the DB; only allow it
             // if the workspace will be reachable again, either via session
             // restore or by reopening its folder paths. Otherwise prompt, so
-            // we don't orphan the buffers.
-            let allow_hot_exit_serialization = close_intent == CloseIntent::Quit
-                || save_last_workspace
+            // we don't orphan the buffers. Reopening the folder paths of a
+            // project that another window shows brings that window back.
+            let stays_in_session = close_intent == CloseIntent::Quit || save_last_workspace;
+            let allow_hot_exit_serialization = (stays_in_session && restores_last_session)
                 || this
-                    .read_with(cx, |workspace, cx| {
-                        workspace
-                            .project
-                            .read(cx)
-                            .visible_worktrees(cx)
-                            .next()
-                            .is_some()
+                    .update_in(cx, |workspace, window, cx| {
+                        let paths = PathList::new(&workspace.root_paths(cx));
+                        !paths.is_empty()
+                            && MultiWorkspace::workspace_in_other_window(
+                                &paths,
+                                window.window_handle().window_id(),
+                                cx,
+                            )
+                            .is_none()
                     })
                     .unwrap_or(false);
             let save_result = this
