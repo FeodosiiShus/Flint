@@ -3658,6 +3658,7 @@ dependencies = [
  "lsp",
  "moka",
  "node_runtime",
+ "parking_lot",
  "paths",
  "project",
  "release_channel",
