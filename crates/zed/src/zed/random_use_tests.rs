@@ -50,7 +50,8 @@ const _: () = assert!(
     SERIALIZATION_THROTTLE_TIME.as_millis() <= 200,
     "a crash would lose more of what was just typed"
 );
-const TIME_TO_SHORTEN: Duration = Duration::from_secs(45);
+const TIME_TO_SHORTEN: Duration = Duration::from_secs(30);
+const TIME_TO_LOOK_FOR_MORE_FAILURES: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
@@ -228,7 +229,6 @@ struct Tab {
     roots: Vec<PathBuf>,
     pane: EntityId,
     item: EntityId,
-    buffer: EntityId,
     path: Option<PathBuf>,
     text: String,
     painted_text: Option<String>,
@@ -420,7 +420,6 @@ impl<'a> Usage<'a> {
                                     .collect(),
                                 pane: pane_entity.entity_id(),
                                 item: item.item_id(),
-                                buffer: buffer.entity_id(),
                                 path: project::File::from_dyn(buffer.read(cx).file()).map(|file| {
                                     use language::LocalFile as _;
                                     file.abs_path(cx)
@@ -1509,15 +1508,15 @@ fn shorten(seed: u64, mut moves: Vec<Move>, mut failure: Failure) -> (Vec<Move>,
     (moves, failure)
 }
 
-fn use_at_random(seed: u64, other_programs: OtherPrograms) -> Tally {
+fn use_at_random(seed: u64, other_programs: OtherPrograms) -> Result<Tally, String> {
     let moves = random_moves(seed, STEPS_PER_RUN, other_programs);
     let failure = match replay(seed, &moves) {
-        Ok(tally) => return tally,
+        Ok(tally) => return Ok(tally),
         Err(failure) => failure,
     };
     let first_message = failure.message.clone();
     let (moves, failure) = shorten(seed, moves, failure);
-    panic!(
+    Err(format!(
         "seed {seed}: {}\nWithout shortening: {first_message}\n\nWhat happened:\n{}\n\nSteps:\n{}",
         failure.message,
         failure.log.join("\n"),
@@ -1526,17 +1525,32 @@ fn use_at_random(seed: u64, other_programs: OtherPrograms) -> Tally {
             .map(|step| format!("{step:?},"))
             .collect::<Vec<_>>()
             .join("\n"),
-    );
+    ))
 }
 
 fn use_with_seeds(count: u64, other_programs: OtherPrograms) {
+    let started = Instant::now();
     let mut tally = Tally::default();
+    let mut failures = Vec::new();
+    let mut finished = 0;
     let (seeds, _) = gpui::calculate_seeds(count, &[]);
     for seed in seeds {
-        eprintln!("seed = {seed}");
-        tally.add(use_at_random(seed, other_programs));
+        match use_at_random(seed, other_programs) {
+            Ok(seed_tally) => tally.add(seed_tally),
+            Err(failure) => failures.push(failure),
+        }
+        finished += 1;
+        if !failures.is_empty() && started.elapsed() > TIME_TO_LOOK_FOR_MORE_FAILURES {
+            break;
+        }
     }
-    eprintln!("{tally:#?}");
+    let summary = format!("{finished} seeds in {:?}: {tally:#?}", started.elapsed());
+    eprintln!("{summary}");
+    assert!(
+        failures.is_empty(),
+        "{}\n\n{summary}",
+        failures.join("\n\n--------\n\n")
+    );
 }
 
 #[test]
