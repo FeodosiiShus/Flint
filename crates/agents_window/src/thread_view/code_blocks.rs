@@ -470,6 +470,7 @@ fn output_lines(output: &PreparedOutput, cx: &App) -> Vec<AnyElement> {
     let skipped = (output.skipped > 0)
         .then(|| hidden_note(format!("… {} earlier lines", output.skipped), cx).into_any_element());
     let shown = div()
+        .debug_selector(|| "output-text".into())
         .w_full()
         .min_w_0()
         .whitespace_normal()
@@ -519,6 +520,7 @@ pub(super) fn render_command(
                     .child(div().flex_none().text_color(colors.text_accent).child("$"))
                     .child(
                         div()
+                            .debug_selector(|| "command-text".into())
                             .flex_1()
                             .min_w_0()
                             .whitespace_normal()

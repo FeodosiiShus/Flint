@@ -824,7 +824,12 @@ impl Timeline {
                     .agent_text(AgentText::Body, cx)
                     .text_color(colors.text)
                     .child(
-                        StyledText::new(text.clone()).with_highlights(keyword_highlights(letters)),
+                        div()
+                            .debug_selector(move || format!("message-text-{index}"))
+                            .child(
+                                StyledText::new(text.clone())
+                                    .with_highlights(keyword_highlights(letters)),
+                            ),
                     )
                     .into_any_element()
             }

@@ -2,13 +2,14 @@
 
 use agent_client_protocol_schema::v1::PermissionOptionId;
 use futures::future::BoxFuture;
-use gpui::Modifiers;
+use gpui::{Modifiers, UpdateGlobal as _};
 use parking_lot::Mutex;
+use settings::{ThemeColorsContent, ThemeStyleContent};
 
 use super::{
     view_tests::{
         answer, copied, edit_tool, open_popover, queued_messages, read_tool, sent_messages,
-        show_inspector, user,
+        show_inspector, two_running_subagents, user,
     },
     *,
 };
@@ -48,13 +49,13 @@ fn idle_agent() -> Arc<FakeLauncher> {
     agent(json!([]), json!([]))
 }
 
-fn right_click(cx: &mut VisualTestContext, selector: &str) {
+pub(super) fn right_click(cx: &mut VisualTestContext, selector: &str) {
     draw(cx);
     let position = assert_bounds(cx, selector).center();
     right_click_at(cx, position);
 }
 
-fn right_click_at(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>) {
+pub(super) fn right_click_at(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>) {
     cx.simulate_event(gpui::MouseDownEvent {
         button: gpui::MouseButton::Right,
         position,
@@ -1040,6 +1041,486 @@ async fn the_rows_menu_copies_and_scrolls(cx: &mut TestAppContext) {
     assert!(
         !has_bounds(cx, "MENU_ITEM-Copy Output"),
         "a tool with no body offers no Copy Output"
+    );
+}
+
+// Typing, selecting and finding in the transcript
+
+fn composer_has_focus(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> bool {
+    view.update_in(cx, |view, window, cx| {
+        view.composer.focus_handle(cx).is_focused(window)
+    })
+}
+
+/// Clicks `count` times on the start of what `selector` shows.
+fn click_text(cx: &mut VisualTestContext, selector: &str, count: usize) {
+    draw(cx);
+    let text = assert_bounds(cx, selector);
+    let position = text.origin + gpui::point(px(24.), px(14.));
+    for click_count in 1..=count {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+    }
+    cx.run_until_parked();
+    draw(cx);
+}
+
+/// Drags from the first letter to the last of what `selector` shows.
+fn drag_over(cx: &mut VisualTestContext, selector: &str) {
+    draw(cx);
+    let text = assert_bounds(cx, selector);
+    let start = text.origin + gpui::point(px(0.), px(2.));
+    let end = text.bottom_right() - gpui::point(px(1.), px(2.));
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
+    draw(cx);
+}
+
+#[gpui::test]
+async fn typing_in_the_transcript_goes_to_the_message_field(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::Omp, &idle_agent(), &app_state, cx);
+    let said = answer(&"Selected".repeat(3), cx);
+    push_entries(&view, cx, vec![user("one"), said, two_running_subagents()]);
+
+    focus_transcript(cx);
+    assert!(!composer_has_focus(&view, cx));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        composer_text(&view, cx),
+        "",
+        "only what has a letter is text"
+    );
+    cx.simulate_input("go on");
+    assert_eq!(composer_text(&view, cx), "go on");
+    assert!(composer_has_focus(&view, cx));
+
+    click_text(cx, "timeline-row-content-1", 2);
+    assert!(!composer_has_focus(&view, cx));
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(
+        copied(cx).as_deref(),
+        Some("SelectedSelectedSelected"),
+        "a selection is still copied"
+    );
+    assert_eq!(composer_text(&view, cx), "go on");
+    cx.simulate_input(" now");
+    assert_eq!(composer_text(&view, cx), "go on now");
+    assert!(composer_has_focus(&view, cx));
+
+    click_at(cx, "thread-subagent-row-Scanner");
+    draw(cx);
+    assert!(!composer_has_focus(&view, cx));
+    cx.simulate_input("!");
+    assert_eq!(composer_text(&view, cx), "go on now!");
+    draw(cx);
+    assert_bounds(cx, "subagent-view");
+}
+
+#[gpui::test]
+async fn pasting_in_the_transcript_goes_to_the_message_field(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &busy_agent(), &app_state, cx);
+    let said = answer(&"Selected".repeat(3), cx);
+    push_entries(&view, cx, vec![user("one"), said]);
+
+    focus_transcript(cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("pasted".to_string()));
+    cx.simulate_keystrokes("cmd-v");
+    assert_eq!(composer_text(&view, cx), "pasted");
+    assert!(composer_has_focus(&view, cx));
+
+    clear(&view, cx);
+    click_text(cx, "timeline-row-content-1", 1);
+    assert!(!composer_has_focus(&view, cx));
+    paste_image(cx, b"png");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "[Image #1] ");
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+    assert!(composer_has_focus(&view, cx));
+}
+
+#[gpui::test]
+async fn own_messages_commands_and_output_are_selected_with_the_mouse(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let mut shell = tool_entry(
+        "shell",
+        "ls --sort=size --reverse",
+        ToolKind::Execute,
+        ToolCallStatus::Completed,
+        None,
+        Some(json!({"command": "ls --sort=size --reverse"})),
+        None,
+    );
+    shell.output = Some("a.rs\nb.rs".into());
+    push_entries(
+        &view,
+        cx,
+        vec![user(&"Selected".repeat(3)), ThreadEntry::Tool(shell)],
+    );
+    click_at(cx, "thread-tool-header-1");
+
+    for (selector, expected) in [
+        ("message-text-0", "SelectedSelectedSelected"),
+        ("command-text", "ls --sort=size --reverse"),
+        ("output-text", "a.rs\nb.rs"),
+    ] {
+        drag_over(cx, selector);
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(copied(cx).as_deref(), Some(expected), "{selector}");
+        assert!(
+            has_bounds(cx, "thread-tool-body-1"),
+            "the step stays open under {selector}"
+        );
+    }
+
+    click_text(cx, "message-text-0", 2);
+    let text = assert_bounds(cx, "message-text-0");
+    right_click_at(cx, text.origin + gpui::point(px(24.), px(14.)));
+    click_at(cx, "MENU_ITEM-Copy Selection");
+    assert_eq!(copied(cx).as_deref(), Some("SelectedSelectedSelected"));
+
+    click_at(cx, "thread-tool-header-1");
+    draw(cx);
+    assert!(
+        !has_bounds(cx, "thread-tool-body-1"),
+        "a click on its line still closes the step"
+    );
+}
+
+#[gpui::test]
+async fn a_sent_picture_stays_above_its_message(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("why is ");
+    paste_image(cx, b"png");
+    paste_image(cx, b"another");
+    cx.simulate_input("red?");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(!has_bounds(cx, "attached-image-1"));
+    let text = assert_bounds(cx, "message-text-0");
+    let first = assert_bounds(cx, "sent-image-0-1");
+    let second = assert_bounds(cx, "sent-image-0-2");
+    assert!(first.bottom() <= text.top() && first.right() <= second.left());
+
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Because it failed."}}),
+    );
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "timeline-row-content-1");
+    assert_bounds(cx, "sent-image-0-1");
+}
+
+#[gpui::test]
+async fn a_long_message_is_folded_until_it_is_opened(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let long = "a line of the log\n".repeat(80);
+    push_entries(&view, cx, vec![user(&long), user("a short one")]);
+    draw(cx);
+    let folded = assert_bounds(cx, "timeline-row-content-0").size.height;
+    assert!(folded < px(300.), "{folded:?}");
+    assert!(!has_bounds(cx, "show-more-1"));
+
+    right_click(cx, "timeline-row-content-0");
+    click_at(cx, "MENU_ITEM-Copy Message");
+    assert_eq!(copied(cx).as_deref(), Some(long.as_str()));
+
+    click_at(cx, "show-more-0");
+    draw(cx);
+    let opened = assert_bounds(cx, "timeline-row-content-0");
+    assert!(opened.size.height > px(1200.), "{opened:?}");
+    assert_eq!(
+        scroll_top(&view, cx),
+        (0, px(0.)),
+        "what was opened stays where it is"
+    );
+
+    let timeline = assert_bounds(cx, "thread-timeline");
+    scroll_wheel(cx, timeline.center(), 0., -5000.);
+    click_at(cx, "show-less-0");
+    draw(cx);
+    assert_eq!(
+        assert_bounds(cx, "timeline-row-content-0").size.height,
+        folded,
+        "the message is still in sight"
+    );
+}
+
+/// `2/3` as the find bar says it: the match the user is at, and how many there are.
+fn find_count(cx: &mut VisualTestContext) -> Option<String> {
+    draw(cx);
+    draw(cx);
+    cx.debug_bounds_with_prefix("thread-find-count-")
+        .into_iter()
+        .map(|(name, _)| name.trim_start_matches("thread-find-count-").to_string())
+        .next()
+}
+
+/// Gives the marks of the matches colours that nothing else has.
+fn colour_matches(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.experimental_theme_overrides = Some(ThemeStyleContent {
+                    colors: ThemeColorsContent {
+                        search_match_background: Some("#00ff00ff".into()),
+                        search_active_match_background: Some("#ff0000ff".into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            });
+        });
+    });
+}
+
+/// Where the marks of the matches are painted, those of the active one last.
+fn painted_matches(
+    cx: &mut VisualTestContext,
+) -> (
+    Vec<gpui::Bounds<gpui::Pixels>>,
+    Vec<gpui::Bounds<gpui::Pixels>>,
+) {
+    cx.update(|window, cx| {
+        let colors = cx.theme().colors();
+        let scale = window.scale_factor();
+        let quads = window.painted_quads();
+        let painted_in = |color: gpui::Hsla| {
+            quads
+                .iter()
+                .filter(|quad| quad.background.as_solid() == Some(color))
+                .map(|quad| quad.bounds.map(|side| px(side.as_f32() / scale)))
+                .collect::<Vec<_>>()
+        };
+        (
+            painted_in(colors.search_match_background),
+            painted_in(colors.search_active_match_background),
+        )
+    })
+}
+
+fn assert_match_in_sight(cx: &mut VisualTestContext, context: &str) {
+    let (_, active) = painted_matches(cx);
+    let [found] = active.as_slice() else {
+        panic!("{context}: one match is the active one: {active:?}");
+    };
+    let timeline = assert_bounds(cx, "thread-timeline");
+    let composer = assert_bounds(cx, "thread-composer");
+    assert!(
+        found.top() >= timeline.top() && found.bottom() <= composer.top(),
+        "{context}: {found:?} between {:?} and {:?}",
+        timeline.top(),
+        composer.top()
+    );
+}
+
+#[gpui::test]
+async fn find_goes_through_the_matches_of_the_conversation(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    colour_matches(cx);
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let filler = |cx: &mut VisualTestContext| answer(&"Some text.\n\n".repeat(80), cx);
+    let entries = vec![
+        user("Check the build"),
+        filler(cx),
+        user("And the BUILD again"),
+        filler(cx),
+        answer("The build is green.", cx),
+    ];
+    push_entries(&view, cx, entries);
+    draw(cx);
+    draw(cx);
+
+    cx.simulate_keystrokes("cmd-f");
+    draw(cx);
+    assert_bounds(cx, "thread-find");
+    assert_eq!(find_count(cx), None, "nothing is looked for yet");
+    cx.simulate_input("build");
+    assert_eq!(composer_text(&view, cx), "");
+    assert_eq!(
+        find_count(cx).as_deref(),
+        Some("3/3"),
+        "it starts at what is in sight"
+    );
+    assert_match_in_sight(cx, "3");
+
+    for (keys, count) in [
+        ("enter", "1/3"),
+        ("enter", "2/3"),
+        ("shift-enter", "1/3"),
+        ("shift-enter", "3/3"),
+        ("cmd-g", "1/3"),
+        ("cmd-shift-g", "3/3"),
+    ] {
+        cx.simulate_keystrokes(keys);
+        assert_eq!(find_count(cx).as_deref(), Some(count), "{keys}");
+        assert_match_in_sight(cx, count);
+    }
+    click_at(cx, "thread-find-next");
+    assert_eq!(find_count(cx).as_deref(), Some("1/3"));
+    click_at(cx, "thread-find-previous");
+    assert_eq!(find_count(cx).as_deref(), Some("3/3"));
+
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("nowhere");
+    assert_eq!(
+        find_count(cx).as_deref(),
+        Some("0/0"),
+        "the key selects what was looked for, and typing replaces it"
+    );
+    cx.simulate_keystrokes("enter");
+    assert_eq!(find_count(cx).as_deref(), Some("0/0"));
+
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("green");
+    assert_eq!(find_count(cx).as_deref(), Some("1/1"));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-find"));
+    assert_eq!(painted_matches(cx), (Vec::new(), Vec::new()));
+    assert!(composer_has_focus(&view, cx));
+    assert!(
+        requests(&launcher, "session/cancel").is_empty(),
+        "escape closes the bar and stops nothing"
+    );
+
+    focus_transcript(cx);
+    cx.simulate_keystrokes("cmd-f");
+    draw(cx);
+    assert_bounds(cx, "thread-find");
+    click_at(cx, "thread-find-close");
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-find"));
+    assert!(!composer_has_focus(&view, cx));
+    cx.simulate_keystrokes("home");
+    draw(cx);
+    assert_eq!(
+        scroll_top(&view, cx),
+        (0, px(0.)),
+        "the transcript has the keyboard again"
+    );
+}
+
+#[gpui::test]
+async fn find_reads_the_messages_as_they_show(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    colour_matches(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let mut shell = tool_entry(
+        "shell",
+        "Run the build",
+        ToolKind::Execute,
+        ToolCallStatus::Completed,
+        None,
+        None,
+        None,
+    );
+    shell.output = Some("the build failed".into());
+    let mut plan = tool_entry(
+        "plan",
+        "Plan",
+        ToolKind::SwitchMode,
+        ToolCallStatus::Completed,
+        None,
+        None,
+        None,
+    );
+    plan.output = Some("Repair **the build**.".into());
+    let entries = vec![
+        user("Is it the user’s fault?"),
+        answer(
+            "Check **the build** on [the page](https://example.com/target).",
+            cx,
+        ),
+        ThreadEntry::Thought {
+            text: "The build is broken.".to_string(),
+            started: Instant::now(),
+            duration: Some(Duration::from_secs(1)),
+        },
+        ThreadEntry::Tool(shell),
+        ThreadEntry::Tool(plan),
+    ];
+    push_entries(&view, cx, entries);
+    draw(cx);
+
+    for (query, count) in [
+        ("check  THE build", "1/1"),
+        ("user's fault", "1/1"),
+        ("target", "0/0"),
+        ("the build", "1/2"),
+    ] {
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input(query);
+        assert_eq!(find_count(cx).as_deref(), Some(count), "{query}");
+    }
+    cx.simulate_keystrokes("enter");
+    assert_eq!(find_count(cx).as_deref(), Some("2/2"));
+    assert_match_in_sight(cx, "the plan opens to show its match");
+}
+
+#[gpui::test]
+async fn find_brings_a_match_deep_in_a_message_into_sight(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    colour_matches(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let lines = "a line of the log\n".repeat(80);
+    let paragraphs = "Some text.\n\n".repeat(80);
+    let entries = vec![
+        user(&format!("{lines}a needle\n{lines}")),
+        answer(&format!("{paragraphs}A needle.\n\n{paragraphs}"), cx),
+    ];
+    push_entries(&view, cx, entries);
+    draw(cx);
+    assert_eq!(painted_rows(cx).first(), Some(&1), "the end is in sight");
+
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("needle");
+    assert_eq!(find_count(cx).as_deref(), Some("2/2"));
+    assert_match_in_sight(cx, "in the answer");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(find_count(cx).as_deref(), Some("1/2"));
+    assert_match_in_sight(cx, "in the message that was folded");
+}
+
+#[gpui::test]
+async fn find_follows_what_the_agent_writes(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    push_entries(&view, cx, vec![user("one word")]);
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("word");
+    assert_eq!(find_count(cx).as_deref(), Some("1/1"));
+
+    let more = answer("Another word, and a last word.", cx);
+    push_entries(&view, cx, vec![more]);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(
+        find_count(cx).as_deref(),
+        Some("1/3"),
+        "the match the user is at stays the active one"
     );
 }
 

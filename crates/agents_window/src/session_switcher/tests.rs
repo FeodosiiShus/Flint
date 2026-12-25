@@ -177,7 +177,7 @@ async fn escape_brings_back_what_was_shown(cx: &mut TestAppContext) {
     assert_eq!(window.active(), Some(second), "the release has no say left");
 
     // From the sidebar's search the keyboard goes back there.
-    window.press("cmd-f");
+    window.press("cmd-alt-;");
     hold_control(&mut window);
     window.press("ctrl-tab ctrl-escape");
     assert_eq!(window.active(), Some(second));
