@@ -1,0 +1,849 @@
+//! Nothing in the agents window may go away for a frame and come back, or show for a moment what
+//! it neither was nor becomes. Each test makes one input and looks at every frame until the
+//! window is at rest.
+
+use std::{path::Path, sync::Arc, time::Duration};
+
+use chrono::{Duration as Age, Utc};
+use gpui::{
+    Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
+    TestAppContext, VisualTestContext, Window, div, px, size,
+};
+use serde_json::{Value, json};
+
+use crate::{
+    acp::tests::{FakeAgentHandle, FakeLauncher, method},
+    harness::Harness,
+    saved_sessions_tests::{agent, app, open, restart, row, say},
+    sidebar::tests::{TestWindow, end_turn, scroll_list, silent_agent},
+    tests::window::{add_session, init},
+    thread_store::{ThreadId, ThreadMetadata},
+};
+
+mod frames;
+
+use frames::{Frame, Recording, click, press, record, run};
+
+/// Longer than the pauses that answer typing, such as the search for files.
+const QUIET: Duration = Duration::from_millis(120);
+/// Longer than the numbers under the composer wait while an answer streams.
+const LONG_QUIET: Duration = Duration::from_millis(400);
+const SEEDS: std::ops::Range<u64> = 0..4;
+
+/// A square that a background task takes away and puts back.
+struct Flickering {
+    is_shown: bool,
+}
+
+impl Render for Flickering {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().children(
+            self.is_shown
+                .then(|| div().debug_selector(|| "square".into()).child("text")),
+        )
+    }
+}
+
+fn set_shown(
+    view: &Entity<Flickering>,
+    after: Duration,
+    is_shown: bool,
+    cx: &mut VisualTestContext,
+) {
+    view.update(cx, |_, cx| {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(after).await;
+            this.update(cx, |this, cx| {
+                this.is_shown = is_shown;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn a_flicker_made_on_purpose_is_found() {
+    run(SEEDS, async |cx| {
+        let (view, cx) = cx.add_window_view(|_, _| Flickering { is_shown: true });
+        cx.run_until_parked();
+        let recording = record(cx, QUIET, |cx| {
+            set_shown(&view, Duration::from_millis(20), false, cx);
+            set_shown(&view, Duration::from_millis(30), true, cx);
+        });
+        let flickers = recording.flickers();
+        assert!(
+            flickers.iter().any(|flicker| flicker.starts_with("square")),
+            "the element: {flickers:?}"
+        );
+        assert!(
+            flickers.iter().any(|flicker| flicker.contains("text")),
+            "its text: {flickers:?}"
+        );
+
+        let recording = record(cx, QUIET, |cx| {
+            set_shown(&view, Duration::from_millis(20), false, cx);
+        });
+        assert_eq!(recording.0.len(), 2, "what goes for good is no flicker");
+        recording.assert_direct("taking the square away");
+
+        let recording = record(cx, QUIET, |cx| {
+            set_shown(&view, Duration::from_millis(20), true, cx);
+            set_shown(&view, Duration::from_millis(30), false, cx);
+        });
+        recording.assert_steady("showing the square for a moment");
+        assert!(
+            !recording.detours().is_empty(),
+            "what is only there in between is a detour"
+        );
+    });
+}
+
+/// A window with a session whose agent works on "work" until the test ends the turn.
+async fn working(harness: Harness, cx: &mut TestAppContext) -> TestWindow {
+    let app_state = init(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            "/code/app",
+            json!({"src": {"main.rs": "", "menu.rs": "", "lib.rs": ""}, "README.md": ""}),
+        )
+        .await;
+    cx.update(|cx| workspace::AppState::set_global(app_state.clone(), cx));
+    let mut window = TestWindow::open_with(app_state, silent_agent(), cx);
+    add_session(&window.view, harness, "work", &mut window.cx);
+    window.draw();
+    settle(&mut window);
+    window
+}
+
+fn settle(window: &mut TestWindow) {
+    record(&mut window.cx, LONG_QUIET, |_| {});
+}
+
+fn update(window: &TestWindow, update: Value) {
+    window.launcher.agent().update("s", update);
+}
+
+fn stream(window: &TestWindow, text: &str) {
+    say(&window.launcher.agent(), "s", "agent_message_chunk", text);
+}
+
+fn edit(id: &str, old_text: &str, new_text: &str) -> Value {
+    json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "Edit main.rs",
+        "kind": "edit", "status": "completed", "locations": [{"path": "/code/app/src/main.rs"}],
+        "content": [{"type": "diff", "path": "/code/app/src/main.rs",
+            "oldText": old_text, "newText": new_text}]})
+}
+
+fn lines(range: std::ops::Range<usize>) -> String {
+    range.map(|line| format!("line {line}\n")).collect()
+}
+
+/// The rows of the transcript that are there but show nothing. The last row says what the agent
+/// does, and may have nothing to say.
+fn empty_rows(frame: &Frame) -> Vec<String> {
+    let prefix = "timeline-row-content-";
+    let index = |name: &str| name.strip_prefix(prefix)?.parse::<usize>().ok();
+    let last = frame.names().filter_map(index).max();
+    frame
+        .names()
+        .filter(|name| index(name).is_some_and(|index| Some(index) != last))
+        .filter(|name| frame.text_in(name).is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+#[track_caller]
+fn assert_no_empty_rows(recording: &Recording, input: &str) {
+    for (index, frame) in recording.0.iter().enumerate() {
+        let empty = empty_rows(frame);
+        assert!(
+            empty.is_empty(),
+            "{input}: {empty:?} are empty in frame {index} of {}",
+            recording.0.len()
+        );
+    }
+}
+
+/// Whether each frame, from the first one that does, shows `text` in the element `name`.
+#[track_caller]
+fn assert_stays(recording: &Recording, name: &str, text: &str) {
+    let shown = recording
+        .0
+        .iter()
+        .map(|frame| frame.text_in(name).contains(text))
+        .collect::<Vec<_>>();
+    let first = shown.iter().position(|shown| *shown);
+    assert!(
+        first.is_some_and(|first| shown.iter().skip(first).all(|shown| *shown)),
+        "{name} shows {text:?} in these frames: {shown:?}"
+    );
+}
+
+/// Every frame of a streamed answer shows the start of what it becomes, letter for letter and
+/// each in its final size: markup that is not complete yet must not be read as something else.
+fn assert_streams_steadily(answer: &str) {
+    run(0..1, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        let answer_row = "timeline-row-content-1";
+        let look = |frame: &Frame| {
+            frame
+                .letters_in(answer_row)
+                .iter()
+                .map(|letter| (letter.character, letter.face))
+                .collect::<Vec<_>>()
+        };
+        let mut looks = Vec::new();
+        for character in answer.chars() {
+            let recording = record(&mut window.cx, Duration::from_millis(32), |_| {
+                window.launcher.agent().update(
+                    "s",
+                    json!({"sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": character.to_string()}}),
+                );
+            });
+            looks.extend(recording.0.iter().map(look));
+        }
+        end_turn(&window.launcher.agent());
+        settle(&mut window);
+        let finished = look(&Frame::take(&mut window.cx));
+        assert!(!finished.is_empty());
+        looks.dedup();
+        let text = |look: &[(char, i32)]| {
+            look.iter()
+                .map(|(character, face)| format!("{character}{face}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let passing = looks
+            .iter()
+            .filter(|look| !finished.starts_with(look))
+            .map(|look| text(look))
+            .collect::<Vec<_>>();
+        assert!(
+            passing.is_empty(),
+            "{answer:?} showed for a moment:\n{}\nand became:\n{}",
+            passing.join("\n"),
+            text(&finished)
+        );
+    });
+}
+
+#[test]
+fn a_streamed_list_is_never_a_heading() {
+    assert_streams_steadily("Changes:\n- one\n- two\n\n1. first\n2. next\n");
+}
+
+#[test]
+fn streamed_emphasis_never_shows_its_markers() {
+    assert_streams_steadily("A **bold** word, *one* more and `code` here.");
+}
+
+#[test]
+fn a_streamed_link_never_shows_its_address() {
+    assert_streams_steadily("See [the docs](https://a.dev/b) now.");
+}
+
+#[test]
+fn a_streamed_table_is_a_table_from_its_first_row() {
+    assert_streams_steadily("| In | Out |\n|---|---|\n| 1 | 2 |\n");
+}
+
+#[test]
+fn a_streamed_code_block_never_shows_its_fences() {
+    assert_streams_steadily("Run:\n```\nlet a = 1;\n```\nDone.");
+}
+
+#[test]
+fn a_new_answer_shows_its_text_at_once() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        let recording = record(&mut window.cx, LONG_QUIET, |_| {
+            say(
+                &window.launcher.agent(),
+                "s",
+                "agent_message_chunk",
+                "The first words",
+            );
+        });
+        assert_no_empty_rows(&recording, "the first words of an answer");
+        recording.assert_steady("the first words of an answer");
+    });
+}
+
+#[test]
+fn an_answer_that_streams_moves_nothing_back_and_forth() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        let answer = "A paragraph of the answer that is long enough to need a second line on this \
+            screen, because it goes on and on.\n\n```rust\nfn main() {}\n```\n\n"
+            .repeat(8);
+        let recording = record(&mut window.cx, LONG_QUIET, |_| {
+            for chunk in answer.as_bytes().chunks(90) {
+                let text = String::from_utf8_lossy(chunk);
+                say(&window.launcher.agent(), "s", "agent_message_chunk", &text);
+            }
+        });
+        assert_no_empty_rows(&recording, "a long answer");
+        for name in ["thread-composer", "session-footer", "thread-generating"] {
+            let places = recording
+                .0
+                .iter()
+                .filter_map(|frame| frame.place(name))
+                .map(|[_, top, _, bottom]| (top, bottom))
+                .collect::<Vec<_>>();
+            assert!(!places.is_empty(), "{name} is painted");
+            assert!(
+                places.is_sorted() || name == "thread-composer",
+                "{name} went back up: {places:?}"
+            );
+        }
+        let recording = record(&mut window.cx, LONG_QUIET, |_| {
+            end_turn(&window.launcher.agent());
+        });
+        recording.assert_steady("the end of the turn");
+    });
+}
+
+#[test]
+fn line_counts_stay_while_an_edit_goes_on() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        update(&window, edit("edit", &lines(0..4), &lines(0..6)));
+        settle(&mut window);
+        let before = Frame::take(&mut window.cx);
+        assert!(before.text_in("thread-tool-header-1").contains("+2−0"));
+        assert!(before.text_in("thread-edits-header").contains("+2−0"));
+
+        let recording = record(&mut window.cx, LONG_QUIET, |_| {
+            window
+                .launcher
+                .agent()
+                .update("s", edit("edit", &lines(0..4), &lines(0..8)));
+        });
+        for name in ["thread-tool-header-1", "thread-edits-header"] {
+            assert_stays(&recording, name, "−0");
+        }
+        recording.assert_steady("the same tool edits on");
+        let last = recording.0.last().expect("a frame");
+        assert!(last.text_in("thread-tool-header-1").contains("+4−0"));
+    });
+}
+
+#[test]
+fn line_counts_stay_while_another_file_is_compared() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        update(&window, edit("edit", &lines(0..4), &lines(0..6)));
+        settle(&mut window);
+        let recording = record(&mut window.cx, LONG_QUIET, |_| {
+            let mut other = edit("other", &lines(0..4), &lines(0..5));
+            other["content"][0]["path"] = json!("/code/app/src/lib.rs");
+            window.launcher.agent().update("s", other);
+        });
+        assert_stays(&recording, "thread-edits-header", "−0");
+        recording.assert_steady("an edit of another file");
+    });
+}
+
+#[test]
+fn line_counts_stay_while_edits_of_one_file_are_joined() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        update(&window, edit("first", "one\n", "one\ntwo\n"));
+        settle(&mut window);
+        for (id, old_text, new_text) in [
+            ("second", "ten\n", "ten\neleven\n"),
+            ("third", "two\n", "two\nthree\n"),
+        ] {
+            let recording = record(&mut window.cx, LONG_QUIET, |_| {
+                window
+                    .launcher
+                    .agent()
+                    .update("s", edit(id, old_text, new_text));
+            });
+            assert_stays(&recording, "thread-edits-header", "−0");
+            recording.assert_steady(id);
+        }
+    });
+}
+
+#[test]
+fn the_changes_panel_keeps_its_counts_while_an_edit_goes_on() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        window.cx.simulate_resize(size(px(1900.), px(900.)));
+        update(&window, edit("edit", &lines(0..4), &lines(0..6)));
+        settle(&mut window);
+        click(&mut window.cx, "toggle-review");
+        settle(&mut window);
+        let recording = record(&mut window.cx, LONG_QUIET, |_| {
+            window
+                .launcher
+                .agent()
+                .update("s", edit("edit", &lines(0..4), &lines(0..8)));
+        });
+        let counts = recording
+            .0
+            .iter()
+            .map(|frame| frame.text_in("review-slot").matches("−0").count())
+            .collect::<Vec<_>>();
+        assert!(
+            counts.first().is_some_and(|count| *count > 0)
+                && counts.iter().all(|count| Some(count) == counts.first()),
+            "the counts shown in each frame: {counts:?}"
+        );
+        recording.assert_steady("an edit while the changes are shown");
+    });
+}
+
+fn subagent_task() -> Value {
+    json!({"sessionUpdate": "tool_call", "toolCallId": "task", "title": "Delegate",
+        "kind": "other", "status": "completed",
+        "rawOutput": {"details": {
+            "progress": [{"index": 0, "id": "Scanner", "agent": "task", "status": "completed",
+                "assignment": "List the files", "recentTools": [], "toolCount": 1}],
+            "results": [{"index": 0, "id": "Scanner", "status": "completed",
+                "output": "It found **three** files."}]}}})
+}
+
+#[test]
+fn an_opened_subagent_shows_its_report_at_once() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::Omp, cx).await;
+        update(&window, subagent_task());
+        settle(&mut window);
+        let header = "thread-subagent-header-1-Scanner";
+        let recording = record(&mut window.cx, QUIET, |cx| click(cx, header));
+        let last = recording.0.last().expect("a frame");
+        assert!(
+            last.text_in("thread-subagent-output-1-Scanner")
+                .contains("threefiles")
+        );
+        recording.assert_direct("opening a subagent");
+    });
+}
+
+#[test]
+fn an_opened_thought_shows_its_text_at_once() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        say(
+            &window.launcher.agent(),
+            "s",
+            "agent_thought_chunk",
+            "The **sum** is wrong.",
+        );
+        stream(&window, "Done.");
+        settle(&mut window);
+        let recording = record(&mut window.cx, QUIET, |cx| click(cx, "thread-thought-1"));
+        let last = recording.0.last().expect("a frame");
+        assert!(
+            last.text_in("thread-thought-body-1")
+                .contains("Thesumiswrong.")
+        );
+        recording.assert_direct("opening a thought");
+        let recording = record(&mut window.cx, QUIET, |cx| click(cx, "thread-thought-1"));
+        recording.assert_direct("closing a thought");
+    });
+}
+
+#[test]
+fn the_states_of_a_tool_follow_each_other_without_a_detour() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        let tool = |status: &str, output: &str| {
+            json!({"sessionUpdate": "tool_call", "toolCallId": "run", "title": "cargo test",
+                "kind": "execute", "status": status,
+                "content": [{"type": "content", "content": {"type": "text", "text": output}}]})
+        };
+        for (status, output) in [
+            ("pending", ""),
+            ("in_progress", "running"),
+            ("in_progress", "running\nok"),
+        ] {
+            let recording = record(&mut window.cx, LONG_QUIET, |_| {
+                window.launcher.agent().update("s", tool(status, output));
+            });
+            recording.assert_direct(status);
+        }
+        let recording = record(&mut window.cx, LONG_QUIET, |_| {
+            window.launcher.agent().ask(
+                "permission",
+                "session/request_permission",
+                json!({"sessionId": "s", "toolCall": {"toolCallId": "run"}, "options": [
+                    {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]}),
+            );
+        });
+        recording.assert_direct("a question");
+        let recording = record(&mut window.cx, LONG_QUIET, |cx| {
+            click(cx, "permission-option-0-0")
+        });
+        recording.assert_direct("the answer");
+        let recording = record(&mut window.cx, LONG_QUIET, |_| {
+            window
+                .launcher
+                .agent()
+                .update("s", tool("completed", "running\nok\ndone"));
+        });
+        recording.assert_direct("completed");
+        let recording = record(&mut window.cx, LONG_QUIET, |_| {
+            end_turn(&window.launcher.agent())
+        });
+        recording.assert_direct("the end of the turn");
+    });
+}
+
+#[test]
+fn a_question_far_above_the_screen_goes_straight_to_its_card() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        update(
+            &window,
+            json!({"sessionUpdate": "tool_call", "toolCallId": "run", "title": "cargo test",
+                "kind": "execute", "status": "pending"}),
+        );
+        stream(&window, &"A paragraph.\n\n".repeat(60));
+        settle(&mut window);
+        let recording = record(&mut window.cx, LONG_QUIET, |_| {
+            window.launcher.agent().ask(
+                "permission",
+                "session/request_permission",
+                json!({"sessionId": "s", "toolCall": {"toolCallId": "run"}, "options": [
+                    {"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}),
+            );
+        });
+        recording.assert_direct("a question above the screen");
+    });
+}
+
+#[test]
+fn keys_in_the_composer_go_straight_to_their_result() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        for keystroke in [
+            "h",
+            "i",
+            "space",
+            "y",
+            "shift-enter",
+            "shift-enter",
+            "o",
+            "backspace",
+            "backspace",
+            "backspace",
+            "cmd-a",
+            "backspace",
+            "/",
+            "m",
+            "backspace",
+            "backspace",
+        ] {
+            let recording = record(&mut window.cx, LONG_QUIET, |cx| press(cx, keystroke));
+            recording.assert_direct(keystroke);
+        }
+        for _ in 0..14 {
+            let recording = record(&mut window.cx, QUIET, |cx| press(cx, "shift-enter"));
+            recording.assert_direct("a line more than fits");
+        }
+    });
+}
+
+#[test]
+fn a_long_word_wraps_in_the_composer_without_a_detour() {
+    run(0..1, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        for _ in 0..230 {
+            let recording = record(&mut window.cx, Duration::from_millis(16), |cx| {
+                press(cx, "w")
+            });
+            recording.assert_direct("w");
+        }
+    });
+}
+
+#[test]
+fn the_files_after_an_at_sign_stay_while_typing() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        for keystroke in ["@", "m", "a", "backspace", "backspace"] {
+            let recording = record(&mut window.cx, LONG_QUIET, |cx| press(cx, keystroke));
+            recording.assert_steady(keystroke);
+        }
+    });
+}
+
+#[test]
+fn sending_a_message_goes_straight_to_its_result() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        stream(&window, "Done.");
+        end_turn(&window.launcher.agent());
+        settle(&mut window);
+        for keystroke in ["g", "o"] {
+            press(&mut window.cx, keystroke);
+        }
+        settle(&mut window);
+        let recording = record(&mut window.cx, LONG_QUIET, |cx| press(cx, "enter"));
+        recording.assert_steady("enter");
+        assert_no_empty_rows(&recording, "enter");
+    });
+}
+
+#[test]
+fn switching_between_running_sessions_shows_only_the_two() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        let first = window.active().expect("a session");
+        stream(&window, &"A paragraph of **the first**.\n\n".repeat(60));
+        settle(&mut window);
+        let second = add_session(
+            &window.view,
+            Harness::ClaudeCode,
+            "other work",
+            &mut window.cx,
+        );
+        stream(&window, &"The `second` answer.\n\n".repeat(60));
+        window.draw();
+        settle(&mut window);
+        for id in [first, second, first] {
+            let recording = record(&mut window.cx, LONG_QUIET, |cx| click(cx, &row(id)));
+            recording.assert_direct("a click on the other session");
+        }
+    });
+}
+
+const LONG_ANSWER: &str = "It builds **again**.\n\nThe `cache` was stale.";
+
+/// Replays a conversation with an edit once `loads` says so.
+fn slow_to_load(
+    loads: Arc<parking_lot::Mutex<Option<(FakeAgentHandle, Value)>>>,
+) -> Arc<FakeLauncher> {
+    agent(Harness::ClaudeCode, move |message, agent| {
+        let session_id = message["params"]["sessionId"].as_str().unwrap_or_default();
+        match method(message) {
+            Some("session/load") => {
+                *loads.lock() = Some((agent.clone(), message.clone()));
+                true
+            }
+            Some("session/prompt") => {
+                converse(agent, session_id);
+                agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
+fn converse(agent: &FakeAgentHandle, session_id: &str) {
+    say(
+        agent,
+        session_id,
+        "agent_thought_chunk",
+        "The cache is suspicious.",
+    );
+    agent.update(session_id, edit("edit", &lines(0..4), &lines(0..6)));
+    say(agent, session_id, "agent_message_chunk", LONG_ANSWER);
+}
+
+fn finish_load(loads: &parking_lot::Mutex<Option<(FakeAgentHandle, Value)>>) {
+    let (agent, message) = loads.lock().take().expect("the session is loaded");
+    let session_id = message["params"]["sessionId"].as_str().unwrap_or_default();
+    say(&agent, session_id, "user_message_chunk", "fix the build");
+    converse(&agent, session_id);
+    agent.respond(&message["id"], json!({}));
+}
+
+/// Opens a window that knows a finished session only from before, beside a new running one.
+async fn with_stored_session(
+    loads: &Arc<parking_lot::Mutex<Option<(FakeAgentHandle, Value)>>>,
+    cx: &mut TestAppContext,
+) -> (TestWindow, ThreadId) {
+    let app_state = app(cx).await;
+    let mut window = open(app_state, slow_to_load(loads.clone()), cx);
+    let id = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.draw();
+    settle(&mut window);
+    let mut window = restart(window, slow_to_load(loads.clone()));
+    add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "other work",
+        &mut window.cx,
+    );
+    window.draw();
+    settle(&mut window);
+    (window, id)
+}
+
+#[test]
+fn a_stored_session_opens_without_an_empty_page() {
+    run(SEEDS, async |cx| {
+        let loads = Arc::default();
+        let (mut window, id) = with_stored_session(&loads, cx).await;
+        let recording = record(&mut window.cx, LONG_QUIET, |cx| click(cx, &row(id)));
+        let is_blank = recording
+            .0
+            .iter()
+            .map(|frame| frame.text_in("agents-window-content").is_empty())
+            .collect::<Vec<_>>();
+        assert!(
+            !is_blank.contains(&true),
+            "frames without a session: {is_blank:?}"
+        );
+        assert_no_empty_rows(&recording, "opening a stored session");
+        let last = recording.0.last().expect("a frame");
+        assert!(
+            last.text_in("agents-window-content")
+                .contains("Thecachewasstale."),
+            "the end of the conversation shows before the agent has loaded it"
+        );
+    });
+}
+
+#[test]
+fn the_loaded_conversation_takes_the_place_of_the_stored_one_unseen() {
+    run(SEEDS, async |cx| {
+        let loads = Arc::default();
+        let (mut window, id) = with_stored_session(&loads, cx).await;
+        click(&mut window.cx, &row(id));
+        settle(&mut window);
+        let recording = record(&mut window.cx, LONG_QUIET, |_| finish_load(&loads));
+        assert_no_empty_rows(&recording, "the loaded conversation");
+        assert_stays(&recording, "agents-window-content", "Thecachewasstale.");
+        recording.assert_steady("the loaded conversation");
+    });
+}
+
+#[test]
+fn the_sidebar_keeps_a_sessions_line_counts_while_it_loads() {
+    run(SEEDS, async |cx| {
+        let loads = Arc::default();
+        let (mut window, id) = with_stored_session(&loads, cx).await;
+        let row = row(id);
+        assert!(
+            Frame::take(&mut window.cx).text_in(&row).contains("+2"),
+            "the counts are stored"
+        );
+        let opened = record(&mut window.cx, LONG_QUIET, |cx| click(cx, &row));
+        assert_stays(&opened, &row, "+2");
+        let loaded = record(&mut window.cx, LONG_QUIET, |_| finish_load(&loads));
+        assert_stays(&loaded, &row, "+2");
+        assert!(
+            loaded
+                .0
+                .iter()
+                .all(|frame| frame.text_in(&row).contains("+2"))
+        );
+    });
+}
+
+#[test]
+fn a_thought_opened_while_a_session_loads_stays_open() {
+    run(SEEDS, async |cx| {
+        let loads = Arc::default();
+        let (mut window, id) = with_stored_session(&loads, cx).await;
+        click(&mut window.cx, &row(id));
+        settle(&mut window);
+        click(&mut window.cx, "thread-thought-1");
+        settle(&mut window);
+        let recording = record(&mut window.cx, LONG_QUIET, |_| finish_load(&loads));
+        for frame in &recording.0 {
+            assert!(
+                frame
+                    .text_in("thread-thought-body-1")
+                    .contains("Thecacheissuspicious."),
+                "the thought is open in every frame"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_session_that_moves_up_the_list_does_not_scroll_it() {
+    run(SEEDS, async |cx| {
+        let app_state = app(cx).await;
+        let mut window = open(app_state, agent(Harness::ClaudeCode, |_, _| false), cx);
+        let project: Arc<Path> = Path::new("/code/app").into();
+        let ids = (0..60).map(|_| ThreadId::new()).collect::<Vec<_>>();
+        let now = Utc::now();
+        let stored = |index: usize, minutes: i64| ThreadMetadata {
+            id: ids[index],
+            session_id: format!("stored-{index}").into(),
+            harness: Harness::ClaudeCode,
+            title: Some(format!("Session {index}").into()),
+            title_override: None,
+            directory: project.to_path_buf(),
+            project: project.clone(),
+            branch: None,
+            is_linked_worktree: false,
+            created_at: now - Age::minutes(1000),
+            interacted_at: now - Age::minutes(minutes),
+            archived: false,
+            choices: Vec::new(),
+            lines_added: 0,
+            lines_removed: 0,
+            draft: None,
+        };
+        let store = window
+            .view
+            .read_with(&window.cx, |this, _| this.store.clone());
+        store.update(&mut window.cx, |store, cx| {
+            for index in 0..ids.len() {
+                store.save(stored(index, 10 + index as i64), cx);
+            }
+        });
+        window.draw();
+        settle(&mut window);
+        let sidebar = window.sidebar();
+        window
+            .cx
+            .update(|_, cx| scroll_list(&sidebar, px(400.), cx));
+        window.draw();
+        settle(&mut window);
+
+        let visible = |frame: &Frame| {
+            ids.iter()
+                .map(|id| frame.place(&row(*id)))
+                .collect::<Vec<_>>()
+        };
+        let before = visible(&Frame::take(&mut window.cx));
+        assert_eq!(before[0], None, "the list is scrolled");
+        let recording = record(&mut window.cx, LONG_QUIET, |cx| {
+            store.update(cx, |store, cx| store.save(stored(50, 1), cx));
+        });
+        recording.assert_steady("a session goes to the top");
+        for frame in &recording.0 {
+            let after = visible(frame);
+            for (index, (before, after)) in before.iter().zip(&after).enumerate() {
+                if let (Some(before), Some(after)) = (before, after)
+                    && index != 50
+                {
+                    assert!(
+                        (before[1] - after[1]).abs() <= 1,
+                        "session {index} moved from {before:?} to {after:?}"
+                    );
+                }
+            }
+            assert!(
+                before
+                    .iter()
+                    .zip(&after)
+                    .filter(|(before, after)| before.is_some() && after.is_some())
+                    .count()
+                    > 5,
+                "the same sessions are in sight"
+            );
+        }
+    });
+}

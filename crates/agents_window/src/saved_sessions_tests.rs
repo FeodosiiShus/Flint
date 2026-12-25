@@ -48,7 +48,7 @@ fn recorded(harness: Harness) -> (Value, Value) {
     }
 }
 
-fn say(agent: &FakeAgentHandle, session_id: &str, kind: &str, text: &str) {
+pub(crate) fn say(agent: &FakeAgentHandle, session_id: &str, kind: &str, text: &str) {
     agent.update(
         session_id,
         json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}),
@@ -57,7 +57,7 @@ fn say(agent: &FakeAgentHandle, session_id: &str, kind: &str, text: &str) {
 
 /// An agent of `harness` that answers prompts and replays a conversation it is asked to load.
 /// `overrides` answers a message in its place, and says so by returning true.
-fn agent(
+pub(crate) fn agent(
     harness: Harness,
     overrides: impl Fn(&Value, &FakeAgentHandle) -> bool + Send + Sync + 'static,
 ) -> Arc<FakeLauncher> {
@@ -101,7 +101,7 @@ fn agent(
     }))
 }
 
-async fn app(cx: &mut TestAppContext) -> Arc<AppState> {
+pub(crate) async fn app(cx: &mut TestAppContext) -> Arc<AppState> {
     let app_state = init(cx);
     app_state
         .fs
@@ -111,7 +111,7 @@ async fn app(cx: &mut TestAppContext) -> Arc<AppState> {
     app_state
 }
 
-fn open(
+pub(crate) fn open(
     app_state: Arc<AppState>,
     launcher: Arc<FakeLauncher>,
     cx: &mut TestAppContext,
@@ -122,7 +122,7 @@ fn open(
 }
 
 /// Closes the window and opens one that knows only what was stored.
-fn restart(window: TestWindow, launcher: Arc<FakeLauncher>) -> TestWindow {
+pub(crate) fn restart(window: TestWindow, launcher: Arc<FakeLauncher>) -> TestWindow {
     let TestWindow {
         app_state,
         view,
@@ -187,7 +187,7 @@ fn launch_count(launcher: &FakeLauncher) -> usize {
     launcher.launched.lock().len()
 }
 
-fn row(id: ThreadId) -> String {
+pub(crate) fn row(id: ThreadId) -> String {
     format!("agent-session-row-{id}")
 }
 

@@ -25,6 +25,13 @@ pub(crate) struct TestWindow {
     pub(crate) cx: VisualTestContext,
 }
 
+pub(crate) fn scroll_list(sidebar: &Entity<AgentsSidebar>, distance: Pixels, cx: &mut App) {
+    sidebar.update(cx, |sidebar, cx| {
+        sidebar.list_state.scroll_by(distance);
+        cx.notify();
+    });
+}
+
 /// An agent that takes prompts and leaves them unanswered, so that its turns end when a test
 /// says so.
 pub(crate) fn silent_agent() -> Arc<FakeLauncher> {
