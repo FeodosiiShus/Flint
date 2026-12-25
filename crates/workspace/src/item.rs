@@ -24,7 +24,7 @@ pub use settings::{
 use smallvec::SmallVec;
 use std::{
     any::{Any, TypeId},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -197,6 +197,11 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
     /// By default, returns the tab content text.
     fn suggested_filename(&self, cx: &App) -> SharedString {
         self.tab_content_text(0, cx)
+    }
+
+    /// The folder that saving this item under a new name starts in, if it is not the usual one.
+    fn suggested_folder(&self, _cx: &App) -> Option<PathBuf> {
+        None
     }
 
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
@@ -504,6 +509,7 @@ pub trait ItemHandle: 'static + Send {
     fn tab_content(&self, params: TabContentParams, window: &Window, cx: &App) -> AnyElement;
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString;
     fn suggested_filename(&self, cx: &App) -> SharedString;
+    fn suggested_folder(&self, cx: &App) -> Option<PathBuf>;
     fn tab_icon(&self, window: &Window, cx: &App) -> Option<Icon>;
     fn tab_activity(&self, cx: &App) -> Option<ActivityIndicatorKind>;
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString>;
@@ -662,6 +668,10 @@ impl<T: Item> ItemHandle for Entity<T> {
 
     fn suggested_filename(&self, cx: &App) -> SharedString {
         self.read(cx).suggested_filename(cx)
+    }
+
+    fn suggested_folder(&self, cx: &App) -> Option<PathBuf> {
+        self.read(cx).suggested_folder(cx)
     }
 
     fn tab_icon(&self, window: &Window, cx: &App) -> Option<Icon> {
