@@ -336,8 +336,7 @@ impl Element for Img {
                                         let current_time = cx.background_executor().now();
                                         if let Some(last_frame_time) = state.last_frame_time {
                                             let elapsed = current_time - last_frame_time;
-                                            let duration =
-                                                frame_duration(&data, state.frame_index);
+                                            let duration = frame_duration(&data, state.frame_index);
 
                                             if elapsed >= duration {
                                                 state.frame_index =
