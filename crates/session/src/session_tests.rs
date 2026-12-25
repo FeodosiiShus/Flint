@@ -394,3 +394,49 @@ async fn a_second_copy_that_exits_does_not_replace_the_running_session(cx: &mut 
         "the next launch restores the windows of the session with this ID"
     );
 }
+
+#[gpui::test]
+async fn the_window_order_is_stored_when_it_changes_and_costs_nothing_in_between(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let db = open_test_db("window_order_is_stored").await;
+    let connection = db::sqlez::thread_safe_connection::ThreadSafeConnection::clone(&db);
+    cx.update(|cx| cx.set_global(db::AppDatabase(connection)));
+    let session = Session::new("id".to_string(), db.clone()).await;
+    let _app_session = cx.new(|cx| AppSession::new(session, cx));
+
+    let first = cx.add_window(|_, _| gpui::EmptyView);
+    let second = cx.add_window(|_, _| gpui::EmptyView);
+    let first_id = first.window_id().as_u64();
+    let second_id = second.window_id().as_u64();
+    wait_for_window_stack(&[second_id, first_id], &db, cx).await;
+
+    first
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    wait_for_window_stack(&[first_id, second_id], &db, cx).await;
+
+    first
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    wait_for_window_stack(&[second_id], &db, cx).await;
+
+    assert!(
+        !cx.dispatcher.advance_clock_to_next_timer(),
+        "nothing wakes the app while its windows stay as they are"
+    );
+}
+
+/// Lets the time pass that the app takes to store a new order. The database writes on a thread of
+/// its own.
+async fn wait_for_window_stack(expected: &[u64], db: &KeyValueStore, cx: &mut TestAppContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    db.write_kvp("written-last".to_string(), String::new())
+        .await
+        .unwrap();
+    let stored = db.read_kvp(SESSION_WINDOW_STACK_KEY).unwrap();
+    assert_eq!(stored, Some(serde_json::to_string(expected).unwrap()));
+}
