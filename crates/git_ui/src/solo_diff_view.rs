@@ -730,23 +730,25 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    async fn test_new_hunk_rebuilds_excerpts_from_the_diff(cx: &mut TestAppContext) {
+    async fn open_view<'a>(
+        base: &str,
+        current: &str,
+        showing_full_file: bool,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Arc<FakeFs>,
+        Entity<Buffer>,
+        Entity<SoloDiffView>,
+        &'a mut VisualTestContext,
+    ) {
         init_test(cx);
-        let base: String = (1..=35).map(|line| format!("line {line}\n")).collect();
-        let mut initial = base.clone();
-        initial = initial.replace("line 2\n", "line 2 changed\n");
-        initial = initial.replace("line 15\n", "line 15 changed\n");
         let fs = FakeFs::new(cx.executor());
-        fs.insert_tree(
-            path!("/project"),
-            json!({ ".git": {}, "foo.txt": initial.clone() }),
-        )
-        .await;
+        fs.insert_tree(path!("/project"), json!({ ".git": {}, "foo.txt": current }))
+            .await;
         let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
         fs.set_head_and_index_for_repo(
             std::path::Path::new(path!("/project/.git")),
-            &[("foo.txt", base.clone())],
+            &[("foo.txt", base.to_string())],
         );
         cx.run_until_parked();
         let repository = project.read_with(cx, |project, cx| {
@@ -782,45 +784,69 @@ mod tests {
                 cx,
             )
         });
+        view.update(cx, |view, cx| {
+            view.set_showing_full_file(showing_full_file, cx);
+        });
+        cx.run_until_parked();
+        (fs, buffer, view, cx)
+    }
+
+    /// The number of changes and the text that the view shows.
+    fn shown(view: &Entity<SoloDiffView>, cx: &VisualTestContext) -> (usize, String) {
+        view.read_with(cx, |view, cx| {
+            let editor = view.editor.read(cx).rhs_editor().read(cx);
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            (snapshot.diff_hunks().count(), snapshot.text())
+        })
+    }
+
+    #[gpui::test]
+    async fn test_new_hunk_is_shown_in_the_full_file(cx: &mut TestAppContext) {
+        assert_change_on_disk_is_shown(true, cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_new_hunk_is_shown_among_changes_only(cx: &mut TestAppContext) {
+        assert_change_on_disk_is_shown(false, cx).await;
+    }
+
+    async fn assert_change_on_disk_is_shown(showing_full_file: bool, cx: &mut TestAppContext) {
+        let base: String = (1..=35).map(|line| format!("line {line}\n")).collect();
+        let mut initial = base.clone();
+        initial = initial.replace("line 2\n", "line 2 changed\n");
+        initial = initial.replace("line 15\n", "line 15 changed\n");
+        let (fs, _, view, cx) = open_view(&base, &initial, showing_full_file, cx).await;
+        let (hunk_count, text) = shown(&view, cx);
+        assert_eq!(hunk_count, 2);
+        assert_eq!(text.contains("line 30\n"), showing_full_file);
+
+        let edited = initial.replace("line 30\n", "line 30 changed\n");
+        fs.insert_file(path!("/project/foo.txt"), edited.into_bytes())
+            .await;
         cx.run_until_parked();
 
-        let hunk_count = |view: &Entity<SoloDiffView>, cx: &VisualTestContext| {
-            view.read_with(cx, |view, cx| {
-                view.editor
-                    .read(cx)
-                    .rhs_editor()
-                    .read(cx)
-                    .buffer()
-                    .read(cx)
-                    .snapshot(cx)
-                    .diff_hunks()
-                    .count()
-            })
-        };
-        assert_eq!(hunk_count(&view, cx), 2);
+        let (hunk_count, text) = shown(&view, cx);
+        assert_eq!(hunk_count, 3);
+        assert!(text.contains("line 30 changed"));
+        assert_eq!(text.contains("line 23\n"), showing_full_file);
+    }
+
+    #[gpui::test]
+    async fn test_undoing_a_change_by_hand_keeps_its_lines_shown(cx: &mut TestAppContext) {
+        let base: String = (1..=35).map(|line| format!("line {line}\n")).collect();
+        let initial = base.replace("line 15\n", "line 15 changed\n");
+        let (_, buffer, view, cx) = open_view(&base, &initial, false, cx).await;
+        assert_eq!(shown(&view, cx).0, 1);
 
         buffer.update(cx, |buffer, cx| {
-            let edited = initial.replace("line 30\n", "line 30 changed\n");
-            buffer.set_text(edited, cx);
+            let start = initial.find(" changed").expect("the change is there");
+            buffer.edit([(start..start + " changed".len(), "")], None, cx);
         });
-        project
-            .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
-            .await
-            .expect("the buffer saves");
         cx.run_until_parked();
 
-        assert_eq!(hunk_count(&view, cx), 3);
-        assert!(view.read_with(cx, |view, cx| {
-            view.editor
-                .read(cx)
-                .rhs_editor()
-                .read(cx)
-                .buffer()
-                .read(cx)
-                .snapshot(cx)
-                .text()
-                .contains("line 30 changed")
-        }));
+        let (hunk_count, text) = shown(&view, cx);
+        assert_eq!(hunk_count, 0);
+        assert!(text.contains("line 15\n"));
     }
 
     #[gpui::test]
