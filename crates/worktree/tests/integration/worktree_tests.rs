@@ -1274,7 +1274,7 @@ async fn test_circular_symlinks_always(cx: &mut TestAppContext) {
     fs.create_symlink("/root/project/deps/ext".as_ref(), "../../outside".into())
         .await
         .unwrap();
-    fs.create_symlink("/root/outside/back".as_ref(), "../../project".into())
+    fs.create_symlink("/root/outside/back".as_ref(), "../project".into())
         .await
         .unwrap();
 
@@ -1305,6 +1305,7 @@ async fn test_circular_symlinks_always(cx: &mut TestAppContext) {
                 (rel_path(""), false),
                 (rel_path("deps"), false),
                 (rel_path("deps/ext"), true),
+                (rel_path("deps/ext/back"), true),
                 (rel_path("deps/ext/data.txt"), true),
                 (rel_path("lib"), false),
                 (rel_path("lib/a"), false),

@@ -533,7 +533,7 @@ async fn the_model_picker_groups_by_provider_and_switches(cx: &mut TestAppContex
     };
     assert_eq!(
         entries(cx),
-        ["# openai-codex", "0", "# anthropic", "1", "2"]
+        ["# OpenAI (ChatGPT)", "0", "# Anthropic", "1", "2"]
     );
     picker.read_with(cx, |picker, _| {
         assert_eq!(picker.delegate.selected_index(), 1, "the current model");
@@ -1212,10 +1212,10 @@ async fn long_model_names_keep_the_send_button_in_the_composer(cx: &mut TestAppC
         "name": "Model",
         "category": "model",
         "type": "select",
-        "currentValue": "provider/long-model",
+        "currentValue": "openai/long-model",
         "options": [
-            {"value": "provider/long-model", "name": long_name},
-            {"value": "provider/other", "name": "Other"},
+            {"value": "openai/long-model", "name": long_name},
+            {"value": "openai/other", "name": "Other"},
         ],
     }]);
     let launcher = agent(json!([]), models);
@@ -1233,6 +1233,25 @@ async fn long_model_names_keep_the_send_button_in_the_composer(cx: &mut TestAppC
     let viewport = cx.update(|window, _| window.viewport_size());
     assert!(send.right() <= viewport.width);
     assert!(picker.right() <= send.left());
+}
+
+#[gpui::test]
+async fn omps_only_offered_model_can_be_chosen(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let models = json!([{
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "currentValue": "openrouter/other",
+        "options": [
+            {"value": "openrouter/other", "name": "Other"},
+            {"value": "openai/gpt", "name": "GPT"},
+        ],
+    }]);
+    let (_view, cx) = open(Harness::Omp, &agent(json!([]), models), &app_state, cx);
+    draw(cx);
+    assert_bounds(cx, "thread-model-picker");
 }
 
 fn draw(cx: &mut VisualTestContext) {
@@ -2810,10 +2829,10 @@ async fn narrow_composer_and_footer_labels_stay_inside_the_viewport(cx: &mut Tes
             "name": "Model",
             "category": "model",
             "type": "select",
-            "currentValue": "provider/long-model",
+            "currentValue": "openai/long-model",
             "options": [
-                {"value": "provider/long-model", "name": long_name},
-                {"value": "provider/other", "name": "Other"},
+                {"value": "openai/long-model", "name": long_name},
+                {"value": "openai/other", "name": "Other"},
             ],
         },
         {

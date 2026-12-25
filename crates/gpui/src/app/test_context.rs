@@ -693,6 +693,11 @@ impl TestAppContext {
 
     /// dispatches a single Keystroke (see also `simulate_keystrokes` and `simulate_input`)
     pub fn dispatch_keystroke(&mut self, window: AnyWindowHandle, keystroke: Keystroke) {
+        assert!(
+            keystroke.is_sent_by_macos(),
+            "no keyboard sends `{0}`: macOS reports the shifted character without Shift",
+            keystroke.unparse()
+        );
         self.update_window(window, |_, window, cx| {
             window.dispatch_keystroke(keystroke, cx)
         })
@@ -1355,6 +1360,20 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
     use std::rc::Rc;
+
+    #[crate::test]
+    fn keys_that_a_keyboard_sends_are_accepted(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| Empty).into();
+        cx.simulate_keystrokes(window, "cmd-} cmd-shift-p shift-tab ctrl-$ : -");
+        cx.simulate_input(window, "Ab]}");
+    }
+
+    #[crate::test]
+    #[should_panic(expected = "shift-]`: macOS reports the shifted character")]
+    fn a_key_that_no_keyboard_sends_is_refused(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| Empty).into();
+        cx.simulate_keystrokes(window, "cmd-shift-]");
+    }
 
     fn open_window(
         focus: bool,

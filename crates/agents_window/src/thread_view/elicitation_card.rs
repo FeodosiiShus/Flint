@@ -373,6 +373,8 @@ fn text_box(editor: Entity<Editor>, cx: &App) -> impl IntoElement {
 impl Render for ElicitationCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let thread = self.thread.clone();
+        self.message
+            .update(cx, |message, cx| message.parse_before_first_draw(cx));
         let message = MarkdownElement::new(
             self.message.clone(),
             markdown_style(AgentText::Body, window, cx),

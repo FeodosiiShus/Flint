@@ -2805,12 +2805,7 @@ async fn kiros_tools_tab_switches_trust_and_settings(cx: &mut TestAppContext) {
         );
     }
     let trusts = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
-        view.read_with(cx, |view, cx| {
-            view.thread
-                .read(cx)
-                .kiro()
-                .is_some_and(|kiro| kiro.trust_all_tools)
-        })
+        view.read_with(cx, |view, cx| view.thread.read(cx).approves_all_tools())
     };
     let before = trusts(&view, cx);
     click_at(cx, "kiro-trust-all");
@@ -3269,6 +3264,41 @@ async fn omps_tree_goes_to_the_clicked_entry(cx: &mut TestAppContext) {
         sent.contains("/flint-navigate") && sent.contains(r#"\"id\":\"a\""#),
         "{sent}"
     );
+}
+
+#[gpui::test]
+async fn omps_tree_stays_in_its_place_while_it_is_read_again(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, _cli, view, cx) = open_omp(&app_state, cx);
+    let set_tree_loading = |is_loading: bool, cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.thread.update(cx, |thread, cx| {
+                thread.omp.extension.tree_loading = is_loading;
+                cx.notify();
+            })
+        });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    };
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.omp.extension.tree = serde_json::from_value(json!({"leafId": "a", "entries": [
+                {"id": "a", "kind": "user", "text": "First", "depth": 0, "onPath": true}]}))
+            .ok();
+            cx.notify();
+        });
+        view.composer_area.update(cx, |composer_area, cx| {
+            composer_area.omp_tab = Some(OmpTab::Tree);
+            cx.notify();
+        });
+    });
+    set_tree_loading(false, cx);
+    let place = assert_bounds(cx, "omp-tree-entry-0");
+
+    set_tree_loading(true, cx);
+    assert_eq!(assert_bounds(cx, "omp-tree-entry-0"), place);
+    set_tree_loading(false, cx);
+    assert_eq!(assert_bounds(cx, "omp-tree-entry-0"), place);
 }
 
 #[gpui::test]

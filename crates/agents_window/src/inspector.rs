@@ -4,13 +4,14 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result, anyhow};
 use editor::{Editor, EditorElement, EditorStyle};
 use file_icons::FileIcons;
 use fs::Fs;
-use futures::StreamExt as _;
+use futures::{StreamExt as _, future::Either};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     ListAlignment, ListOffset, ListState, Pixels, ScrollHandle, SharedString, Stateful,
@@ -30,8 +31,8 @@ use crate::{
     text_style::AgentText,
     thread::{AgentThread, DiffLine, DiffState, FileDiff},
     thread_view::{
-        PreparedDiff, TextMetrics, copyable, files_changed_label, line_counts, named,
-        relative_path, render_diff,
+        KnownCounts, PreparedDiff, TextMetrics, copyable, files_changed_label, line_counts, named,
+        relative_path, render_diff, sum_of_counts,
     },
 };
 
@@ -52,6 +53,8 @@ const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const BINARY_PROBE_BYTES: usize = 8 * 1024;
 /// How far past the panel's edges changed files are laid out.
 const CHANGES_OVERDRAW: Pixels = px(300.);
+/// How long an opened file waits for its colors before it shows without them.
+const COLORS_DEADLINE: Duration = Duration::from_millis(100);
 const MAX_WALK_ENTRIES: usize = 20_000;
 const MAX_FILTER_RESULTS: usize = 200;
 /// Directories the filter does not search: they are large and rarely what
@@ -138,6 +141,12 @@ struct ChangedFile {
     state: DiffState,
 }
 
+impl ChangedFile {
+    fn counts(&self) -> KnownCounts {
+        KnownCounts::new(self.state, &self.lines, (self.added, self.removed))
+    }
+}
+
 /// The files of one agent session: what the agent changed, the files opened
 /// to read, and the folder's tree.
 pub struct Inspector {
@@ -150,6 +159,9 @@ pub struct Inspector {
     tabs: Vec<FileTab>,
     /// The file tab shown; `None` shows the changes.
     active_file: Option<PathBuf>,
+    /// What was shown when the active file began to load, as `active_file`. It stays until the
+    /// file is there or takes long enough to say that it loads.
+    shown_before: Option<Option<PathBuf>>,
     listings: HashMap<PathBuf, Listing>,
     listing_tasks: HashMap<PathBuf, Task<()>>,
     expanded: HashSet<PathBuf>,
@@ -213,6 +225,7 @@ impl Inspector {
             collapsed_changes: HashSet::default(),
             tabs: Vec::new(),
             active_file: None,
+            shown_before: None,
             listings: HashMap::default(),
             listing_tasks: HashMap::default(),
             expanded: HashSet::default(),
@@ -339,6 +352,11 @@ impl Inspector {
                 content: FileContent::Loading,
                 _load: load,
             });
+            if self.shown_before.is_none() {
+                self.shown_before = Some(self.active_file.clone());
+            }
+        } else {
+            self.shown_before = None;
         }
         self.active_file = Some(path);
         cx.notify();
@@ -349,6 +367,7 @@ impl Inspector {
             return;
         };
         let closed = self.tabs.remove(index);
+        self.shown_before = None;
         if let FileContent::Loaded { editor, .. } = &closed.content {
             self.keep_focus_of(&editor.focus_handle(cx), window, cx);
         }
@@ -365,6 +384,7 @@ impl Inspector {
 
     pub fn show_changes(&mut self, cx: &mut Context<Self>) {
         self.active_file = None;
+        self.shown_before = None;
         cx.notify();
     }
 
@@ -437,14 +457,8 @@ impl Inspector {
             .collect()
     }
 
-    fn total_line_counts(&self) -> (usize, usize) {
+    fn total_line_counts(&self) -> Option<(usize, usize)> {
         total_line_counts(&self.changes)
-    }
-
-    fn counts_ready(&self) -> bool {
-        self.changes
-            .iter()
-            .all(|change| change.state == DiffState::Ready)
     }
 
     fn refresh_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -509,52 +523,96 @@ impl Inspector {
         let fs = self.fs.clone();
         let language_registry = self.language_registry.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let text = load_text(fs.as_ref(), &path).await;
-            let buffer = this.update_in(cx, |this, window, cx| {
-                let tab = this.tabs.iter_mut().find(|tab| tab.path == path)?;
-                let text = match text {
-                    Ok(text) => text,
-                    Err(error) => {
-                        tab.content = FileContent::Failed(format!("{error:#}").into());
-                        cx.notify();
-                        return None;
-                    }
-                };
-                if let FileContent::Loaded { buffer, .. } = &tab.content {
-                    buffer.update(cx, |buffer, cx| {
-                        buffer.set_text(text, cx);
-                    });
-                    cx.notify();
-                    return None;
+            let text = match load_text(fs.as_ref(), &path).await {
+                Ok(text) => text,
+                Err(error) => {
+                    this.update(cx, |this, cx| {
+                        this.set_content(
+                            &path,
+                            FileContent::Failed(format!("{error:#}").into()),
+                            cx,
+                        )
+                    })
+                    .ok();
+                    return;
                 }
-                let buffer = cx.new(|cx| Buffer::local(text, cx));
-                let editor = cx.new(|cx| read_only_editor(buffer.clone(), window, cx));
-                tab.content = FileContent::Loaded {
-                    buffer: buffer.clone(),
-                    editor,
-                };
-                cx.notify();
-                Some(buffer)
-            });
-            let (Ok(Some(buffer)), Some(language_registry)) = (buffer, language_registry) else {
-                return;
             };
-            // Files of no known language stay plain text.
-            if language_registry.language_for_file_path(&path).is_none() {
+            let shown = this
+                .read_with(cx, |this, _| {
+                    let tab = this.tabs.iter().find(|tab| tab.path == path)?;
+                    match &tab.content {
+                        FileContent::Loaded { buffer, .. } => Some(buffer.clone()),
+                        FileContent::Loading | FileContent::Failed(_) => None,
+                    }
+                })
+                .ok()
+                .flatten();
+            if let Some(buffer) = shown {
+                // Only what changed is replaced, so the rest keeps its colors and its place.
+                let diff = buffer.update(cx, |buffer, cx| buffer.diff(text, cx)).await;
+                buffer.update(cx, |buffer, cx| buffer.apply_diff(diff, cx));
                 return;
             }
-            let Some(language) = language_registry
-                .load_language_for_file_path(&path)
-                .await
-                .log_err()
-            else {
-                return;
-            };
-            buffer.update(cx, |buffer, cx| {
-                buffer.set_language_registry(language_registry);
-                buffer.set_language(Some(language), cx);
+
+            let buffer = cx.new(|cx| Buffer::local(text, cx));
+            let colored = cx.spawn({
+                let (buffer, path) = (buffer.clone(), path.clone());
+                async move |cx| {
+                    // Files of no known language stay plain text.
+                    let Some(language_registry) = language_registry
+                        .filter(|registry| registry.language_for_file_path(&path).is_some())
+                    else {
+                        return;
+                    };
+                    let Some(language) = language_registry
+                        .load_language_for_file_path(&path)
+                        .await
+                        .log_err()
+                    else {
+                        return;
+                    };
+                    buffer
+                        .update(cx, |buffer, cx| {
+                            buffer.set_language_registry(language_registry);
+                            buffer.set_language(Some(language), cx);
+                            buffer.parsing_idle()
+                        })
+                        .await;
+                }
             });
+            // The colors come with the text unless they take longer than a reader would wait.
+            let deadline = cx.background_executor().timer(COLORS_DEADLINE);
+            let late_colors = match futures::future::select(colored, deadline).await {
+                Either::Left(_) => None,
+                Either::Right((_, colored)) => Some(colored),
+            };
+            this.update_in(cx, |this, window, cx| {
+                let editor = cx.new(|cx| read_only_editor(buffer.clone(), window, cx));
+                let content = FileContent::Loaded { buffer, editor };
+                this.set_content(&path, content, cx);
+            })
+            .ok();
+            if let Some(colored) = late_colors {
+                colored.await;
+            }
         })
+    }
+
+    fn set_content(&mut self, path: &Path, content: FileContent, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) {
+            tab.content = content;
+        }
+        if self.active_file.as_deref() == Some(path) {
+            self.shown_before = None;
+        }
+        cx.notify();
+    }
+
+    /// Shows `folder` as the session's folder until it has been read again.
+    pub(crate) fn show_folder(&mut self, folder: Folder) {
+        self.listings
+            .insert(self.directory.clone(), Listing::Loaded(folder.0));
+        self.tree_rows = None;
     }
 
     fn load_directory(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
@@ -814,9 +872,12 @@ impl Inspector {
                                 })),
                         ),
                     )
-                    .when(change.state == DiffState::Ready, |header| {
-                        header.child(line_counts(change.added, change.removed))
-                    })
+                    .children(
+                        change
+                            .counts()
+                            .lines()
+                            .map(|(added, removed)| line_counts(added, removed)),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.collapsed_changes.remove(&toggle_path) {
                             this.collapsed_changes.insert(toggle_path.clone());
@@ -859,8 +920,7 @@ impl Inspector {
     }
 
     fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (added, removed) = self.total_line_counts();
-        let counts_ready = self.counts_ready();
+        let counts = self.total_line_counts();
         let header = h_flex()
             .debug_selector(|| "inspector-changes-header".into())
             .w_full()
@@ -877,7 +937,7 @@ impl Inspector {
                     .color(Color::Muted),
             )
             .child(Label::new(files_changed_label(self.changes.len())).size(LabelSize::Default))
-            .when(counts_ready, |this| this.child(line_counts(added, removed)));
+            .children(counts.map(|(added, removed)| line_counts(added, removed)));
 
         let changes = if self.changes.is_empty() {
             div()
@@ -1266,8 +1326,11 @@ impl Render for Inspector {
         self.loading.set_loading(self.is_loading(), cx);
         let width = self.width(window);
         let show_tree = self.shows_tree(window);
-        let content = match self
-            .active_file
+        let shown_file = match &self.shown_before {
+            Some(before) if !self.loading.placeholder_visible() => before,
+            Some(_) | None => &self.active_file,
+        };
+        let content = match shown_file
             .as_ref()
             .and_then(|path| self.tabs.iter().find(|tab| &tab.path == path))
         {
@@ -1312,7 +1375,7 @@ impl Render for Inspector {
             .h_full()
             .min_h_0()
             .flex_none()
-            .child(ui::island(panel, cx))
+            .child(panel)
     }
 }
 
@@ -1459,10 +1522,11 @@ fn folder_icon(path: &Path, expanded: bool, cx: &App) -> Icon {
         .color(Color::Muted)
 }
 
-fn total_line_counts(changes: &[ChangedFile]) -> (usize, usize) {
-    changes.iter().fold((0, 0), |(added, removed), change| {
-        (added + change.added, removed + change.removed)
-    })
+fn total_line_counts(changes: &[ChangedFile]) -> Option<(usize, usize)> {
+    if changes.is_empty() {
+        return Some((0, 0));
+    }
+    sum_of_counts(changes.iter().map(ChangedFile::counts))
 }
 
 /// The colour the tree marks a changed file with: created or modified.
@@ -1505,6 +1569,16 @@ async fn load_text(fs: &dyn Fs, path: &Path) -> Result<String> {
         return Err(anyhow!("This is a binary file."));
     }
     String::from_utf8(bytes).map_err(|_| anyhow!("This is a binary file."))
+}
+
+/// What is directly in a folder.
+#[derive(Clone)]
+pub(crate) struct Folder(Vec<TreeEntry>);
+
+impl Folder {
+    pub(crate) async fn read(fs: &dyn Fs, path: &Path) -> Result<Self> {
+        Ok(Self(list_directory(fs, path).await?))
+    }
 }
 
 async fn list_directory(fs: &dyn Fs, directory: &Path) -> Result<Vec<TreeEntry>> {

@@ -5031,6 +5031,36 @@ fn should_log_lsp_response_error(error: &anyhow::Error) -> bool {
         .is_none_or(|response_error| !response_error.is_request_denied())
 }
 
+const DENIED_REQUEST_RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_millis(200),
+    Duration::from_millis(400),
+    Duration::from_millis(800),
+    Duration::from_millis(1600),
+];
+
+fn is_denied_lsp_request(error: &anyhow::Error) -> bool {
+    !should_log_lsp_response_error(error) || !should_log_lsp_request_failure(&format!("{error:#}"))
+}
+
+/// Returns the responses, and the last error if a server refused to answer for now.
+async fn collect_lsp_responses<R: std::fmt::Debug, Response>(
+    request: R,
+    mut results: FuturesUnordered<impl Future<Output = (LanguageServerId, Result<Response>)>>,
+) -> (Vec<(LanguageServerId, Response)>, Option<anyhow::Error>) {
+    let mut responses = Vec::with_capacity(results.len());
+    let mut denied = None;
+    while let Some((server_id, result)) = results.next().await {
+        match result {
+            Ok(response) => responses.push((server_id, response)),
+            Err(error) if is_denied_lsp_request(&error) => denied = Some(error),
+            Err(error) => {
+                log::error!("Error handling response for request {request:?}: {error:#}")
+            }
+        }
+    }
+    (responses, denied)
+}
+
 fn lsp_pull_cancelled_with_retrigger(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<lsp::ResponseError>()
@@ -9288,17 +9318,12 @@ impl LspStore {
                 Ok(inlay_hints)
             })
         } else {
-            let inlay_hints_task = self.request_filtered_lsp_locally(
-                buffer,
-                None::<usize>,
-                request,
-                for_servers.as_ref(),
-                cx,
-            );
+            let inlay_hints_task =
+                self.request_decorations_locally(buffer, request, for_servers.as_ref(), cx);
             let buffer_snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
             cx.background_spawn(async move {
                 Ok(inlay_hints_task
-                    .await
+                    .await?
                     .into_iter()
                     .map(|(server_id, new_hints)| {
                         (
@@ -10963,35 +10988,132 @@ impl LspStore {
         <R::LspRequest as lsp::request::Request>::Result: Send,
         <R::LspRequest as lsp::request::Request>::Params: Send,
     {
-        self.request_filtered_lsp_locally(buffer, position, request, None, cx)
+        let server_ids = self.servers_for_local_request(buffer, position, &request, None, cx);
+        let response_results = server_ids
+            .into_iter()
+            .map(|server_id| {
+                let task = self.request_lsp(
+                    buffer.clone(),
+                    LanguageServerToQuery::Other(server_id),
+                    request.clone(),
+                    cx,
+                );
+                async move { (server_id, task.await) }
+            })
+            .collect::<FuturesUnordered<_>>();
+        let responses = collect_lsp_responses(request, response_results);
+        cx.background_spawn(async move { responses.await.0 })
     }
 
-    fn request_filtered_lsp_locally<P, R>(
+    /// Requests data that is shown all the time, such as hints or lenses. A server that can't
+    /// answer right now is asked again. If none has answered in the end, that is an error and
+    /// not an empty result, so that what is shown stays.
+    fn request_decorations_locally<R>(
         &mut self,
         buffer: &Entity<Buffer>,
-        position: Option<P>,
         request: R,
         only_servers: Option<&HashSet<LanguageServerId>>,
         cx: &mut Context<Self>,
-    ) -> Task<Vec<(LanguageServerId, R::Response)>>
+    ) -> Task<Result<Vec<(LanguageServerId, R::Response)>>>
     where
-        P: ToOffset,
         R: LspCommand + Clone,
         <R::LspRequest as lsp::request::Request>::Result: Send,
         <R::LspRequest as lsp::request::Request>::Params: Send,
     {
+        let server_ids =
+            self.servers_for_local_request(buffer, None::<usize>, &request, only_servers, cx);
+        let response_results = server_ids
+            .into_iter()
+            .map(|server_id| {
+                let task = self.request_lsp_retrying_denied(
+                    buffer.clone(),
+                    server_id,
+                    request.clone(),
+                    cx,
+                );
+                async move { (server_id, task.await) }
+            })
+            .collect::<FuturesUnordered<_>>();
+        let responses = collect_lsp_responses(request, response_results);
+        cx.background_spawn(async move {
+            match responses.await {
+                (responses, Some(denied)) if responses.is_empty() => Err(denied),
+                (responses, _) => Ok(responses),
+            }
+        })
+    }
+
+    /// Servers refuse requests while they load or when the text changed under them. Ask again a
+    /// few times, for as long as the buffer stays the same: an edit sends its own requests.
+    fn request_lsp_retrying_denied<R>(
+        &mut self,
+        buffer: Entity<Buffer>,
+        server_id: LanguageServerId,
+        request: R,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<R::Response>>
+    where
+        R: LspCommand + Clone,
+        <R::LspRequest as lsp::request::Request>::Result: Send,
+        <R::LspRequest as lsp::request::Request>::Params: Send,
+    {
+        let version = buffer.read(cx).version();
+        let first_attempt = self.request_lsp(
+            buffer.clone(),
+            LanguageServerToQuery::Other(server_id),
+            request.clone(),
+            cx,
+        );
+        cx.spawn(async move |lsp_store, cx| {
+            let mut response = first_attempt.await;
+            for delay in DENIED_REQUEST_RETRY_DELAYS {
+                if !response.as_ref().is_err_and(is_denied_lsp_request) {
+                    break;
+                }
+                cx.background_executor().timer(delay).await;
+                let next_attempt = lsp_store.update(cx, |lsp_store, cx| {
+                    (buffer.read(cx).version() == version).then(|| {
+                        lsp_store.request_lsp(
+                            buffer.clone(),
+                            LanguageServerToQuery::Other(server_id),
+                            request.clone(),
+                            cx,
+                        )
+                    })
+                })?;
+                let Some(next_attempt) = next_attempt else {
+                    break;
+                };
+                response = next_attempt.await;
+            }
+            response
+        })
+    }
+
+    fn servers_for_local_request<P, R>(
+        &mut self,
+        buffer: &Entity<Buffer>,
+        position: Option<P>,
+        request: &R,
+        only_servers: Option<&HashSet<LanguageServerId>>,
+        cx: &mut Context<Self>,
+    ) -> Vec<LanguageServerId>
+    where
+        P: ToOffset,
+        R: LspCommand,
+    {
         let Some(local) = self.as_local() else {
-            return Task::ready(Vec::new());
+            return Vec::new();
         };
 
         let snapshot = buffer.read(cx).snapshot();
         let scope = position.and_then(|position| snapshot.language_scope_at(position));
 
-        let server_ids = buffer.update(cx, |buffer, cx| {
+        buffer.update(cx, |buffer, cx| {
             local
                 .language_servers_for_buffer(buffer, cx)
                 .filter(|(adapter, server)| {
-                    lsp_command_allowed_for_buffer(local, &request, buffer, adapter, server)
+                    lsp_command_allowed_for_buffer(local, request, buffer, adapter, server)
                 })
                 .filter(|(adapter, _)| {
                     scope
@@ -11012,34 +11134,6 @@ impl LspStore {
                     })
                 })
                 .collect::<Vec<_>>()
-        });
-
-        let mut response_results = server_ids
-            .into_iter()
-            .map(|server_id| {
-                let task = self.request_lsp(
-                    buffer.clone(),
-                    LanguageServerToQuery::Other(server_id),
-                    request.clone(),
-                    cx,
-                );
-                async move { (server_id, task.await) }
-            })
-            .collect::<FuturesUnordered<_>>();
-
-        cx.background_spawn(async move {
-            let mut responses = Vec::with_capacity(response_results.len());
-            while let Some((server_id, response_result)) = response_results.next().await {
-                match response_result {
-                    Ok(response) => responses.push((server_id, response)),
-                    // rust-analyzer likes to error with this when its still loading up
-                    Err(e)
-                        if !should_log_lsp_response_error(&e)
-                            || !should_log_lsp_request_failure(&format!("{e:#}")) => {}
-                    Err(e) => log::error!("Error handling response for request {request:?}: {e:#}"),
-                }
-            }
-            responses
         })
     }
 

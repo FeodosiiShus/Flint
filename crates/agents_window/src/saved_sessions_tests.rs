@@ -48,7 +48,7 @@ fn recorded(harness: Harness) -> (Value, Value) {
     }
 }
 
-fn say(agent: &FakeAgentHandle, session_id: &str, kind: &str, text: &str) {
+pub(crate) fn say(agent: &FakeAgentHandle, session_id: &str, kind: &str, text: &str) {
     agent.update(
         session_id,
         json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}),
@@ -57,7 +57,7 @@ fn say(agent: &FakeAgentHandle, session_id: &str, kind: &str, text: &str) {
 
 /// An agent of `harness` that answers prompts and replays a conversation it is asked to load.
 /// `overrides` answers a message in its place, and says so by returning true.
-fn agent(
+pub(crate) fn agent(
     harness: Harness,
     overrides: impl Fn(&Value, &FakeAgentHandle) -> bool + Send + Sync + 'static,
 ) -> Arc<FakeLauncher> {
@@ -101,7 +101,7 @@ fn agent(
     }))
 }
 
-async fn app(cx: &mut TestAppContext) -> Arc<AppState> {
+pub(crate) async fn app(cx: &mut TestAppContext) -> Arc<AppState> {
     let app_state = init(cx);
     app_state
         .fs
@@ -111,7 +111,7 @@ async fn app(cx: &mut TestAppContext) -> Arc<AppState> {
     app_state
 }
 
-fn open(
+pub(crate) fn open(
     app_state: Arc<AppState>,
     launcher: Arc<FakeLauncher>,
     cx: &mut TestAppContext,
@@ -122,7 +122,7 @@ fn open(
 }
 
 /// Closes the window and opens one that knows only what was stored.
-fn restart(window: TestWindow, launcher: Arc<FakeLauncher>) -> TestWindow {
+pub(crate) fn restart(window: TestWindow, launcher: Arc<FakeLauncher>) -> TestWindow {
     let TestWindow {
         app_state,
         view,
@@ -187,7 +187,7 @@ fn launch_count(launcher: &FakeLauncher) -> usize {
     launcher.launched.lock().len()
 }
 
-fn row(id: ThreadId) -> String {
+pub(crate) fn row(id: ThreadId) -> String {
     format!("agent-session-row-{id}")
 }
 
@@ -1638,13 +1638,13 @@ async fn an_old_conversation_does_not_choose_the_model_of_new_ones(cx: &mut Test
     window.view.update(&mut window.cx, |this, cx| {
         let session = this.active_session().expect("the session is shown");
         session.thread.update(cx, |thread, cx| {
-            thread.set_option("model", "fakeco/fake-small".into(), cx)
+            thread.set_option("model", "opencode-go/fake-small".into(), cx)
         });
     });
     window.cx.run_until_parked();
     assert_eq!(
         remembered(&mut window).as_deref(),
-        Some("fakeco/fake-small"),
+        Some("opencode-go/fake-small"),
         "the user picked this one"
     );
 }
@@ -1980,6 +1980,11 @@ async fn a_new_session_starts_as_the_one_shown(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_code_window_chooses_the_folder_of_the_next_session(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code/site", json!({"index.html": ""}))
+        .await;
     let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
     add_session(&window.view, Harness::Codex, "first", &mut window.cx);
     // As the toggle does when it comes from a code window.
@@ -2283,4 +2288,549 @@ async fn a_loaded_session_stays_where_the_user_reads(cx: &mut TestAppContext) {
     finish_loading(&mut window, &launcher, &messages);
     assert_eq!(shown(&window), all);
     assert_eq!(top(&window), before);
+}
+
+/// An agent of `harness` whose sessions offer `models` and take what they are set to.
+fn agent_with_models(harness: Harness, models: &'static [&'static str]) -> Arc<FakeLauncher> {
+    let options = move |changed: Option<&Value>| {
+        let mut options = recorded(harness).1["configOptions"].clone();
+        for option in options.as_array_mut().expect("the options") {
+            if option["category"] == "model" {
+                option["currentValue"] = json!(models[0]);
+                option["options"] = models
+                    .iter()
+                    .map(|model| json!({"value": model, "name": format!("Model {model}")}))
+                    .collect();
+            }
+            if let Some(changed) = changed
+                && changed["configId"] == option["id"]
+            {
+                option["currentValue"] = changed["value"].clone();
+            }
+        }
+        options
+    };
+    agent(harness, move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("session/new") => agent.respond(
+                id,
+                json!({"sessionId": "new", "configOptions": options(None)}),
+            ),
+            Some("session/load") => agent.respond(id, json!({"configOptions": options(None)})),
+            Some("session/set_config_option") => agent.respond(
+                id,
+                json!({"configOptions": options(Some(&message["params"]))}),
+            ),
+            _ => return false,
+        }
+        true
+    })
+}
+
+fn let_menu_open(window: &mut TestWindow) {
+    for _ in 0..4 {
+        window.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        window.cx.run_until_parked();
+    }
+    window.draw();
+}
+
+/// The models painted in the open list, in no particular order.
+fn listed_models(window: &mut TestWindow) -> Vec<String> {
+    let mut models = window
+        .cx
+        .debug_bounds_with_prefix("model-choice-")
+        .into_iter()
+        .map(|(selector, _)| selector.trim_start_matches("model-choice-").to_string())
+        .filter(|model| !model.is_empty())
+        .collect::<Vec<_>>();
+    models.sort();
+    models.dedup();
+    models
+}
+
+#[gpui::test]
+async fn the_models_show_at_once_after_a_restart(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent_with_models(Harness::ClaudeCode, &["default", "opus"]);
+    let mut window = open(app_state, launcher, cx);
+    window.click("harness-pill-claude");
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    assert_eq!(listed_models(&mut window), ["default", "opus"]);
+
+    let silent = Arc::new(FakeLauncher::new(|_, _| {}));
+    let mut window = restart(window, silent);
+    window.click("harness-pill-claude");
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    assert_eq!(
+        listed_models(&mut window),
+        ["default", "opus"],
+        "the list does not wait for the agent"
+    );
+    assert_eq!(window.bounds("model-picker-loading"), None);
+}
+
+#[gpui::test]
+async fn omp_offers_the_models_of_three_providers(cx: &mut TestAppContext) {
+    const OFFERED: [&str; 4] = [
+        "anthropic/claude",
+        "openai-codex/gpt",
+        "openai/gpt",
+        "opencode-go/glm",
+    ];
+    let app_state = app(cx).await;
+    let launcher = agent_with_models(
+        Harness::Omp,
+        &[
+            "openrouter/anthropic/claude",
+            "anthropic/claude",
+            "openai/gpt",
+            "openai-codex/gpt",
+            "opencode-go/glm",
+            "opencode-zen/glm",
+            "azure/gpt",
+            "amazon-bedrock/anthropic.claude",
+        ],
+    );
+    let mut window = open(app_state, launcher.clone(), cx);
+    window.click("harness-pill-omp");
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    let listed = listed_models(&mut window);
+    assert_eq!(listed, OFFERED, "on the start page");
+    assert_eq!(
+        launcher.launched.lock()[0].0.arguments[0],
+        "--session-dir",
+        "the probe leaves nothing in omp's history"
+    );
+    window
+        .view
+        .update(&mut window.cx, |this, cx| this.model_menu.hide(cx));
+    window.draw();
+
+    add_session(&window.view, Harness::Omp, "fix the build", &mut window.cx);
+    window.click("thread-model-picker");
+    let_menu_open(&mut window);
+    assert_eq!(listed_models(&mut window), OFFERED, "in a session");
+    window.view.read_with(&window.cx, |this, cx| {
+        let thread = this.active_session().expect("the session").thread.read(cx);
+        let model = thread.option(OptionCategory::Model).expect("the models");
+        assert_eq!(
+            model.current, "openrouter/anthropic/claude",
+            "a session goes on with the model it has"
+        );
+    });
+    window.press("escape");
+    window.type_text("^gpt");
+    assert!(window.bounds("suggestion-1").is_some());
+    assert_eq!(window.bounds("suggestion-2"), None, "azure/gpt is left out");
+}
+
+fn ask_to_run_tests(launcher: &FakeLauncher, request: &str, session: &str) {
+    launcher.agent().ask(
+        request,
+        "session/request_permission",
+        json!({
+            "sessionId": session,
+            "toolCall": {"toolCallId": request, "title": "cargo test", "kind": "execute",
+                "status": "pending"},
+            "options": [
+                {"optionId": "yes", "name": "Allow once", "kind": "allow_once"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+            ],
+        }),
+    );
+}
+
+fn answer_to(launcher: &FakeLauncher, request: &str) -> Option<String> {
+    let received = launcher.agent().received.lock().clone();
+    let answer = received
+        .iter()
+        .find(|message| message["id"] == request && message.get("result").is_some())?;
+    let chosen = answer["result"]["outcome"]["optionId"].as_str()?;
+    Some(chosen.to_string())
+}
+
+async fn a_new_session_asks_before_commands(
+    harness: Harness,
+    option: &str,
+    asking: &str,
+    cx: &mut TestAppContext,
+) {
+    let app_state = app(cx).await;
+    let models: &[&str] = &["anthropic/claude"];
+    let launcher = agent_with_models(harness, models);
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(&window.view, harness, "fix the build", &mut window.cx);
+    let shown = format!("agent-session-attention-{id}");
+
+    ask_to_run_tests(&launcher, "first", "new");
+    window.cx.run_until_parked();
+    window.draw();
+    assert_eq!(answer_to(&launcher, "first"), None, "the user is asked");
+    assert!(window.bounds("permission-option-0-0").is_some());
+    assert!(window.bounds(&shown).is_some(), "the sidebar says so");
+    window.click("permission-option-0-0");
+    assert_eq!(answer_to(&launcher, "first").as_deref(), Some("yes"));
+    assert_eq!(window.bounds("permission-option-0-0"), None);
+    assert_eq!(window.bounds(&shown), None);
+
+    let chosen = |window: &TestWindow| {
+        window.view.read_with(&window.cx, |this, cx| {
+            let thread = this.active_session()?.thread.read(cx);
+            let option = thread.options.iter().find(|each| each.id == option)?;
+            Some((
+                option.current.to_string(),
+                option.current_name().to_string(),
+            ))
+        })
+    };
+    let names = |value: &str, name: &str| Some((value.to_string(), name.to_string()));
+    assert_eq!(chosen(&window), names(asking, "Ask before commands"));
+    window.view.update(&mut window.cx, |this, cx| {
+        let thread = this.active_session().expect("the session").thread.clone();
+        thread.update(cx, |thread, cx| {
+            thread.set_option(option, "yolo".into(), cx)
+        });
+    });
+    window.cx.run_until_parked();
+    let sent = requests(&launcher, "session/set_config_option");
+    assert_eq!(
+        sent.last().map(|sent| sent["value"].clone()),
+        Some(json!(asking)),
+        "the agent does not know of it"
+    );
+    assert_eq!(chosen(&window), names("yolo", "YOLO"));
+    ask_to_run_tests(&launcher, "second", "new");
+    window.cx.run_until_parked();
+    assert_eq!(answer_to(&launcher, "second").as_deref(), Some("yes"));
+
+    let launcher = agent_with_models(harness, models);
+    let mut window = restart(window, launcher.clone());
+    window.click(&row(id));
+    window.cx.run_until_parked();
+    assert_eq!(chosen(&window), names("yolo", "YOLO"), "it is kept");
+    ask_to_run_tests(&launcher, "third", "new");
+    window.cx.run_until_parked();
+    assert_eq!(answer_to(&launcher, "third").as_deref(), Some("yes"));
+
+    window.press("cmd-n");
+    add_session(&window.view, harness, "another", &mut window.cx);
+    assert_eq!(
+        chosen(&window),
+        names(asking, "Ask before commands"),
+        "it is chosen for one session"
+    );
+}
+
+#[gpui::test]
+async fn a_new_omp_session_asks_before_commands(cx: &mut TestAppContext) {
+    a_new_session_asks_before_commands(Harness::Omp, "mode", "default", cx).await;
+}
+
+#[gpui::test]
+async fn a_new_kiro_session_asks_before_commands(cx: &mut TestAppContext) {
+    a_new_session_asks_before_commands(Harness::KiroCli, "autopilot", "on", cx).await;
+}
+
+#[gpui::test]
+async fn cmd_n_leaves_a_folder_that_was_deleted(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let fs = app_state.fs.clone();
+    fs.as_fake()
+        .insert_tree("/code/other", json!({"main.rs": ""}))
+        .await;
+    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
+    add_session(&window.view, Harness::Codex, "first", &mut window.cx);
+    window.view.update(&mut window.cx, |this, cx| {
+        this.select_folder(PathBuf::from("/code/other"), cx)
+    });
+    window.cx.executor().advance_clock(STATE_SAVE_DELAY);
+    window.cx.run_until_parked();
+    fs.remove_dir(
+        std::path::Path::new("/code/other"),
+        fs::RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: false,
+        },
+    )
+    .await
+    .expect("the folder is deleted");
+    window.press("cmd-n");
+    window.cx.run_until_parked();
+    assert_eq!(chosen_folder(&window), Some(PathBuf::from("/code/app")));
+}
+
+#[gpui::test]
+async fn the_folder_of_a_closed_session_is_filled_in(cx: &mut TestAppContext) {
+    let programs = path_with_codex();
+    let app_state = app(cx).await;
+    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
+    add_session(&window.view, Harness::Codex, "first", &mut window.cx);
+    window.press("cmd-w");
+    window.view.update(&mut window.cx, |this, cx| {
+        this.select_folder(PathBuf::from("/code/deleted"), cx)
+    });
+    let window = restart_from(
+        window,
+        agent(Harness::Codex, |_, _| false),
+        &[],
+        programs.path(),
+    );
+    assert_eq!(chosen_folder(&window), Some(PathBuf::from("/code/app")));
+}
+
+/// Makes the stored models of Claude Code look `age` old.
+fn age_models(window: &mut TestWindow, age: Duration) {
+    window.view.update(&mut window.cx, |this, cx| {
+        this.store.update(cx, |store, _| {
+            let mut catalog = store
+                .model_catalog(Harness::ClaudeCode)
+                .cloned()
+                .expect("the models are stored");
+            catalog.fetched_at = chrono::Utc::now() - age;
+            store.save_model_catalog(Harness::ClaudeCode, catalog);
+        });
+    });
+}
+
+fn wait(window: &mut TestWindow, time: Duration) {
+    window.cx.executor().advance_clock(time);
+    window.cx.run_until_parked();
+    window.draw();
+}
+
+/// A window that starts Claude Code, whose stored models are `default` and `opus`, and whose
+/// agent is now `launcher`.
+async fn window_with_stored_models(
+    launcher: Arc<FakeLauncher>,
+    cx: &mut TestAppContext,
+) -> TestWindow {
+    let app_state = app(cx).await;
+    let first = agent_with_models(Harness::ClaudeCode, &["default", "opus"]);
+    let mut window = open(app_state, first, cx);
+    window.click("harness-pill-claude");
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    window.click("model-choice-opus");
+    let mut window = restart(window, launcher);
+    window.cx.update(|window, _| window.activate_window());
+    window.cx.run_until_parked();
+    // The activated window looks for the harnesses, of which this machine may have none.
+    install_every_harness(&mut window);
+    window.click("harness-pill-claude");
+    window
+}
+
+fn start_label(window: &TestWindow) -> String {
+    window.view.read_with(&window.cx, |this, _| {
+        let harness = this.selected_harness;
+        this.start_model_label(harness, this.model_catalogs.get(&harness))
+            .to_string()
+    })
+}
+
+#[gpui::test]
+async fn old_models_are_fetched_without_touching_the_open_list(cx: &mut TestAppContext) {
+    let launcher = agent_with_models(Harness::ClaudeCode, &["default", "sonnet"]);
+    let mut window = window_with_stored_models(launcher.clone(), cx).await;
+    assert_eq!(start_label(&window), "Model opus");
+    wait(&mut window, crate::CLOCK_TICK * 3);
+    assert_eq!(launch_count(&launcher), 0, "they were listed just now");
+
+    age_models(&mut window, crate::OPENED_MODELS_MAX_AGE * 2);
+    wait(&mut window, crate::CLOCK_TICK * 3);
+    assert_eq!(launch_count(&launcher), 0, "nobody looks at them");
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    assert_eq!(launch_count(&launcher), 1);
+    assert_eq!(
+        listed_models(&mut window),
+        ["default", "opus"],
+        "the open list stays as it is"
+    );
+    window
+        .view
+        .update(&mut window.cx, |this, cx| this.model_menu.hide(cx));
+    window.draw();
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    assert_eq!(listed_models(&mut window), ["default", "sonnet"]);
+    assert_eq!(launch_count(&launcher), 1);
+    assert_eq!(
+        start_label(&window),
+        "Model default",
+        "the chosen model is gone"
+    );
+}
+
+#[gpui::test]
+async fn old_models_are_fetched_while_the_start_page_shows(cx: &mut TestAppContext) {
+    let launcher = agent_with_models(Harness::ClaudeCode, &["default", "opus", "sonnet"]);
+    let mut window = window_with_stored_models(launcher.clone(), cx).await;
+    age_models(&mut window, crate::MODELS_MAX_AGE * 2);
+    wait(&mut window, crate::CLOCK_TICK);
+    assert_eq!(launch_count(&launcher), 1);
+    wait(&mut window, crate::CLOCK_TICK * 5);
+    assert_eq!(launch_count(&launcher), 1);
+    assert_eq!(start_label(&window), "Model opus", "the choice is kept");
+
+    // Another version of the program is installed.
+    window.view.update(&mut window.cx, |this, _| {
+        this.agent_versions
+            .insert(Harness::ClaudeCode, "2".to_string());
+    });
+    wait(&mut window, crate::CLOCK_TICK);
+    assert_eq!(launch_count(&launcher), 2);
+    wait(&mut window, crate::CLOCK_TICK);
+    assert_eq!(launch_count(&launcher), 2);
+}
+
+#[gpui::test]
+async fn an_agent_that_does_not_list_its_models_keeps_the_old_ones(cx: &mut TestAppContext) {
+    let launcher = agent(Harness::ClaudeCode, |message, agent| {
+        let fails = method(message) == Some("session/new");
+        if fails {
+            agent.fail(&message["id"], "Authentication required");
+        }
+        fails
+    });
+    let mut window = window_with_stored_models(launcher.clone(), cx).await;
+    age_models(&mut window, crate::MODELS_MAX_AGE * 2);
+    wait(&mut window, crate::CLOCK_TICK);
+    wait(&mut window, crate::CLOCK_TICK * 5);
+    assert_eq!(launch_count(&launcher), 1, "it is left alone for a while");
+    assert_eq!(start_label(&window), "Model opus");
+    wait(&mut window, crate::MODELS_RETRY_DELAY);
+    assert_eq!(launch_count(&launcher), 2);
+
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    assert_eq!(launch_count(&launcher), 3, "opening the list tries again");
+    assert_eq!(listed_models(&mut window), ["default", "opus"]);
+    window.expect_bounds("model-picker-problem");
+    window.click("model-picker-retry");
+    let_menu_open(&mut window);
+    assert_eq!(launch_count(&launcher), 4);
+    assert_eq!(listed_models(&mut window), ["default", "opus"]);
+    window.expect_bounds("model-picker-problem");
+}
+
+#[gpui::test]
+async fn the_list_says_why_there_are_no_models(cx: &mut TestAppContext) {
+    let is_signed_in = Arc::new(Mutex::new(false));
+    let launcher = agent(Harness::ClaudeCode, {
+        let is_signed_in = is_signed_in.clone();
+        move |message, agent| {
+            let fails = method(message) == Some("session/new") && !*is_signed_in.lock();
+            if fails {
+                agent.fail(&message["id"], "Authentication required");
+            }
+            fails
+        }
+    });
+    let app_state = app(cx).await;
+    let mut window = open(app_state, launcher, cx);
+    window.click("harness-pill-claude");
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    window.expect_bounds("model-picker-problem");
+    window.view.read_with(&window.cx, |this, _| {
+        assert_eq!(
+            this.models_problem(Harness::ClaudeCode).as_deref(),
+            Some("Start a session to sign in to Claude Code")
+        );
+    });
+
+    *is_signed_in.lock() = true;
+    window.click("model-picker-retry");
+    let_menu_open(&mut window);
+    assert_eq!(window.bounds("model-picker-problem"), None);
+    assert!(listed_models(&mut window).len() > 1);
+}
+
+#[gpui::test]
+async fn a_new_sign_in_makes_the_models_old(cx: &mut TestAppContext) {
+    let launcher = agent_with_models(Harness::ClaudeCode, &["default", "sonnet"]);
+    let mut window = window_with_stored_models(launcher.clone(), cx).await;
+    age_models(&mut window, crate::CHANGED_MODELS_MAX_AGE * 2);
+    wait(&mut window, crate::CLOCK_TICK);
+    assert_eq!(launch_count(&launcher), 0);
+    window.view.update(&mut window.cx, |this, _| {
+        this.sign_ins_changed_at
+            .insert(Harness::ClaudeCode, chrono::Utc::now());
+    });
+    wait(&mut window, crate::CLOCK_TICK);
+    assert_eq!(launch_count(&launcher), 1);
+}
+
+#[test]
+fn the_sign_in_of_codex_and_omp_is_told_from_their_files() {
+    let home = tempfile::tempdir().expect("a home folder");
+    let environment = crate::usage::UsageEnvironment {
+        home: home.path().to_path_buf(),
+        claude_config_dir: None,
+        codex_home: None,
+        data_home: None,
+        use_keychain: false,
+    };
+    for (harness, file) in [
+        (Harness::Codex, ".codex/auth.json"),
+        (Harness::Omp, ".omp/agent/agent.db"),
+    ] {
+        assert_eq!(crate::sign_in_changed_at(harness, &environment), None);
+        let file = home.path().join(file);
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("the folder is made");
+        std::fs::write(&file, "").expect("the file is written");
+        assert!(crate::sign_in_changed_at(harness, &environment).is_some());
+    }
+}
+
+async fn an_older_session_goes_on_in_yolo(
+    harness: Harness,
+    option: &'static str,
+    choices: Vec<thread::sessions::ChosenOption>,
+    cx: &mut TestAppContext,
+) {
+    let app_state = app(cx).await;
+    let models: &[&str] = &["anthropic/claude"];
+    let mut window = open(app_state, agent_with_models(harness, models), cx);
+    let id = add_session(&window.view, harness, "fix the build", &mut window.cx);
+    window.view.update(&mut window.cx, |this, cx| {
+        this.store
+            .update(cx, |store, cx| store.set_choices(id, choices, cx));
+    });
+    let launcher = agent_with_models(harness, models);
+    let mut window = restart(window, launcher.clone());
+    window.click(&row(id));
+    window.cx.run_until_parked();
+    ask_to_run_tests(&launcher, "first", "new");
+    window.cx.run_until_parked();
+    assert_eq!(answer_to(&launcher, "first").as_deref(), Some("yes"));
+    window.view.read_with(&window.cx, |this, cx| {
+        let thread = this.active_session().expect("the session").thread.read(cx);
+        let mode = thread.options.iter().find(|each| each.id == option);
+        assert_eq!(mode.expect("the option").current, "yolo");
+    });
+}
+
+#[gpui::test]
+async fn an_omp_session_stored_without_a_mode_goes_on_in_yolo(cx: &mut TestAppContext) {
+    an_older_session_goes_on_in_yolo(Harness::Omp, "mode", Vec::new(), cx).await;
+}
+
+#[gpui::test]
+async fn a_kiro_session_stored_with_autopilot_alone_goes_on_in_yolo(cx: &mut TestAppContext) {
+    let autopilot = thread::sessions::ChosenOption {
+        option: "autopilot".into(),
+        value: "on".into(),
+    };
+    an_older_session_goes_on_in_yolo(Harness::KiroCli, "autopilot", vec![autopilot], cx).await;
 }

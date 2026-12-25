@@ -2,6 +2,7 @@ pub mod html;
 pub mod parser;
 mod path_range;
 mod selection;
+mod streaming;
 
 use base64::Engine as _;
 use gpui::EdgesRefinement;
@@ -404,6 +405,8 @@ pub struct Markdown {
     images_by_source_offset: HashMap<usize, Arc<Image>>,
     should_reparse: bool,
     pending_parse: Option<Task<()>>,
+    /// Whether the text is still being written, so that it can end in the middle of its markup.
+    is_streaming: bool,
     focus_handle: FocusHandle,
     language_registry: Option<Arc<LanguageRegistry>>,
     fallback_code_block_language: Option<LanguageName>,
@@ -623,6 +626,7 @@ impl Markdown {
             images_by_source_offset: Default::default(),
             parsed_markdown: ParsedMarkdown::default(),
             pending_parse: None,
+            is_streaming: false,
             focus_handle,
             language_registry,
             fallback_code_block_language,
@@ -759,6 +763,39 @@ impl Markdown {
     pub fn replace(&mut self, source: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.source = MarkdownSource::new(source.into());
         self.parse(cx);
+    }
+
+    /// Whether more is about to be appended. While it is, markup that is not complete shows as
+    /// what it becomes instead of its characters. Without this the text is read as it is.
+    pub fn set_streaming(&mut self, is_streaming: bool, cx: &mut Context<Self>) {
+        if self.is_streaming == is_streaming {
+            return;
+        }
+        self.is_streaming = is_streaming;
+        if streaming::complete(self.source()) != self.source().as_ref() {
+            self.pending_parse = None;
+            self.parse(cx);
+        }
+    }
+
+    /// Parses the text right now when it is small and none of it shows yet, so that the view that
+    /// is about to draw it does not leave its place empty for a frame. Code whose language is not
+    /// loaded gets its colors later.
+    pub fn parse_before_first_draw(&mut self, cx: &mut Context<Self>) {
+        if self.pending_parse.is_none()
+            || !self.parsed_markdown.source.is_empty()
+            || self.source().len() > MAX_BYTES_PARSED_IN_PLACE
+        {
+            return;
+        }
+        if let Some((parsed, images)) = poll_once(self.parse_source(self.language_registry.clone()))
+        {
+            self.pending_parse = None;
+            self.finish_parse(parsed, images, cx);
+        } else if let Some((parsed, images)) = poll_once(self.parse_source(None)) {
+            self.parsed_markdown = parsed;
+            self.images_by_source_offset = images;
+        }
     }
 
     pub fn request_scroll_to_source_index_at_top(
@@ -973,15 +1010,59 @@ impl Markdown {
     }
 
     fn start_background_parse(&self, cx: &Context<Self>) -> Task<()> {
+        let parsed = cx.background_spawn(self.parse_source(self.language_registry.clone()));
+        cx.spawn(async move |this, cx| {
+            let (parsed, images_by_source_offset) = parsed.await;
+            this.update(cx, |this, cx| {
+                this.pending_parse.take();
+                this.finish_parse(parsed, images_by_source_offset, cx);
+                cx.notify_readers();
+            })
+            .ok();
+        })
+    }
+
+    fn finish_parse(
+        &mut self,
+        parsed: ParsedMarkdown,
+        images_by_source_offset: HashMap<usize, Arc<Image>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.parsed_markdown = parsed;
+        self.images_by_source_offset = images_by_source_offset;
+        if self.should_reparse {
+            self.parse(cx);
+        } else if let Some(slug) = self.pending_heading_scroll.take()
+            && let Some(source_index) = self.parsed_markdown.heading_slugs.get(&slug).copied()
+        {
+            self.pending_autoscroll = None;
+            self.autoscroll_request = Some(AutoscrollRequest::reveal(source_index));
+        } else if let Some(request) = self.pending_autoscroll.take() {
+            self.autoscroll_request = Some(request);
+        }
+    }
+
+    fn parse_source(
+        &self,
+        language_registry: Option<Arc<LanguageRegistry>>,
+    ) -> impl Future<Output = (ParsedMarkdown, HashMap<usize, Arc<Image>>)> + Send + use<> {
         let source = self.source().clone();
+        let is_streaming = self.is_streaming;
         let should_parse_links_only = self.options.parse_links_only;
         let should_parse_html = self.options.parse_html;
         let should_parse_heading_slugs = self.options.parse_heading_slugs;
         let should_parse_metadata_blocks = self.options.render_metadata_blocks;
-        let language_registry = self.language_registry.clone();
         let fallback = self.fallback_code_block_language.clone();
 
-        let parsed = cx.background_spawn(async move {
+        async move {
+            let source = if is_streaming {
+                match streaming::complete(&source) {
+                    completed if completed == source.as_ref() => source,
+                    completed => SharedString::from(completed.into_owned()),
+                }
+            } else {
+                source
+            };
             if should_parse_links_only {
                 return (
                     ParsedMarkdown {
@@ -1091,30 +1172,7 @@ impl Markdown {
             };
             parsed.code_block_highlights = Arc::new(compute_code_block_highlights(&parsed));
             (parsed, images_by_source_offset)
-        });
-
-        cx.spawn(async move |this, cx| {
-            let (parsed, images_by_source_offset) = parsed.await;
-
-            this.update(cx, |this, cx| {
-                this.parsed_markdown = parsed;
-                this.images_by_source_offset = images_by_source_offset;
-                this.pending_parse.take();
-                if this.should_reparse {
-                    this.parse(cx);
-                } else if let Some(slug) = this.pending_heading_scroll.take()
-                    && let Some(source_index) =
-                        this.parsed_markdown.heading_slugs.get(&slug).copied()
-                {
-                    this.pending_autoscroll = None;
-                    this.autoscroll_request = Some(AutoscrollRequest::reveal(source_index));
-                } else if let Some(request) = this.pending_autoscroll.take() {
-                    this.autoscroll_request = Some(request);
-                }
-                cx.notify_readers();
-            })
-            .ok();
-        })
+        }
     }
 }
 
@@ -1327,6 +1385,17 @@ impl ParsedMarkdown {
 struct PendingCodeBlock<'a> {
     language: Arc<Language>,
     texts: Vec<(Range<usize>, &'a str)>,
+}
+
+/// Parsing this much takes a small part of a frame, also with the colors of its code.
+const MAX_BYTES_PARSED_IN_PLACE: usize = 16 * 1024;
+
+fn poll_once<Output>(future: impl Future<Output = Output>) -> Option<Output> {
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    match std::pin::pin!(future).poll(&mut context) {
+        std::task::Poll::Ready(output) => Some(output),
+        std::task::Poll::Pending => None,
+    }
 }
 
 fn compute_code_block_highlights(parsed: &ParsedMarkdown) -> CodeBlockHighlights {
@@ -5000,6 +5069,68 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(panel_renders.get(), 1);
         assert!(!markdown.read_with(cx, |markdown, _| markdown.is_parsing()));
+    }
+
+    #[gpui::test]
+    fn a_streamed_text_ends_up_as_if_it_was_never_streamed(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        for text in streaming::tests::TEXTS {
+            let whole = cx.new(|cx| Markdown::new(text.into(), None, None, cx));
+            cx.run_until_parked();
+            for (cut, _) in text.char_indices() {
+                let (beginning, rest) = text.split_at(cut);
+                let streamed = cx.new(|cx| Markdown::new(beginning.into(), None, None, cx));
+                streamed.update(cx, |markdown, cx| markdown.set_streaming(true, cx));
+                cx.run_until_parked();
+                streamed.update(cx, |markdown, cx| {
+                    assert_eq!(markdown.source().as_ref(), beginning);
+                    markdown.append(rest, cx);
+                });
+                cx.run_until_parked();
+                streamed.update(cx, |markdown, cx| markdown.set_streaming(false, cx));
+                cx.run_until_parked();
+                cx.update(|cx| {
+                    let (streamed, whole) = (streamed.read(cx), whole.read(cx));
+                    assert_eq!(streamed.source(), whole.source());
+                    assert_eq!(
+                        streamed.parsed_markdown().source(),
+                        whole.parsed_markdown().source()
+                    );
+                    assert_eq!(
+                        streamed.parsed_markdown().events(),
+                        whole.parsed_markdown().events(),
+                        "{text:?} cut at {cut}"
+                    );
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn small_text_is_there_when_it_is_drawn_first(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        let shown = |markdown: &Entity<Markdown>, cx: &mut TestAppContext| {
+            markdown.update(cx, |markdown, cx| {
+                markdown.parse_before_first_draw(cx);
+                markdown.parsed_markdown().source().to_string()
+            })
+        };
+        let small = cx.new(|cx| Markdown::new("**Hello**".into(), None, None, cx));
+        assert_eq!(shown(&small, cx), "**Hello**");
+        assert!(!small.read_with(cx, |markdown, _| markdown.is_parsing()));
+
+        small.update(cx, |markdown, cx| markdown.append(" world", cx));
+        assert_eq!(
+            shown(&small, cx),
+            "**Hello**",
+            "what shows already is parsed anew in the background"
+        );
+        cx.run_until_parked();
+        assert_eq!(shown(&small, cx), "**Hello** world");
+
+        let large = "word ".repeat(MAX_BYTES_PARSED_IN_PLACE);
+        let large = cx.new(|cx| Markdown::new(large.into(), None, None, cx));
+        assert_eq!(shown(&large, cx), "");
     }
 
     #[gpui::test]

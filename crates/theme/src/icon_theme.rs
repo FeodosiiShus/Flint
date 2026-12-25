@@ -520,6 +520,30 @@ mod tests {
     }
 
     #[test]
+    fn every_default_icon_theme_path_is_bundled() {
+        let theme = default_icon_theme();
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let directory_paths = theme
+            .named_directory_icons
+            .values()
+            .chain([&theme.directory_icons])
+            .flat_map(|icons| [icons.collapsed.clone(), icons.expanded.clone()])
+            .chain([
+                theme.chevron_icons.collapsed.clone(),
+                theme.chevron_icons.expanded.clone(),
+            ])
+            .flatten();
+        let missing = theme
+            .file_icons
+            .values()
+            .map(|icon| icon.path.clone())
+            .chain(directory_paths)
+            .filter(|path| !assets.join(path.as_ref()).is_file())
+            .collect::<Vec<_>>();
+        assert!(missing.is_empty(), "not bundled in assets/: {missing:?}");
+    }
+
+    #[test]
     fn intellij_file_types_get_their_intellij_icons() {
         let theme = default_icon_theme();
         for (suffix, icon) in [

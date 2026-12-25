@@ -99,7 +99,7 @@ pub use persistence::{
         DockData, DockStructure, ItemId, MultiWorkspaceState, SerializedMultiWorkspace,
         SerializedProjectGroup, SerializedWorkspaceLocation, SessionWorkspace,
     },
-    read_serialized_multi_workspaces,
+    move_to_current_session, read_serialized_multi_workspaces,
 };
 use persistence::{SerializedWindowBounds, model::SerializedWorkspace};
 use postage::stream::Stream;
@@ -2134,6 +2134,7 @@ impl Workspace {
             open_mode,
             raise_window,
             replace_window,
+            restored_workspace,
             ..
         } = open_options;
         let project_handle = Project::local(
@@ -2169,7 +2170,18 @@ impl Workspace {
                 }
             }
 
-            let serialized_workspace = db.workspace_for_roots(paths_to_open.as_slice());
+            // Two windows that share a stored workspace would overwrite each other's files.
+            let workspaces_in_other_windows =
+                cx.update(|cx| workspaces_in_other_windows(requesting_window, cx));
+            let serialized_workspace = restored_workspace
+                .filter(|workspace_id| !workspaces_in_other_windows.contains(workspace_id))
+                .and_then(|workspace_id| db.workspace_for_id(workspace_id))
+                .or_else(|| {
+                    db.workspace_for_roots_except(
+                        paths_to_open.as_slice(),
+                        &workspaces_in_other_windows,
+                    )
+                });
 
             if let Some(paths) = serialized_workspace.as_ref().map(|ws| &ws.paths) {
                 paths_to_open = paths.ordered_paths().cloned().collect();
@@ -2378,7 +2390,8 @@ impl Workspace {
 
             let opened_items = window
                 .update(cx, |_, window, cx| {
-                    workspace.update(cx, |_workspace: &mut Workspace, cx| {
+                    workspace.update(cx, |workspace: &mut Workspace, cx| {
+                        workspace.restoring_workspace = serialized_workspace.is_some();
                         open_items(serialized_workspace, project_paths, window, cx)
                     })
                 })?
@@ -3540,10 +3553,14 @@ impl Workspace {
                 }
             })?;
 
-            let (remaining_workspaces, closing_last_window_quits) = cx.update(|window, cx| {
-                let current_window = window.window_handle();
-                let remaining_workspaces =
-                    cx.windows()
+            let (remaining_workspaces, closing_last_window_quits, restores_last_session) = cx
+                .update(|window, cx| {
+                    let current_window = window.window_handle();
+                    let restores_last_session = WorkspaceSettings::get_global(cx)
+                        .restore_on_startup
+                        == RestoreOnStartupBehavior::LastSession;
+                    let remaining_workspaces = cx
+                        .windows()
                         .into_iter()
                         .filter(|window| *window != current_window)
                         .filter_map(|window| window.downcast::<MultiWorkspace>())
@@ -3555,8 +3572,12 @@ impl Workspace {
                         .filter(|removing| !removing)
                         .count();
 
-                (remaining_workspaces, closing_last_window_quits_app(cx))
-            })?;
+                    (
+                        remaining_workspaces,
+                        closing_last_window_quits_app(cx),
+                        restores_last_session,
+                    )
+                })?;
 
             let save_last_workspace = close_intent != CloseIntent::ReplaceWindow
                 && remaining_workspaces == 0
@@ -3565,17 +3586,20 @@ impl Workspace {
             // Hot-exit silently writes dirty buffers to the DB; only allow it
             // if the workspace will be reachable again, either via session
             // restore or by reopening its folder paths. Otherwise prompt, so
-            // we don't orphan the buffers.
-            let allow_hot_exit_serialization = close_intent == CloseIntent::Quit
-                || save_last_workspace
+            // we don't orphan the buffers. Reopening the folder paths of a
+            // project that another window shows brings that window back.
+            let stays_in_session = close_intent == CloseIntent::Quit || save_last_workspace;
+            let allow_hot_exit_serialization = (stays_in_session && restores_last_session)
                 || this
-                    .read_with(cx, |workspace, cx| {
-                        workspace
-                            .project
-                            .read(cx)
-                            .visible_worktrees(cx)
-                            .next()
-                            .is_some()
+                    .update_in(cx, |workspace, window, cx| {
+                        let paths = PathList::new(&workspace.root_paths(cx));
+                        !paths.is_empty()
+                            && MultiWorkspace::workspace_in_other_window(
+                                &paths,
+                                window.window_handle().window_id(),
+                                cx,
+                            )
+                            .is_none()
                     })
                     .unwrap_or(false);
             let save_result = this
@@ -3729,6 +3753,8 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
 
+        let allow_hot_exit_serialization =
+            allow_hot_exit_serialization && db::AppDatabase::outlives_the_app(cx);
         let project = self.project.clone();
         cx.spawn_in(window, async move |workspace, cx| {
             let dirty_items = if save_intent == SaveIntent::Close && !dirty_items.is_empty() {
@@ -6890,6 +6916,19 @@ impl Workspace {
             return Task::ready(());
         };
 
+        if self.restoring_workspace {
+            // The panes that are still being loaded are not here yet, and saving without them
+            // would lose their files, also the unsaved ones.
+            let db = WorkspaceDb::global(cx);
+            let session_id = self.session_id.clone();
+            let window_id = window.window_handle().window_id().as_u64();
+            return cx.background_spawn(async move {
+                db.move_to_session(database_id, session_id, Some(window_id))
+                    .await
+                    .log_err();
+            });
+        }
+
         fn build_serialized_pane_group(
             pane_group: &Member,
             window: &mut Window,
@@ -8560,6 +8599,26 @@ fn notify_if_database_failed(window: WindowHandle<MultiWorkspace>, cx: &mut Asyn
         .update(cx, |multi_workspace, _, cx| {
             let workspace = multi_workspace.workspace().clone();
             workspace.update(cx, |workspace, cx| {
+                if let Some(backup_path) = db::take_damaged_database_backup() {
+                    struct DamagedDatabaseNotification;
+
+                    workspace.show_notification(
+                        NotificationId::unique::<DamagedDatabaseNotification>(),
+                        cx,
+                        |cx| {
+                            cx.new(|cx| {
+                                MessageNotification::new(
+                                    format!(
+                                        "The file with open tabs and unsaved files was damaged. \
+                                         Flint started a new one and kept the old one in {}.",
+                                        backup_path.display()
+                                    ),
+                                    cx,
+                                )
+                            })
+                        },
+                    );
+                }
                 if (*db::ALL_FILE_DB_FAILED).load(std::sync::atomic::Ordering::Acquire) {
                     struct DatabaseFailedNotification;
 
@@ -9257,7 +9316,7 @@ pub async fn restore_multiworkspace(
         active_workspace,
         other_workspaces,
         state,
-    } = multi_workspace;
+    } = multi_workspace.clone();
 
     let workspace_result = if active_workspace.paths.is_empty() {
         cx.update(|cx| {
@@ -9266,13 +9325,16 @@ pub async fn restore_multiworkspace(
         .await
     } else {
         cx.update(|cx| {
-            Workspace::new_local(
+            Workspace::new_local_with_options(
                 active_workspace.paths.paths().to_vec(),
                 app_state.clone(),
+                OpenOptions {
+                    open_mode: OpenMode::Add,
+                    raise_window: false,
+                    restored_workspace: Some(active_workspace.workspace_id),
+                    ..OpenOptions::default()
+                },
                 None,
-                None,
-                None,
-                OpenMode::Add,
                 cx,
             )
         })
@@ -9327,6 +9389,7 @@ pub async fn restore_multiworkspace(
 
     restore_other_workspaces(window_handle, other_workspaces, &state, &app_state, cx).await;
     apply_restored_multiworkspace_state(window_handle, &state, app_state.fs.clone(), cx).await;
+    persistence::forget_unopened_window(&multi_workspace, cx).await;
 
     window_handle
         .update(cx, |_, window, _cx| {
@@ -9365,13 +9428,17 @@ async fn restore_other_workspaces(
         let paths = workspace.paths.paths().to_vec();
         let restored = cx
             .update(|cx| {
-                Workspace::new_local(
+                Workspace::new_local_with_options(
                     paths,
                     app_state.clone(),
-                    Some(window_handle),
+                    OpenOptions {
+                        requesting_window: Some(window_handle),
+                        open_mode: OpenMode::Add,
+                        raise_window: false,
+                        restored_workspace: Some(workspace.workspace_id),
+                        ..OpenOptions::default()
+                    },
                     None,
-                    None,
-                    OpenMode::Add,
                     cx,
                 )
             })
@@ -9676,6 +9743,21 @@ impl WindowPlace {
     }
 }
 
+/// The stored workspaces that are open in a window other than `window`.
+fn workspaces_in_other_windows(
+    window: Option<WindowHandle<MultiWorkspace>>,
+    cx: &App,
+) -> HashSet<WorkspaceId> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|other_window| other_window.downcast::<MultiWorkspace>())
+        .filter(|other_window| Some(*other_window) != window)
+        .filter_map(|other_window| other_window.read(cx).ok())
+        .flat_map(|multi_workspace| multi_workspace.workspaces())
+        .filter_map(|workspace| workspace.read(cx).database_id())
+        .collect()
+}
+
 /// Brings `window` to the front, hiding `replace_window` if it was opened from there.
 fn show_window(window: &Window, replace_window: Option<AnyWindowHandle>) {
     match replace_window {
@@ -9827,6 +9909,8 @@ pub struct OpenOptions {
     pub replace_window: Option<AnyWindowHandle>,
     pub open_mode: OpenMode,
     pub env: Option<HashMap<String, String>>,
+    /// The stored workspace to open, when it is known: several can have the same paths.
+    pub restored_workspace: Option<WorkspaceId>,
 }
 
 impl Default for OpenOptions {
@@ -9843,6 +9927,7 @@ impl Default for OpenOptions {
             replace_window: None,
             open_mode: OpenMode::default(),
             env: None,
+            restored_workspace: None,
         }
     }
 }
@@ -9962,7 +10047,8 @@ pub fn open_workspace_by_id(
         // Restore items from the serialized workspace
         window
             .update(cx, |_, window, cx| {
-                workspace.update(cx, |_workspace, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.restoring_workspace = true;
                     open_items(Some(serialized_workspace), vec![], window, cx)
                 })
             })?
@@ -11972,6 +12058,74 @@ mod tests {
              launch will bring the dirty buffer back"
         );
         assert!(task.await.unwrap());
+    }
+
+    async fn quit_with_unsaved_untitled_file(cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| {
+            register_serializable_item::<TestItem>(cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let item = cx.new(|cx| {
+            TestItem::new(cx)
+                .with_dirty(true)
+                .with_serialize(|| Some(Task::ready(Ok(()))))
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+        });
+
+        let task = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.prepare_to_close(CloseIntent::Quit, window, cx)
+        });
+        cx.executor().run_until_parked();
+        let asked = cx.has_pending_prompt();
+        if asked {
+            cx.simulate_prompt_answer("Don't Save");
+        }
+        assert!(task.await.unwrap());
+        asked
+    }
+
+    #[gpui::test]
+    async fn test_quit_asks_about_files_that_the_next_launch_does_not_restore(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        for behavior in [
+            RestoreOnStartupBehavior::EmptyTab,
+            RestoreOnStartupBehavior::Launchpad,
+            RestoreOnStartupBehavior::LastWorkspace,
+        ] {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.restore_on_startup = Some(behavior);
+                });
+            });
+            assert!(
+                quit_with_unsaved_untitled_file(cx).await,
+                "with {behavior:?} an untitled file of a window without a project is gone after \
+                 quitting"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_quit_asks_about_unsaved_files_when_the_database_did_not_open(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        init_test(cx);
+        let connection =
+            db::open_db::<db::AppMigrator>(Path::new("/dev/null/flint"), db::GlobalDbScope).await;
+        assert!(!connection.persistent());
+        cx.update(|cx| cx.set_global(db::AppDatabase(connection)));
+        assert!(
+            quit_with_unsaved_untitled_file(cx).await,
+            "what is stored in a database in memory is gone after quitting"
+        );
     }
 
     // See https://github.com/zed-industries/zed/issues/55726.
@@ -16548,6 +16702,9 @@ mod tests {
     async fn tool_window_bar_button_menu_toggles_show_tool_window_names(cx: &mut TestAppContext) {
         let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
         let fs = FakeFs::new(cx.executor());
+        fs::Fs::create_dir(fs.as_ref(), paths::config_dir())
+            .await
+            .unwrap();
         let settings_fs: Arc<dyn fs::Fs> = fs.clone();
         cx.update(|_, cx| <dyn fs::Fs>::set_global(settings_fs.clone(), cx));
 
@@ -20414,6 +20571,10 @@ mod tests {
 
         fs.insert_tree(path!("/root"), json!({ "file.rs": "fn main() {}\n" }))
             .await;
+
+        fs::Fs::create_dir(fs.as_ref(), paths::config_dir())
+            .await
+            .unwrap();
 
         // Build a test project and workspace view so the test can invoke
         // the workspace action handler the same way the UI would.

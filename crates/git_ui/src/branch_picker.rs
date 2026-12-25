@@ -2063,7 +2063,7 @@ impl PickerDelegate for BranchListDelegate {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::{collections::HashSet, path::Path};
 
     use super::*;
     use git::repository::{
@@ -2301,6 +2301,15 @@ mod tests {
         (fs, project, repository.unwrap())
     }
 
+    fn insert_branches(fs: &FakeFs, branch_names: &[String]) {
+        let git_directory = Path::new(path!("/dir/.git"));
+        for (remote, _) in branch_names.iter().filter_map(|name| name.split_once('/')) {
+            fs.set_remote_for_repo(git_directory, remote, "");
+        }
+        let names: Vec<&str> = branch_names.iter().map(String::as_str).collect();
+        fs.insert_branches(git_directory, &names);
+    }
+
     async fn init_fake_repository(
         cx: &mut TestAppContext,
     ) -> (Entity<Project>, Entity<Repository>) {
@@ -2436,7 +2445,7 @@ mod tests {
     #[gpui::test]
     async fn test_delete_branch(cx: &mut TestAppContext) {
         init_test(cx);
-        let (_project, repository) = init_fake_repository(cx).await;
+        let (fs, _project, repository) = init_fake_repository_with_fs(cx).await;
 
         let branches = create_test_branches();
 
@@ -2444,16 +2453,7 @@ mod tests {
             .iter()
             .map(|branch| branch.name().to_string())
             .collect::<Vec<String>>();
-        let repo = repository.clone();
-        cx.spawn(async move |mut cx| {
-            for branch in branch_names {
-                repo.update(&mut cx, |repo, _| repo.create_branch(branch, None))
-                    .await
-                    .unwrap()
-                    .unwrap();
-            }
-        })
-        .await;
+        insert_branches(&fs, &branch_names);
         cx.run_until_parked();
 
         let (branch_list, mut ctx) = init_branch_list_test(repository.into(), branches, cx).await;
@@ -2520,16 +2520,7 @@ mod tests {
             .iter()
             .map(|branch| branch.name().to_string())
             .collect::<Vec<String>>();
-        let repo = repository.clone();
-        cx.spawn(async move |mut cx| {
-            for branch in branch_names {
-                repo.update(&mut cx, |repo, _| repo.create_branch(branch, None))
-                    .await
-                    .unwrap()
-                    .unwrap();
-            }
-        })
-        .await;
+        insert_branches(&fs, &branch_names);
         cx.run_until_parked();
 
         let branch_to_delete = "feature-auth";
@@ -2593,16 +2584,7 @@ mod tests {
             .iter()
             .map(|branch| branch.name().to_string())
             .collect::<Vec<String>>();
-        let repo = repository.clone();
-        cx.spawn(async move |mut cx| {
-            for branch in branch_names {
-                repo.update(&mut cx, |repo, _| repo.create_branch(branch, None))
-                    .await
-                    .unwrap()
-                    .unwrap();
-            }
-        })
-        .await;
+        insert_branches(&fs, &branch_names);
         cx.run_until_parked();
 
         let branch_to_delete = "feature-auth";
@@ -2684,16 +2666,7 @@ mod tests {
             .iter()
             .map(|branch| branch.name().to_string())
             .collect::<Vec<String>>();
-        let repo = repository.clone();
-        cx.spawn(async move |mut cx| {
-            for branch in branch_names {
-                repo.update(&mut cx, |repo, _| repo.create_branch(branch, None))
-                    .await
-                    .unwrap()
-                    .unwrap();
-            }
-        })
-        .await;
+        insert_branches(&fs, &branch_names);
         cx.run_until_parked();
 
         let branch_to_delete = "feature-auth";
@@ -2748,7 +2721,7 @@ mod tests {
     #[gpui::test]
     async fn test_delete_remote_branch(cx: &mut TestAppContext) {
         init_test(cx);
-        let (_project, repository) = init_fake_repository(cx).await;
+        let (fs, _project, repository) = init_fake_repository_with_fs(cx).await;
         let branches = vec![
             create_test_branch("main", true, Some("origin"), Some(1000)),
             create_test_branch("feature-auth", false, Some("origin"), Some(900)),
@@ -2760,16 +2733,7 @@ mod tests {
             .iter()
             .map(|branch| branch.name().to_string())
             .collect::<Vec<String>>();
-        let repo = repository.clone();
-        cx.spawn(async move |mut cx| {
-            for branch in branch_names {
-                repo.update(&mut cx, |repo, _| repo.create_branch(branch, None))
-                    .await
-                    .unwrap()
-                    .unwrap();
-            }
-        })
-        .await;
+        insert_branches(&fs, &branch_names);
         cx.run_until_parked();
 
         let (branch_list, mut ctx) = init_branch_list_test(repository.into(), branches, cx).await;
