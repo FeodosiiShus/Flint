@@ -13,8 +13,8 @@ use std::{
 
 use futures::FutureExt as _;
 use gpui::{
-    AppContext as _, Entity, Hsla, Keystroke, Rgba, TaskExt as _, TestAppContext,
-    UpdateGlobal as _, VisualTestContext, rgb,
+    AppContext as _, Entity, Hsla, Keystroke, TaskExt as _, TestAppContext, UpdateGlobal as _,
+    VisualTestContext, rgb,
 };
 use indoc::indoc;
 use language::{Buffer, LanguageAwareStyling, rust_lang};
@@ -27,7 +27,7 @@ use settings::{
 
 use crate::{
     Editor, HighlightKey, MoveDown, MoveUp, RowExt as _,
-    actions::{Backspace, MoveLeft, MoveRight, Newline, SelectRight, Undo},
+    actions::{Backspace, MoveLeft, MoveRight, Newline, Paste, SelectRight, Undo},
     display_map::DisplayRow,
     editor_tests::init_test,
     inlays::Inlay,
@@ -379,7 +379,7 @@ fn answer_semantic_tokens(cx: &mut EditorLspTestContext, reject: Arc<AtomicBool>
 fn assert_words_have_the_token_color(cx: &mut EditorLspTestContext, what: &str) {
     let editor = cx.editor.clone();
     let frame = capture(&editor, cx);
-    let color = format!("{:?}", Some(Hsla::from(Rgba::from(rgb(TOKEN_COLOR)))));
+    let color = format!("{:?}", Some(Hsla::from(rgb(TOKEN_COLOR))));
     let colored = frame
         .characters
         .iter()
@@ -470,6 +470,15 @@ async fn a_letter_typed_at_the_edge_of_a_word_keeps_the_color_of_the_word(cx: &m
     Film::shoot(&mut cx, |cx| act(cx, Undo)).assert_steady("undo");
     assert_words_have_the_token_color(&mut cx, "after the undo");
 
+    cx.set_state("fn main() {\n    let value = otˇher;\n}\n");
+    Film::shoot(&mut cx, |cx| press(cx, "x")).assert_steady("a letter inside the word");
+    cx.set_state("fn main() {\n    let valueˇ = otherˇ;\n}\n");
+    Film::shoot(&mut cx, |cx| press(cx, "x")).assert_steady("a letter at two cursors");
+    Film::shoot(&mut cx, |cx| act(cx, Backspace)).assert_steady("backspace at two cursors");
+    cx.set_state("fn main() {\n    let value = otherˇ;\n}\n");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("_pasted".into()));
+    Film::shoot(&mut cx, |cx| act(cx, Paste)).assert_steady("pasting the rest of a word");
+
     cx.set_state("fn main() {\n    let value = ˇother;\n}\n");
     Film::shoot(&mut cx, |cx| press(cx, "x")).assert_steady("a letter before the word");
     cx.set_state("fn main() {\n    let value = otherˇ;\n}\n");
@@ -521,6 +530,36 @@ async fn rejected_semantic_tokens_leave_the_colors_on_their_words(cx: &mut TestA
     })
     .assert_steady("a refresh that the server asked for and rejected");
     assert_words_have_the_token_color(&mut cx, "after the rejected refresh");
+}
+
+#[gpui::test]
+async fn semantic_tokens_go_away_when_the_server_has_none(cx: &mut TestAppContext) {
+    configure(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(
+        lsp::ServerCapabilities {
+            semantic_tokens_provider: Some(semantic_tokens_capability()),
+            ..lsp::ServerCapabilities::default()
+        },
+        cx,
+    )
+    .await;
+    answer_semantic_tokens(&mut cx, Arc::default());
+    cx.set_state("fn main() { otherˇ }");
+    cx.executor().advance_clock(FILM_LENGTH);
+    cx.run_until_parked();
+    assert_words_have_the_token_color(&mut cx, "the server's tokens");
+
+    cx.set_request_handler::<lsp::request::SemanticTokensFullRequest, _, _>(|_, _, _| async move {
+        Ok(Some(tokens_for("")))
+    });
+    let film = Film::shoot(&mut cx, |cx| press(cx, "s"));
+    let color = format!("{:?}", Some(Hsla::from(rgb(TOKEN_COLOR))));
+    assert!(
+        film.frames
+            .last()
+            .is_some_and(|frame| frame.characters.iter().all(|style| !style.contains(&color))),
+        "no word keeps its old color"
+    );
 }
 
 #[gpui::test(iterations = 3)]
@@ -900,6 +939,7 @@ async fn everyday_keys_do_not_flicker(cx: &mut TestAppContext) {
                 resolve_provider: None,
             }),
             document_highlight_provider: Some(lsp::OneOf::Left(true)),
+            document_formatting_provider: Some(lsp::OneOf::Left(true)),
             execute_command_provider: Some(lsp::ExecuteCommandOptions {
                 commands: vec!["lens_cmd".to_string()],
                 ..lsp::ExecuteCommandOptions::default()
@@ -951,6 +991,16 @@ async fn everyday_keys_do_not_flicker(cx: &mut TestAppContext) {
             Ok(Some(highlights))
         }
     });
+    cx.set_request_handler::<lsp::request::Formatting, _, _>(|_, _, cx| async move {
+        cx.background_executor()
+            .timer(Duration::from_millis(70))
+            .await;
+        Ok(Some(vec![lsp::TextEdit {
+            range: lsp::Range::new(lsp::Position::new(0, 11), lsp::Position::new(0, 11)),
+            new_text: " ".into(),
+        }]))
+    });
+    cx.set_head_text("fn main() {\n}\n");
     cx.set_state(indoc! {"
         fn main() {
             let first = call((1, 2), [3, 4]);
@@ -969,24 +1019,27 @@ async fn everyday_keys_do_not_flicker(cx: &mut TestAppContext) {
     Film::shoot(&mut cx, |cx| act(cx, SelectRight)).assert_steady("selecting");
     Film::shoot(&mut cx, |cx| act(cx, MoveUp)).assert_steady("up");
     Film::shoot(&mut cx, |cx| act(cx, MoveDown)).assert_steady("down");
-    Film::shoot(&mut cx, |cx| {
-        cx.update_editor(|editor, window, cx| {
-            let project = editor.project().cloned().expect("the editor has a project");
-            workspace::Item::save(
-                editor,
-                workspace::item::SaveOptions {
-                    format: false,
-                    force_format: false,
-                    autosave: true,
-                },
-                project,
-                window,
-                cx,
-            )
-            .detach_and_log_err(cx);
-        })
-    })
-    .assert_steady("autosave");
+    Film::shoot(&mut cx, |cx| save(cx, false)).assert_steady("autosave");
+    Film::shoot(&mut cx, |cx| press(cx, "z")).assert_steady("typing after the autosave");
+    Film::shoot(&mut cx, |cx| save(cx, true)).assert_steady("autosave with formatting");
     Film::shoot(&mut cx, |cx| act(cx, Newline)).assert_steady("a new line");
     Film::shoot(&mut cx, |cx| act(cx, Undo)).assert_steady("undo");
+}
+
+fn save(cx: &mut EditorLspTestContext, format: bool) {
+    cx.update_editor(|editor, window, cx| {
+        let project = editor.project().cloned().expect("the editor has a project");
+        workspace::Item::save(
+            editor,
+            workspace::item::SaveOptions {
+                format,
+                force_format: false,
+                autosave: true,
+            },
+            project,
+            window,
+            cx,
+        )
+        .detach_and_log_err(cx);
+    })
 }
