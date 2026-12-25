@@ -345,13 +345,13 @@ impl Frame {
 
     /// Where the caret is in the element.
     pub(crate) fn caret_in(&self, name: &str) -> Option<[i32; 4]> {
-        let [left, top, right, bottom] = self.place(name)?.map(|edge| edge / 2);
+        let [left, top, right, bottom] = self.place(name)?;
         self.fills
             .iter()
             .map(|(bounds, _)| *bounds)
             .find(|[start, upper, end, lower]| {
-                (1..=2).contains(&(end - start))
-                    && lower - upper >= 10
+                (1..=4).contains(&(end - start))
+                    && lower - upper >= 20
                     && *start >= left
                     && *end <= right
                     && *upper >= top
@@ -415,6 +415,11 @@ pub(crate) struct Recording(pub(crate) Vec<Frame>);
 
 /// Draws every frame that follows from `input`: after each task that runs, and after each step of
 /// time, until nothing has changed for `quiet`.
+///
+/// A frame that makes the window draw again in the same update, as one that measures itself and
+/// notifies does, is not recorded: tests draw the next one at once, while the screen shows both.
+/// Where a view does that, count what each of its draws had instead, as
+/// `the_panel_has_its_width_the_first_time_it_is_drawn` does.
 pub(crate) fn record(
     cx: &mut VisualTestContext,
     quiet: Duration,

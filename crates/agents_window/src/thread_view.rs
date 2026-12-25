@@ -120,7 +120,7 @@ pub(crate) fn named(selector: impl Into<String>, element: impl IntoElement) -> D
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum PanelPlacement {
+pub(crate) enum PanelPlacement {
     Beside(Pixels),
     OverConversation,
 }
@@ -175,6 +175,9 @@ pub struct ThreadView {
     transcript_focus: FocusHandle,
     #[cfg(test)]
     renders: usize,
+    /// Where the side panel was drawn, once for each time.
+    #[cfg(test)]
+    pub(crate) placements: Vec<PanelPlacement>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -272,6 +275,8 @@ impl ThreadView {
             transcript_focus: cx.focus_handle(),
             #[cfg(test)]
             renders: 0,
+            #[cfg(test)]
+            placements: Vec::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -525,6 +530,10 @@ impl Render for ThreadView {
             inspector::panel_width(window.viewport_size().width),
             column_gap,
         );
+        #[cfg(test)]
+        if self.review_open {
+            self.placements.push(placement);
+        }
         let covers = placement == PanelPlacement::OverConversation;
         let thread = self.thread.read(cx);
         let awaits_answer = !thread.permissions.is_empty() || !thread.elicitations.is_empty();

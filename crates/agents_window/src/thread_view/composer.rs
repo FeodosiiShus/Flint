@@ -1254,13 +1254,19 @@ impl ComposerArea {
             .get_or_insert_with(|| ReadyGate::new(cx));
         gate.reveal_when(!is_loading);
         let is_revealed = gate.is_revealed();
-        Some(self.harness_panel_presence.present(
-            "harness-panel",
-            SurfaceMotion::INLINE_CARD,
-            is_revealed,
-            v_flex().min_h_0().child(panel).hidden_until(is_revealed),
-            cx,
-        ))
+        Some(
+            self.harness_panel_presence.present(
+                "harness-panel",
+                SurfaceMotion::INLINE_CARD,
+                is_revealed,
+                v_flex()
+                    .debug_selector(|| "harness-panel".into())
+                    .min_h_0()
+                    .child(panel)
+                    .hidden_until(is_revealed),
+                cx,
+            ),
+        )
     }
 
     /// Brings in the cards that were not there before. An answered card goes at once: what it

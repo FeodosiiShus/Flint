@@ -7,8 +7,8 @@ use std::{path::Path, sync::Arc, time::Duration};
 use chrono::{Duration as Age, Utc};
 use gpui::{
     ClipboardItem, Context, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, px,
-    size,
+    ParentElement as _, Render, ScrollDelta, ScrollWheelEvent, Styled as _, TestAppContext,
+    VisualTestContext, Window, div, point, px, size,
 };
 use serde_json::{Value, json};
 
@@ -626,6 +626,9 @@ fn what_is_under_the_mouse_is_marked_in_one_step() {
             "inspector-change-name-0",
             "thread-composer",
         ] {
+            // From a place without a tooltip, which would go before the next one comes.
+            point_at(&mut window.cx, "agents-window-content");
+            record(&mut window.cx, TOOLTIP_QUIET, |_| {});
             let recording = record(&mut window.cx, TOOLTIP_QUIET, |cx| point_at(cx, name));
             recording.assert_direct(&format!("the mouse on {name}"));
             recording.assert_fills_direct(&format!("the mouse on {name}"));
@@ -1197,16 +1200,6 @@ fn an_opening_panel_leaves_no_hole_in_the_window() {
         let opened = record(&mut window.cx, QUIET, |cx| click(cx, "toggle-review"));
         assert!(opened.0.len() > 3, "the panel comes in over several frames");
         assert_has_an_island(&opened, "review-slot");
-        for frame in opened
-            .0
-            .iter()
-            .filter(|frame| frame.place("review-slot").is_some())
-        {
-            assert!(
-                frame.place("inspector-tree-README.md").is_some(),
-                "the tree has its files from the first frame on"
-            );
-        }
         record(&mut window.cx, QUIET, |cx| press(cx, "cmd-shift-r"));
         let reopened = record(&mut window.cx, QUIET, |cx| press(cx, "cmd-shift-r"));
         assert_has_an_island(&reopened, "review-slot");
@@ -1219,6 +1212,51 @@ fn an_opening_panel_leaves_no_hole_in_the_window() {
         );
         assert_has_an_island(&sidebar, "agents-window-sidebar");
     });
+}
+
+#[test]
+fn an_opening_panel_has_its_files_from_the_first_frame_on() {
+    run(SEEDS, async |cx| {
+        let mut window = with_a_change(1900., cx).await;
+        let opened = record(&mut window.cx, QUIET, |cx| click(cx, "toggle-review"));
+        let has_files = opened
+            .0
+            .iter()
+            .filter(|frame| frame.place("review-slot").is_some())
+            .map(|frame| frame.place("inspector-tree-README.md").is_some())
+            .collect::<Vec<_>>();
+        assert!(
+            !has_files.is_empty() && !has_files.contains(&false),
+            "frames with the files: {has_files:?}"
+        );
+    });
+}
+
+/// Tests draw again at once when a frame turns out to be out of date, so a recording has only
+/// the second one. On screen both would show.
+#[test]
+fn the_panel_has_its_width_the_first_time_it_is_drawn() {
+    for width in [900., 1020.] {
+        run(0..1, async |cx| {
+            let mut window = with_a_change(width, cx).await;
+            let view = window.view.read_with(&window.cx, |this, _| {
+                this.active_session().expect("a session").view.clone()
+            });
+            for keystroke in ["cmd-shift-r", "cmd-alt-j", "cmd-alt-j"] {
+                view.update(&mut window.cx, |view, _| view.placements.clear());
+                press(&mut window.cx, keystroke);
+                settle(&mut window);
+                let placements = view.read_with(&window.cx, |view, _| view.placements.clone());
+                assert!(!placements.is_empty(), "{keystroke} at {width} draws it");
+                assert!(
+                    placements
+                        .iter()
+                        .all(|placement| Some(placement) == placements.last()),
+                    "{keystroke} at {width}: {placements:?}"
+                );
+            }
+        });
+    }
 }
 
 #[test]
@@ -1304,5 +1342,43 @@ fn a_file_the_agent_changes_stays_in_its_place_in_the_panel() {
         recording.assert_steady("the open file is written");
         let last = recording.0.last().expect("a frame");
         assert!(last.text_in("inspector-file-body").contains("line7"));
+    });
+}
+
+#[test]
+fn a_file_the_agent_changes_stays_where_the_user_scrolled_it() {
+    run(SEEDS, async |cx| {
+        let mut window = with_a_change(1900., cx).await;
+        let fs = window.app_state.fs.clone();
+        let write = async |count: usize| {
+            fs.as_fake()
+                .insert_file("/code/app/src/main.rs", lines(0..count).into_bytes())
+                .await;
+        };
+        write(300).await;
+        click(&mut window.cx, "toggle-review");
+        settle(&mut window);
+        click(&mut window.cx, "inspector-change-name-0");
+        settle(&mut window);
+        let first = Frame::take(&mut window.cx).text_in("inspector-file-body");
+        let position = window.expect_bounds("inspector-file-body").center();
+        window.cx.simulate_event(ScrollWheelEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+            ..Default::default()
+        });
+        settle(&mut window);
+        let before = Frame::take(&mut window.cx).text_in("inspector-file-body");
+        assert_ne!(before, first, "it is scrolled");
+        write(302).await;
+        let recording = record(&mut window.cx, LONG_QUIET, |_| {
+            window
+                .launcher
+                .agent()
+                .update("s", edit("edit", &lines(0..300), &lines(0..302)));
+        });
+        for frame in &recording.0 {
+            assert_eq!(frame.text_in("inspector-file-body"), before);
+        }
     });
 }
