@@ -2010,7 +2010,9 @@ impl Buffer {
                 }
             };
             let digest = cx
-                .background_spawn(async move { ContentDigest::of_bytes(&bytes) })
+                .background_spawn(futures::future::lazy(move |_| {
+                    ContentDigest::of_bytes(&bytes)
+                }))
                 .await;
             this.update(cx, |this, cx| {
                 let is_current = this
