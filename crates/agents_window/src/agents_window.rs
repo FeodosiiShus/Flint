@@ -2547,7 +2547,7 @@ impl AgentsWindow {
         let is_opened = thread.session_id() == session.opened_session.as_deref();
         let option = thread.option(OptionCategory::Model).cloned();
         let offered_effort = thread.offered_effort();
-        let model = option.as_ref().map(|option| option.current.clone());
+        let model = thread.chosen_model();
         let previous = if model == session.model {
             None
         } else {
@@ -4636,8 +4636,7 @@ impl AgentsWindow {
                         return;
                     }
                     ThreadEvent::SessionChanged { session_id, change } => {
-                        let model = thread.read(cx).option(OptionCategory::Model);
-                        let model = model.map(|option| option.current.clone());
+                        let model = thread.read(cx).chosen_model();
                         if let Some(session) = this.session_mut(id) {
                             session.opened_session = Some(session_id.clone());
                             session.model = model;

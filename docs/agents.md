@@ -34,7 +34,7 @@ After Flint starts, the agents wait until your login shell has run, for ten seco
 2. In a Git repository, choose where the agent works: in the folder itself, in an existing worktree, or in a new worktree. A new worktree keeps the agent's changes away from yours.
 3. Type a task, or leave it empty, and press `Enter`. `⇧Enter` starts a new line.
 
-Flint remembers the agent, and the model and the effort you chose for each agent. The levels of effort depend on the model. The first time you choose a model, they can take a moment to load. A model without such levels has no effort button. If the model doesn't have the level you chose for another one, it uses its own.
+Flint remembers the agent, and the model and the effort you chose for each agent. A model that Claude Code or Codex switches to by itself, such as to plan with, is shown while it runs but not remembered. The levels of effort depend on the model. The first time you choose a model, they can take a moment to load. A model without such levels has no effort button. If the model doesn't have the level you chose for another one, it uses its own.
 
 Flint keeps the list of models of each agent, so it shows at once. It fetches the lists of all installed agents the first time you open this page, so only the very first list takes as long as the agent needs to start. After that it updates the list of the chosen agent in the background, at most once an hour while you are on this page, and sooner if you open an older list, installed another version of the agent, or signed in to Codex or omp again. If you have the list open, you see the new models the next time you open it. If the agent doesn't answer, the old list stays, and Retry at the bottom of the list tries again.
 
@@ -94,6 +94,7 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 - The plus button attaches any files. You can also paste them, copied in Finder, or drop them on the message field. PNG, JPEG, GIF and WebP pictures go along as images and show above the text, where you can remove them. Any other file is mentioned with its path, and the agent reads it from there.
 - Paste a screenshot or a copied picture to attach it.
 - A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, remove or send a waiting message at once. An agent's command, such as `/compact`, always waits for the end of the turn. If you stop the agent, waiting messages stay there until you send them.
+- If an agent no longer has the session, for example because Claude Code's process ended, Flint loads it again and sends your message once more. If that fails, the session says why and offers Retry.
 
 The files and pictures also work on the page where you start a session. The lists behind `/`, `@`, `$` and `^` need a running agent.
 
