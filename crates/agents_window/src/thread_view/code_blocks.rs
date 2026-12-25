@@ -434,6 +434,7 @@ pub(super) struct PreparedOutput {
 
 impl PreparedOutput {
     pub(super) fn new(output: SharedString, max_lines: usize) -> Self {
+        let output = crate::thread::printed(&output).map_or(output, SharedString::from);
         let lines = output.lines().collect::<Vec<_>>();
         let skipped = lines.len().saturating_sub(max_lines);
         let shown = lines.get(skipped..).unwrap_or_default().join("\n").into();

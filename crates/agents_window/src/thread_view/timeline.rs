@@ -27,8 +27,10 @@ use super::{
     child_session_view::{OpenedSubagent, SubagentClocks},
     code_blocks::{MAX_SHOWN_LINES, PreparedOutput, copy_button, copyable, render_output},
     format::{format_duration, message_speed_label, thought_preview},
-    links, named,
+    links::{self, NamedFiles},
+    named,
     permission_prompts::PermissionPrompts,
+    pictures::render_pictures,
     pulse::Pulses,
     tool_body::ToolCache,
     turn::prompt_before,
@@ -137,6 +139,7 @@ pub(crate) struct Timeline {
     parsed_texts: HashMap<EntityId, ParsedText>,
     /// The answer that is still being written.
     streamed_answer: Option<Entity<Markdown>>,
+    named_files: Entity<NamedFiles>,
     /// The status the last row shows.
     shown_status: ThreadStatus,
     #[cfg(test)]
@@ -158,6 +161,7 @@ impl Timeline {
         // Entries nobody was told of yet are counted here, and must not be heard of again.
         thread.update(cx, |thread, cx| thread.publish(cx));
         let list = ListState::new(0, ListAlignment::Top, px(TIMELINE_OVERDRAW));
+        let named_files = cx.new(|_| NamedFiles::default());
         let subscriptions = vec![
             cx.subscribe(&thread, |this, _, event, cx| this.follow_thread(event, cx)),
             cx.observe(&thread, |this, thread, cx| {
@@ -171,6 +175,7 @@ impl Timeline {
                 }
             }),
             cx.observe(&permission_prompts, |_, _, cx| cx.notify()),
+            cx.observe(&named_files, |_, _, cx| cx.notify()),
         ];
         let shown_status = thread.read(cx).status.clone();
         let stored_tail = thread.read(cx).stored_tail().cloned();
@@ -197,6 +202,7 @@ impl Timeline {
             text_metrics: None,
             parsed_texts: HashMap::default(),
             streamed_answer: None,
+            named_files,
             shown_status,
             #[cfg(test)]
             renders: 0,
@@ -255,8 +261,10 @@ impl Timeline {
             | ThreadEvent::SessionChanged { .. }
             | ThreadEvent::StatusChanged
             | ThreadEvent::TitleChanged
-            | ThreadEvent::TurnFinished
             | ThreadEvent::SpawnSession { .. } => return,
+            ThreadEvent::TurnFinished => self
+                .named_files
+                .update(cx, |named_files, _| named_files.forget_missing()),
         }
         self.sync_streamed_answer(cx);
         self.sync_opened_subagent(cx);
@@ -540,8 +548,13 @@ impl Timeline {
         cx: &App,
     ) -> MarkdownElement {
         let directory = self.thread.read(cx).directory.clone();
+        let named_files = self.named_files.clone();
+        let named_from = directory.clone();
         MarkdownElement::new(markdown.clone(), style.clone())
             .on_url_click(move |url, window, cx| links::open(&url, &directory, window, cx))
+            .on_code_span_link(move |code, cx| {
+                NamedFiles::link(&named_files, code, &named_from, cx)
+            })
     }
 
     pub(super) fn card_text(&self, card: EntryKey, part: CardPart, cx: &App) -> Option<AnyElement> {
@@ -845,7 +858,13 @@ impl Timeline {
                     ))
                     .into_any_element()
             }
-            ThreadEntry::Assistant { markdown, .. } => {
+            ThreadEntry::Assistant { text, markdown } => {
+                let images = self.thread.read(cx).answer_images(index);
+                let pictures = (!images.is_empty())
+                    .then(|| render_pictures(&format!("answer-{index}"), images));
+                if text.is_empty() && !images.is_empty() {
+                    return div().w_full().py_1().children(pictures).into_any_element();
+                }
                 let answer = self.agent_markdown(markdown, &self.markdown_style, cx);
                 let copied = markdown.downgrade();
                 let message = copyable(
@@ -868,23 +887,24 @@ impl Timeline {
                     .read(cx)
                     .message_speed(index)
                     .and_then(message_speed_label);
-                match speed {
-                    Some(speed) => v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .child(message)
-                        .child(
-                            div()
-                                .debug_selector(move || format!("message-speed-{index}"))
-                                .child(
-                                    Label::new(speed)
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Placeholder),
-                                ),
-                        )
-                        .into_any_element(),
-                    None => message.into_any_element(),
+                if speed.is_none() && pictures.is_none() {
+                    return message.into_any_element();
                 }
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .child(message)
+                    .children(pictures)
+                    .children(speed.map(|speed| {
+                        div()
+                            .debug_selector(move || format!("message-speed-{index}"))
+                            .child(
+                                Label::new(speed)
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Placeholder),
+                            )
+                    }))
+                    .into_any_element()
             }
             ThreadEntry::Thought {
                 text,
@@ -991,14 +1011,9 @@ impl Timeline {
                 .and_then(|key| self.thoughts.get(key))
                 .filter(|markdown| !markdown.read(cx).is_parsing());
             let thought = match parsed {
-                Some(markdown) => {
-                    let directory = self.thread.read(cx).directory.clone();
-                    MarkdownElement::new(markdown.clone(), self.thought_style.clone())
-                        .on_url_click(move |url, window, cx| {
-                            links::open(&url, &directory, window, cx)
-                        })
-                        .into_any_element()
-                }
+                Some(markdown) => self
+                    .agent_markdown(markdown, &self.thought_style, cx)
+                    .into_any_element(),
                 None => div()
                     .agent_text(AgentText::Body, cx)
                     .text_color(colors.text_muted)

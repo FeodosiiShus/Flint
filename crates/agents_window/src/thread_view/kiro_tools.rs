@@ -128,7 +128,7 @@ fn kiro_number(value: &Value, keys: &[&str]) -> Option<u64> {
     None
 }
 
-fn clean_kiro_command_output(output: &str) -> String {
+pub(super) fn clean_kiro_command_output(output: &str) -> String {
     let lines = output
         .lines()
         .filter(|line| {
@@ -177,6 +177,14 @@ fn kiro_command_output(tool: &ToolEntry) -> Option<String> {
 
 fn kiro_exit_code(tool: &ToolEntry) -> Option<u64> {
     let parsed = kiro_parsed(tool.raw_output.as_ref())?;
+    // A loaded session has it only in the text.
+    if let Value::String(text) = &parsed {
+        let code = text
+            .lines()
+            .rev()
+            .find_map(|line| line.trim().strip_prefix("Exit Code:"))?;
+        return code.trim().parse().ok();
+    }
     let object = parsed.as_object()?;
     let value = object.get("exitCode").or_else(|| object.get("exit_code"))?;
     if let Some(code) = value.as_i64() {

@@ -1162,6 +1162,8 @@ fn finished_subagents_take_their_results() {
             ],
         }})),
         failure: None,
+        line: None,
+        images: Vec::new(),
         readings: Default::default(),
     };
     let subagents = tool.subagents();
@@ -2581,6 +2583,8 @@ fn subagents_say_which_model_they_ran_on() {
             ],
         }})),
         failure: None,
+        line: None,
+        images: Vec::new(),
         readings: Default::default(),
     };
     let subagents = tool.subagents();
@@ -3213,6 +3217,8 @@ fn task_tool(details: Value) -> ToolEntry {
         raw_input: None,
         tool_name: Some("task".into()),
         failure: None,
+        line: None,
+        images: Vec::new(),
         readings: Default::default(),
     }
 }
