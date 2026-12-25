@@ -2509,6 +2509,79 @@ async fn kiro_chooses_the_start_model_before_its_options_arrive(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn a_woken_kiro_asks_its_new_process_for_commands_and_models(cx: &mut TestAppContext) {
+    let options = Arc::new(Mutex::new(options_with_a_model()));
+    let launcher = Arc::new(FakeLauncher::new({
+        let options = options.clone();
+        move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, fixture(fixtures::INITIALIZE)),
+                Some("session/new") => {
+                    agent.respond(id, fixture(fixtures::SESSION_NEW));
+                    replay(agent, fixtures::SESSION_STARTED, &session_id());
+                }
+                Some("session/load") => {
+                    let session = message["params"]["sessionId"].as_str().unwrap_or_default();
+                    agent.update(
+                        session,
+                        json!({
+                            "sessionUpdate": "available_commands_update",
+                            "availableCommands": [
+                                {"name": "new-skill", "description": "From the new process"}
+                            ]
+                        }),
+                    );
+                    agent.respond(id, json!({"configOptions": options.lock().clone()}));
+                }
+                Some("session/set_config_option") => {
+                    let mut options = options.lock();
+                    set_value(
+                        &mut options,
+                        &message["params"]["configId"],
+                        &message["params"]["value"],
+                    );
+                    agent.respond(id, json!({"configOptions": options.clone()}));
+                }
+                Some("_kiro/session/context") => {
+                    agent.respond(id, json!({"entries": []}));
+                }
+                Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+                _ => {}
+            }
+        }
+    }));
+    let thread = start(&launcher, cx);
+    thread.update(cx, |thread, _| assert!(thread.hibernate()));
+    thread.update(cx, |thread, cx| thread.wake(cx));
+    cx.run_until_parked();
+
+    assert_eq!(requests(&launcher, "initialize").len(), 2);
+    assert_eq!(requests(&launcher, "session/load").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(
+            thread
+                .commands
+                .iter()
+                .any(|command| command.name == "new-skill")
+        );
+        assert!(thread.option(OptionCategory::Model).is_some());
+    });
+
+    thread.update(cx, |thread, cx| {
+        thread.set_option("model", LATE_MODEL.into(), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        options_set(&launcher),
+        [(json!("model"), json!(LATE_MODEL))]
+    );
+    send(&thread, "/context", cx);
+    assert_eq!(requests(&launcher, "_kiro/session/context").len(), 1);
+}
+
+#[gpui::test]
 async fn kiros_only_model_so_far_is_not_its_model_list(cx: &mut TestAppContext) {
     let options_of = |frame: &str| {
         let options = fixture(frame)["params"]["update"]["configOptions"].clone();

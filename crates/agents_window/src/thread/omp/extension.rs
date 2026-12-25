@@ -54,8 +54,15 @@ pub fn attach(command: &mut AgentCommand, directory: &Path) {
         .log_err()
         .is_some()
     {
-        command.arguments.push("-e".to_string());
-        command.arguments.push(path.to_string_lossy().into_owned());
+        let argument = path.to_string_lossy().into_owned();
+        let loaded = command
+            .arguments
+            .windows(2)
+            .any(|pair| pair[0] == "-e" && pair[1] == argument);
+        if !loaded {
+            command.arguments.push("-e".to_string());
+            command.arguments.push(argument);
+        }
     }
 }
 
@@ -818,6 +825,23 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(install.join("flint.ts")).unwrap(),
             SOURCE
+        );
+    }
+
+    #[test]
+    fn attach_does_not_repeat_its_extension_argument() {
+        let directory = tempfile::tempdir().unwrap();
+        let install = directory.path().join("extension");
+        let mut command = extension_command();
+        attach(&mut command, &install);
+        attach(&mut command, &install);
+        assert_eq!(
+            command.arguments,
+            [
+                "acp".to_string(),
+                "-e".to_string(),
+                install.join("flint.ts").to_string_lossy().into_owned(),
+            ]
         );
     }
 

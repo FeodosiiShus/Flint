@@ -1323,20 +1323,23 @@ impl AgentThread {
         self._events = Task::ready(());
         self._quota_fetch = Task::ready(());
         self._quota_timer = Task::ready(());
+        self.hibernated = false;
         self.close(ThreadStatus::Closed(STOPPED.into()), cx);
     }
 
     /// Ends everything that waited on the agent.
     pub(super) fn close(&mut self, status: ThreadStatus, cx: &mut Context<Self>) {
+        let was_reattaching = std::mem::take(&mut self.reattaching);
+        self.hibernated = false;
         match self.loading.take() {
             Some(Loading::Switch(previous) | Loading::Reload(previous)) => {
                 self.return_to(*previous, cx);
             }
-            Some(Loading::Restored) => {
+            Some(Loading::Restored) if !was_reattaching => {
                 self.session_id = None;
                 drop(self.reset_transcript());
             }
-            Some(Loading::First | Loading::Fork) | None => {}
+            Some(Loading::Restored | Loading::First | Loading::Fork) | None => {}
         }
         self.loading_id += 1;
         let was_working = self.turn.as_ref().is_some_and(|turn| !turn.is_stopping());
@@ -1401,6 +1404,7 @@ impl AgentThread {
         let Some(loading) = self.loading.take() else {
             return;
         };
+        let was_reattaching = std::mem::replace(&mut self.reattaching, false);
         self.loading_id += 1;
         // Asked again, as the other agent may have got work while this one loaded the session.
         let end = match (&loading, self.session_id.clone(), end) {
@@ -1482,14 +1486,16 @@ impl AgentThread {
             self.show_held_kiro_text(cx);
         }
         self.flush_streamed_text(cx);
-        if succeeded && replayed {
-            self.name_after_first_message(cx);
-            let children = self.children.forget_times();
-            self.note_child_updates(children);
-            self.stop_unfinished_tools();
+        if !was_reattaching {
+            if succeeded && replayed {
+                self.name_after_first_message(cx);
+                let children = self.children.forget_times();
+                self.note_child_updates(children);
+                self.stop_unfinished_tools();
+            }
+            self.end_thoughts_for(replayed);
+            self.leave_stored_tail();
         }
-        self.end_thoughts_for(replayed);
-        self.leave_stored_tail();
         match &end {
             LoadingEnd::Opened => {}
             LoadingEnd::Failed(reason) => self.push_notice(reason.clone(), true),
@@ -1511,6 +1517,9 @@ impl AgentThread {
         self.run_waiting_work(cx);
         if self.status == settled {
             cx.emit(ThreadEvent::StatusChanged);
+        }
+        if was_reattaching {
+            self.publish(cx);
         }
         cx.notify();
     }

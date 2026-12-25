@@ -736,6 +736,21 @@ impl KiroState {
             self.previous_checkpoints = Some(checkpoints);
         }
     }
+
+    pub(in crate::thread) fn reset_for_new_process(&mut self) {
+        self.can_rewind = false;
+        self.extension_methods = None;
+        self.mcp_servers.clear();
+        self.tool_tags.clear();
+        self.steering.clear();
+        self.hooks.clear();
+        self.powers.clear();
+        self.sandbox = None;
+        self.enterprise = false;
+        self.prompts.clear();
+        self.permission_presets.clear();
+        self.compacting = false;
+    }
 }
 
 /// What the client tells Kiro in `initialize`: the extension requests it

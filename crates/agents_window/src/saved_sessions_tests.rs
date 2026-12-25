@@ -13,19 +13,24 @@ use serde_json::{Value, json};
 use workspace::AppState;
 
 use crate::{
-    AgentsServices, AgentsWindow, NewAgentSession, STATE_SAVE_DELAY, STEP_LOAD_DELAY,
+    ACTIVE_AGENT_IDLE_TIMEOUT, AGENT_IDLE_TIMEOUT, AgentsServices, AgentsWindow, NewAgentSession,
+    STATE_SAVE_DELAY, STEP_LOAD_DELAY,
     acp::{
         AgentCommand,
         tests::{FakeAgentHandle, FakeLauncher, method},
     },
     harness::Harness,
-    sidebar::tests::{TestWindow, end_turn, silent_agent},
+    sidebar::{
+        SessionSummary,
+        tests::{TestWindow, end_turn, silent_agent},
+    },
     tests::{
         shell::install_every_harness,
         window::{add_session, echo_agent, init},
     },
     thread::{
         self, AgentThread, OptionCategory, SessionChange, ThreadEntry, ThreadEvent, ThreadStatus,
+        message_queue::UserMessage,
     },
     thread_store::{self, ThreadId, ThreadMetadata},
 };
@@ -206,6 +211,49 @@ pub(crate) fn requests(launcher: &FakeLauncher, name: &str) -> Vec<Value> {
 
 fn launch_count(launcher: &FakeLauncher) -> usize {
     launcher.launched.lock().len()
+}
+
+fn sidebar_summary(window: &TestWindow, id: ThreadId) -> Option<SessionSummary> {
+    window
+        .sidebar()
+        .read_with(&window.cx, |sidebar, _| sidebar.summary(id).cloned())
+}
+
+fn session_status(window: &TestWindow, id: ThreadId) -> Option<ThreadStatus> {
+    window.view.read_with(&window.cx, |this, cx| {
+        Some(this.session(id)?.thread.read(cx).status.clone())
+    })
+}
+
+fn session_thread(window: &TestWindow, id: ThreadId) -> gpui::Entity<thread::AgentThread> {
+    window.view.read_with(&window.cx, |this, _| {
+        this.session(id)
+            .expect("the session has an agent")
+            .thread
+            .clone()
+    })
+}
+
+fn session_mode(window: &TestWindow, id: ThreadId) -> Option<String> {
+    window.view.read_with(&window.cx, |this, cx| {
+        let session = this.session(id)?;
+        Some(
+            session
+                .thread
+                .read(cx)
+                .option(OptionCategory::Mode)?
+                .current
+                .to_string(),
+        )
+    })
+}
+
+fn session_agent_id(window: &TestWindow, id: ThreadId) -> String {
+    window.view.read_with(&window.cx, |this, cx| {
+        this.session(id)
+            .and_then(|session| session.thread.read(cx).session_id().map(str::to_string))
+            .expect("the session has an agent session")
+    })
 }
 
 pub(crate) fn row(id: ThreadId) -> String {
@@ -4335,4 +4383,461 @@ async fn quitting_keeps_the_text_of_a_session_without_a_message(cx: &mut TestApp
     let window = restart(window, launcher);
     assert_eq!(window.active(), None);
     assert_eq!(prompt_text(&window), "a long message");
+}
+
+#[gpui::test]
+async fn a_hidden_windows_active_session_keeps_its_agent_for_longer(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |_, _| false);
+    let mut window = open(app_state, launcher.clone(), cx);
+    add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    window
+        .cx
+        .simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    window.draw();
+    wait(&mut window, Duration::from_secs(3 * 60));
+    assert!(
+        launcher.agents.lock()[0].is_alive(),
+        "a hidden window's active session waits longer than two minutes"
+    );
+    wait(
+        &mut window,
+        ACTIVE_AGENT_IDLE_TIMEOUT - Duration::from_secs(3 * 60) + Duration::from_secs(1),
+    );
+    assert!(!launcher.agents.lock()[0].is_alive());
+}
+
+#[gpui::test]
+async fn an_idle_hidden_session_lets_its_agent_go_after_the_idle_time(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |_, _| false);
+    let mut window = open(app_state, launcher.clone(), cx);
+    let first = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    let second = add_session(&window.view, Harness::ClaudeCode, "second", &mut window.cx);
+    assert_eq!(window.active(), Some(second));
+    let before = sidebar_summary(&window, first).expect("the session is listed");
+
+    wait(&mut window, AGENT_IDLE_TIMEOUT - Duration::from_secs(1));
+    assert!(launcher.agents.lock()[0].is_alive());
+    wait(&mut window, Duration::from_secs(1));
+    assert!(!launcher.agents.lock()[0].is_alive());
+    assert!(launcher.agents.lock()[1].is_alive());
+    assert_eq!(
+        sidebar_summary(&window, first),
+        Some(before),
+        "the session keeps its row and mark"
+    );
+}
+
+#[gpui::test]
+async fn a_title_given_while_the_agent_sleeps_reaches_it_when_it_wakes(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |_, _| false);
+    let mut window = open(app_state, launcher.clone(), cx);
+    let first = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    add_session(&window.view, Harness::ClaudeCode, "second", &mut window.cx);
+    wait(&mut window, AGENT_IDLE_TIMEOUT + Duration::from_secs(1));
+    assert!(!launcher.agents.lock()[0].is_alive());
+
+    right_click(&mut window, &row(first));
+    window.click("MENU_ITEM-Rename");
+    window.type_text("The build is green");
+    window.press("enter");
+    window.click(&row(first));
+    let renames = requests(&launcher, "session/set_title");
+    assert_eq!(
+        renames,
+        [json!({"sessionId": "session-1", "title": "The build is green"})]
+    );
+}
+
+#[gpui::test]
+async fn omp_keeps_one_extension_argument_across_wakes_and_retry(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::Omp, |_, _| false);
+    let mut window = open(app_state, launcher, cx);
+    let first = add_session(&window.view, Harness::Omp, "first", &mut window.cx);
+    let second = add_session(&window.view, Harness::Omp, "second", &mut window.cx);
+    let extension_arguments = |window: &TestWindow| {
+        session_thread(window, first).read_with(&window.cx, |thread, _| {
+            thread
+                .agent_command()
+                .arguments
+                .windows(2)
+                .filter(|pair| pair[0] == "-e")
+                .count()
+        })
+    };
+    wait(&mut window, AGENT_IDLE_TIMEOUT + Duration::from_secs(1));
+    assert_eq!(extension_arguments(&window), 1);
+    window.click(&row(first));
+    assert_eq!(extension_arguments(&window), 1);
+    window.click(&row(second));
+    wait(&mut window, AGENT_IDLE_TIMEOUT + Duration::from_secs(1));
+    window.click(&row(first));
+    assert_eq!(extension_arguments(&window), 1);
+
+    let thread = session_thread(&window, first);
+    thread.update(&mut window.cx, |thread, _| {
+        thread.status = ThreadStatus::Failed("stopped".into());
+    });
+    window.cx.dispatch_action(crate::RetrySession);
+    window.cx.run_until_parked();
+    assert_eq!(extension_arguments(&window), 1);
+}
+
+#[gpui::test]
+async fn showing_a_hibernated_session_again_loads_it_and_sends_what_was_typed_once(
+    cx: &mut TestAppContext,
+) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |message, _| {
+        method(message) == Some("session/load")
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let first = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    let second = add_session(&window.view, Harness::ClaudeCode, "second", &mut window.cx);
+    let mode_id = window.view.read_with(&window.cx, |this, cx| {
+        let session = this.session(first).expect("the session");
+        session
+            .thread
+            .read(cx)
+            .option(OptionCategory::Mode)
+            .expect("the modes")
+            .id
+            .clone()
+    });
+    let thread = session_thread(&window, first);
+    thread.update(&mut window.cx, |thread, cx| {
+        thread.set_option(&mode_id, "plan".into(), cx);
+    });
+    window.cx.run_until_parked();
+    assert_eq!(session_mode(&window, first).as_deref(), Some("plan"));
+
+    window.click(&row(first));
+    window.type_text("and the tests");
+    assert_eq!(composer_text(&window), "and the tests");
+    window.click(&row(second));
+    assert_eq!(window.active(), Some(second));
+    let mark = sidebar_summary(&window, first).expect("the session is listed");
+
+    wait(&mut window, AGENT_IDLE_TIMEOUT + Duration::from_secs(1));
+    assert!(!launcher.agents.lock()[0].is_alive());
+    assert_eq!(sidebar_summary(&window, first), Some(mark));
+
+    window.click(&row(first));
+    assert_eq!(window.active(), Some(first));
+    assert_eq!(requests(&launcher, "session/load").len(), 1);
+    assert_eq!(session_status(&window, first), Some(ThreadStatus::Idle));
+    assert_eq!(
+        shown(&window),
+        ["user: fix the build", "agent: It builds again."],
+        "the conversation shows at once"
+    );
+    assert_eq!(window.bounds("thread-starting"), None);
+    assert_eq!(window.bounds("thread-failure"), None);
+    assert_eq!(composer_text(&window), "and the tests");
+    assert_eq!(session_mode(&window, first).as_deref(), Some("plan"));
+
+    window.press("enter");
+    assert_eq!(
+        prompts(&launcher).len(),
+        2,
+        "the message waits for the agent"
+    );
+    assert_eq!(
+        shown(&window),
+        ["user: fix the build", "agent: It builds again."]
+    );
+
+    let agent = launcher.agent();
+    let load = agent
+        .received
+        .lock()
+        .iter()
+        .find(|message| method(message) == Some("session/load"))
+        .cloned()
+        .expect("the agent loads the session");
+    let session_id = load["params"]["sessionId"].as_str().unwrap_or_default();
+    say(&agent, session_id, "user_message_chunk", "fix the build");
+    say(
+        &agent,
+        session_id,
+        "agent_message_chunk",
+        "It builds again.",
+    );
+    let mut answer = recorded(Harness::ClaudeCode).1;
+    if let Some(answer) = answer.as_object_mut() {
+        answer.remove("sessionId");
+    }
+    agent.respond(&load["id"], answer);
+    window.cx.run_until_parked();
+    window.draw();
+
+    assert_eq!(
+        shown(&window),
+        [
+            "user: fix the build",
+            "agent: It builds again.",
+            "user: and the tests",
+            "agent: It builds again."
+        ],
+        "each message shows once"
+    );
+    let sent = prompts(&launcher);
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent.last(), Some(&("and the tests".to_string(), 0)));
+    assert_eq!(session_status(&window, first), Some(ThreadStatus::Idle));
+    assert_eq!(session_mode(&window, first).as_deref(), Some("plan"));
+    assert_eq!(window.bounds("thread-failure"), None);
+}
+
+#[gpui::test]
+async fn showing_a_hibernated_session_again_keeps_where_the_user_was_reading(
+    cx: &mut TestAppContext,
+) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::Codex, |message, agent| match method(message) {
+        Some("session/prompt") => {
+            let session_id = message["params"]["sessionId"].as_str().unwrap_or_default();
+            let text = (0..60)
+                .map(|line| format!("line {line}\n"))
+                .collect::<String>();
+            say(agent, session_id, "agent_message_chunk", &text);
+            agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+            true
+        }
+        Some("session/load") => true,
+        _ => false,
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let first = add_session(
+        &window.view,
+        Harness::Codex,
+        "fix the build",
+        &mut window.cx,
+    );
+    let second = add_session(&window.view, Harness::Codex, "second", &mut window.cx);
+
+    window.click(&row(first));
+    window.press("pageup pageup");
+    let place = |window: &TestWindow| {
+        window.view.read_with(&window.cx, |this, cx| {
+            let session = this.session(first).expect("the session");
+            let timeline = session.view.read(cx).timeline.read(cx);
+            let top = timeline.list.logical_scroll_top();
+            let entries = session.thread.read(cx).shown_entries();
+            let text = match &entries[top.item_ix] {
+                ThreadEntry::Assistant { text, .. } => text.clone(),
+                ThreadEntry::User { text } => text.to_string(),
+                _ => String::new(),
+            };
+            (text, top.offset_in_item)
+        })
+    };
+    let before = place(&window);
+    let kept = transcript(&window);
+    window.click(&row(second));
+    wait(&mut window, AGENT_IDLE_TIMEOUT + Duration::from_secs(1));
+    assert!(!launcher.agents.lock()[0].is_alive());
+
+    window.click(&row(first));
+    assert_eq!(window.active(), Some(first));
+    assert_eq!(shown(&window), kept, "the conversation shows at once");
+    assert_eq!(place(&window), before);
+
+    let agent = launcher.agent();
+    let load = agent
+        .received
+        .lock()
+        .iter()
+        .find(|message| method(message) == Some("session/load"))
+        .cloned()
+        .expect("the agent loads the session");
+    say(
+        &agent,
+        load["params"]["sessionId"].as_str().unwrap_or_default(),
+        "agent_message_chunk",
+        "replayed",
+    );
+    let mut answer = recorded(Harness::Codex).1;
+    if let Some(answer) = answer.as_object_mut() {
+        answer.remove("sessionId");
+    }
+    agent.respond(&load["id"], answer);
+    window.cx.run_until_parked();
+    window.draw();
+    assert_eq!(shown(&window), kept);
+    assert_eq!(place(&window), before);
+}
+
+#[gpui::test]
+async fn an_agent_that_cannot_load_its_sessions_is_left_running(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |message, agent| {
+        let initialize = method(message) == Some("initialize");
+        if initialize {
+            agent.respond(&message["id"], json!({"protocolVersion": 1}));
+        }
+        initialize
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    add_session(&window.view, Harness::ClaudeCode, "first", &mut window.cx);
+    add_session(&window.view, Harness::ClaudeCode, "second", &mut window.cx);
+    wait(&mut window, AGENT_IDLE_TIMEOUT + Duration::from_secs(1));
+    assert!(launcher.agents.lock()[0].is_alive());
+    assert!(launcher.agents.lock()[1].is_alive());
+}
+
+#[gpui::test]
+async fn a_hidden_session_that_is_not_done_or_has_work_to_keep_keeps_its_agent(
+    cx: &mut TestAppContext,
+) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |message, _| {
+        method(message) == Some("session/prompt")
+            && message["params"]["prompt"][0]["text"] == "work"
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let working = add_session(&window.view, Harness::ClaudeCode, "work", &mut window.cx);
+    let approval = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "approval",
+        &mut window.cx,
+    );
+    let answer = add_session(&window.view, Harness::ClaudeCode, "answer", &mut window.cx);
+    let queued = add_session(&window.view, Harness::ClaudeCode, "queued", &mut window.cx);
+    let command = add_session(&window.view, Harness::Codex, "command", &mut window.cx);
+    let subagent = add_session(&window.view, Harness::Codex, "subagent", &mut window.cx);
+    let scheduled = add_session(&window.view, Harness::Omp, "scheduled", &mut window.cx);
+    let terminal = add_session(&window.view, Harness::Omp, "terminal", &mut window.cx);
+    let opening = add_session(&window.view, Harness::ClaudeCode, "opening", &mut window.cx);
+    let normal = add_session(&window.view, Harness::ClaudeCode, "normal", &mut window.cx);
+    let active = add_session(&window.view, Harness::ClaudeCode, "active", &mut window.cx);
+    assert_eq!(launcher.agents.lock().len(), 11);
+    assert_eq!(window.active(), Some(active));
+
+    let approval_session_id = session_agent_id(&window, approval);
+    launcher.agents.lock()[1].ask(
+        "permission",
+        "session/request_permission",
+        json!({
+            "sessionId": approval_session_id,
+            "toolCall": {"toolCallId": "perm", "title": "Run tests", "kind": "execute",
+                "status": "pending"},
+            "options": [
+                {"optionId": "yes", "name": "Allow once", "kind": "allow_once"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+            ],
+        }),
+    );
+    let answer_session_id = session_agent_id(&window, answer);
+    launcher.agents.lock()[2].ask(
+        "form",
+        "elicitation/create",
+        json!({
+            "mode": "form",
+            "sessionId": answer_session_id,
+            "message": "Which?",
+            "requestedSchema": {"type": "object", "properties": {
+                "name": {"type": "string", "title": "Name"}
+            }},
+        }),
+    );
+    let queued_thread = session_thread(&window, queued);
+    queued_thread.update(&mut window.cx, |thread, cx| {
+        thread.restore_paused_messages(vec![UserMessage::from("waiting".to_string())], cx)
+    });
+    let command_session_id = session_agent_id(&window, command);
+    launcher.agents.lock()[4].update(
+        &command_session_id,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "run-1", "title": "Run",
+            "kind": "execute", "status": "in_progress"}),
+    );
+    let subagent_session_id = session_agent_id(&window, subagent);
+    launcher.agents.lock()[5].update(
+        &subagent_session_id,
+        json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": "child-1",
+            "description": "Explore",
+            "title": "Scout",
+            "state": {"background": [], "state": "running"},
+            "capabilities": {"cancel": {}},
+        }),
+    );
+    let scheduled_thread = session_thread(&window, scheduled);
+    scheduled_thread.update(&mut window.cx, |thread, cx| {
+        thread.send("/schedule 10m check the build".into(), cx)
+    });
+    let terminal_thread = session_thread(&window, terminal);
+    terminal_thread.update(&mut window.cx, |thread, _| {
+        thread.omp.in_terminal = true;
+    });
+    let opening_thread = session_thread(&window, opening);
+    opening_thread.update(&mut window.cx, |thread, _| {
+        thread.status = ThreadStatus::Starting;
+    });
+    window.cx.run_until_parked();
+    window.draw();
+
+    assert!(matches!(
+        session_status(&window, working),
+        Some(ThreadStatus::Working { .. })
+    ));
+    assert_eq!(
+        session_status(&window, approval),
+        Some(ThreadStatus::NeedsApproval)
+    );
+    assert_eq!(
+        session_status(&window, answer),
+        Some(ThreadStatus::NeedsApproval)
+    );
+    assert_eq!(session_status(&window, command), Some(ThreadStatus::Idle));
+    assert_eq!(session_status(&window, subagent), Some(ThreadStatus::Idle));
+    assert_eq!(session_status(&window, normal), Some(ThreadStatus::Idle));
+    let scheduled_prompts = window.view.read_with(&window.cx, |this, cx| {
+        this.session(scheduled)
+            .map(|session| session.thread.read(cx).omp.scheduling.scheduled.len())
+    });
+    assert_eq!(scheduled_prompts, Some(1));
+
+    wait(&mut window, AGENT_IDLE_TIMEOUT + Duration::from_secs(1));
+    let agents = launcher.agents.lock();
+    assert!(!agents[9].is_alive(), "the idle hidden session ends");
+    for (index, reason) in [
+        (0, "working"),
+        (1, "waiting for an approval"),
+        (2, "waiting for an answer"),
+        (3, "has queued messages"),
+        (4, "has a running command"),
+        (5, "has a running subagent"),
+        (6, "has a scheduled prompt"),
+        (7, "runs in a terminal"),
+        (8, "is being opened"),
+        (10, "is shown in the visible window"),
+    ] {
+        assert!(agents[index].is_alive(), "{reason}");
+    }
 }

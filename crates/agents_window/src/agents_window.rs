@@ -147,6 +147,10 @@ const START_PAGE_BOTTOM_SPACE: Pixels = px(74.);
 const SESSION_TITLE_MAX_WIDTH: Pixels = px(560.);
 /// How long the user rests on a session they step to before its agent starts.
 const STEP_LOAD_DELAY: Duration = Duration::from_millis(300);
+const AGENT_IDLE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+/// How long the active session of a hidden or covered window may idle; T3 Code
+/// also keeps sessions that are looked at for longer than the others.
+const ACTIVE_AGENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// How long the conversation of a stored session may take to be read before an empty page says
 /// that it takes a while.
 const CONTENT_HOLD: Duration = Duration::from_millis(100);
@@ -531,6 +535,7 @@ struct AgentSession {
     /// The checkout the sidebar names, when it is a linked worktree.
     worktree: Option<SessionWorktree>,
     history: SessionHistory,
+    last_worked: std::time::Instant,
     thread: Entity<AgentThread>,
     view: Entity<ThreadView>,
     /// The model the session reported last, to notice when the user picks
@@ -824,6 +829,7 @@ pub struct AgentsWindow {
     traffic_light_y: Option<Pixels>,
     store: Entity<ThreadStore>,
     is_window_active: bool,
+    window_visible: bool,
     /// The sessions with an agent. The store has the others.
     sessions: Vec<AgentSession>,
     active_session: Option<ThreadId>,
@@ -903,6 +909,7 @@ pub struct AgentsWindow {
     _refresh_checkouts: Task<()>,
     _detect_harnesses: Task<()>,
     _clock: Task<()>,
+    _hibernate: Task<()>,
     _save_sidebar_width: Task<()>,
     _save_state: Task<()>,
     _restore_folder: Task<()>,
@@ -1018,15 +1025,27 @@ impl AgentsWindow {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.is_window_active = window.is_window_active();
+                this.window_visible = window.is_visible();
                 if window.is_window_active() {
-                    this.detect_harnesses(cx);
-                    this.visit_watched_session(window, cx);
                     if let Some(id) = this.active_session {
+                        this.note_session_worked(id, cx);
+                        this.wake_hibernated_session(id, cx);
                         this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                     }
+                    this.detect_harnesses(cx);
+                    this.visit_watched_session(window, cx);
+                    this.schedule_hibernation(cx);
                 }
             }),
-            cx.observe_window_visibility(window, |this, _, window, cx| {
+            cx.observe_window_visibility(window, |this, visibility, window, cx| {
+                this.window_visible = visibility.is_visible();
+                if let Some(id) = this.active_session {
+                    this.note_session_worked(id, cx);
+                    if this.window_visible {
+                        this.wake_hibernated_session(id, cx);
+                    }
+                }
+                this.schedule_hibernation(cx);
                 this.visit_watched_session(window, cx)
             }),
             // Without a focus neither the keys nor the buttons of this window would do anything.
@@ -1075,6 +1094,7 @@ impl AgentsWindow {
             traffic_light_y: None,
             store,
             is_window_active: window.is_window_active(),
+            window_visible: window.is_visible(),
             sessions: Vec::new(),
             active_session: None,
             session_load: None,
@@ -1138,6 +1158,7 @@ impl AgentsWindow {
             _refresh_checkouts: Task::ready(()),
             _detect_harnesses: Task::ready(()),
             _clock: Task::ready(()),
+            _hibernate: Task::ready(()),
             _save_sidebar_width: Task::ready(()),
             _save_state: Task::ready(()),
             _restore_folder: Task::ready(()),
@@ -1188,6 +1209,12 @@ impl AgentsWindow {
             .ok();
         })
         .detach();
+        self.window_visible = window.is_visible();
+        if let Some(id) = self.active_session {
+            self.note_session_worked(id, cx);
+            self.wake_hibernated_session(id, cx);
+        }
+        self.schedule_hibernation(cx);
         self.mark_opening("show");
     }
 
@@ -1378,6 +1405,106 @@ impl AgentsWindow {
         self._save_state = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(STATE_SAVE_DELAY).await;
             this.update(cx, |this, cx| this.save_state(cx)).ok();
+        });
+    }
+
+    fn note_session_worked(&mut self, id: ThreadId, cx: &App) {
+        let now = cx.background_executor().now();
+        if let Some(session) = self.session_mut(id) {
+            session.last_worked = now;
+        }
+    }
+
+    fn wake_hibernated_session(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        if !session.thread.read(cx).is_hibernated() {
+            return;
+        }
+        let thread = session.thread.clone();
+        self.note_session_worked(id, cx);
+        thread.update(cx, |thread, cx| thread.wake(cx));
+        if self.session_load.as_ref().is_some_and(|load| load.id == id) {
+            self.session_load = None;
+        }
+        self.schedule_hibernation(cx);
+    }
+
+    fn active_session_on_screen(&self, id: ThreadId) -> bool {
+        self.window_visible && self.active_session == Some(id)
+    }
+
+    fn idle_timeout(&self, id: ThreadId) -> Option<Duration> {
+        if self.active_session_on_screen(id) {
+            None
+        } else if self.active_session == Some(id) {
+            Some(ACTIVE_AGENT_IDLE_TIMEOUT)
+        } else {
+            Some(AGENT_IDLE_TIMEOUT)
+        }
+    }
+
+    fn hibernation_wait(&self, cx: &App) -> Option<Duration> {
+        let now = cx.background_executor().now();
+        let deadline = self
+            .sessions
+            .iter()
+            .filter_map(|session| {
+                let timeout = self.idle_timeout(session.id)?;
+                if !session.thread.read(cx).can_hibernate() {
+                    return None;
+                }
+                Some(session.last_worked + timeout)
+            })
+            .min()?;
+        Some(deadline.saturating_duration_since(now))
+    }
+
+    fn hibernate_idle_sessions(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let due = self
+            .sessions
+            .iter()
+            .filter_map(|session| {
+                let timeout = self.idle_timeout(session.id)?;
+                let thread = session.thread.read(cx);
+                (thread.can_hibernate() && session.last_worked + timeout <= now)
+                    .then_some(session.id)
+            })
+            .collect::<Vec<_>>();
+        for id in due {
+            if let Some(session) = self.session(id) {
+                let thread = session.thread.clone();
+                thread.update(cx, |thread, _| thread.hibernate());
+            }
+        }
+    }
+
+    fn schedule_hibernation(&mut self, cx: &mut Context<Self>) {
+        if self.hibernation_wait(cx).is_none() {
+            self._hibernate = Task::ready(());
+            return;
+        }
+        self._hibernate = cx.spawn(async move |this, cx| {
+            loop {
+                let Some(wait) = this
+                    .update(cx, |this, cx| this.hibernation_wait(cx))
+                    .ok()
+                    .flatten()
+                else {
+                    break;
+                };
+                if !wait.is_zero() {
+                    cx.background_executor().timer(wait).await;
+                }
+                if this
+                    .update(cx, |this, cx| this.hibernate_idle_sessions(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
         });
     }
 
@@ -3083,18 +3210,41 @@ impl AgentsWindow {
     /// Shows the session without taking the focus there or counting it as visited, so what it
     /// has to report stays marked.
     fn show_session(&mut self, id: Option<ThreadId>, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if let Some(previous) = self.active_session
+            && Some(previous) != id
+            && let Some(session) = self.session_mut(previous)
+        {
+            session.last_worked = now;
+        }
+        if let Some(id) = id
+            && let Some(session) = self.session_mut(id)
+        {
+            session.last_worked = now;
+        }
         self.active_session = id;
         self.session_load = None;
         self.held_content = None;
         self.keep_early_enter(cx);
         self.schedule_state_save(cx);
         self.sync_sidebar(cx);
+        self.schedule_hibernation(cx);
         cx.notify();
     }
 
     /// Starts an agent that goes on in the stored session `id`, which is the one shown.
     fn load_session(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.session(id).is_some() {
+        if let Some(session) = self.session(id) {
+            let hibernated = session.thread.read(cx).is_hibernated();
+            let thread = session.thread.clone();
+            if self.session_load.as_ref().is_some_and(|load| load.id == id) {
+                self.session_load = None;
+            }
+            if hibernated {
+                self.note_session_worked(id, cx);
+                thread.update(cx, |thread, cx| thread.wake(cx));
+                self.schedule_hibernation(cx);
+            }
             return;
         }
         let Some(stored) = self.store.read(cx).entry(id).cloned() else {
@@ -3645,7 +3795,11 @@ impl AgentsWindow {
         let previous = self.content_on_screen();
         let kept = self.forget_unstarted_session(id, cx);
         self.visit_session(Some(id), window, cx);
-        if self.session(id).is_none() {
+        let missing = self.session(id).is_none();
+        let hibernated = self
+            .session(id)
+            .is_some_and(|session| session.thread.read(cx).is_hibernated());
+        if missing || hibernated {
             // Held down, the key passes many sessions, and their agents need not start.
             let task = cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(STEP_LOAD_DELAY).await;
@@ -3657,7 +3811,9 @@ impl AgentsWindow {
                 waits_for_rest: true,
                 _task: task,
             });
-            self.hold_content_of(previous, kept, STEP_LOAD_DELAY + CONTENT_HOLD, cx);
+            if missing {
+                self.hold_content_of(previous, kept, STEP_LOAD_DELAY + CONTENT_HOLD, cx);
+            }
         }
     }
 
@@ -4323,6 +4479,7 @@ impl AgentsWindow {
             activity.remove_session(activity_id)
         });
         self.watch_usage_of_live_sessions(cx);
+        self.schedule_hibernation(cx);
         Some(session)
     }
 
@@ -4892,6 +5049,10 @@ impl AgentsWindow {
                 let Some(id) = this.session_of(thread) else {
                     return;
                 };
+                this.note_session_worked(id, cx);
+                if thread.read(cx).status == ThreadStatus::Idle {
+                    this.schedule_hibernation(cx);
+                }
                 match event {
                     ThreadEvent::SpawnSession { prompt, title } => {
                         this.spawn_session(id, prompt.clone(), title.clone(), window, cx);
@@ -5037,8 +5198,9 @@ impl AgentsWindow {
                     }
                 }
             }),
-            cx.subscribe(&composer, |this, _, event: &EditorEvent, cx| {
+            cx.subscribe(&composer, move |this, _, event: &EditorEvent, cx| {
                 if matches!(event, EditorEvent::BufferEdited) {
+                    this.note_session_worked(id, cx);
                     this.schedule_state_save(cx);
                 }
             }),
@@ -5068,6 +5230,7 @@ impl AgentsWindow {
                 branch: new_session.branch,
                 worktree,
                 history,
+                last_worked: cx.background_executor().now(),
                 thread,
                 view,
                 model: None,
@@ -5081,6 +5244,7 @@ impl AgentsWindow {
         );
         self.follow_turn(id, cx);
         self.watch_usage_of_live_sessions(cx);
+        self.schedule_hibernation(cx);
     }
 
     fn read_checkout(&mut self, id: ThreadId, min_age: Duration, cx: &mut Context<Self>) {

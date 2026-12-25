@@ -50,6 +50,8 @@ The mark of a session shows that its agent works, waits for your answer or faile
 
 The Agents window opens the way you left it: with the same session or start page, collapsed folders and text you haven't sent. Messages that still waited to be sent are back in the message field of their session, and nothing is sent until you press `Enter`. Images are not kept. Only the session you see starts its agent; the others start when you open them.
 
+An idle session you are not looking at lets its agent stop after two minutes, and the active session of a hidden or covered window after half an hour, to free memory, and stays listed as it was. Its conversation, title, model and mode, draft and place in the conversation stay as you left them; its agent starts again and loads the session when you open it or send a message. A session in the visible window, or one that is working, waiting for your answer, has queued messages, runs background work or has a scheduled prompt, keeps its agent running.
+
 Closing a session stops its agent and moves the session to the history. Flint asks first only if the agent is working. Text and messages that weren't sent are in the message field when you open the session again. If the session never started, or you hadn't sent anything in it, there is nothing to keep in the history: what you wrote goes back to the start page.
 
 If an agent stops working by itself, Retry starts it again in the same session. A message it had not answered yet waits above the message field then, so that you can send it again or remove it. If the conversation has no answer at all, its only message is sent again right away.
