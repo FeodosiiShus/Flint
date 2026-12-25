@@ -1068,6 +1068,21 @@ async fn animated_images_play(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_animation_that_needs_too_much_memory_shows_its_first_frame(cx: &mut TestAppContext) {
+    let gif = gpui::Image::from_bytes(gpui::ImageFormat::Gif, encoded_gif(&[RED, BLUE, RED]));
+    let frame_bytes = 8 * 8 * 4;
+    let decode = |max_bytes| {
+        let svg_renderer = cx.update(|cx| cx.svg_renderer());
+        crate::image_view::decode(&gif, svg_renderer, max_bytes).expect("the GIF is decoded")
+    };
+    assert_eq!(decode(3 * frame_bytes).frame_count(), 3);
+    let first_frame = decode(3 * frame_bytes - 1);
+    assert_eq!(first_frame.frame_count(), 1);
+    assert!(is_red(&first_frame));
+    assert_eq!(decode(1).frame_count(), 1);
+}
+
+#[gpui::test]
 async fn closing_the_last_tab_of_an_image_releases_its_pixels(cx: &mut TestAppContext) {
     let (workspace, _project, worktree_id, cx) =
         open_workspace(cx, json!({}), &[("/root/photo.png", &encoded_png(RED))]).await;
