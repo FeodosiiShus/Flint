@@ -132,6 +132,7 @@ pub struct Buffer {
     transaction_depth: usize,
     was_dirty_before_starting_transaction: Option<bool>,
     reload_task: Option<Task<Result<()>>>,
+    unchanged_file_task: Option<Task<()>>,
     language: Option<Arc<Language>>,
     content_language_detection_enabled: bool,
     autoindent_requests: Vec<Arc<AutoindentRequest>>,
@@ -1247,6 +1248,7 @@ impl Buffer {
             autosaved_unformatted_version: None,
             preview_version: buffer.version(),
             reload_task: None,
+            unchanged_file_task: None,
             transaction_depth: 0,
             was_dirty_before_starting_transaction: None,
             has_unsaved_edits: Cell::new((buffer.version(), false)),
@@ -1912,6 +1914,7 @@ impl Buffer {
     pub fn file_updated(&mut self, new_file: Arc<dyn File>, cx: &mut Context<Self>) {
         let was_dirty = self.is_dirty();
         let mut file_changed = false;
+        let mut may_conflict = false;
 
         if let Some(old_file) = self.file.as_ref() {
             if new_file.path() != old_file.path() {
@@ -1922,8 +1925,12 @@ impl Buffer {
             let new_state = new_file.disk_state();
             if old_state != new_state {
                 file_changed = true;
-                if !was_dirty && matches!(new_state, DiskState::Present { .. }) {
-                    cx.emit(BufferEvent::ReloadNeeded)
+                if matches!(new_state, DiskState::Present { .. }) {
+                    if was_dirty {
+                        may_conflict = true;
+                    } else {
+                        cx.emit(BufferEvent::ReloadNeeded)
+                    }
                 }
             }
         } else {
@@ -1931,6 +1938,9 @@ impl Buffer {
         };
 
         self.file = Some(new_file);
+        if may_conflict {
+            self.accept_unchanged_file(cx);
+        }
         if file_changed {
             self.refresh_resolved_settings(cx);
             self.was_changed();
@@ -1941,6 +1951,56 @@ impl Buffer {
             cx.emit(BufferEvent::FileHandleChanged);
             cx.notify();
         }
+    }
+
+    /// Another program can write a file without changing it, for example `git stash` followed by
+    /// `git stash pop`. Then the unsaved edits don't conflict with anything.
+    fn accept_unchanged_file(&mut self, cx: &mut Context<Self>) {
+        self.unchanged_file_task = Some(cx.spawn(async move |this, cx| {
+            // A save updates the file before it marks the buffer as saved, so this has to wait for
+            // the first poll to know whether there is a conflict.
+            let Some((mtime, saved_digest, load_bytes)) = this
+                .read_with(cx, |this, cx| {
+                    let file = this.file.as_ref()?.as_local()?;
+                    this.has_conflict().then_some(())?;
+                    Some((
+                        file.disk_state().mtime(),
+                        this.saved_digest?,
+                        file.load_bytes(cx),
+                    ))
+                })
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            let bytes = match load_bytes.await {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    // The file stays in conflict, and saving it reports the problem.
+                    log::error!("Failed to compare a changed file with the saved one: {error:#}");
+                    return;
+                }
+            };
+            let digest = cx
+                .background_spawn(async move { ContentDigest::of_bytes(&bytes) })
+                .await;
+            this.update(cx, |this, cx| {
+                let is_current = this
+                    .file
+                    .as_ref()
+                    .is_some_and(|file| file.disk_state().mtime() == mtime);
+                if digest != saved_digest || this.saved_digest != Some(digest) || !is_current {
+                    return;
+                }
+                this.saved_mtime = mtime;
+                this.was_changed();
+                this.non_text_state_update_count += 1;
+                cx.emit(BufferEvent::FileHandleChanged);
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     pub fn base_buffer(&self) -> Option<Entity<Self>> {
