@@ -409,6 +409,59 @@ impl SyntaxSnapshot {
         self.layers.is_empty()
     }
 
+    /// Returns the syntax of `text` as the syntax of `other_text`, a buffer with the same text.
+    /// The trees are shared. Returns `None` if `text` has changed since it was parsed.
+    pub(crate) fn for_same_text(
+        &self,
+        text: &BufferSnapshot,
+        other_text: &BufferSnapshot,
+    ) -> Option<Self> {
+        if self.is_empty()
+            || self.parsed_version != *text.version()
+            || self.interpolated_version != *text.version()
+            || text.len() != other_text.len()
+        {
+            return None;
+        }
+        let anchor = |anchor: &Anchor| {
+            if anchor.is_min() {
+                Anchor::min_for_buffer(other_text.remote_id())
+            } else if anchor.is_max() {
+                Anchor::max_for_buffer(other_text.remote_id())
+            } else {
+                other_text.anchor_at(anchor.to_offset(text), anchor.bias)
+            }
+        };
+        let range = |range: &Range<Anchor>| anchor(&range.start)..anchor(&range.end);
+        let layers = self.layers.iter().map(|layer| SyntaxLayerEntry {
+            depth: layer.depth,
+            range: range(&layer.range),
+            content: match &layer.content {
+                SyntaxLayerContent::Parsed {
+                    tree,
+                    language,
+                    included_sub_ranges,
+                } => SyntaxLayerContent::Parsed {
+                    tree: tree.clone(),
+                    language: language.clone(),
+                    included_sub_ranges: included_sub_ranges
+                        .as_ref()
+                        .map(|ranges| ranges.iter().map(range).collect()),
+                },
+                SyntaxLayerContent::Pending { language_name } => SyntaxLayerContent::Pending {
+                    language_name: language_name.clone(),
+                },
+            },
+        });
+        Some(Self {
+            layers: SumTree::from_iter(layers, other_text),
+            parsed_version: other_text.version().clone(),
+            interpolated_version: other_text.version().clone(),
+            language_registry_version: self.language_registry_version,
+            update_count: self.update_count,
+        })
+    }
+
     pub fn root_language(&self) -> Option<Arc<Language>> {
         match &self.layers.first()?.content {
             SyntaxLayerContent::Parsed { language, .. } => Some(language.clone()),
@@ -1689,6 +1742,13 @@ impl std::fmt::Display for ParseTimeout {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// How many bytes were parsed without the tree of an earlier version of the text. Parses that
+    /// ran out of time don't count, because they start again.
+    pub static BYTES_PARSED_FROM_SCRATCH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[ztracing::instrument(skip_all)]
 fn parse_text(
     grammar: &Grammar,
@@ -1732,6 +1792,18 @@ fn parse_text(
                     }),
             )
             .inspect(|_| {
+                #[cfg(any(test, feature = "test-support"))]
+                if old_tree.is_none() {
+                    let bytes = ranges
+                        .iter()
+                        .map(|range| {
+                            (start_byte + range.end_byte)
+                                .min(text.len())
+                                .saturating_sub(start_byte + range.start_byte)
+                        })
+                        .sum::<usize>();
+                    BYTES_PARSED_FROM_SCRATCH.with(|count| count.set(count.get() + bytes));
+                }
                 if let Some(parse_budget) = parse_budget {
                     *parse_budget = parse_budget.saturating_sub(now.elapsed());
                 }

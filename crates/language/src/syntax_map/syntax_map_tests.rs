@@ -480,6 +480,79 @@ fn test_rust_json_macro_empty_string_highlighting(cx: &mut App) {
 }
 
 #[gpui::test]
+fn test_syntax_for_another_buffer_with_the_same_text(cx: &mut App) {
+    let registry = Arc::new(LanguageRegistry::test(cx.background_executor().clone()));
+    let markdown = markdown_lang();
+    registry.add(markdown.clone());
+    registry.add(Arc::new(markdown_inline_lang()));
+    registry.add(rust_lang());
+
+    // The first line is typed later, so that offsets in the text differ from those of its
+    // insertions. The last block has a language that isn't known.
+    let mut buffer = Buffer::new(
+        ReplicaId::LOCAL,
+        BufferId::new(1).unwrap(),
+        "text *one*\n\n```rs\nfn foo() { vec![1, 2]; }\n```\n\n```unknown\ncode\n```\n",
+    );
+    buffer.edit([(0..0, "# Title with `code`\n\n")]);
+    let mut syntax_map = SyntaxMap::new(&buffer);
+    syntax_map.set_language_registry(registry);
+    syntax_map.reparse(markdown.clone(), &buffer);
+
+    let mut other_buffer = Buffer::new(ReplicaId::LOCAL, BufferId::new(2).unwrap(), buffer.text());
+    let other_syntax = syntax_map
+        .snapshot()
+        .for_same_text(&buffer, &other_buffer)
+        .unwrap();
+
+    let describe = |syntax: &SyntaxSnapshot, buffer: &BufferSnapshot| {
+        syntax
+            .layers_for_range(0..buffer.len(), buffer, true)
+            .map(|layer| {
+                (
+                    layer.language.name(),
+                    layer.depth,
+                    layer.node().range(),
+                    layer.node().to_sexp(),
+                    layer.included_sub_ranges.map(|ranges| {
+                        ranges
+                            .iter()
+                            .map(|range| range.to_offset(buffer))
+                            .collect::<Vec<_>>()
+                    }),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let layers = describe(&syntax_map.snapshot(), &buffer);
+    assert!(layers.len() > 3, "there are injections: {layers:?}");
+    assert_eq!(describe(&other_syntax, &other_buffer), layers);
+    assert!(other_syntax.contains_unknown_injections());
+
+    // The other buffer goes on from there on its own.
+    let mut other_syntax_map = SyntaxMap::new(&other_buffer);
+    other_syntax_map.did_parse(other_syntax);
+    let line = other_buffer.text().find("fn foo").unwrap();
+    other_buffer.edit([(line..line, "fn bar() {}\n")]);
+    other_syntax_map.interpolate(&other_buffer);
+    other_syntax_map.reparse(markdown, &other_buffer);
+    let layers = describe(&other_syntax_map.snapshot(), &other_buffer);
+    assert!(
+        layers
+            .iter()
+            .any(|(.., tree, _)| tree.matches("function_item").count() == 2)
+    );
+
+    buffer.edit([(0..0, "changed")]);
+    assert!(
+        syntax_map
+            .snapshot()
+            .for_same_text(&buffer, &other_buffer)
+            .is_none()
+    );
+}
+
+#[gpui::test]
 fn test_typing_multiple_new_injections(cx: &mut App) {
     let (buffer, syntax_map) = test_edit_sequence(
         "Rust",
