@@ -337,6 +337,9 @@ impl CommandPaletteDelegate {
         _: &mut Context<Picker<Self>>,
     ) {
         self.updating_matches.take();
+        if self.latest_query != query {
+            self.selected_ix = 0;
+        }
         self.latest_query = query;
 
         let mut new_matches = Vec::new();
