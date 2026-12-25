@@ -511,3 +511,92 @@ fn closing_a_refreshed_menu_focuses_what_had_the_focus_before_the_first_one(
     assert!(!handle.is_deployed());
     assert!(cx.update(|window, _| previous_focus.is_focused(window)));
 }
+
+struct RightClickHost {
+    previous_focus: FocusHandle,
+}
+
+impl Render for RightClickHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let tab = |id: &'static str| {
+            right_click_menu::<ContextMenu>(id)
+                .trigger(move |_, _, _| {
+                    div()
+                        .w(px(400.))
+                        .h(px(40.))
+                        .debug_selector(move || id.to_string())
+                })
+                .menu(|window, cx| {
+                    ContextMenu::build(window, cx, |menu, _, _| menu.entry("Copy", None, |_, _| {}))
+                })
+        };
+        v_flex()
+            .size_full()
+            .items_start()
+            .child(
+                div()
+                    .id("right-click-previous-focus")
+                    .size(px(20.))
+                    .track_focus(&self.previous_focus),
+            )
+            .child(tab("first-tab"))
+            .child(tab("second-tab"))
+    }
+}
+
+#[gpui::test]
+fn a_right_click_while_a_menu_is_open_opens_the_menu_there(cx: &mut TestAppContext) {
+    init_test_theme(cx);
+    cx.update(|cx| cx.bind_keys([gpui::KeyBinding::new("escape", menu::Cancel, None)]));
+    let (host, cx) = cx.add_window_view(|_, cx| RightClickHost {
+        previous_focus: cx.focus_handle(),
+    });
+    let previous_focus = cx.read(|cx| host.read(cx).previous_focus.clone());
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            draw(cx);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        draw(cx);
+    };
+
+    for second_target in ["first-tab", "second-tab"] {
+        cx.update(|window, cx| window.focus(&previous_focus, cx));
+        draw(cx);
+        let first = cx
+            .debug_bounds("first-tab")
+            .expect("the first tab is painted");
+        cx.simulate_mouse_down(
+            point(first.left() + px(300.), first.center().y),
+            MouseButton::Right,
+            Modifiers::none(),
+        );
+        settle(cx);
+        assert!(cx.debug_bounds("MENU_ITEM-Copy").is_some());
+
+        let second = cx
+            .debug_bounds(second_target)
+            .expect("the tab beside the menu is painted");
+        let position = point(second.left() + px(10.), second.center().y);
+        cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+        settle(cx);
+        let row = cx
+            .debug_bounds("MENU_ITEM-Copy")
+            .unwrap_or_else(|| panic!("no menu after the second right click on {second_target}"));
+        assert!(
+            row.left() >= position.x && row.left() < position.x + px(100.),
+            "the menu opens at the mouse: {row:?}, {position:?}"
+        );
+
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(
+            cx.debug_bounds("MENU_ITEM-Copy").is_none(),
+            "the menu has the keyboard, so Escape closes it"
+        );
+        assert!(
+            cx.update(|window, _| previous_focus.is_focused(window)),
+            "the focus is back where it was before both menus ({second_target})"
+        );
+    }
+}

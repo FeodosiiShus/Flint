@@ -2831,6 +2831,174 @@ mod tests {
         });
     }
 
+    struct MenuAtTheRightEdge(Entity<ContextMenu>);
+
+    impl Render for MenuAtTheRightEdge {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .relative()
+                .child(div().absolute().top_0().right_0().child(self.0.clone()))
+        }
+    }
+
+    fn init_theme_and_menu_keys(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            cx.bind_keys([
+                gpui::KeyBinding::new("down", SelectNext, None),
+                gpui::KeyBinding::new("up", SelectPrevious, None),
+                gpui::KeyBinding::new("enter", menu::Confirm, None),
+            ]);
+        });
+    }
+
+    fn draw_frames(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+        cx.run_until_parked();
+    }
+
+    fn move_mouse_to(selector: &'static str, cx: &mut VisualTestContext) {
+        let target = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not painted"));
+        cx.simulate_mouse_move(target.center(), None, gpui::Modifiers::none());
+        draw_frames(cx);
+    }
+
+    fn menu_with_submenu(
+        chosen: Rc<RefCell<Vec<&'static str>>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<ContextMenu> {
+        ContextMenu::build(window, cx, move |menu, _, _| {
+            menu.entry("Plain", None, |_, _| {})
+                .submenu("More", move |submenu, _, _| {
+                    ["First", "Second", "Third"]
+                        .into_iter()
+                        .fold(submenu, |submenu, label| {
+                            let chosen = chosen.clone();
+                            submenu.entry(label, None, move |_, _| chosen.borrow_mut().push(label))
+                        })
+                })
+        })
+    }
+
+    #[gpui::test]
+    fn arrow_keys_move_in_a_submenu_opened_by_a_mouse_that_rests_on_its_row(
+        cx: &mut TestAppContext,
+    ) {
+        init_theme_and_menu_keys(cx);
+        let chosen = Rc::new(RefCell::new(Vec::new()));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                menu_with_submenu(chosen.clone(), window, cx)
+            })
+            .expect("open menu window")
+        });
+        let menu = window.root(cx).expect("menu root");
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        focus_menu(&menu, &mut cx);
+        draw_frames(&mut cx);
+
+        move_mouse_to("MENU_ITEM-More", &mut cx);
+        assert!(
+            cx.debug_bounds("MENU_ITEM-First").is_some(),
+            "the mouse opens the submenu"
+        );
+
+        cx.simulate_keystrokes("down");
+        draw_frames(&mut cx);
+        assert!(
+            cx.debug_bounds("MENU_ITEM-First").is_some(),
+            "a key press closed the submenu"
+        );
+
+        cx.simulate_keystrokes("down");
+        draw_frames(&mut cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(*chosen.borrow(), ["Second"]);
+    }
+
+    #[gpui::test]
+    fn the_mouse_reaches_every_row_of_a_submenu_that_opens_to_the_left(cx: &mut TestAppContext) {
+        init_theme_and_menu_keys(cx);
+        let chosen = Rc::new(RefCell::new(Vec::new()));
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            MenuAtTheRightEdge(menu_with_submenu(chosen.clone(), window, cx))
+        });
+        let menu = host.read_with(cx, |host, _| host.0.clone());
+        focus_menu(&menu, cx);
+        draw_frames(cx);
+
+        move_mouse_to("MENU_ITEM-More", cx);
+        let trigger = cx
+            .debug_bounds("MENU_ITEM-More")
+            .expect("the row is painted");
+        let first = cx
+            .debug_bounds("MENU_ITEM-First")
+            .expect("the mouse opens the submenu");
+        assert!(
+            first.right() <= trigger.left(),
+            "the submenu has no room on the right: {first:?}, {trigger:?}"
+        );
+
+        move_mouse_to("MENU_ITEM-First", cx);
+        move_mouse_to("MENU_ITEM-Second", cx);
+        move_mouse_to("MENU_ITEM-Third", cx);
+        let third = cx
+            .debug_bounds("MENU_ITEM-Third")
+            .expect("moving between its rows closed the submenu");
+        cx.simulate_click(third.center(), gpui::Modifiers::none());
+        assert_eq!(*chosen.borrow(), ["Third"]);
+    }
+
+    #[gpui::test]
+    fn arrow_keys_bring_the_selected_row_of_a_long_menu_into_view(cx: &mut TestAppContext) {
+        init_theme_and_menu_keys(cx);
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            ContextMenu::new(window, cx, |menu, _, _| {
+                (0..40).fold(menu, |menu, index| {
+                    menu.entry(format!("Entry {index}"), None, |_, _| {})
+                })
+            })
+        });
+        let window_height = px(400.);
+        cx.simulate_resize(gpui::size(px(800.), window_height));
+        focus_menu(&menu, cx);
+        draw_frames(cx);
+        let assert_visible = |selector: &'static str, cx: &mut VisualTestContext| {
+            let row = cx.debug_bounds(selector).expect("every row is laid out");
+            assert!(
+                row.top() >= px(0.) && row.bottom() <= window_height * 0.75,
+                "{selector} is selected but out of sight: {row:?}"
+            );
+        };
+
+        cx.simulate_keystrokes("up");
+        draw_frames(cx);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.selected_index), Some(39));
+        assert_visible("MENU_ITEM-Entry 39", cx);
+
+        cx.simulate_keystrokes("down");
+        draw_frames(cx);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.selected_index), Some(0));
+        assert_visible("MENU_ITEM-Entry 0", cx);
+
+        cx.simulate_keystrokes(&["down"; 20].join(" "));
+        draw_frames(cx);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.selected_index), Some(20));
+        assert_visible("MENU_ITEM-Entry 20", cx);
+    }
+
     #[gpui::test]
     fn menu_rows_have_intellij_popup_menu_pitch(cx: &mut TestAppContext) {
         cx.update(|cx| {
