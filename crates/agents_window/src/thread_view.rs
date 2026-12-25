@@ -273,6 +273,18 @@ impl ThreadView {
                             inspector.update(cx, |inspector, cx| inspector.show_change(file, cx));
                         }
                     }
+                    ComposerEvent::OpenFile(path) => {
+                        this.show_panel(window, cx);
+                        if let Some(inspector) = this.inspector.as_ref() {
+                            let path = path.clone();
+                            inspector.update(cx, move |inspector, cx| {
+                                inspector.open_file(path, window, cx)
+                            });
+                        }
+                    }
+                    ComposerEvent::OpenInFlint(path) => {
+                        open_in_editor::show_file_in_editor(path.clone(), window, cx);
+                    }
                     ComposerEvent::ShowTool(id) => this.timeline.update(cx, |timeline, cx| {
                         timeline.close_subagent(cx);
                         timeline.scroll_to_tool(id, cx)
