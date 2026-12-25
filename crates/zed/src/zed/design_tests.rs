@@ -2410,3 +2410,207 @@ mod design_pixels {
         });
     }
 }
+
+/// Films a click on every button of the tool window bars: a frame after every task that finishes,
+/// until nothing changes any more.
+mod tool_window_film {
+    use std::collections::BTreeMap;
+
+    use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
+
+    use super::super::ui_script::changed_pixels;
+    use super::*;
+
+    /// Everything that is painted, by name or by place and color.
+    type Frame = BTreeMap<String, String>;
+
+    fn capture_elements(project: &mut Project) -> Frame {
+        let mut frame = Frame::new();
+        let mut occurrences = BTreeMap::<String, usize>::new();
+        for (name, bounds) in project.cx.debug_bounds_with_prefix("") {
+            let occurrence = occurrences.entry(name.clone()).or_default();
+            frame.insert(format!("{name}#{occurrence}"), format!("{bounds:?}"));
+            *occurrence += 1;
+        }
+        for quad in project.cx.update(|window, _| window.painted_quads()) {
+            if quad.background.is_transparent() && quad.border_color.is_transparent() {
+                continue;
+            }
+            frame.insert(
+                format!(
+                    "quad {:?} {:?} {:?}",
+                    quad.bounds, quad.background, quad.border_color
+                ),
+                "painted".into(),
+            );
+        }
+        frame
+    }
+
+    fn capture_image(project: &mut Project) -> image::RgbaImage {
+        project.cx.update(|window, _| {
+            window
+                .render_to_image()
+                .expect("the headless renderer captures the window")
+        })
+    }
+
+    struct Film {
+        frames: Vec<Frame>,
+        /// The share of the window that changed after the first frame.
+        changed_later: f64,
+    }
+
+    fn film(project: &mut Project, action: impl FnOnce(&mut Window, &mut App)) -> Film {
+        let mut frames = vec![capture_elements(project)];
+        project.cx.update(action);
+        frames.push(capture_elements(project));
+        let first_image = capture_image(project);
+        let start = project.cx.executor().now();
+        loop {
+            while project.cx.executor().tick() {
+                let frame = capture_elements(project);
+                if frames.last() != Some(&frame) {
+                    frames.push(frame);
+                }
+            }
+            // `advance_clock` would run every task on the way, without a frame between them.
+            if project.cx.executor().now() - start >= SETTLE
+                || !project
+                    .cx
+                    .executor()
+                    .dispatcher()
+                    .as_test()
+                    .expect("tests run on the test dispatcher")
+                    .advance_clock_to_next_timer()
+            {
+                break;
+            }
+        }
+        settle(project);
+        frames.push(capture_elements(project));
+        let last_image = capture_image(project);
+        let pixels = f64::from(last_image.width()) * f64::from(last_image.height());
+        Film {
+            frames,
+            changed_later: changed_pixels(&first_image, &last_image) as f64 * 100. / pixels,
+        }
+    }
+
+    impl Film {
+        /// The elements that showed something else than the state before and the final one.
+        fn flickers(&self) -> Vec<String> {
+            self.frames
+                .iter()
+                .flat_map(|frame| frame.keys())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .filter_map(|element| {
+                    let mut states = self
+                        .frames
+                        .iter()
+                        .map(|frame| frame.get(element))
+                        .collect::<Vec<_>>();
+                    states.dedup();
+                    (states.len() > 2).then(|| format!("{element}: {states:?}"))
+                })
+                .collect()
+        }
+    }
+
+    fn press(project: &mut Project, position: Point<Pixels>) {
+        project
+            .cx
+            .simulate_mouse_move(position, None, Modifiers::none());
+        settle(project);
+        project.cx.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..MouseDownEvent::default()
+                }),
+                cx,
+            );
+        });
+        settle(project);
+    }
+
+    fn release(position: Point<Pixels>) -> impl FnOnce(&mut Window, &mut App) {
+        move |window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..MouseUpEvent::default()
+                }),
+                cx,
+            );
+        }
+    }
+
+    /// What may change after the first frame, in percent of the window: a few antialiased pixels.
+    const SETTLED_PERCENT: f64 = 0.02;
+
+    #[test]
+    fn tool_windows_open_and_close_in_one_frame() {
+        run_design_test_with_renderer(gpui_platform::current_headless_renderer, async |cx| {
+            let (mut project, _) = open_design_project(cx).await;
+            apply(&mut project, DEFAULT_CONFIGURATION);
+            close_all(&mut project);
+            open_file(&mut project, "long_a.txt").await;
+            settle(&mut project);
+
+            let mut problems = Vec::new();
+            for (selector, position, _) in tool_window_buttons(&mut project) {
+                for step in ["opened first", "closed", "opened again", "closed again"] {
+                    let button = painted(&mut project, &selector).center();
+                    press(&mut project, button);
+                    let film = film(&mut project, release(button));
+                    let what = format!("{selector} {step} with the mouse");
+                    problems.extend(
+                        film.flickers()
+                            .into_iter()
+                            .map(|flicker| format!("{what}: {flicker}")),
+                    );
+                    if step != "opened first" && film.changed_later > SETTLED_PERCENT {
+                        problems.push(format!(
+                            "{what}: {:.3}% of the window changed after the first frame",
+                            film.changed_later
+                        ));
+                    }
+                }
+                for step in ["opened", "closed"] {
+                    let film = film(&mut project, |window, cx| {
+                        let action: Box<dyn Action> = match position {
+                            DockPosition::Left => Box::new(workspace::ToggleLeftDock),
+                            DockPosition::Bottom => Box::new(workspace::ToggleBottomDock),
+                            DockPosition::Right => Box::new(workspace::ToggleRightDock),
+                        };
+                        window.dispatch_action(action, cx);
+                    });
+                    let what = format!("{selector} {step} with the keyboard");
+                    problems.extend(
+                        film.flickers()
+                            .into_iter()
+                            .map(|flicker| format!("{what}: {flicker}")),
+                    );
+                    if film.changed_later > SETTLED_PERCENT {
+                        problems.push(format!(
+                            "{what}: {:.3}% of the window changed after the first frame",
+                            film.changed_later
+                        ));
+                    }
+                }
+            }
+            assert!(
+                problems.is_empty(),
+                "{} problems:\n{}",
+                problems.len(),
+                problems.join("\n")
+            );
+        });
+    }
+}
