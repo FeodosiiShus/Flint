@@ -30,9 +30,21 @@ pub(super) struct ProgressOverlay {
     pub(super) cancellation: Option<Arc<AtomicBool>>,
 }
 
+/// How the user asked to close the dialog.
+#[derive(Clone, Copy)]
+pub(super) enum CloseRequest {
+    CloseButton,
+    Silent,
+    AcceptAndFinish,
+}
+
 pub(super) enum Overlay {
     Confirm(ConfirmOverlay),
     Progress(ProgressOverlay),
+    /// A short check that is not worth showing. A request to close the dialog waits for its end.
+    Check {
+        then_close: Option<CloseRequest>,
+    },
 }
 
 impl Overlay {
@@ -71,8 +83,33 @@ impl ConflictsDialog {
         cx.notify();
     }
 
+    pub(super) fn begin_check(&mut self) {
+        self.overlay = Some(Overlay::Check { then_close: None });
+    }
+
+    /// Returns the request to close that came during the check.
+    pub(super) fn finish_check(&mut self, cx: &mut Context<Self>) -> Option<CloseRequest> {
+        let then_close = match &self.overlay {
+            Some(Overlay::Check { then_close }) => *then_close,
+            _ => None,
+        };
+        self.hide_progress(cx);
+        then_close
+    }
+
+    /// Whether the dialog is busy, so that it can't close now.
+    pub(super) fn postpones_closing(&mut self, request: CloseRequest) -> bool {
+        if let Some(Overlay::Check { then_close }) = &mut self.overlay {
+            *then_close = Some(request);
+        }
+        self.overlay.is_some()
+    }
+
     pub(super) fn hide_progress(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.overlay, Some(Overlay::Progress(_))) {
+        if matches!(
+            self.overlay,
+            Some(Overlay::Progress(_) | Overlay::Check { .. })
+        ) {
             self.overlay = None;
             cx.notify();
         }
@@ -120,6 +157,7 @@ impl ConflictsDialog {
         let panel = match overlay {
             Overlay::Confirm(confirmation) => self.render_confirmation(confirmation, cx),
             Overlay::Progress(progress) => self.render_progress(progress, cx),
+            Overlay::Check { .. } => return None,
         };
         let scrim = Hsla {
             h: 0.,
