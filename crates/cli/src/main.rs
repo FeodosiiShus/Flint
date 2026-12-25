@@ -130,11 +130,54 @@ struct Args {
     askpass: Option<String>,
 }
 
+/// What Git sets for the programs it starts, such as the editor of a commit message, an alias or a
+/// hook: the variables of `git rev-parse --local-env-vars` and those about the current commit.
+const VARIABLES_OF_A_RUNNING_GIT_COMMAND: [&str; 20] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_AUTHOR_DATE",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_NAME",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR",
+    "GIT_EXEC_PATH",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_QUARANTINE_PATH",
+    "GIT_REFLOG_ACTION",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+];
+
 /// The environment that a project opened from the command line gets.
+///
+/// When Git started `flint`, it leaves out what only concerns that Git command. A later commit
+/// from the project would otherwise use its temporary index, which lacks files, or its author.
 fn environment_for_project(
     variables: impl IntoIterator<Item = (String, String)>,
 ) -> HashMap<String, String> {
-    variables.into_iter().collect()
+    let mut environment: HashMap<String, String> = variables.into_iter().collect();
+    // Git sets this for everything it starts. Without it, a variable such as `GIT_DIR` was set by
+    // the user, who wants to work with that repository.
+    if environment.contains_key("GIT_PREFIX") {
+        for variable in VARIABLES_OF_A_RUNNING_GIT_COMMAND {
+            environment.remove(variable);
+        }
+        // Git's way to keep the hooks of a commit without an editor from opening one.
+        if environment
+            .get("GIT_EDITOR")
+            .is_some_and(|editor| editor == ":")
+        {
+            environment.remove("GIT_EDITOR");
+        }
+    }
+    environment
 }
 
 /// Parses a path containing a position (e.g. `path:line:column`)
@@ -536,6 +579,19 @@ mod tests {
                 "next by Me"
             );
         }
+    }
+
+    #[test]
+    fn test_editor_is_left_out_only_when_git_turned_it_off() {
+        let editor = |value: &str| {
+            environment_for_project([
+                ("GIT_PREFIX".to_string(), String::new()),
+                ("GIT_EDITOR".to_string(), value.to_string()),
+            ])
+            .remove("GIT_EDITOR")
+        };
+        assert_eq!(editor(":"), None);
+        assert_eq!(editor("flint --wait").as_deref(), Some("flint --wait"));
     }
 
     #[test]
