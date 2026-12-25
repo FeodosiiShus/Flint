@@ -22,12 +22,14 @@ use crate::{
 
 mod frames;
 
-use frames::{Frame, Recording, click, press, record, run, run_moving};
+use frames::{Frame, Recording, click, point_at, press, record, run, run_moving};
 
 /// Longer than the pauses that answer typing, such as the search for files.
 const QUIET: Duration = Duration::from_millis(120);
 /// Longer than the numbers under the composer wait while an answer streams.
 const LONG_QUIET: Duration = Duration::from_millis(400);
+/// Longer than a tooltip waits for the mouse to rest.
+const TOOLTIP_QUIET: Duration = Duration::from_millis(700);
 const SEEDS: std::ops::Range<u64> = 0..4;
 
 /// A square that a background task takes away and puts back.
@@ -550,6 +552,82 @@ fn keys_in_the_composer_go_straight_to_their_result() {
         for _ in 0..14 {
             let recording = record(&mut window.cx, QUIET, |cx| press(cx, "shift-enter"));
             recording.assert_direct("a line more than fits");
+        }
+    });
+}
+
+#[test]
+fn the_caret_goes_with_the_letters() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        stream(&window, "Done.");
+        end_turn(&window.launcher.agent());
+        settle(&mut window);
+        press(&mut window.cx, "a");
+        settle(&mut window);
+        for keystroke in [
+            "h",
+            "i",
+            "space",
+            "y",
+            "left",
+            "right",
+            "backspace",
+            "cmd-a",
+        ] {
+            let recording = record(&mut window.cx, QUIET, |cx| press(cx, keystroke));
+            recording.assert_fills_direct(keystroke);
+            let carets = recording
+                .0
+                .iter()
+                .map(|frame| frame.caret_in("thread-composer"))
+                .collect::<Vec<_>>();
+            assert!(
+                carets.iter().all(Option::is_some),
+                "{keystroke}: the caret is always there: {carets:?}"
+            );
+            assert!(
+                recording.0.len() <= 2,
+                "{keystroke}: the letters and the caret change in one frame: {carets:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn what_is_under_the_mouse_is_marked_in_one_step() {
+    run(SEEDS, async |cx| {
+        let mut window = with_a_change(1900., cx).await;
+        let first = window.active().expect("a session");
+        let second = add_session(
+            &window.view,
+            Harness::ClaudeCode,
+            "other work",
+            &mut window.cx,
+        );
+        end_turn(&window.launcher.agent());
+        window.draw();
+        settle(&mut window);
+        click(&mut window.cx, &row(first));
+        settle(&mut window);
+        click(&mut window.cx, "toggle-review");
+        settle(&mut window);
+        for name in [
+            &row(first),
+            &row(second),
+            "agents-session-header",
+            "toggle-review",
+            "browse-session-files",
+            "open-session-folder",
+            "CLOSE_BUTTON-close-session",
+            "inspector-changes-tab",
+            "inspector-change-0",
+            "inspector-change-name-0",
+            "thread-composer",
+        ] {
+            let recording = record(&mut window.cx, TOOLTIP_QUIET, |cx| point_at(cx, name));
+            recording.assert_direct(&format!("the mouse on {name}"));
+            recording.assert_fills_direct(&format!("the mouse on {name}"));
         }
     });
 }

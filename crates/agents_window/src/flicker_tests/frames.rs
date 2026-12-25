@@ -12,10 +12,10 @@ use std::{
 
 use gpui::{
     AssetSource, Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, HeadlessAtlas,
-    Keystroke, LineLayout, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, NoopTextSystem,
-    Pixels, PlatformAtlas, PlatformHeadlessRenderer, PlatformInput, PlatformTextSystem,
-    RenderGlyphParams, Result, Scene, ShapedGlyph, ShapedRun, SharedString, Size, TestAppContext,
-    TestDispatcher, TextRenderingMode, VisualTestContext, point, px, size,
+    Keystroke, LineLayout, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    NoopTextSystem, Pixels, PlatformAtlas, PlatformHeadlessRenderer, PlatformInput,
+    PlatformTextSystem, RenderGlyphParams, Result, Scene, ShapedGlyph, ShapedRun, SharedString,
+    Size, TestAppContext, TestDispatcher, TextRenderingMode, VisualTestContext, point, px, size,
 };
 use parking_lot::Mutex;
 
@@ -343,6 +343,22 @@ impl Frame {
             .unwrap_or_default()
     }
 
+    /// Where the caret is in the element.
+    pub(crate) fn caret_in(&self, name: &str) -> Option<[i32; 4]> {
+        let [left, top, right, bottom] = self.place(name)?.map(|edge| edge / 2);
+        self.fills
+            .iter()
+            .map(|(bounds, _)| *bounds)
+            .find(|[start, upper, end, lower]| {
+                (1..=2).contains(&(end - start))
+                    && lower - upper >= 10
+                    && *start >= left
+                    && *end <= right
+                    && *upper >= top
+                    && *lower <= bottom
+            })
+    }
+
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
         self.places.keys().map(String::as_str)
     }
@@ -528,6 +544,35 @@ impl Recording {
         detours
     }
 
+    /// Fills that went away and came back, or were there only between the first and the last
+    /// frame. Marks under the mouse, selections and the caret are fills.
+    #[track_caller]
+    pub(crate) fn assert_fills_direct(&self, input: &str) {
+        let fills = self
+            .0
+            .iter()
+            .flat_map(|frame| frame.fills.iter())
+            .collect::<BTreeSet<_>>();
+        let detours = fills
+            .into_iter()
+            .map(|fill| {
+                let is_shown = self
+                    .0
+                    .iter()
+                    .map(|frame| frame.fills.contains(fill))
+                    .collect::<Vec<_>>();
+                (fill, is_shown)
+            })
+            .filter(|(_, is_shown)| returns(is_shown.iter().copied()))
+            .map(|(fill, is_shown)| format!("{fill:?}: {is_shown:?}"))
+            .collect::<Vec<_>>();
+        assert!(
+            detours.is_empty(),
+            "{input}: fills did not go straight to their result:\n{}",
+            detours.join("\n")
+        );
+    }
+
     #[track_caller]
     pub(crate) fn assert_steady(&self, input: &str) {
         let flickers = self.flickers();
@@ -547,6 +592,22 @@ impl Recording {
             detours.join("\n")
         );
     }
+}
+
+/// Moves the mouse onto the middle of the element.
+pub(crate) fn point_at(cx: &mut VisualTestContext, name: &str) {
+    let position = cx
+        .debug_bounds_with_prefix(name)
+        .into_iter()
+        .find(|(painted, _)| painted == name)
+        .map(|(_, bounds)| bounds.center())
+        .unwrap_or_else(|| panic!("{name} is painted"));
+    let moved = PlatformInput::MouseMove(MouseMoveEvent {
+        position,
+        pressed_button: None,
+        modifiers: Modifiers::none(),
+    });
+    cx.update(|window, cx| window.dispatch_event(moved, cx));
 }
 
 pub(crate) fn press(cx: &mut VisualTestContext, keystroke: &str) {
