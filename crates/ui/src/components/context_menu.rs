@@ -236,7 +236,6 @@ pub struct ContextMenu {
     // Submenu-related fields
     submenu_state: SubmenuState,
     hover_target: HoverTarget,
-    submenu_safety_threshold_x: Option<Pixels>,
     /// Where the mouse was last seen on the row that opened the submenu.
     submenu_pointer_origin: Option<Point<Pixels>>,
     close_submenu_when_mouse_stops: Option<Task<()>>,
@@ -372,7 +371,6 @@ impl ContextMenu {
                     aside_trigger_bounds: Rc::new(RefCell::new(HashMap::default())),
                     submenu_state: SubmenuState::Closed,
                     hover_target: HoverTarget::MainMenu,
-                    submenu_safety_threshold_x: None,
                     submenu_pointer_origin: None,
                     close_submenu_when_mouse_stops: None,
                     scroll_handle: ScrollHandle::new(),
@@ -447,7 +445,6 @@ impl ContextMenu {
                 aside_trigger_bounds: Rc::new(RefCell::new(HashMap::default())),
                 submenu_state: SubmenuState::Closed,
                 hover_target: HoverTarget::MainMenu,
-                submenu_safety_threshold_x: None,
                 submenu_pointer_origin: None,
                 close_submenu_when_mouse_stops: None,
                 scroll_handle: ScrollHandle::new(),
@@ -1296,7 +1293,6 @@ impl ContextMenu {
                 main_menu_observed_bounds: Rc::new(Cell::new(None)),
                 submenu_state: SubmenuState::Closed,
                 hover_target: HoverTarget::MainMenu,
-                submenu_safety_threshold_x: None,
                 submenu_pointer_origin: None,
                 close_submenu_when_mouse_stops: None,
                 scroll_handle: ScrollHandle::new(),
@@ -1315,7 +1311,6 @@ impl ContextMenu {
     fn close_submenu(&mut self, clear_selection: bool, cx: &mut Context<Self>) {
         self.submenu_state = SubmenuState::Closed;
         self.hover_target = HoverTarget::MainMenu;
-        self.submenu_safety_threshold_x = None;
         self.submenu_pointer_origin = None;
         self.close_submenu_when_mouse_stops = None;
         self.main_menu_observed_bounds.set(None);
@@ -1357,7 +1352,6 @@ impl ContextMenu {
         self.main_menu_observed_bounds.set(None);
         self.submenu_trigger_bounds.set(None);
 
-        self.submenu_safety_threshold_x = None;
         self.submenu_pointer_origin =
             matches!(reason, SubmenuOpenTrigger::Pointer).then(|| window.mouse_position());
         self.close_submenu_when_mouse_stops = None;
@@ -1617,7 +1611,6 @@ impl ContextMenu {
                 if matches!(&this.submenu_state, SubmenuState::Open(_))
                     || this.selected_index == Some(ix)
                 {
-                    this.submenu_safety_threshold_x = Some(event.position.x - px(100.0));
                     this.submenu_pointer_origin = Some(event.position);
                 }
 
@@ -1657,7 +1650,6 @@ impl ContextMenu {
                             this.suppress_focus_selection = true;
                             window.focus(&this.focus_handle.clone(), cx);
                             this.hover_target = HoverTarget::MainMenu;
-                            this.submenu_safety_threshold_x = Some(mouse_pos.x - px(50.0));
 
                             if let Some(ContextMenuItem::Submenu { builder, .. }) =
                                 this.items.get(ix)
@@ -1778,6 +1770,24 @@ impl ContextMenu {
         let top = origin.y + (submenu.top() - origin.y) * progress - TOLERANCE * progress;
         let bottom = origin.y + (submenu.bottom() - origin.y) * progress + TOLERANCE * progress;
         mouse_position.y >= top && mouse_position.y <= bottom
+    }
+
+    /// Whether the mouse went from the submenu back over the row that opened it, and not just past
+    /// one of the submenu's other sides.
+    fn has_left_submenu(&self, mouse_position: Point<Pixels>) -> bool {
+        const TOLERANCE: Pixels = px(100.);
+        let submenu = self.main_menu_observed_bounds.get();
+        if submenu.is_some_and(|submenu| submenu.contains(&mouse_position)) {
+            return false;
+        }
+        let Some((origin, submenu)) = self.submenu_pointer_origin.zip(submenu) else {
+            return true;
+        };
+        if submenu.center().x < origin.x {
+            mouse_position.x > origin.x + TOLERANCE
+        } else {
+            mouse_position.x < origin.x - TOLERANCE
+        }
     }
 
     fn close_submenu_when_mouse_stops(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2098,21 +2108,7 @@ impl ContextMenu {
                                                 &parent.submenu_state,
                                                 SubmenuState::Open(_)
                                             ) {
-                                                // Only close if mouse is to the left of the safety threshold
-                                                // (prevents accidental close when moving diagonally toward submenu)
-                                                let should_close = !parent
-                                                    .main_menu_observed_bounds
-                                                    .get()
-                                                    .is_some_and(|submenu| {
-                                                        submenu.contains(&mouse_pos)
-                                                    })
-                                                    && parent
-                                                        .submenu_safety_threshold_x
-                                                        .is_none_or(|threshold_x| {
-                                                            mouse_pos.x < threshold_x
-                                                        });
-
-                                                if should_close {
+                                                if parent.has_left_submenu(mouse_pos) {
                                                     parent.close_submenu(true, cx);
                                                 }
                                             }
@@ -2308,7 +2304,6 @@ impl ContextMenu {
             aside_trigger_bounds: Rc::new(RefCell::new(HashMap::default())),
             submenu_state: SubmenuState::Closed,
             hover_target: HoverTarget::MainMenu,
-            submenu_safety_threshold_x: None,
             submenu_pointer_origin: None,
             close_submenu_when_mouse_stops: None,
             scroll_handle: ScrollHandle::new(),
@@ -3140,6 +3135,39 @@ mod tests {
     #[gpui::test]
     fn the_mouse_reaches_a_submenu_on_the_left_across_the_rows_below(cx: &mut TestAppContext) {
         assert_the_mouse_reaches_the_submenu_diagonally(true, cx);
+    }
+
+    #[gpui::test]
+    fn a_submenu_stays_open_when_the_mouse_goes_past_its_far_side(cx: &mut TestAppContext) {
+        init_theme_and_menu_keys(cx);
+        for right in [false, true] {
+            let (host, cx) = cx.add_window_view(|window, cx| MenuAtAnEdge {
+                menu: menu_with_submenu(Rc::default(), window, cx),
+                right,
+            });
+            let menu = host.read_with(cx, |host, _| host.menu.clone());
+            focus_menu(&menu, cx);
+            draw_frames(cx);
+            move_mouse_to("MENU_ITEM-More", cx);
+            move_mouse_to("MENU_ITEM-First", cx);
+
+            let row = cx.debug_bounds("MENU_ITEM-First").expect("painted");
+            let past_the_far_side = if right {
+                row.left() - px(60.)
+            } else {
+                row.right() + px(60.)
+            };
+            cx.simulate_mouse_move(
+                gpui::point(past_the_far_side, row.center().y),
+                None,
+                gpui::Modifiers::none(),
+            );
+            draw_frames(cx);
+            assert!(
+                cx.debug_bounds("MENU_ITEM-First").is_some(),
+                "the submenu closed (menu at the right edge: {right})"
+            );
+        }
     }
 
     #[gpui::test]

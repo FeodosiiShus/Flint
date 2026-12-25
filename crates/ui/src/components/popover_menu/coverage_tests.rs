@@ -435,6 +435,7 @@ fn closing_a_refreshed_menu_focuses_what_had_the_focus_before_the_first_one(
 
 struct RightClickHost {
     previous_focus: FocusHandle,
+    clicked_focus: FocusHandle,
 }
 
 impl Render for RightClickHost {
@@ -460,6 +461,13 @@ impl Render for RightClickHost {
                     .size(px(20.))
                     .track_focus(&self.previous_focus),
             )
+            .child(
+                div()
+                    .id("right-click-clicked-focus")
+                    .size(px(20.))
+                    .debug_selector(|| "clicked-focus".to_string())
+                    .track_focus(&self.clicked_focus),
+            )
             .child(tab("first-tab"))
             .child(tab("second-tab"))
     }
@@ -471,6 +479,7 @@ fn a_right_click_while_a_menu_is_open_opens_the_menu_there(cx: &mut TestAppConte
     cx.update(|cx| cx.bind_keys([gpui::KeyBinding::new("escape", menu::Cancel, None)]));
     let (host, cx) = cx.add_window_view(|_, cx| RightClickHost {
         previous_focus: cx.focus_handle(),
+        clicked_focus: cx.focus_handle(),
     });
     let previous_focus = cx.read(|cx| host.read(cx).previous_focus.clone());
     let settle = |cx: &mut VisualTestContext| {
@@ -520,4 +529,36 @@ fn a_right_click_while_a_menu_is_open_opens_the_menu_there(cx: &mut TestAppConte
             "the focus is back where it was before both menus ({second_target})"
         );
     }
+}
+
+#[gpui::test]
+fn a_click_that_closes_a_right_click_menu_focuses_what_was_clicked(cx: &mut TestAppContext) {
+    init_test_theme(cx);
+    let (host, cx) = cx.add_window_view(|_, cx| RightClickHost {
+        previous_focus: cx.focus_handle(),
+        clicked_focus: cx.focus_handle(),
+    });
+    let (previous_focus, clicked_focus) = cx.read(|cx| {
+        let host = host.read(cx);
+        (host.previous_focus.clone(), host.clicked_focus.clone())
+    });
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            draw(cx);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        draw(cx);
+    };
+    cx.update(|window, cx| window.focus(&previous_focus, cx));
+    draw(cx);
+    let tab = cx.debug_bounds("first-tab").expect("the tab is painted");
+    cx.simulate_mouse_down(tab.center(), MouseButton::Right, Modifiers::none());
+    settle(cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Copy").is_some());
+
+    let target = cx.debug_bounds("clicked-focus").expect("painted");
+    cx.simulate_click(target.center(), Modifiers::none());
+    settle(cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Copy").is_none());
+    assert!(cx.update(|window, _| clicked_focus.is_focused(window)));
 }
