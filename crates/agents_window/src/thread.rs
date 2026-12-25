@@ -2942,14 +2942,17 @@ impl AgentThread {
         self.change_option(&option_id, choice, Some("choosing the effort"), cx)
     }
 
+    /// Puts a new session into the mode that asks the least of those the agent offers. The agents
+    /// leave out the modes that an administrator doesn't allow. A mode of another kind that the
+    /// agent's settings chose, such as `plan` or a permission profile, stays.
     fn auto_approval_request(&mut self, cx: &mut Context<Self>) -> Option<Task<bool>> {
         let (option_id, value) = match self.harness {
             Harness::ClaudeCode => {
                 let option = self.permission_mode_option()?;
                 let value = preferred_mode_choice(
                     option,
-                    &["auto", "acceptEdits", "default"],
-                    &["default", "manual", "bypassPermissions"],
+                    &["bypassPermissions", "auto", "acceptEdits"],
+                    &["default", "manual", "acceptEdits", "auto"],
                 )?;
                 (option.id.clone(), value)
             }
@@ -2957,14 +2960,8 @@ impl AgentThread {
                 let option = self.permission_mode_option()?;
                 let value = preferred_mode_choice(
                     option,
-                    &["agent", "workspace-write", "read-only"],
-                    &[
-                        "default",
-                        "manual",
-                        "read-only",
-                        "workspace-write",
-                        "agent-full-access",
-                    ],
+                    &["agent-full-access", "agent", "workspace-write"],
+                    &["default", "manual", "read-only", "workspace-write", "agent"],
                 )?;
                 (option.id.clone(), value)
             }

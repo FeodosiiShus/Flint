@@ -68,6 +68,7 @@ pub(crate) fn agent(
 ) -> Arc<FakeLauncher> {
     let (initialize, new_session) = recorded(harness);
     let sessions = Mutex::new(0);
+    let options = Mutex::new(new_session["configOptions"].clone());
     Arc::new(FakeLauncher::new(move |message, agent| {
         if overrides(message, agent) {
             return;
@@ -97,6 +98,17 @@ pub(crate) fn agent(
             Some("session/prompt") => {
                 say(agent, session_id, "agent_message_chunk", "It builds again.");
                 agent.respond(id, json!({"stopReason": "end_turn"}));
+            }
+            Some("session/set_config_option") => {
+                let mut options = options.lock();
+                if let Some(option) = options.as_array_mut().and_then(|options| {
+                    options
+                        .iter_mut()
+                        .find(|option| option["id"] == message["params"]["configId"])
+                }) {
+                    option["currentValue"] = message["params"]["value"].clone();
+                }
+                agent.respond(id, json!({"configOptions": options.clone()}));
             }
             Some("session/delete" | "session/set_title" | "session/close" | "authenticate") => {
                 agent.respond(id, json!({}))

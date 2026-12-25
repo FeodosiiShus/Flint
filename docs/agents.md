@@ -5,7 +5,7 @@ Flint has no AI of its own. It runs the command-line coding agents you already u
 ``⌘` `` goes through all of Flint's windows in turn, with the Agents window last, and opens it if needed. ``⇧⌘` `` goes the other way. Minimized windows are skipped.
 
 > [!WARNING]
-> New sessions edit files and run commands on their own. Kiro CLI and omp do so without any questions, Claude Code and Codex ask about what they find risky. See [Approvals](#approvals) before you start a session in a folder you care about.
+> New sessions edit files and run commands without asking you, in the whole system and not only in the project folder. See [Approvals](#approvals) before you start a session in a folder you care about.
 
 ## What to install
 
@@ -60,25 +60,27 @@ To continue a conversation you started outside Flint, start a session in the sam
 
 ## Approvals
 
-A new session starts in the mode in which the agent works on its own. Where the agent reviews its actions itself, that review decides what you are asked about:
+A new session starts in the mode in which the agent does everything without asking:
 
-| Agent       | Mode                                                                                                 |
-| ----------- | ---------------------------------------------------------------------------------------------------- |
-| Claude Code | Auto: Claude decides what is safe. Accept edits if Auto isn't offered, for example by an older model |
-| Codex       | Auto review, or Workspace access if that isn't offered                                               |
-| Kiro CLI    | YOLO: every tool runs without a question                                                             |
-| omp         | YOLO: every tool runs without a question                                                             |
+| Agent       | Mode                                                     | If that isn't offered              |
+| ----------- | -------------------------------------------------------- | ---------------------------------- |
+| Claude Code | Bypass permissions                                       | Auto, then Accept edits            |
+| Codex       | Full access: no questions, no sandbox, internet included | Auto review, then Workspace access |
+| Kiro CLI    | YOLO: every tool runs without a question                 |                                    |
+| omp         | YOLO: every tool runs without a question                 |                                    |
 
 > [!WARNING]
-> In YOLO nothing stops a command that deletes or publishes something. Choose Ask before commands in the drop-down under the message field to be asked. That counts for this session only.
+> In these modes nothing stops a command that deletes or publishes something. To be asked, choose another mode in the drop-down under the message field: Manual or Auto in Claude Code, Auto review or Read-only in Codex, Ask before commands in Kiro CLI and omp. That counts for this session only.
 
-omp can only change between these two when it starts. Flint starts it again in the same session, after the current work is done.
+Claude Code and Codex leave out the modes that your administrator doesn't allow. Claude Code still asks before a few commands in Bypass permissions, such as one that deletes your home folder, and the deny rules in its settings go on to apply.
+
+omp can only change between YOLO and Ask before commands when it starts. Flint starts it again in the same session, after the current work is done.
 
 The drop-down shows the mode that is really on. In Kiro CLI, the mode beside YOLO is called Approve for me if Kiro reviews commands itself for your account, Ask before commands if it asks about them, and Ask for approval if your version asks about everything your permission rules don't allow.
 
-To change the mode, use the drop-down, or `⇧Tab`. Bypass permissions in Claude Code and Full access in Codex stay in the list, but you have to choose them yourself for each session, even if they are the default in the agent's own settings. Claude Code offers Bypass permissions only where its settings allow it. A mode such as `plan` that the agent's settings turn on is left alone. A session you open again keeps its mode.
+To change the mode, use the drop-down, or `⇧Tab`. A mode of another kind that the agent's own settings turn on, such as `plan` in Claude Code or a permission profile in Codex, is left alone. A session you open again keeps its mode.
 
-When an agent asks, its question appears as a card in the conversation, and the session gets a warning sign in the sidebar until you answer. YOLO only allows tools: questions the agent has for you, such as which plan to follow, still wait for your answer. In omp, the agents that a task starts don't ask on their own: allowing the task allows what they do.
+When an agent asks, its question appears as a card in the conversation, and the session gets a warning sign in the sidebar until you answer. These modes only allow tools: questions the agent has for you, such as which plan to follow, still wait for your answer. In omp, the agents that a task starts don't ask on their own: allowing the task allows what they do.
 
 ## Usage limits
 
