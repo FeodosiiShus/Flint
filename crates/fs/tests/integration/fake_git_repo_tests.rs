@@ -1028,7 +1028,7 @@ async fn test_fake_checkout_force_clears_conflicts_and_ignores_simulated_checkou
     assert_eq!(current_branch_name(&repository).await, None);
 
     let unknown = repository.checkout_force("nope".into()).await.unwrap_err();
-    assert_eq!(failure(&unknown).kind, GitFailureKind::Other);
+    assert_eq!(failure(&unknown).kind, GitFailureKind::RevisionNotFound);
     assert!(
         unknown.to_string().contains("did not match"),
         "unexpected error: {unknown}"

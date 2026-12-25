@@ -99,6 +99,7 @@ package(gpui_apple)
 | (package(fs) & binary(integration) & (
     test(=test_realfs_parallel_rename_without_overwrite_preserves_losing_source)
     | test(=test_realfs_rename_ignore_if_exists_leaves_source_and_target_unchanged)
+    | test(=test_realfs_copying_onto_another_spelling_keeps_the_source)
     | test(=test_realfs_watcher_diagnostics)
     | test(=test_realfs_watch_aliased_watch_paths_deliver_events)
   ))

@@ -16548,6 +16548,9 @@ mod tests {
     async fn tool_window_bar_button_menu_toggles_show_tool_window_names(cx: &mut TestAppContext) {
         let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
         let fs = FakeFs::new(cx.executor());
+        fs::Fs::create_dir(fs.as_ref(), paths::config_dir())
+            .await
+            .unwrap();
         let settings_fs: Arc<dyn fs::Fs> = fs.clone();
         cx.update(|_, cx| <dyn fs::Fs>::set_global(settings_fs.clone(), cx));
 
@@ -20414,6 +20417,10 @@ mod tests {
 
         fs.insert_tree(path!("/root"), json!({ "file.rs": "fn main() {}\n" }))
             .await;
+
+        fs::Fs::create_dir(fs.as_ref(), paths::config_dir())
+            .await
+            .unwrap();
 
         // Build a test project and workspace view so the test can invoke
         // the workspace action handler the same way the UI would.

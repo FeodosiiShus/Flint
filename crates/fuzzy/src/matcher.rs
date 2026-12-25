@@ -635,6 +635,6 @@ mod tests {
 
         // This panicked with "index out of bounds: the len is 21 but the index is 22"
         let result = match_single_path_query(query, false, &paths);
-        let _ = result;
+        assert_eq!(result.len(), 1, "{result:?}");
     }
 }

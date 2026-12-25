@@ -235,6 +235,17 @@ impl Keystroke {
                 || self.modifiers.alt)
     }
 
+    /// Whether macOS ever reports this keystroke. With Shift it reports the shifted character and
+    /// no Shift, so ⇧⌘] is `cmd-}`; only letters and named keys such as `tab` keep the modifier.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_sent_by_macos(&self) -> bool {
+        let mut characters = self.key.chars();
+        match (characters.next(), characters.next()) {
+            (Some(character), None) => !self.modifiers.shift || character.is_ascii_lowercase(),
+            _ => true,
+        }
+    }
+
     /// Returns a new keystroke with the key_char filled.
     /// This is used for dispatch_keystroke where we want users to
     /// be able to simulate typing "space", etc.
