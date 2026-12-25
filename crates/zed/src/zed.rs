@@ -7476,6 +7476,112 @@ mod tests {
         assert_eq!(tab_names(cx), ["a.txt", "b.txt"]);
     }
 
+    #[gpui::test(iterations = 5)]
+    async fn test_the_active_project_is_restored_first_and_the_others_together(
+        cx: &mut TestAppContext,
+    ) {
+        const MAX_LOADING_PROJECTS: usize = 3;
+
+        let app_state = init_test(cx);
+        let names = ["one", "two", "three", "four", "five", "six"];
+        let project = |name: &str| Path::new(path!("/root")).join(name);
+        for name in names {
+            app_state
+                .fs
+                .as_fake()
+                .insert_tree(project(name), json!({ "file.txt": name }))
+                .await;
+        }
+        let window = open_in_new_window(path!("/root/one"), &app_state, cx).await;
+        for name in names {
+            window
+                .update(cx, |multi_workspace, window, cx| {
+                    multi_workspace.retain_active_workspace(cx);
+                    multi_workspace.open_project(
+                        vec![project(name)],
+                        workspace::OpenMode::Activate,
+                        window,
+                        cx,
+                    )
+                })
+                .unwrap()
+                .await
+                .unwrap();
+            write_untitled_file(window, name, cx);
+        }
+        let activate = |name: &str, cx: &mut TestAppContext| {
+            window
+                .update(cx, |multi_workspace, window, cx| {
+                    let workspace = multi_workspace
+                        .workspaces()
+                        .find(|workspace| {
+                            workspace
+                                .read(cx)
+                                .root_paths(cx)
+                                .iter()
+                                .any(|path| **path == *project(name))
+                        })
+                        .unwrap()
+                        .clone();
+                    multi_workspace.activate(workspace, None, window, cx);
+                })
+                .unwrap();
+            cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+            cx.run_until_parked();
+        };
+        activate("four", cx);
+
+        // Every project in the order of its tab, with whether its file is there, and the active one.
+        let projects = |cx: &mut TestAppContext| -> (Vec<(PathBuf, bool)>, Option<PathBuf>) {
+            let Some(window) = workspace_windows(cx).into_iter().next() else {
+                return Default::default();
+            };
+            window
+                .read_with(cx, |multi_workspace, cx| {
+                    let root = |workspace: &Entity<Workspace>| {
+                        workspace
+                            .read(cx)
+                            .root_paths(cx)
+                            .first()
+                            .map(|path| path.to_path_buf())
+                    };
+                    let projects = multi_workspace
+                        .workspaces()
+                        .filter_map(|workspace| {
+                            let is_loaded = workspace.read(cx).items(cx).next().is_some();
+                            Some((root(workspace)?, is_loaded))
+                        })
+                        .collect();
+                    (projects, root(multi_workspace.workspace()))
+                })
+                .unwrap()
+        };
+        let before = projects(cx);
+        assert_eq!(before.0.len(), names.len());
+
+        quit_and_start_again(&app_state, cx).await;
+        let restore = cx.spawn({
+            let app_state = app_state.clone();
+            async move |mut cx| crate::restore_or_create_workspace(app_state, &mut cx).await
+        });
+        let mut most_loading = 0;
+        while !restore.is_ready() {
+            assert!(cx.executor().tick(), "the restore should go on");
+            let (projects, active) = projects(cx);
+            let Some(active) = active else { continue };
+            assert_eq!(active, project("four"));
+            let active_is_loaded = projects.contains(&(active, true));
+            let loading = projects.iter().filter(|(_, is_loaded)| !is_loaded).count();
+            if active_is_loaded {
+                most_loading = most_loading.max(loading);
+            } else {
+                assert_eq!(projects.len(), 1, "the active project comes first");
+            }
+        }
+        assert_eq!(most_loading, MAX_LOADING_PROJECTS);
+        assert_eq!(projects(cx), before);
+    }
+
     #[gpui::test]
     async fn test_quit_does_not_ask_about_an_untitled_file_without_text(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
