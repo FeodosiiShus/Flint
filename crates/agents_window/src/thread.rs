@@ -810,7 +810,7 @@ pub enum OptionSource {
     ConfigOption,
     /// The legacy `session/set_mode` modes, which have no config id.
     LegacyMode,
-    /// The legacy `session/set_model` models, which Kiro still uses.
+    /// The `session/set_model` models, which Kiro's V2 agent uses.
     LegacyModel,
 }
 
@@ -947,8 +947,8 @@ fn client_meta_for(
 struct BriefAgent {
     connection: Rc<AcpConnection>,
     initialize: schema::InitializeResponse,
-    /// Unread, but an agent whose messages nobody takes counts as gone.
-    _events: AgentEvents,
+    /// Mostly unread, but an agent whose messages nobody takes counts as gone.
+    events: AgentEvents,
 }
 
 async fn start_brief_agent(
@@ -968,7 +968,7 @@ async fn start_brief_agent(
     Ok(BriefAgent {
         connection,
         initialize,
-        _events: events,
+        events,
     })
 }
 
@@ -986,6 +986,26 @@ pub(crate) async fn delete_unloaded_session(
     sessions::request_delete(&agent.connection, &session_id).await
 }
 
+/// Why the models of an agent nobody is signed in to are not known.
+#[derive(Debug)]
+pub(crate) struct SignInRequired {
+    pub(crate) harness: Harness,
+}
+
+impl std::fmt::Display for SignInRequired {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Sign in to {} to see its models",
+            self.harness.name()
+        )
+    }
+}
+
+impl std::error::Error for SignInRequired {}
+
+/// The models `harness` offers. An error that means the user has to sign in
+/// first can be downcast to [`SignInRequired`].
 pub(crate) async fn probe_model_option(
     harness: Harness,
     command: AgentCommand,
@@ -994,6 +1014,38 @@ pub(crate) async fn probe_model_option(
     launcher: Arc<dyn AgentLauncher>,
     executor: &gpui::BackgroundExecutor,
 ) -> Result<Option<ThreadOption>> {
+    request_model_option(
+        harness,
+        command,
+        directory,
+        client_version,
+        launcher,
+        executor,
+    )
+    .await
+    .map_err(|error| {
+        if sessions::is_auth_error(&format!("{error:#}")) {
+            error.context(SignInRequired { harness })
+        } else {
+            error
+        }
+    })
+}
+
+async fn request_model_option(
+    harness: Harness,
+    command: AgentCommand,
+    directory: PathBuf,
+    client_version: String,
+    launcher: Arc<dyn AgentLauncher>,
+    executor: &gpui::BackgroundExecutor,
+) -> Result<Option<ThreadOption>> {
+    if harness == Harness::KiroCli
+        && let Some(models) =
+            kiro::list_models(&command, &directory, launcher.as_ref(), executor).await?
+    {
+        return Ok(Some(models));
+    }
     let options = StartOptions {
         harness,
         command,
@@ -1001,8 +1053,8 @@ pub(crate) async fn probe_model_option(
         model: None,
         client_version,
     };
-    let agent = start_brief_agent(&options, launcher.as_ref(), executor).await?;
-    let connection = &agent.connection;
+    let mut agent = start_brief_agent(&options, launcher.as_ref(), executor).await?;
+    let connection = agent.connection.clone();
     let raw_session: Value = connection
         .request(
             AGENT_METHOD_NAMES.session_new,
@@ -1023,17 +1075,23 @@ pub(crate) async fn probe_model_option(
     }
     if harness == Harness::KiroCli && !config_options.is_empty() {
         kiro::decorate_options(&mut options, config_options);
+        kiro::drop_unloaded_models(&mut options, config_options);
     }
     if harness == Harness::Omp {
         omp::decorate_options(&mut options);
     }
-    let model = options
+    let mut model = Ok(options
         .into_iter()
-        .find(|option| option.category == OptionCategory::Model);
+        .find(|option| option.category == OptionCategory::Model));
+    if harness == Harness::KiroCli && matches!(model, Ok(None)) {
+        model = kiro::models_to_come(&mut agent.events, &session_id, executor)
+            .await
+            .map(Some);
+    }
     let features = AgentFeatures::from_initialize(&agent.initialize);
     let cleanup = async {
         if features.delete {
-            sessions::request_delete(connection, session_id.0.as_ref()).await
+            sessions::request_delete(&connection, session_id.0.as_ref()).await
         } else if features.close {
             connection
                 .request::<_, Value>(
@@ -1056,7 +1114,7 @@ pub(crate) async fn probe_model_option(
             log::warn!("{} did not remove the session of a probe", harness.name());
         }
     }
-    Ok(model)
+    model
 }
 
 const PROBE_CLEANUP_TIME: Duration = Duration::from_secs(2);
@@ -1252,6 +1310,7 @@ pub struct AgentThread {
     _turn: Task<()>,
     _quota_fetch: Task<()>,
     _quota_timer: Task<()>,
+    _kiro_models_wait: Task<()>,
 }
 
 impl EventEmitter<ThreadEvent> for AgentThread {}
@@ -1428,6 +1487,7 @@ impl AgentThread {
             _turn: Task::ready(()),
             _quota_fetch: Task::ready(()),
             _quota_timer: Task::ready(()),
+            _kiro_models_wait: Task::ready(()),
         };
         if let Some(prompt) = prompt {
             this.push_user_message(&prompt);
@@ -3886,7 +3946,7 @@ fn with_provider_groups(mut choices: Vec<OptionChoice>) -> Vec<OptionChoice> {
     choices
 }
 
-/// Kiro's models, which it lists beside the protocol's config options.
+/// The models Kiro's V2 agent lists beside the protocol's config options.
 fn legacy_models(session: &Value) -> Option<ThreadOption> {
     let models = session.get("models")?;
     let current = models.get("currentModelId")?.as_str()?;
