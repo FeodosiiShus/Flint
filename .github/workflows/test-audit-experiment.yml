@@ -1,0 +1,22 @@
+name: Test audit experiment
+on:
+  push:
+    branches: [claude/test-base-audit]
+permissions:
+  contents: read
+concurrency:
+  group: test-audit-experiment
+  cancel-in-progress: true
+jobs:
+  reading:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-tests
+          test-environment: "true"
+      - run: python3 script/experiment/reading.py "${GITHUB_SHA:0:11}"
