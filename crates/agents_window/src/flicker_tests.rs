@@ -6,8 +6,9 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use chrono::{Duration as Age, Utc};
 use gpui::{
-    Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
-    TestAppContext, VisualTestContext, Window, div, px, size,
+    ClipboardItem, Context, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, px,
+    size,
 };
 use serde_json::{Value, json};
 
@@ -960,6 +961,45 @@ fn a_message_sent_while_a_session_opens_waits_for_it() {
         finish_load(&loads);
         settle(&mut window);
         assert_eq!(sent_and_written(&window), (Some("hi".into()), "yo".into()));
+    });
+}
+
+#[test]
+fn what_is_pasted_while_a_session_opens_goes_with_the_message() {
+    run(SEEDS, async |cx| {
+        let loads = Arc::default();
+        let (mut window, _) = with_stored_session(&loads, cx).await;
+        window
+            .cx
+            .write_to_clipboard(ClipboardItem::new_string("a long text".into()));
+        for keystroke in ["cmd-}", "cmd-v", "space"] {
+            press(&mut window.cx, keystroke);
+        }
+        let image = Image::from_bytes(ImageFormat::Png, b"a screenshot".to_vec());
+        window
+            .cx
+            .write_to_clipboard(ClipboardItem::new_image(&image));
+        for keystroke in ["cmd-v", "enter"] {
+            press(&mut window.cx, keystroke);
+        }
+        settle(&mut window);
+        finish_load(&loads);
+        settle(&mut window);
+        let prompts = requests(&window.launcher, "session/prompt");
+        let content = prompts
+            .last()
+            .and_then(|prompt| prompt["prompt"].as_array())
+            .expect("the message was sent");
+        assert!(
+            content
+                .iter()
+                .any(|block| block["text"] == "a long text [Image #1]"),
+            "{content:?}"
+        );
+        assert!(
+            content.iter().any(|block| block["type"] == "image"),
+            "{content:?}"
+        );
     });
 }
 

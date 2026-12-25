@@ -94,12 +94,15 @@ pub(crate) struct ComposerDraft {
     images: Vec<PastedImage>,
 }
 
+impl ComposerDraft {
+    pub(crate) fn new(text: String, images: Vec<PastedImage>) -> Self {
+        Self { text, images }
+    }
+}
+
 impl From<String> for ComposerDraft {
     fn from(text: String) -> Self {
-        Self {
-            text,
-            images: Vec::new(),
-        }
+        Self::new(text, Vec::new())
     }
 }
 

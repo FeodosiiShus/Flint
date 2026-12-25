@@ -27,7 +27,7 @@ mod code_blocks;
 pub(crate) mod composer;
 mod elicitation_card;
 mod format;
-mod image_paste;
+pub(crate) mod image_paste;
 mod kiro_panel;
 mod kiro_tools;
 mod links;

@@ -35,11 +35,11 @@ use git_ui_core::worktree_dialog::{
 };
 use gpui::{
     Anchor, AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, AsyncApp,
-    BorrowAppContext as _, Context, Corners, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, Global, KeyContext, KeyDownEvent, MouseButton, MouseUpEvent,
-    PathPromptOptions, Pixels, PromptLevel, Render, SharedString, StyleRefinement, Subscription,
-    Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowControlArea, WindowHandle,
-    WindowId, WindowOptions, actions, deferred, point, px, size,
+    BorrowAppContext as _, ClipboardEntry, Context, Corners, DragMoveEvent, Empty, Entity,
+    EntityId, EventEmitter, FocusHandle, Focusable, Global, KeyContext, KeyDownEvent, Modifiers,
+    MouseButton, MouseUpEvent, PathPromptOptions, Pixels, PromptLevel, Render, SharedString,
+    StyleRefinement, Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds,
+    WindowControlArea, WindowHandle, WindowId, WindowOptions, actions, deferred, point, px, size,
 };
 use picker::Picker;
 use theme::ActiveTheme as _;
@@ -76,6 +76,7 @@ use thread::{
 };
 use thread_store::{ModelCatalog, ThreadId, ThreadMetadata, ThreadStore, WindowState};
 use thread_view::composer::ComposerDraft;
+use thread_view::image_paste::{PastedImage, image_marker, next_image_number};
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
 use thread_view::{KnownCounts, ThreadView};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
@@ -775,6 +776,8 @@ pub struct AgentsWindow {
     active_session: Option<ThreadId>,
     session_load: Option<SessionLoad>,
     early_enter: Option<EarlyEnter>,
+    /// The images pasted in sessions that had no composer yet.
+    early_images: HashMap<ThreadId, Vec<PastedImage>>,
     held_content: Option<HeldContent>,
     opening: Option<Opening>,
     open_timer: Option<OpenTimer>,
@@ -998,6 +1001,7 @@ impl AgentsWindow {
             active_session: None,
             session_load: None,
             early_enter: None,
+            early_images: HashMap::new(),
             held_content: None,
             opening: None,
             open_timer: None,
@@ -2718,7 +2722,9 @@ impl AgentsWindow {
             .read(cx)
             .entry(stored.id)
             .and_then(|stored| stored.draft.clone());
+        let early_images = self.early_images.remove(&stored.id).unwrap_or_default();
         if let Some(draft) = draft {
+            let draft = ComposerDraft::new(draft, early_images.clone());
             self.restore_session_draft(stored.id, draft, window, cx);
         }
         let early_enter = self.early_enter.take_if(|enter| enter.id == stored.id);
@@ -2734,7 +2740,8 @@ impl AgentsWindow {
                 composer_area.send_or_accept_suggestion(window, cx)
             });
             if !enter.typed_after.is_empty() {
-                self.restore_session_draft(stored.id, enter.typed_after, window, cx);
+                let draft = ComposerDraft::new(enter.typed_after, early_images);
+                self.restore_session_draft(stored.id, draft, window, cx);
             }
         }
     }
@@ -2742,59 +2749,109 @@ impl AgentsWindow {
     /// Takes what the user types while the session is read, which has no composer yet: it is in
     /// the session's draft when that comes up.
     fn type_ahead(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(load) = self
-            .session_load
-            .as_ref()
-            .filter(|load| load.problem.is_none())
-        else {
-            return;
-        };
-        let (id, waits_for_rest) = (load.id, load.waits_for_rest);
-        if self.session(id).is_some() || !self.focus_handle.is_focused(window) {
-            return;
-        }
-        let Some(stored_draft) = self
-            .store
-            .read(cx)
-            .entry(id)
-            .map(|stored| stored.draft.clone().unwrap_or_default())
-        else {
-            return;
-        };
-        let has_entered = self.early_enter.is_some();
-        let mut text = match &self.early_enter {
-            Some(enter) => enter.typed_after.clone(),
-            None => stored_draft,
-        };
         let modifiers = event.keystroke.modifiers;
         let is_command = modifiers.platform || modifiers.control || modifiers.function;
         match event.keystroke.key.as_str() {
-            "enter" if modifiers.shift && !is_command => text.push('\n'),
-            "enter" if !modifiers.control && !modifiers.alt => {
-                if !has_entered && !text.trim().is_empty() {
-                    self.early_enter = Some(EarlyEnter {
-                        id,
-                        typed_after: String::new(),
-                    });
-                    text.clear();
+            "v" if modifiers == Modifiers::command() => self.paste_ahead(window, cx),
+            "enter" if modifiers.shift && !is_command => {
+                self.write_ahead(|text| text.push('\n'), window, cx)
+            }
+            "enter" if !modifiers.control && !modifiers.alt => self.enter_ahead(window, cx),
+            "backspace" if !is_command && !modifiers.alt => self.write_ahead(
+                |text| {
+                    text.pop();
+                },
+                window,
+                cx,
+            ),
+            "tab" | "escape" => {}
+            _ => {
+                if let Some(typed) = event.keystroke.key_char.as_ref().filter(|_| !is_command) {
+                    self.write_ahead(|text| text.push_str(typed), window, cx)
                 }
             }
-            "backspace" if !is_command && !modifiers.alt => {
-                text.pop();
-            }
-            "tab" | "escape" => return,
-            _ => match &event.keystroke.key_char {
-                Some(typed) if !is_command => text.push_str(typed),
-                Some(_) | None => return,
-            },
         }
-        match &mut self.early_enter {
-            Some(enter) => enter.typed_after = text,
-            None => self
-                .store
-                .update(cx, |store, cx| store.set_draft(id, text, cx)),
+    }
+
+    fn paste_ahead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.session_without_composer(window) else {
+            return;
+        };
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let mut pasted = String::new();
+        for entry in item.entries() {
+            if let ClipboardEntry::Image(image) = entry
+                && !image.bytes.is_empty()
+            {
+                let images = self.early_images.entry(id).or_default();
+                let number = next_image_number(images);
+                images.push(PastedImage {
+                    number,
+                    image: Arc::new(image.clone()),
+                });
+                pasted.push_str(&image_marker(number));
+                pasted.push(' ');
+            }
+        }
+        if pasted.is_empty() {
+            pasted = item.text().unwrap_or_default();
+        }
+        self.write_ahead(|text| text.push_str(&pasted), window, cx);
+    }
+
+    fn enter_ahead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.session_without_composer(window) else {
+            return;
+        };
+        let has_draft = self
+            .store
+            .read(cx)
+            .entry(id)
+            .is_some_and(|stored| stored.draft.is_some());
+        if self.early_enter.is_none() && has_draft {
+            self.early_enter = Some(EarlyEnter {
+                id,
+                typed_after: String::new(),
+            });
         }
         cx.stop_propagation();
+    }
+
+    /// The shown session if the keyboard is there but it is still being read.
+    fn session_without_composer(&self, window: &Window) -> Option<ThreadId> {
+        let load = self.session_load.as_ref()?;
+        (load.problem.is_none()
+            && self.session(load.id).is_none()
+            && self.focus_handle.is_focused(window))
+        .then_some(load.id)
+    }
+
+    fn write_ahead(
+        &mut self,
+        write: impl FnOnce(&mut String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.session_without_composer(window) else {
+            return;
+        };
+        if let Some(enter) = &mut self.early_enter {
+            write(&mut enter.typed_after);
+        } else {
+            self.store.update(cx, |store, cx| {
+                let draft = store.entry(id).and_then(|stored| stored.draft.clone());
+                let mut draft = draft.unwrap_or_default();
+                write(&mut draft);
+                store.set_draft(id, draft, cx);
+            });
+        }
+        cx.stop_propagation();
+        let waits_for_rest = self
+            .session_load
+            .as_ref()
+            .is_some_and(|load| load.waits_for_rest);
         if waits_for_rest {
             // Who types here does not go on to the next session.
             self.load_session(id, window, cx);
@@ -2851,14 +2908,14 @@ impl AgentsWindow {
     fn restore_session_draft(
         &mut self,
         id: ThreadId,
-        text: String,
+        draft: ComposerDraft,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(session) = self.session(id) {
             let composer_area = session.view.read(cx).composer_area.clone();
             composer_area.update(cx, |composer_area, cx| {
-                composer_area.restore_draft(ComposerDraft::from(text), window, cx)
+                composer_area.restore_draft(draft, window, cx)
             });
         }
     }
@@ -3478,7 +3535,7 @@ impl AgentsWindow {
             self.store
                 .update(cx, |store, cx| store.set_draft(id, String::new(), cx));
         } else if let Some(draft) = stored.and_then(|stored| stored.draft) {
-            self.restore_session_draft(next_id, draft, window, cx);
+            self.restore_session_draft(next_id, draft.into(), window, cx);
         }
         self.schedule_state_save(cx);
         self.sync_sidebar(cx);
@@ -5485,6 +5542,12 @@ impl Render for AgentsWindow {
             .on_action(cx.listener(Self::toggle_review))
             .on_action(cx.listener(Self::stop_turn))
             .on_key_down(cx.listener(Self::type_ahead))
+            .when(self.session_load.is_some(), |this| {
+                // The Edit menu has Paste, too.
+                this.on_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
+                    this.paste_ahead(window, cx)
+                }))
+            })
             .on_action(cx.listener(|this, _: &ToggleAgentsWindow, window, cx| {
                 this.show_code_window(window, cx)
             }))
