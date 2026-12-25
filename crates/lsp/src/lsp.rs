@@ -78,7 +78,10 @@ pub fn workspace_folder_for_uri(uri: Uri) -> WorkspaceFolder {
 
 type NotificationHandler = Box<dyn Send + FnMut(Option<RequestId>, Value, &mut AsyncApp)>;
 type PendingRespondTasks = Arc<Mutex<HashMap<RequestId, Task<()>>>>;
-type ResponseHandler = Box<dyn Send + FnOnce(Result<String, ResponseError>) -> Task<()>>;
+struct ResponseHandler {
+    method: &'static str,
+    respond: Box<dyn Send + FnOnce(Result<String, ResponseError>) -> Task<()>>,
+}
 type IoHandler = Box<dyn Send + FnMut(IoKind, &str)>;
 
 /// Kind of language server stdio given to an IO handler.
@@ -1308,6 +1311,25 @@ impl LanguageServer {
         }
     }
 
+    /// Whether the server's process can still answer.
+    pub fn is_connected(&self) -> bool {
+        self.response_handlers.lock().is_some()
+    }
+
+    /// Whether the server still owes an answer. Workspace diagnostics don't count: a server may
+    /// hold that request open for as long as it has nothing new to report.
+    pub fn has_unanswered_requests(&self) -> bool {
+        self.response_handlers
+            .lock()
+            .as_ref()
+            .is_some_and(|handlers| {
+                handlers.values().any(|handler| {
+                    handler.method
+                        != <request::WorkspaceDiagnosticRequest as request::Request>::METHOD
+                })
+            })
+    }
+
     /// Removes a request handler registers via [`Self::on_request`].
     pub fn remove_request_handler<T: request::Request>(&self) {
         self.notification_handlers.lock().remove(T::METHOD);
@@ -1554,7 +1576,7 @@ impl LanguageServer {
                 let executor = executor.clone();
                 handlers.insert(
                     RequestId::Int(id),
-                    Box::new(move |result| {
+                    ResponseHandler { method: T::METHOD, respond: Box::new(move |result| {
                         executor
                             .spawn(futures::future::lazy(move |_| {
                                 let response = match result {
@@ -1569,7 +1591,7 @@ impl LanguageServer {
                                 };
                                 tx.send(response).ok();
                             }))
-                    }),
+                    }) },
                 );
             });
 

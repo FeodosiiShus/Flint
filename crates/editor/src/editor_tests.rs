@@ -42964,6 +42964,8 @@ async fn test_inlay_hints_request_timeout(cx: &mut TestAppContext) {
                 settings.global_lsp_settings = Some(GlobalLspSettingsContent {
                     request_timeout: Some(BASE_TIMEOUT.as_secs()),
                     max_buffer_line_length: None,
+                    stop_in_background_after_minutes: None,
+                    max_slow_servers_in_background: None,
                     notifications: None,
                     semantic_token_rules: None,
                 });
@@ -43066,6 +43068,8 @@ async fn test_inlay_hints_request_timeout(cx: &mut TestAppContext) {
                 settings.global_lsp_settings = Some(GlobalLspSettingsContent {
                     request_timeout: Some(BASE_TIMEOUT.as_secs() * 4),
                     max_buffer_line_length: None,
+                    stop_in_background_after_minutes: None,
+                    max_slow_servers_in_background: None,
                     notifications: None,
                     semantic_token_rules: None,
                 });

@@ -1577,6 +1577,8 @@ fn global_lsp_content_with_timeout(timeout: u64) -> settings::GlobalLspSettingsC
     settings::GlobalLspSettingsContent {
         request_timeout: Some(timeout),
         max_buffer_line_length: Some(20_000),
+        stop_in_background_after_minutes: Some(10),
+        max_slow_servers_in_background: Some(2),
         notifications: Some(settings::LspNotificationSettingsContent {
             dismiss_timeout_ms: Some(5000),
         }),
@@ -1620,6 +1622,8 @@ fn update_global_lsp_max_buffer_line_length(cx: &mut TestAppContext) {
         settings.global_lsp_settings = Some(settings::GlobalLspSettingsContent {
             request_timeout: Some(120),
             max_buffer_line_length: Some(100),
+            stop_in_background_after_minutes: Some(10),
+            max_slow_servers_in_background: Some(2),
             notifications: Some(settings::LspNotificationSettingsContent {
                 dismiss_timeout_ms: Some(5000),
             }),
@@ -1643,6 +1647,8 @@ fn update_global_lsp_notification_timeout(cx: &mut TestAppContext) {
         settings.global_lsp_settings = Some(settings::GlobalLspSettingsContent {
             request_timeout: Some(120),
             max_buffer_line_length: Some(20_000),
+            stop_in_background_after_minutes: Some(10),
+            max_slow_servers_in_background: Some(2),
             notifications: Some(settings::LspNotificationSettingsContent {
                 dismiss_timeout_ms: Some(0),
             }),

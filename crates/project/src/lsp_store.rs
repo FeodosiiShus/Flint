@@ -20,6 +20,7 @@ mod inlay_hints;
 pub mod json_language_server_ext;
 pub mod log_store;
 pub mod lsp_ext_command;
+mod pause;
 pub mod rust_analyzer_ext;
 mod semantic_tokens;
 pub(crate) mod server_activation;
@@ -106,6 +107,7 @@ use lsp::{
 };
 use node_runtime::read_package_installed_version;
 use parking_lot::Mutex;
+pub use pause::{PauseScope, StaleDiagnostics};
 use postage::{mpsc, sink::Sink, stream::Stream, watch};
 use rand::prelude::*;
 use rpc::{
@@ -375,6 +377,11 @@ pub struct LocalLspStore {
     >,
     restricted_worktrees_tasks: HashMap<WorktreeId, (Subscription, watch::Receiver<bool>)>,
     all_language_servers_stopped: bool,
+    /// Set while the project's tab is in the background: nothing starts a server then.
+    language_servers_paused: bool,
+    /// The IDs that the paused servers get back, so that what they report replaces the
+    /// diagnostics that were kept for them.
+    paused_server_ids: HashMap<LanguageServerSeed, LanguageServerId>,
     stopped_language_servers: HashSet<LanguageServerName>,
 
     buffers_to_refresh_hash_set: HashSet<BufferId>,
@@ -598,7 +605,11 @@ impl LocalLspStore {
 
         let stderr_capture = Arc::new(Mutex::new(Some(String::new())));
 
-        let server_id = self.languages.next_language_server_id();
+        let server_id = self
+            .paused_server_ids
+            .remove(&key)
+            .filter(|server_id| !self.language_servers.contains_key(server_id))
+            .unwrap_or_else(|| self.languages.next_language_server_id());
         log::trace!(
             "attempting to start language server {:?}, path: {worktree_abs_path:?}, id: {server_id}",
             adapter.name.0
@@ -1077,26 +1088,7 @@ impl LocalLspStore {
                         this.update(cx, |this, cx| {
                             adapter.process_diagnostics(&mut params, server_id);
 
-                            this.merge_lsp_diagnostics(
-                                DiagnosticSourceKind::Pushed,
-                                vec![DocumentDiagnosticsUpdate {
-                                    server_id,
-                                    diagnostics: params,
-                                    result_id: None,
-                                    disk_based_sources: Cow::Borrowed(
-                                        &adapter.disk_based_diagnostic_sources,
-                                    ),
-                                    registration_id: None,
-                                }],
-                                |_, diagnostic, _cx| match diagnostic.source_kind {
-                                    DiagnosticSourceKind::Other | DiagnosticSourceKind::Pushed => {
-                                        adapter.retain_old_diagnostic(diagnostic)
-                                    }
-                                    DiagnosticSourceKind::Pulled => true,
-                                },
-                                cx,
-                            )
-                            .log_err();
+                            this.receive_published_diagnostics(server_id, adapter, params, cx);
                         });
                     }
                 }
@@ -3369,7 +3361,7 @@ impl LocalLspStore {
         only_register_servers: HashSet<LanguageServerSelector>,
         cx: &mut Context<LspStore>,
     ) {
-        if self.all_language_servers_stopped {
+        if self.all_language_servers_stopped || self.language_servers_paused {
             return;
         }
         let buffer = buffer_handle.read(cx);
@@ -4821,6 +4813,19 @@ pub struct LspStore {
     _maintain_buffer_languages: Task<()>,
     diagnostic_summaries:
         HashMap<WorktreeId, HashMap<Arc<RelPath>, HashMap<LanguageServerId, DiagnosticSummary>>>,
+    /// Files whose diagnostics were kept when their server was paused and that the server has
+    /// not reported since.
+    stale_diagnostic_paths: HashMap<LanguageServerId, HashSet<ProjectPath>>,
+    /// What a server published for such files before it had loaded the project.
+    held_diagnostics: HashMap<LanguageServerId, HashMap<lsp::Uri, pause::HeldDiagnostics>>,
+    /// Servers of such files that failed or have not finished for a long time.
+    unanswering_servers: HashSet<LanguageServerId>,
+    /// Resumed servers with such files that have not been idle yet.
+    loading_servers: HashSet<LanguageServerId>,
+    files_changed_at: Option<Instant>,
+    /// Since when files that change keep the servers from being paused.
+    pause_postponed_at: Option<Instant>,
+    _confirm_stale_diagnostics: Task<()>,
     pub lsp_server_capabilities: HashMap<LanguageServerId, lsp::ServerCapabilities>,
     lsp_server_initial_capabilities: HashMap<LanguageServerId, lsp::ServerCapabilities>,
     lsp_server_text_document_registrations:
@@ -5253,6 +5258,8 @@ impl LspStore {
                 workspace_pull_diagnostics_result_ids: HashMap::default(),
                 restricted_worktrees_tasks: HashMap::default(),
                 all_language_servers_stopped: false,
+                language_servers_paused: false,
+                paused_server_ids: HashMap::default(),
                 stopped_language_servers: HashSet::default(),
                 watched_manifest_filenames: ManifestProvidersStore::global(cx)
                     .manifest_file_names(),
@@ -5265,6 +5272,13 @@ impl LspStore {
             language_server_statuses: Default::default(),
             nonce: StdRng::from_os_rng().random(),
             diagnostic_summaries: HashMap::default(),
+            stale_diagnostic_paths: HashMap::default(),
+            held_diagnostics: HashMap::default(),
+            unanswering_servers: HashSet::default(),
+            loading_servers: HashSet::default(),
+            files_changed_at: None,
+            pause_postponed_at: None,
+            _confirm_stale_diagnostics: Task::ready(()),
             lsp_server_capabilities: HashMap::default(),
             lsp_server_initial_capabilities: HashMap::default(),
             lsp_server_text_document_registrations: HashMap::default(),
@@ -5378,6 +5392,7 @@ impl LspStore {
             WorktreeStoreEvent::WorktreeUpdatedEntries(worktree_id, changes) => {
                 self.invalidate_diagnostic_summaries_for_removed_entries(*worktree_id, changes, cx);
                 self.refresh_server_activation(*worktree_id, changes, cx);
+                self.note_file_changes(*worktree_id, changes, cx);
             }
             WorktreeStoreEvent::WorktreeReleased(..)
             | WorktreeStoreEvent::WorktreeOrderChanged
@@ -6797,7 +6812,7 @@ impl LspStore {
         let Some(local) = self.as_local_mut() else {
             return;
         };
-        if local.all_language_servers_stopped {
+        if local.all_language_servers_stopped || local.language_servers_paused {
             return;
         }
         let stopped_language_servers = local.stopped_language_servers.clone();
@@ -9462,7 +9477,9 @@ impl LspStore {
                 ),
                 None => diagnostics,
             };
-            lsp_store.apply_pulled_diagnostics(diagnostics, cx);
+            if !lsp_store.answers_too_early(pull.server_id, &buffer, cx) {
+                lsp_store.apply_pulled_diagnostics(diagnostics, cx);
+            }
         })
     }
 
@@ -10709,6 +10726,7 @@ impl LspStore {
                 worktree_id,
                 path: relative_path,
             };
+            self.confirm_diagnostics(server_id, &project_path, cx);
 
             let document_uri = lsp::Uri::from_file_path(abs_path)
                 .map_err(|()| anyhow!("Failed to convert buffer path {abs_path:?} to lsp Uri"))?;
@@ -13152,6 +13170,7 @@ impl LspStore {
         let logger = zlog::scoped!("format");
         if self.as_local().is_some() {
             zlog::trace!(logger => "Formatting locally");
+            let servers_ready = self.wake_language_servers(cx);
             let logger = zlog::scoped!(logger => "local");
             let buffers = buffers
                 .into_iter()
@@ -13165,6 +13184,7 @@ impl LspStore {
                 .collect::<Vec<_>>();
 
             cx.spawn(async move |lsp_store, cx| {
+                servers_ready.await;
                 let mut formattable_buffers = Vec::with_capacity(buffers.len());
 
                 for (handle, abs_path, id) in buffers {
@@ -13463,31 +13483,10 @@ impl LspStore {
                 }
             });
         }
-        local.language_server_watched_paths.remove(&server_id);
-        local
-            .diagnostics_pulls_after_disk_changes
-            .remove(&server_id);
-        local
-            .language_server_paths_watched_for_rename
-            .remove(&server_id);
-        local
-            .language_server_dynamic_registrations
-            .remove(&server_id);
-        local.initial_server_capabilities.remove(&server_id);
+        self.stale_diagnostic_paths.remove(&server_id);
+        self.held_diagnostics.remove(&server_id);
 
-        let server_state = local.language_servers.remove(&server_id);
-        self.cleanup_lsp_data(server_id);
-        let name = self
-            .language_server_statuses
-            .remove(&server_id)
-            .map(|status| status.name)
-            .or_else(|| {
-                if let Some(LanguageServerState::Running { adapter, .. }) = server_state.as_ref() {
-                    Some(adapter.name())
-                } else {
-                    None
-                }
-            });
+        let (server_state, name) = self.take_local_language_server(server_id);
 
         if let Some(name) = name {
             log::info!("stopping language server {name}");
@@ -13514,6 +13513,40 @@ impl LspStore {
             cx.emit(LspStoreEvent::LanguageServerRemoved(server_id));
         }
         Task::ready(())
+    }
+
+    /// Forgets everything about a server except for its diagnostics.
+    fn take_local_language_server(
+        &mut self,
+        server_id: LanguageServerId,
+    ) -> (Option<LanguageServerState>, Option<LanguageServerName>) {
+        let local = &mut self.local;
+        local.language_server_watched_paths.remove(&server_id);
+        local
+            .diagnostics_pulls_after_disk_changes
+            .remove(&server_id);
+        local
+            .language_server_paths_watched_for_rename
+            .remove(&server_id);
+        local
+            .language_server_dynamic_registrations
+            .remove(&server_id);
+        local.initial_server_capabilities.remove(&server_id);
+
+        let server_state = local.language_servers.remove(&server_id);
+        self.cleanup_lsp_data(server_id);
+        let name = self
+            .language_server_statuses
+            .remove(&server_id)
+            .map(|status| status.name)
+            .or_else(|| {
+                if let Some(LanguageServerState::Running { adapter, .. }) = server_state.as_ref() {
+                    Some(adapter.name())
+                } else {
+                    None
+                }
+            });
+        (server_state, name)
     }
 
     pub fn stop_all_language_servers(&mut self, cx: &mut Context<Self>) {
@@ -13557,6 +13590,7 @@ impl LspStore {
     pub fn restart_all_language_servers(&mut self, cx: &mut Context<Self>) {
         if let Some(local) = self.as_local_mut() {
             local.all_language_servers_stopped = false;
+            local.language_servers_paused = false;
         }
         // `restart_language_servers_for_buffers` with empty selectors and `clear_stopped`
         // clears `stopped_language_servers` for us.
@@ -13602,6 +13636,7 @@ impl LspStore {
             });
             cx.background_spawn(request).detach_and_log_err(cx);
         } else {
+            self.drop_diagnostics_of_failed_servers(cx);
             let (stopped_names, stop_task) = if only_restart_servers.is_empty() {
                 self.stop_local_language_servers_for_buffers(&buffers, HashSet::default(), cx)
             } else {
@@ -13789,6 +13824,33 @@ impl LspStore {
             |_, _, _| false,
             cx,
         )
+    }
+
+    fn apply_published_diagnostics(
+        &mut self,
+        server_id: LanguageServerId,
+        adapter: &CachedLspAdapter,
+        diagnostics: lsp::PublishDiagnosticsParams,
+        cx: &mut Context<Self>,
+    ) {
+        self.merge_lsp_diagnostics(
+            DiagnosticSourceKind::Pushed,
+            vec![DocumentDiagnosticsUpdate {
+                server_id,
+                diagnostics,
+                result_id: None,
+                disk_based_sources: Cow::Borrowed(&adapter.disk_based_diagnostic_sources),
+                registration_id: None,
+            }],
+            |_, diagnostic, _cx| match diagnostic.source_kind {
+                DiagnosticSourceKind::Other | DiagnosticSourceKind::Pushed => {
+                    adapter.retain_old_diagnostic(diagnostic)
+                }
+                DiagnosticSourceKind::Pulled => true,
+            },
+            cx,
+        )
+        .log_err();
     }
 
     pub fn merge_lsp_diagnostics(
