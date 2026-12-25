@@ -12291,6 +12291,135 @@ async fn test_perform_rename_falls_back_when_prepared_server_is_gone(
 }
 
 #[gpui::test]
+async fn test_perform_rename_changes_nothing_when_a_renamed_file_changed_meanwhile(
+    cx: &mut gpui::TestAppContext,
+) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/dir"),
+        json!({
+            "one.rs": "const ONE: usize = 1;\n",
+            "two.rs": "const TWO: usize = one::ONE;\n",
+            "three.rs": "const THREE: usize = 3;\n",
+        }),
+    )
+    .await;
+
+    let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let mut fake_servers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            capabilities: lsp::ServerCapabilities {
+                rename_provider: Some(lsp::OneOf::Left(true)),
+                ..lsp::ServerCapabilities::default()
+            },
+            ..FakeLspAdapter::default()
+        },
+    );
+
+    let mut buffers = Vec::new();
+    let mut handles = Vec::new();
+    for path in [
+        path!("/dir/one.rs"),
+        path!("/dir/two.rs"),
+        path!("/dir/three.rs"),
+    ] {
+        let (buffer, handle) = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(path, cx)
+            })
+            .await
+            .unwrap();
+        buffers.push(buffer);
+        handles.push(handle);
+    }
+    let fake_server = fake_servers.next().await.unwrap();
+    cx.executor().run_until_parked();
+
+    let rename_while_editing = async |edited: usize, cx: &mut gpui::TestAppContext| {
+        let (respond, response_allowed) = oneshot::channel::<()>();
+        let response_allowed = response_allowed.shared();
+        fake_server.set_request_handler::<lsp::request::Rename, _, _>(move |_, _| {
+            let response_allowed = response_allowed.clone();
+            async move {
+                response_allowed.await.ok();
+                let edit = |path: &str, start, end| {
+                    (
+                        lsp::Uri::from_file_path(path).unwrap(),
+                        vec![lsp::TextEdit::new(
+                            lsp::Range::new(
+                                lsp::Position::new(0, start),
+                                lsp::Position::new(0, end),
+                            ),
+                            "UNO".to_string(),
+                        )],
+                    )
+                };
+                Ok(Some(lsp::WorkspaceEdit {
+                    changes: Some(
+                        [
+                            edit(path!("/dir/one.rs"), 6, 9),
+                            edit(path!("/dir/two.rs"), 24, 27),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    ),
+                    ..lsp::WorkspaceEdit::default()
+                }))
+            }
+        });
+        let rename = project.update(cx, |project, cx| {
+            project.perform_rename(buffers[0].clone(), 7, "UNO".to_string(), None, cx)
+        });
+        cx.executor().run_until_parked();
+        buffers[edited].update(cx, |buffer, cx| {
+            buffer.edit([(0..0, "// changed\n")], None, cx)
+        });
+        respond.send(()).unwrap();
+        rename.await
+    };
+    let texts = |cx: &mut gpui::TestAppContext| {
+        buffers
+            .iter()
+            .map(|buffer| buffer.read_with(cx, |buffer, _| buffer.text()))
+            .collect::<Vec<_>>()
+    };
+
+    let error = rename_while_editing(1, cx).await.unwrap_err();
+    assert!(
+        error.to_string().contains("two.rs"),
+        "the error must name the changed file: {error}"
+    );
+    assert_eq!(
+        texts(cx),
+        [
+            "const ONE: usize = 1;\n",
+            "// changed\nconst TWO: usize = one::ONE;\n",
+            "const THREE: usize = 3;\n",
+        ]
+    );
+
+    buffers[1].update(cx, |buffer, cx| {
+        buffer.edit([(0.."// changed\n".len(), "")], None, cx)
+    });
+    cx.executor().run_until_parked();
+
+    rename_while_editing(2, cx).await.unwrap();
+    assert_eq!(
+        texts(cx),
+        [
+            "const UNO: usize = 1;\n",
+            "const TWO: usize = one::UNO;\n",
+            "// changed\nconst THREE: usize = 3;\n",
+        ]
+    );
+}
+
+#[gpui::test]
 async fn test_perform_rename_falls_back_when_server_unregisters_rename(
     cx: &mut gpui::TestAppContext,
 ) {

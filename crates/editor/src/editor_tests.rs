@@ -186,6 +186,7 @@ fn test_highlighted_display_rows_in_range(cx: &mut TestAppContext) {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod property_test;
+mod typing_tests;
 
 #[gpui::test]
 fn test_edit_events(cx: &mut TestAppContext) {
@@ -29252,7 +29253,7 @@ async fn test_on_type_formatting_preserves_cursor_position(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-async fn test_on_type_formatting_does_not_rewind_over_intervening_edits(cx: &mut TestAppContext) {
+async fn test_on_type_formatting_is_dropped_when_the_text_changed_meanwhile(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
     let mut cx = EditorLspTestContext::new_rust(
@@ -29292,7 +29293,7 @@ async fn test_on_type_formatting_does_not_rewind_over_intervening_edits(cx: &mut
     respond_tx.send(()).unwrap();
     cx.run_until_parked();
 
-    cx.assert_editor_state("let a = b.cxˇ;\n");
+    cx.assert_editor_state("let a = b.xˇ;\n");
 }
 
 #[gpui::test]
