@@ -185,7 +185,7 @@ impl OpenEditor {
     }
 }
 
-pub fn start_app() -> AppContext {
+fn start_app() -> AppContext {
     let platform = gpui::bench_platform(None, gpui_platform::bench_text_system());
     let mut app = BenchAppContext::without_bencher(platform);
     app.update(|cx| {
@@ -203,7 +203,7 @@ pub fn start_app() -> AppContext {
     app
 }
 
-pub fn rust_language() -> Arc<Language> {
+fn rust_language() -> Arc<Language> {
     let language = Language::new(
         grammars::load_config("rust"),
         Some(tree_sitter_rust::LANGUAGE.into()),
@@ -213,7 +213,7 @@ pub fn rust_language() -> Arc<Language> {
     Arc::new(language)
 }
 
-pub fn source_text(line_count: usize, lines_per_change: Option<usize>) -> String {
+fn source_text(line_count: usize, lines_per_change: Option<usize>) -> String {
     let mut text = String::new();
     for line_index in 0..line_count {
         let is_changed =
@@ -257,7 +257,7 @@ fn parsed_buffer(text: String, language: &Arc<Language>, app: &mut AppContext) -
     buffer
 }
 
-pub fn diff_against(
+fn diff_against(
     base_text: String,
     buffer: &Entity<Buffer>,
     app: &mut AppContext,
@@ -286,7 +286,7 @@ pub fn diff_against(
     diff
 }
 
-pub fn wait_for<Output: 'static>(task: Task<Output>, app: &AppContext) -> Output {
+fn wait_for<Output: 'static>(task: Task<Output>, app: &AppContext) -> Output {
     let output = Rc::new(RefCell::new(None));
     app.foreground_executor()
         .spawn({
