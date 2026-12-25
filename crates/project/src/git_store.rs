@@ -10971,68 +10971,87 @@ impl Repository {
         _cx: &App,
     ) -> oneshot::Receiver<Result<TreeDiff>> {
         let repository_id = self.snapshot.id;
-        self.send_job("diff_tree", None, move |repo, _cx| async move {
-            match repo {
-                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
-                    backend.diff_tree(diff_type).await
-                }
-                RepositoryState::Remote(RemoteRepositoryState { client, project_id }) => {
-                    let (is_merge, includes_worktree, base, head) = match diff_type {
-                        DiffTreeType::MergeBase { base, head } => (true, false, base, head),
-                        // Older servers ignore `includes_worktree` and use the existing fields,
-                        // so HEAD keeps this request valid as a committed-only fallback.
-                        DiffTreeType::MergeBaseWithWorktree { base } => {
-                            (true, true, base, SharedString::new_static("HEAD"))
-                        }
-                        DiffTreeType::Since { base, head } => (false, false, base, head),
-                    };
-                    let response = client
-                        .request(proto::GetTreeDiff {
-                            project_id: project_id.0,
-                            repository_id: repository_id.0,
-                            is_merge,
-                            base: base.to_string(),
-                            head: head.to_string(),
-                            includes_worktree,
-                        })
-                        .await?;
-
-                    let entries = response
-                        .entries
-                        .into_iter()
-                        .filter_map(|entry| {
-                            let status = match entry.status() {
-                                proto::tree_diff_status::Status::Added => TreeDiffStatus::Added,
-                                proto::tree_diff_status::Status::Modified => {
-                                    TreeDiffStatus::Modified {
-                                        old: git::Oid::from_str(
-                                            &entry.oid.context("missing oid").log_err()?,
-                                        )
-                                        .log_err()?,
-                                    }
-                                }
-                                proto::tree_diff_status::Status::Deleted => {
-                                    TreeDiffStatus::Deleted {
-                                        old: git::Oid::from_str(
-                                            &entry.oid.context("missing oid").log_err()?,
-                                        )
-                                        .log_err()?,
-                                    }
-                                }
-                            };
-                            Some((
-                                RepoPath::from_rel_path(
-                                    RelPath::from_unix_str(&entry.path).log_err()?,
-                                ),
-                                status,
-                            ))
-                        })
-                        .collect();
-
-                    Ok(TreeDiff { entries })
-                }
-            }
+        self.send_job("diff_tree", None, move |repo, _cx| {
+            Self::load_tree_diff(repo, repository_id, diff_type)
         })
+    }
+
+    /// The files that differ between two commits. Doesn't wait for the job queue, since commits
+    /// don't change.
+    pub fn diff_commits(&self, base: String, head: Oid, cx: &App) -> Task<Result<TreeDiff>> {
+        let repository_id = self.snapshot.id;
+        let repository_state = self.repository_state.clone();
+        let object_read_limiter = self.object_read_limiter.clone();
+        cx.background_spawn(async move {
+            let _permit = object_read_limiter.acquire_arc().await;
+            let state = repository_state.await.map_err(|err| anyhow::anyhow!(err))?;
+            let diff_type = DiffTreeType::Since {
+                base: base.into(),
+                head: head.to_string().into(),
+            };
+            Self::load_tree_diff(state, repository_id, diff_type).await
+        })
+    }
+
+    async fn load_tree_diff(
+        state: RepositoryState,
+        repository_id: RepositoryId,
+        diff_type: DiffTreeType,
+    ) -> Result<TreeDiff> {
+        match state {
+            RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                backend.diff_tree(diff_type).await
+            }
+            RepositoryState::Remote(RemoteRepositoryState { client, project_id }) => {
+                let (is_merge, includes_worktree, base, head) = match diff_type {
+                    DiffTreeType::MergeBase { base, head } => (true, false, base, head),
+                    // Older servers ignore `includes_worktree` and use the existing fields,
+                    // so HEAD keeps this request valid as a committed-only fallback.
+                    DiffTreeType::MergeBaseWithWorktree { base } => {
+                        (true, true, base, SharedString::new_static("HEAD"))
+                    }
+                    DiffTreeType::Since { base, head } => (false, false, base, head),
+                };
+                let response = client
+                    .request(proto::GetTreeDiff {
+                        project_id: project_id.0,
+                        repository_id: repository_id.0,
+                        is_merge,
+                        base: base.to_string(),
+                        head: head.to_string(),
+                        includes_worktree,
+                    })
+                    .await?;
+
+                let entries = response
+                    .entries
+                    .into_iter()
+                    .filter_map(|entry| {
+                        let status = match entry.status() {
+                            proto::tree_diff_status::Status::Added => TreeDiffStatus::Added,
+                            proto::tree_diff_status::Status::Modified => TreeDiffStatus::Modified {
+                                old: git::Oid::from_str(
+                                    &entry.oid.context("missing oid").log_err()?,
+                                )
+                                .log_err()?,
+                            },
+                            proto::tree_diff_status::Status::Deleted => TreeDiffStatus::Deleted {
+                                old: git::Oid::from_str(
+                                    &entry.oid.context("missing oid").log_err()?,
+                                )
+                                .log_err()?,
+                            },
+                        };
+                        Some((
+                            RepoPath::from_rel_path(RelPath::from_unix_str(&entry.path).log_err()?),
+                            status,
+                        ))
+                    })
+                    .collect();
+
+                Ok(TreeDiff { entries })
+            }
+        }
     }
 
     pub fn diff(&mut self, diff_type: DiffType, _cx: &App) -> oneshot::Receiver<Result<String>> {
