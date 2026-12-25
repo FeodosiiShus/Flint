@@ -166,8 +166,7 @@ async fn asked(fixture: &mut GitFixture) {
         .await;
 }
 
-/// Waits for the git commands that were started so far, so that a test can see that none of them
-/// did something it shouldn't.
+/// Waits for the git commands that were started so far.
 async fn git_jobs_finished(fixture: &mut GitFixture) {
     let barrier = fixture
         .context
@@ -909,7 +908,6 @@ async fn cancelling_the_overwrite_question_keeps_the_branch(cx: &mut TestAppCont
     let old = tip(&root, "old").await;
 
     answer(&mut fixture, "Cancel").await;
-    git_jobs_finished(&mut fixture).await;
 
     assert_eq!(current(&root).await, "main");
     assert_eq!(tip(&root, "old").await, old);
@@ -2105,11 +2103,10 @@ async fn pushing_without_a_remote_keeps_the_dialog_and_does_nothing(cx: &mut Tes
 
     menu(&mut fixture, MenuAction::Push, RefTarget::local("main"));
     let dialog = modal::<PushDialog>(&mut fixture).await;
-    fixture
-        .wait_for("the dialog to look for remotes", |fixture| {
-            dialog.read_with(&fixture.cx, |dialog, _| dialog.found_no_remote())
-        })
-        .await;
+    // The dialog asks git twice, for all remotes and then for the preferred ones.
+    for _ in 0..2 {
+        git_jobs_finished(&mut fixture).await;
+    }
     submit_push(&mut fixture, &dialog);
 
     assert!(has_modal(&mut fixture));

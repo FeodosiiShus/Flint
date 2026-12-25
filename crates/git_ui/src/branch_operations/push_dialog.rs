@@ -693,11 +693,6 @@ impl PushDialog {
     }
 
     #[cfg(test)]
-    pub(crate) fn found_no_remote(&self) -> bool {
-        matches!(self.outgoing, OutgoingCommits::NoRemote)
-    }
-
-    #[cfg(test)]
     pub(crate) fn is_force_push_prohibited(&self, cx: &App) -> bool {
         self.force_push_prohibited(cx)
     }

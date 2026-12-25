@@ -2001,11 +2001,18 @@ extra_fs_test!(extra_fs_write_count_for_path, |fs| {
     assert_eq!(fs.write_count_for_path(Path::new("/root/other.txt")), 0);
 });
 
-extra_fs_test!(extra_fs_atomic_write_creates_parents, |fs| {
-    fs.atomic_write(PathBuf::from("/root/a/b.txt"), "atomic".into())
+extra_fs_test!(extra_fs_atomic_write_needs_the_folder, |fs| {
+    let path = PathBuf::from("/root/a/b.txt");
+    assert!(
+        fs.atomic_write(path.clone(), "atomic".into())
+            .await
+            .is_err()
+    );
+    fs.create_dir(Path::new("/root/a")).await.unwrap();
+    fs.atomic_write(path.clone(), "atomic".into())
         .await
         .unwrap();
-    assert_eq!(fs.load(Path::new("/root/a/b.txt")).await.unwrap(), "atomic");
+    assert_eq!(fs.load(&path).await.unwrap(), "atomic");
 });
 
 extra_fs_test!(extra_fs_atomic_write_replaces_content, |fs| {
@@ -2153,17 +2160,19 @@ extra_fs_test!(extra_fs_create_symlink_and_read_link, |fs| {
     assert_eq!(fs.load(Path::new("/root/link")).await.unwrap(), "target");
 });
 
-extra_fs_test!(extra_fs_create_symlink_replaces_existing_link, |fs| {
+extra_fs_test!(extra_fs_create_symlink_keeps_an_existing_link, |fs| {
     fs.create_dir(Path::new("/root")).await.unwrap();
     fs.create_symlink(Path::new("/root/link"), PathBuf::from("/root/one"))
         .await
         .unwrap();
-    fs.create_symlink(Path::new("/root/link"), PathBuf::from("/root/two"))
-        .await
-        .unwrap();
+    assert!(
+        fs.create_symlink(Path::new("/root/link"), PathBuf::from("/root/two"))
+            .await
+            .is_err()
+    );
     assert_eq!(
         fs.read_link(Path::new("/root/link")).await.unwrap(),
-        PathBuf::from("/root/two")
+        PathBuf::from("/root/one")
     );
 });
 
@@ -2190,17 +2199,14 @@ extra_fs_test!(extra_fs_metadata_symlink_points_at_target, |fs| {
     assert_eq!(metadata.len, 4);
 });
 
-extra_fs_test!(extra_fs_metadata_broken_symlink_returns_none, |fs| {
+extra_fs_test!(extra_fs_metadata_describes_a_broken_symlink, |fs| {
     fs.create_dir(Path::new("/root")).await.unwrap();
     fs.create_symlink(Path::new("/root/link"), PathBuf::from("/root/missing"))
         .await
         .unwrap();
-    assert!(
-        fs.metadata(Path::new("/root/link"))
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let metadata = fs.metadata(Path::new("/root/link")).await.unwrap().unwrap();
+    assert!(metadata.is_symlink);
+    assert!(!metadata.is_dir);
 });
 
 extra_fs_test!(extra_fs_is_dir_follows_symlink, |fs| {

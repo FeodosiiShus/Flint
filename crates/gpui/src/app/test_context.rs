@@ -1369,7 +1369,7 @@ mod tests {
     }
 
     #[crate::test]
-    #[should_panic(expected = "no keyboard sends `cmd-shift-]`")]
+    #[should_panic(expected = "shift-]`: macOS reports the shifted character")]
     fn a_key_that_no_keyboard_sends_is_refused(cx: &mut TestAppContext) {
         let window = cx.add_window(|_, _| Empty).into();
         cx.simulate_keystrokes(window, "cmd-shift-]");
