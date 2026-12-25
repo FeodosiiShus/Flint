@@ -261,7 +261,7 @@ impl Timeline {
                 .into_any_element(),
             ToolCallStatus::Failed => Icon::new(IconName::XCircle)
                 .size(IconSize::Small)
-                .color(Color::Error)
+                .color(Color::Muted)
                 .into_any_element(),
             _ => Icon::new(tool_icon(tool.kind))
                 .size(IconSize::Small)
