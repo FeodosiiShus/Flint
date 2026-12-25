@@ -1088,8 +1088,28 @@ impl Editor {
         self.buffer
             .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
 
+        // Undoing the completion also takes back what it still waits for, such as an import. Those
+        // edits could not be undone any more, because the transaction they belong to is gone.
+        let (undone_tx, undone_rx) = oneshot::channel::<()>();
+        let mut undone_tx = Some(undone_tx);
+        let undo_subscription = cx.subscribe(&self.buffer, move |_, _, event, _| {
+            if let multi_buffer::Event::TransactionUndone { transaction_id } = event
+                && Some(*transaction_id) == tx_id
+                && let Some(undone_tx) = undone_tx.take()
+            {
+                undone_tx.send(()).ok();
+            }
+        });
+
         Some(cx.spawn_in(window, async move |editor, cx| {
-            let additional_edits_tx = apply_edits.await?;
+            let additional_edits_tx = {
+                let _undo_subscription = undo_subscription;
+                match future::select(undone_rx, apply_edits).await {
+                    future::Either::Left((Ok(()), _)) => return Ok(()),
+                    future::Either::Left((Err(_), apply_edits)) => apply_edits.await?,
+                    future::Either::Right((additional_edits_tx, _)) => additional_edits_tx?,
+                }
+            };
 
             if let Some((lsp_store, command)) = lsp_store.zip(command) {
                 let title = command.lsp_action.title().to_owned();
