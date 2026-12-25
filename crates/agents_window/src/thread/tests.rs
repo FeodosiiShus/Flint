@@ -4736,3 +4736,150 @@ async fn a_failed_model_change_keeps_a_newer_choice(cx: &mut TestAppContext) {
         ));
     });
 }
+
+fn quota_agent(
+    on_request: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static,
+) -> Arc<FakeLauncher> {
+    scripted_agent(
+        json!({"protocolVersion": 1, "agentCapabilities": {"quota": {}}}),
+        json!({"sessionId": "session-1"}),
+        on_request,
+    )
+}
+
+fn footer_limits(thread: &AgentThread) -> Option<Vec<(String, f32)>> {
+    let report = crate::usage::agent_usage(&thread.agent_quota.as_ref()?.pools);
+    Some(
+        report
+            .windows
+            .iter()
+            .map(|window| (window.label.to_string(), window.used_percent))
+            .collect(),
+    )
+}
+
+#[gpui::test]
+async fn an_agent_that_tells_its_limits_is_asked_for_them(cx: &mut TestAppContext) {
+    let launcher = quota_agent(|message, agent| {
+        if method(message) == Some("quota/status") {
+            agent.respond(&message["id"], json!({"pools": []}));
+        }
+    });
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "quota/status").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.features.quota, Some(true));
+        assert_eq!(footer_limits(thread), Some(Vec::new()));
+    });
+
+    launcher.agent().send(json!({"jsonrpc": "2.0", "method": "quota/status_update",
+        "params": {"pools": crate::usage::tests::claude_pools()}}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            footer_limits(thread),
+            Some(vec![("5h".to_string(), 2.), ("Weekly".to_string(), 69.)])
+        );
+    });
+}
+
+#[gpui::test]
+async fn limits_an_agent_cannot_tell_keep_the_last_numbers(cx: &mut TestAppContext) {
+    let launcher = quota_agent(|message, agent| match method(message) {
+        Some("quota/status") => agent.fail(&message["id"], "no account"),
+        Some("session/prompt") => agent.respond(&message["id"], json!({"stopReason": "end_turn"})),
+        _ => {}
+    });
+    let thread = start_harness(Harness::Codex, &launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(footer_limits(thread), Some(Vec::new()));
+    });
+    launcher.agent().send(json!({"jsonrpc": "2.0", "method": "quota/status_update",
+        "params": {"pools": crate::usage::tests::claude_pools()}}));
+    thread.update(cx, |thread, cx| thread.send("go".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "quota/status").len(), 2);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(footer_limits(thread).map(|limits| limits.len()), Some(2));
+        assert!(thread.agent_quota.as_ref().unwrap().is_stale);
+    });
+}
+
+#[gpui::test]
+async fn limits_that_did_not_change_draw_nothing_again(cx: &mut TestAppContext) {
+    let launcher = quota_agent(|message, agent| {
+        if method(message) == Some("quota/status") {
+            agent.respond(
+                &message["id"],
+                json!({"pools": crate::usage::tests::claude_pools()}),
+            );
+        }
+    });
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let notified = Rc::new(std::cell::Cell::new(0));
+    let _observation = cx.update(|cx| {
+        let notified = notified.clone();
+        cx.observe(&thread, move |_, _| notified.set(notified.get() + 1))
+    });
+    let push = |pools: Value| {
+        launcher.agent().send(json!({"jsonrpc": "2.0", "method": "quota/status_update",
+            "params": {"pools": pools}}))
+    };
+    push(crate::usage::tests::claude_pools());
+    cx.run_until_parked();
+    assert_eq!(notified.get(), 0);
+
+    let mut pools = crate::usage::tests::claude_pools();
+    pools[0]["meters"][0]["usedPercent"] = json!(3);
+    push(pools);
+    cx.run_until_parked();
+    assert_eq!(notified.get(), 1);
+}
+
+#[gpui::test]
+async fn an_older_agent_is_not_asked_for_its_limits(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    thread.read_with(cx, |thread, _| assert_eq!(thread.features.quota, None));
+    cx.run_until_parked();
+    assert!(requests(&launcher, "quota/status").is_empty());
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.features.quota, Some(false));
+        assert_eq!(thread.agent_quota, None);
+    });
+}
+
+#[gpui::test]
+async fn a_turn_that_hits_the_limit_says_so_in_plain_words(cx: &mut TestAppContext) {
+    let launcher = quota_agent(|message, agent| match method(message) {
+        Some("quota/status") => agent.respond(
+            &message["id"],
+            json!({"pools": crate::usage::tests::claude_pools()}),
+        ),
+        Some("session/prompt") => agent.send(json!({
+            "jsonrpc": "2.0", "id": message["id"], "error": {
+                "code": -32003, "message": "Quota exceeded", "data": {
+                    "poolId": "plan", "meterId": "five_hour",
+                    "resetsAt": "2099-12-25T05:50:00.000Z", "errorKind": "rate_limit",
+                    "rateLimit": {"status": "rejected", "rateLimitType": "five_hour"}}}})),
+        _ => {}
+    });
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("go".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let Some(ThreadEntry::Notice { text, is_error }) = thread.entries.last() else {
+            panic!("no notice: {:?}", summary(thread));
+        };
+        assert!(*is_error);
+        assert!(
+            text.starts_with("Claude Code reached its usage limit (5h). It resets on "),
+            "{text}"
+        );
+        assert!(!text.contains("32003") && !text.contains("rejected"), "{text}");
+    });
+}

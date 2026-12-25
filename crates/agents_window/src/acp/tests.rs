@@ -409,11 +409,13 @@ fn rpc_errors_show_their_code() {
     let error = RpcError {
         code: -32601,
         message: "nope".into(),
+        quota_exceeded: None,
     };
     assert_eq!(error.to_string(), "nope (-32601)");
     let empty = RpcError {
         code: 0,
         message: String::new(),
+        quota_exceeded: None,
     };
     assert_eq!(empty.to_string(), " (0)");
 }
@@ -535,21 +537,24 @@ fn error_responses_keep_their_code_or_read_as_internal() {
         coded.try_recv().unwrap(),
         Some(Err(RpcError {
             code: -32000,
-            message: "Authentication required".into()
+            message: "Authentication required".into(),
+            quota_exceeded: None,
         }))
     );
     assert_eq!(
         uncoded.try_recv().unwrap(),
         Some(Err(RpcError {
             code: -32603,
-            message: "no code".into()
+            message: "no code".into(),
+            quota_exceeded: None,
         }))
     );
     assert_eq!(
         odd_code.try_recv().unwrap(),
         Some(Err(RpcError {
             code: -32603,
-            message: "string code".into()
+            message: "string code".into(),
+            quota_exceeded: None,
         }))
     );
 }
@@ -1091,7 +1096,8 @@ fn acp_ext_routing_error_with_null_fails_request() {
         waiting.try_recv().unwrap(),
         Some(Err(RpcError {
             code: -32603,
-            message: "the agent reported an error".into()
+            message: "the agent reported an error".into(),
+            quota_exceeded: None,
         }))
     );
 }
@@ -1109,14 +1115,16 @@ fn acp_ext_routing_positive_and_large_error_codes_are_kept() {
         positive.try_recv().unwrap(),
         Some(Err(RpcError {
             code: 500,
-            message: "server".into()
+            message: "server".into(),
+            quota_exceeded: None,
         }))
     );
     assert_eq!(
         large.try_recv().unwrap(),
         Some(Err(RpcError {
             code: i64::MAX,
-            message: "big".into()
+            message: "big".into(),
+            quota_exceeded: None,
         }))
     );
 }
@@ -1248,7 +1256,8 @@ fn acp_ext_routing_error_code_missing_uses_internal() {
         waiting.try_recv().unwrap(),
         Some(Err(RpcError {
             code: -32603,
-            message: "boom".into()
+            message: "boom".into(),
+            quota_exceeded: None,
         }))
     );
 }

@@ -169,6 +169,9 @@ pub struct AgentFeatures {
     pub close: bool,
     pub delete: bool,
     pub rename: bool,
+    /// Whether the agent tells the limits of the account it uses. `None` until
+    /// it said what it can do.
+    pub quota: Option<bool>,
     pub auth_methods: Vec<SignIn>,
 }
 
@@ -194,6 +197,7 @@ impl AgentFeatures {
             close: sessions.close.is_some(),
             delete: sessions.delete.is_some(),
             rename: sessions.title.is_some(),
+            quota: Some(capabilities.quota.is_some()),
             auth_methods: response
                 .auth_methods
                 .iter()
