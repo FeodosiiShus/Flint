@@ -3259,6 +3259,7 @@ impl Project {
             new_name,
             push_to_history,
             language_server_id,
+            open_buffer_versions: OpenBufferVersions::new(self.buffer_store.read(cx), cx),
         };
         if let Some(server_id) = request.language_server_id {
             let server_is_capable = !self.is_local()

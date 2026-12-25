@@ -655,19 +655,25 @@ mod tests {
                 "query should return multiple matches"
             );
             assert_eq!(picker.delegate.selected_index, 0);
+        });
 
-            let first_match = picker
-                .delegate
-                .matches
-                .first()
-                .expect("query should produce at least one match");
-            let selected_match = picker
-                .delegate
-                .matches
-                .get(picker.delegate.selected_index)
-                .expect("selected index should point to a match");
+        picker.update_in(cx, |picker, window, cx| {
+            picker.update_matches("rust".to_string(), window, cx)
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
 
-            assert_eq!(selected_match.candidate_id, first_match.candidate_id);
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<LanguageSelector>(cx).is_none());
+        });
+        editor.read_with(cx, |editor, cx| {
+            let buffer = editor.active_buffer(cx).unwrap().read(cx);
+            assert_eq!(buffer.language().unwrap().name().as_ref(), "Rust");
+            assert!(
+                !buffer.content_language_detection_enabled(),
+                "detection must not replace the chosen language"
+            );
         });
     }
 }

@@ -39,6 +39,8 @@ pub struct LanguageRegistry {
     language_server_download_dir: Option<Arc<Path>>,
     executor: BackgroundExecutor,
     lsp_binary_status_tx: ServerStatusSender,
+    #[cfg(any(test, feature = "test-support"))]
+    name_or_extension_lookups: std::sync::atomic::AtomicUsize,
 }
 
 struct LanguageRegistryState {
@@ -141,6 +143,8 @@ impl LanguageRegistry {
             }),
             language_server_download_dir: None,
             lsp_binary_status_tx: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            name_or_extension_lookups: Default::default(),
             executor,
         };
         this.add(PLAIN_TEXT.clone());
@@ -672,6 +676,9 @@ impl LanguageRegistry {
         self: &Arc<Self>,
         string: &str,
     ) -> impl Future<Output = Result<Arc<Language>>> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.name_or_extension_lookups
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let language_id = self
             .state
             .read()
@@ -679,6 +686,12 @@ impl LanguageRegistry {
             .find_by_name_or_extension(string);
         let rx = self.get_or_load_language(language_id);
         async move { rx.await? }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn name_or_extension_lookups(&self) -> usize {
+        self.name_or_extension_lookups
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn is_highlight_only(&self, name: &LanguageName) -> bool {
