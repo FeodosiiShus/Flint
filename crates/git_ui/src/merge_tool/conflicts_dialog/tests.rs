@@ -1141,12 +1141,15 @@ async fn merge_tool_resolve_all_keeps_hand_edited_content_of_files_without_a_bas
 async fn merge_tool_symlink_conflicts_are_not_merged_through_the_link(cx: &mut TestAppContext) {
     let mut harness = open_harness(&[conflict("link", "a.txt", "c.txt", "b.txt")], cx).await;
     replace_working_file(&mut harness, path!("/project/target.txt"), "kept\n").await;
+    let link = Path::new(path!("/project/link"));
     harness
         .fs
-        .create_symlink(
-            Path::new(path!("/project/link")),
-            PathBuf::from(path!("/project/target.txt")),
-        )
+        .remove_file(link, Default::default())
+        .await
+        .expect("the file makes room for the symlink");
+    harness
+        .fs
+        .create_symlink(link, PathBuf::from(path!("/project/target.txt")))
         .await
         .expect("the symlink should be created");
     harness.cx.run_until_parked();

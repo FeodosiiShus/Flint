@@ -9,7 +9,7 @@ use slotmap::{KeyData, SlotMap};
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::time::Instant;
-use util::maybe;
+use util::{ResultExt as _, maybe};
 
 use anyhow::{Context as _, Result};
 use futures::stream::iter;
@@ -836,6 +836,21 @@ fn read_dir_entries(path: PathBuf) -> Result<impl Send + Iterator<Item = Result<
     }))
 }
 
+/// Whether two existing paths lead to one file, also through links or, where the case of names
+/// doesn't matter, with another spelling.
+async fn is_same_file(first: &Path, second: &Path) -> Result<bool> {
+    let first_metadata = smol::fs::metadata(first).await?;
+    let Ok(second_metadata) = smol::fs::metadata(second).await else {
+        return Ok(false);
+    };
+    #[cfg(unix)]
+    let is_same = first_metadata.dev() == second_metadata.dev()
+        && first_metadata.ino() == second_metadata.ino();
+    #[cfg(not(unix))]
+    let is_same = smol::fs::canonicalize(first).await? == smol::fs::canonicalize(second).await?;
+    Ok(first_metadata.is_file() && second_metadata.is_file() && is_same)
+}
+
 #[async_trait::async_trait]
 impl Fs for RealFs {
     async fn create_dir(&self, path: &Path) -> Result<()> {
@@ -911,6 +926,11 @@ impl Fs for RealFs {
             } else {
                 anyhow::bail!("{target:?} already exists");
             }
+        }
+
+        // Copying opens the target first, which would empty the source as well.
+        if is_same_file(source, target).await? {
+            return Ok(());
         }
 
         smol::fs::copy(source, target).await?;
@@ -1844,6 +1864,23 @@ impl FakeFsState {
             .0)
     }
 
+    /// Where the content goes when `path` is opened for writing: behind the links it leads
+    /// through, even if there is nothing at their end yet.
+    fn write_target(&mut self, path: &Path) -> Result<PathBuf> {
+        const MAXIMUM_LINKS: usize = 40;
+        let mut path = normalize_path(path);
+        for _ in 0..MAXIMUM_LINKS {
+            let Some((FakeFsEntry::Symlink { target }, canonical_path)) =
+                self.try_entry(&path, false)
+            else {
+                return Ok(path);
+            };
+            let folder = canonical_path.parent().context("a link has a folder")?;
+            path = normalize_path(&folder.join(target));
+        }
+        anyhow::bail!("too many levels of symbolic links: {path:?}")
+    }
+
     fn write_path<Fn, T>(&mut self, path: &Path, callback: Fn) -> Result<T>
     where
         Fn: FnOnce(btree_map::Entry<String, FakeFsEntry>) -> Result<T>,
@@ -2156,6 +2193,14 @@ impl FakeFs {
                             if recreate_inode {
                                 *inode = new_inode;
                             }
+                        } else if recreate_inode && e.get().is_symlink() {
+                            e.insert(FakeFsEntry::File {
+                                inode: new_inode,
+                                mtime: new_mtime,
+                                len: new_len,
+                                content: new_content,
+                                git_dir_path: None,
+                            });
                         } else {
                             anyhow::bail!("not a file")
                         }
@@ -3261,6 +3306,9 @@ impl FakeFs {
         let base_name = path.file_name().context("cannot remove the root")?;
 
         let mut state = self.state.lock();
+        if options.ignore_if_not_exists && state.try_entry(parent_path, true).is_none() {
+            return Ok(None);
+        }
         let parent_entry = state.entry(parent_path)?;
         let entry = parent_entry
             .dir_entries(parent_path)?
@@ -3275,7 +3323,8 @@ impl FakeFs {
                 None
             }
             btree_map::Entry::Occupied(mut entry) => {
-                {
+                // `remove_dir_all` removes a link to a folder and leaves the folder alone.
+                if !(options.recursive && entry.get().is_symlink()) {
                     let children = entry.get_mut().dir_entries(&path)?;
                     if !options.recursive && !children.is_empty() {
                         anyhow::bail!("{path:?} is not empty");
@@ -3301,6 +3350,9 @@ impl FakeFs {
         let parent_path = path.parent().context("cannot remove the root")?;
         let base_name = path.file_name().unwrap();
         let mut state = self.state.lock();
+        if options.ignore_if_not_exists && state.try_entry(parent_path, true).is_none() {
+            return Ok(None);
+        }
         let parent_entry = state.entry(parent_path)?;
         let entry = parent_entry
             .dir_entries(parent_path)?
@@ -3432,7 +3484,11 @@ impl Fs for FakeFs {
                     }
                 });
                 Ok(())
-            })?
+            })?;
+            anyhow::ensure!(
+                matches!(state.entry(&cur_path)?, FakeFsEntry::Dir { .. }),
+                "not a directory: {cur_path:?}"
+            );
         }
 
         self.state.lock().emit_event(created_dirs);
@@ -3452,8 +3508,17 @@ impl Fs for FakeFs {
             git_dir_path: None,
         };
         let mut kind = Some(PathEventKind::Created);
+        let target = if options.overwrite || options.ignore_if_exists {
+            state.write_target(path)?
+        } else {
+            normalize_path(path)
+        };
+        let path = target.as_path();
         state.write_path(path, |entry| {
             match entry {
+                btree_map::Entry::Occupied(e) if matches!(e.get(), FakeFsEntry::Dir { .. }) => {
+                    anyhow::bail!("is a directory: {path:?}")
+                }
                 btree_map::Entry::Occupied(mut e) => {
                     if options.overwrite {
                         kind = Some(PathEventKind::Changed);
@@ -3475,18 +3540,15 @@ impl Fs for FakeFs {
     async fn create_symlink(&self, path: &Path, target: PathBuf) -> Result<()> {
         let mut state = self.state.lock();
         let file = FakeFsEntry::Symlink { target };
-        state
-            .write_path(path.as_ref(), move |e| match e {
-                btree_map::Entry::Vacant(e) => {
-                    e.insert(file);
-                    Ok(())
-                }
-                btree_map::Entry::Occupied(mut e) => {
-                    *e.get_mut() = file;
-                    Ok(())
-                }
-            })
-            .unwrap();
+        state.write_path(path.as_ref(), move |e| match e {
+            btree_map::Entry::Vacant(e) => {
+                e.insert(file);
+                Ok(())
+            }
+            btree_map::Entry::Occupied(_) => {
+                anyhow::bail!("path already exists: {path:?}")
+            }
+        })?;
         state.emit_event([(path, Some(PathEventKind::Created))]);
 
         Ok(())
@@ -3499,6 +3561,7 @@ impl Fs for FakeFs {
     ) -> Result<()> {
         let mut bytes = Vec::new();
         content.read_to_end(&mut bytes).await?;
+        let path = self.state.lock().write_target(path)?;
         self.write_file_internal(path, bytes, true)?;
         Ok(())
     }
@@ -3535,57 +3598,67 @@ impl Fs for FakeFs {
         }
 
         let mut state = self.state.lock();
-        let moved_entry = state.write_path(&old_path, |e| {
-            if let btree_map::Entry::Occupied(e) = e {
-                Ok(e.get().clone())
-            } else {
-                anyhow::bail!("path does not exist: {old_path:?}")
+        let (moved_entry, old_canonical_path) = state
+            .try_entry(&old_path, false)
+            .map(|(entry, path)| (entry.clone(), path))
+            .with_context(|| format!("path does not exist: {old_path:?}"))?;
+        let new_parent = new_path.parent().context("cannot overwrite the root")?;
+        let new_name = new_path.file_name().context("cannot overwrite the root")?;
+        state.entry(new_parent)?.dir_entries(new_parent)?;
+        let new_canonical_path = state
+            .canonicalize(new_parent, true)
+            .with_context(|| format!("path does not exist: {new_parent:?}"))?
+            .join(new_name);
+        let replaced_entry = state
+            .try_entry(&new_path, false)
+            .map(|(entry, _)| entry.clone());
+
+        if let Some(replaced_entry) = replaced_entry {
+            if !options.overwrite {
+                // `RealFs` reports success without moving anything here,
+                // leaving the source in place. Removing it instead would
+                // destroy a file the caller still expects to find.
+                anyhow::ensure!(
+                    options.ignore_if_exists,
+                    "path already exists: {new_path:?}"
+                );
+                return Ok(());
             }
-        })?;
-
-        // POSIX `rename` succeeds without doing anything when both names resolve
-        // to the same file. Falling through would assign the entry onto itself
-        // and then remove it, destroying the file. The lookup above has already
-        // reported a missing source, so only an existing one reaches here.
-        if old_path == new_path {
-            return Ok(());
-        }
-
-        let mut moved = true;
-        state.write_path(&new_path, |e| {
-            match e {
-                btree_map::Entry::Occupied(mut e) => {
-                    if options.overwrite {
-                        *e.get_mut() = moved_entry;
-                    } else if options.ignore_if_exists {
-                        // `RealFs` reports success without moving anything here,
-                        // leaving the source in place. Removing it instead would
-                        // destroy a file the caller still expects to find.
-                        moved = false;
-                    } else {
-                        anyhow::bail!("path already exists: {new_path:?}");
-                    }
+            // POSIX `rename` succeeds without doing anything when both names resolve
+            // to the same file.
+            if old_canonical_path == new_canonical_path {
+                return Ok(());
+            }
+            match (&moved_entry, &replaced_entry) {
+                (FakeFsEntry::Dir { .. }, FakeFsEntry::Dir { entries, .. }) => {
+                    anyhow::ensure!(entries.is_empty(), "{new_path:?} is not empty")
                 }
-                btree_map::Entry::Vacant(e) => {
-                    e.insert(moved_entry);
+                (FakeFsEntry::Dir { .. }, _) => anyhow::bail!("not a directory: {new_path:?}"),
+                (_, FakeFsEntry::Dir { .. }) => anyhow::bail!("is a directory: {new_path:?}"),
+                _ => {}
+            }
+        }
+        anyhow::ensure!(
+            !new_canonical_path.starts_with(&old_canonical_path),
+            "cannot move {old_path:?} into itself"
+        );
+
+        // The source goes first, because the target can be a link that leads to it.
+        state.write_path(&old_canonical_path, |entry| {
+            if let btree_map::Entry::Occupied(entry) = entry {
+                entry.remove();
+            }
+            Ok(())
+        })?;
+        state.write_path(&new_canonical_path, |entry| {
+            match entry {
+                btree_map::Entry::Occupied(mut entry) => *entry.get_mut() = moved_entry,
+                btree_map::Entry::Vacant(entry) => {
+                    entry.insert(moved_entry);
                 }
             }
             Ok(())
         })?;
-
-        if !moved {
-            return Ok(());
-        }
-
-        state
-            .write_path(&old_path, |e| {
-                if let btree_map::Entry::Occupied(e) = e {
-                    Ok(e.remove())
-                } else {
-                    unreachable!()
-                }
-            })
-            .unwrap();
 
         state.emit_event([
             (old_path, Some(PathEventKind::Removed)),
@@ -3598,8 +3671,12 @@ impl Fs for FakeFs {
         self.simulate_random_delay().await;
 
         let source = normalize_path(source);
-        let target = normalize_path(target);
         let mut state = self.state.lock();
+        if !options.overwrite && state.try_entry(target, true).is_some() {
+            anyhow::ensure!(options.ignore_if_exists, "{target:?} already exists");
+            return Ok(());
+        }
+        let target = state.write_target(target)?;
         let mtime = state.get_and_increment_mtime();
         let new_inode = state.get_and_increment_inode();
         let source_entry = state.entry(&source)?;
@@ -3707,9 +3784,6 @@ impl Fs for FakeFs {
     async fn atomic_write(&self, path: PathBuf, data: String) -> Result<()> {
         self.simulate_random_delay().await;
         let path = normalize_path(path.as_path());
-        if let Some(path) = path.parent() {
-            self.create_dir(path).await?;
-        }
         self.write_file_internal(path, data.into_bytes(), true)?;
         Ok(())
     }
@@ -3721,6 +3795,7 @@ impl Fs for FakeFs {
         if let Some(path) = path.parent() {
             self.create_dir(path).await?;
         }
+        let path = self.state.lock().write_target(&path)?;
         self.write_file_internal(path, content.into_bytes(), false)?;
         Ok(())
     }
@@ -3731,6 +3806,7 @@ impl Fs for FakeFs {
         if let Some(path) = path.parent() {
             self.create_dir(path).await?;
         }
+        let path = self.state.lock().write_target(&path)?;
         self.write_file_internal(path, content.to_vec(), false)?;
         Ok(())
     }
@@ -3773,7 +3849,17 @@ impl Fs for FakeFs {
                 if let Some(e) = state.try_entry(&path, true).map(|e| e.0) {
                     entry = e;
                 } else {
-                    return Ok(None);
+                    // Like `RealFs`, a link that leads nowhere is described by itself.
+                    return Ok(Some(Metadata {
+                        inode: 0,
+                        mtime: MTime(UNIX_EPOCH),
+                        len: 0,
+                        is_dir: false,
+                        is_symlink,
+                        is_fifo: false,
+                        is_executable: false,
+                        is_writable: true,
+                    }));
                 }
             }
 
@@ -4002,17 +4088,94 @@ impl Fs for FakeFs {
     }
 }
 
+/// `path` without links among its folders and spelled as the disk has it, so that two ways to
+/// name a place are equal. A link at the end stays: replacing it leaves its target alone.
+async fn location_on_disk(fs: &dyn Fs, path: &Path) -> PathBuf {
+    if fs.read_link(path).await.is_err()
+        && let Ok(location) = fs.canonicalize(path).await
+    {
+        return location;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) => match fs.canonicalize(folder).await {
+            Ok(folder) => folder.join(name),
+            Err(_) => path.to_path_buf(),
+        },
+        _ => path.to_path_buf(),
+    }
+}
+
+/// A free name next to `path`, for something that takes its place or makes room for it.
+fn unused_sibling(fs: &dyn Fs, path: &Path) -> Result<PathBuf> {
+    let name = path.file_name().context("cannot replace the root")?;
+    (0..)
+        .map(|index| path.with_file_name(format!(".{}.replaced-{index}", name.to_string_lossy())))
+        .find(|candidate| !fs.path_exists(candidate))
+        .context("there is no unused name")
+}
+
+async fn remove_any(fs: &dyn Fs, path: &Path) -> Result<()> {
+    let is_folder = fs.read_link(path).await.is_err() && fs.is_dir(path).await;
+    let options = RemoveOptions {
+        recursive: true,
+        ignore_if_not_exists: true,
+    };
+    if is_folder {
+        fs.remove_dir(path, options).await
+    } else {
+        fs.remove_file(path, options).await
+    }
+}
+
+/// Copies a file, or a folder with everything in it. With `overwrite` the copy replaces what is
+/// at `target`, which stays as it was if anything goes wrong.
 pub async fn copy_recursive<'a>(
     fs: &'a dyn Fs,
     source: &'a Path,
     target: &'a Path,
     options: CopyOptions,
 ) -> Result<()> {
-    // Overwriting starts by removing the target, which would take the source with it.
+    let replaces = options.overwrite && fs.path_exists(target);
+    if !replaces {
+        return copy_items(fs, source, target, options).await;
+    }
+
+    // The source is followed if it is a link, so what counts is where it leads.
+    let source_location = fs.canonicalize(source).await?;
+    let target_location = location_on_disk(fs, target).await;
     anyhow::ensure!(
-        !(options.overwrite && source.starts_with(target)),
-        "cannot replace {target:?} with {source:?}, which is inside it"
+        !source_location.starts_with(target_location),
+        "cannot replace {target:?} with {source:?}, which is the same or inside it"
     );
+
+    // A file that is written through a link replaces the content and keeps the link.
+    if fs.is_file(source).await && fs.read_link(target).await.is_ok() && fs.is_file(target).await {
+        return fs.copy_file(source, target, options).await;
+    }
+
+    let copy = unused_sibling(fs, target)?;
+    if let Err(error) = copy_items(fs, source, &copy, CopyOptions::default()).await {
+        remove_any(fs, &copy).await.log_err();
+        return Err(error);
+    }
+    let previous = unused_sibling(fs, target)?;
+    if let Err(error) = fs.rename(target, &previous, RenameOptions::default()).await {
+        remove_any(fs, &copy).await.log_err();
+        return Err(error);
+    }
+    if let Err(error) = fs.rename(&copy, target, RenameOptions::default()).await {
+        fs.rename(&previous, target, RenameOptions::default())
+            .await
+            .with_context(|| format!("the replaced item is now at {previous:?}"))?;
+        remove_any(fs, &copy).await.log_err();
+        return Err(error);
+    }
+    remove_any(fs, &previous)
+        .await
+        .with_context(|| format!("replaced {target:?}, but could not remove {previous:?}"))
+}
+
+async fn copy_items(fs: &dyn Fs, source: &Path, target: &Path, options: CopyOptions) -> Result<()> {
     // Links inside the source are copied as links: following them would duplicate their
     // targets, fail on dangling ones and recurse forever on cycles.
     let mut items = Vec::new();
@@ -4026,40 +4189,21 @@ pub async fn copy_recursive<'a>(
         } else {
             target.join(item_relative_path)
         };
-        if kind == ItemKind::Symlink {
-            if fs.read_link(&target_item).await.is_ok()
-                || fs.metadata(&target_item).await?.is_some()
-            {
-                if options.ignore_if_exists {
-                    continue;
-                }
-                anyhow::ensure!(options.overwrite, "{target_item:?} already exists");
-                fs.remove_file(&target_item, Default::default()).await?;
+        if kind == ItemKind::File {
+            fs.copy_file(&item, &target_item, options).await?;
+            continue;
+        }
+        if fs.path_exists(&target_item) {
+            if options.ignore_if_exists {
+                continue;
             }
+            anyhow::bail!("{target_item:?} already exists");
+        }
+        if kind == ItemKind::Symlink {
             fs.create_symlink(&target_item, fs.read_link(&item).await?)
                 .await?;
-        } else if kind == ItemKind::Directory {
-            if !options.overwrite && fs.metadata(&target_item).await.is_ok_and(|m| m.is_some()) {
-                if options.ignore_if_exists {
-                    continue;
-                } else {
-                    anyhow::bail!("{target_item:?} already exists");
-                }
-            }
-            if options.overwrite {
-                let _ = fs
-                    .remove_dir(
-                        &target_item,
-                        RemoveOptions {
-                            recursive: true,
-                            ignore_if_not_exists: true,
-                        },
-                    )
-                    .await;
-            }
-            fs.create_dir(&target_item).await?;
         } else {
-            fs.copy_file(&item, &target_item, options).await?;
+            fs.create_dir(&target_item).await?;
         }
     }
     Ok(())

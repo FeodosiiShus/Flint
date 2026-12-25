@@ -12530,14 +12530,20 @@ impl Repository {
 
                         let status_task = backend.status(&changed_paths_vec);
                         let (statuses, diff_stats, staged_diff_stats, unstaged_diff_stats) =
-                            futures::future::try_join4(
+                            futures::future::join4(
                                 status_task,
                                 backend.diff_stat(DiffStatType::HeadToWorktree, &changed_paths_vec),
                                 backend.diff_stat(DiffStatType::HeadToIndex, &changed_paths_vec),
                                 backend
                                     .diff_stat(DiffStatType::IndexToWorktree, &changed_paths_vec),
                             )
-                            .await?;
+                            .await;
+                        // Handled like in `compute_snapshot`: several commands can fail for the
+                        // same reason, and whichever is first, the user is told about it once.
+                        let statuses = statuses?;
+                        let diff_stats = diff_stats.log_err().unwrap_or_default();
+                        let staged_diff_stats = staged_diff_stats.log_err().unwrap_or_default();
+                        let unstaged_diff_stats = unstaged_diff_stats.log_err().unwrap_or_default();
 
                         let diff_stats: HashMap<RepoPath, DiffStat> =
                             HashMap::from_iter(diff_stats.entries.into_iter().cloned());
@@ -14384,7 +14390,7 @@ mod tests {
     ) -> (Entity<Project>, Entity<Repository>) {
         init_test(cx);
         cx.executor().allow_parking();
-        std::fs::create_dir(directory.join("folder")).unwrap();
+        std::fs::create_dir_all(directory.join("folder")).unwrap();
         std::fs::write(directory.join("folder/b.txt"), "b\n").unwrap();
         std::fs::write(directory.join("a.txt"), "before\n").unwrap();
         run_git(directory, &["init", "-q"]);
@@ -14428,6 +14434,207 @@ mod tests {
                 .map(|entry| entry.repo_path)
                 .collect()
         })
+    }
+
+    /// Runs git through a script that adds a line with the arguments of each process to the
+    /// returned file.
+    #[cfg(unix)]
+    fn repository_logging_processes(
+        directory: &Path,
+        cx: &TestAppContext,
+    ) -> (git::repository::RealGitRepository, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let log = directory.join(".git/processes");
+        let script = directory.join(".git/counting-git");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let backend = git::repository::RealGitRepository::new(
+            &directory.join(".git"),
+            None,
+            Some(script),
+            cx.executor(),
+        )
+        .unwrap();
+        (backend, log)
+    }
+
+    #[cfg(unix)]
+    fn log_processes(
+        repository: &Entity<Repository>,
+        directory: &Path,
+        cx: &mut TestAppContext,
+    ) -> PathBuf {
+        let (backend, log) = repository_logging_processes(directory, cx);
+        let state = LocalRepositoryState {
+            fs: fs::RealFs::new(None, cx.executor()),
+            backend: Arc::new(backend),
+            environment: Arc::default(),
+        };
+        repository.update(cx, |repository, cx| {
+            let state = Task::ready(Ok(state)).shared();
+            let (job_sender, worker) = Repository::spawn_local_git_worker(state, cx);
+            repository.job_sender = job_sender;
+            repository._worker_task = worker;
+        });
+        log
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_a_failure_is_reported_once_whichever_command_fails_first(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (project, repository) = open_repository_with_unwatched_file(&root, cx).await;
+        let errors = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update({
+            let errors = errors.clone();
+            |cx| {
+                let git_store = project.read(cx).git_store().clone();
+                cx.subscribe(&git_store, move |_, event, _| {
+                    if let GitStoreEvent::IndexWriteError(error) = event {
+                        errors.borrow_mut().push(error.to_string());
+                    }
+                })
+            }
+        });
+        log_processes(&repository, &root, cx);
+        let script = root.join(".git/counting-git");
+        let scan = async |cx: &mut TestAppContext| {
+            repository
+                .update(cx, |repository, cx| {
+                    repository.schedule_scan(None, cx);
+                    repository.barrier()
+                })
+                .await
+                .unwrap();
+        };
+
+        for slow_command in ["status", "diff"] {
+            for scan_first in [true, false] {
+                let set_failing = |failing: &str| {
+                    std::fs::write(
+                        &script,
+                        format!(
+                            "#!/bin/sh\nfor argument; do\ncase \"$argument\" in\n\
+                             {slow_command}) sleep 0.2;;\nesac\ncase \"$argument\" in\n\
+                             {failing}) echo 'fatal: broken' >&2; exit 128;;\nesac\ndone\n\
+                             exec git \"$@\"\n"
+                        ),
+                    )
+                    .unwrap();
+                };
+                set_failing("status|diff");
+                if scan_first {
+                    scan(cx).await;
+                }
+                update_statuses(&repository, vec![repo_path("a.txt")], cx).await;
+                update_statuses(&repository, vec![repo_path("a.txt")], cx).await;
+                if !scan_first {
+                    scan(cx).await;
+                }
+                let reported = errors.take();
+                assert_eq!(
+                    reported.len(),
+                    1,
+                    "{slow_command} was slow, scan first: {scan_first}, {reported:?}"
+                );
+                assert!(reported[0].contains("fatal: broken"), "{reported:?}");
+
+                set_failing("nothing");
+                scan(cx).await;
+                assert!(errors.borrow().is_empty());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_git_is_not_given_long_lists_of_changed_paths(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (_project, repository) = open_repository_with_unwatched_file(&root, cx).await;
+        let log = log_processes(&repository, &root, cx);
+        std::fs::write(root.join("a.txt"), "changed\n").unwrap();
+        let mut most_paths = async |path_count: usize| {
+            let mut paths = (1..path_count)
+                .map(|index| repo_path(&format!("changed-{index}.txt")))
+                .collect::<Vec<_>>();
+            paths.push(repo_path("a.txt"));
+            std::fs::write(&log, "").unwrap();
+            update_statuses(&repository, paths, cx).await;
+            assert_eq!(listed_paths(&repository, cx), [repo_path("a.txt")]);
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .map(|arguments| arguments.matches("changed-").count())
+                .max()
+        };
+
+        assert_eq!(most_paths(5).await, Some(4));
+        for path_count in [100, 1_000] {
+            let most_paths = most_paths(path_count).await;
+            assert!(
+                most_paths.is_some_and(|count| count < 100),
+                "git was given {most_paths:?} of {path_count} paths"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_open_files_reload_their_diff_bases_together(cx: &mut TestAppContext) {
+        const FILE_COUNT: usize = 10;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("folder")).unwrap();
+        for index in 0..FILE_COUNT {
+            std::fs::write(root.join(format!("folder/{index}.txt")), "text\n").unwrap();
+        }
+        let (project, repository) = open_repository_with_unwatched_file(&root, cx).await;
+        let mut open_diffs = Vec::new();
+        for index in 0..FILE_COUNT {
+            let buffer = project
+                .update(cx, |project, cx| {
+                    project.open_local_buffer(root.join(format!("folder/{index}.txt")), cx)
+                })
+                .await
+                .unwrap();
+            let diff = project
+                .update(cx, |project, cx| {
+                    project.open_uncommitted_diff(buffer.clone(), cx)
+                })
+                .await
+                .unwrap();
+            open_diffs.push((buffer, diff));
+        }
+        let log = log_processes(&repository, &root, cx);
+
+        repository
+            .update(cx, |repository, cx| {
+                repository.reload_buffer_diff_bases(cx);
+                repository.barrier()
+            })
+            .await
+            .unwrap();
+
+        let processes = std::fs::read_to_string(&log).unwrap();
+        let read_count = processes
+            .lines()
+            .filter(|arguments| arguments.contains(" cat-file "))
+            .count();
+        assert_eq!(read_count, 2, "{processes}");
+        drop(open_diffs);
     }
 
     #[gpui::test]
@@ -14500,9 +14707,6 @@ mod tests {
     #[cfg(unix)]
     #[gpui::test]
     async fn test_revisions_of_many_files_are_loaded_together(cx: &mut TestAppContext) {
-        use git::repository::RealGitRepository;
-        use std::os::unix::fs::PermissionsExt as _;
-
         cx.executor().allow_parking();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path();
@@ -14512,19 +14716,7 @@ mod tests {
         }
         run_git(path, &["add", "-A"]);
         run_git(path, &["commit", "-q", "-m", "base"]);
-        let log = path.join(".git/processes");
-        let script = path.join(".git/counting-git");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n",
-                log.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let backend =
-            RealGitRepository::new(&path.join(".git"), None, Some(script), cx.executor()).unwrap();
+        let (backend, log) = repository_logging_processes(path, cx);
         let mut revisions = (0..20)
             .map(|index| vec![format!(":{index}.txt"), format!("HEAD:{index}.txt")])
             .collect::<Vec<_>>();

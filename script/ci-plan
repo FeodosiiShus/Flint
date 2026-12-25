@@ -46,14 +46,10 @@ SOURCE_SCANNING_PACKAGE = "ui"
 UNCHECKED_FILES = frozenset(
     {
         ".config/typos.toml",
-        ".git-blame-ignore-revs",
         ".gitignore",
-        ".mailmap",
         ".prettierrc",
-        ".rules",
         "LICENSE-APACHE",
         "LICENSE-GPL",
-        "corgi.toml",
     }
 )
 UNCHECKED_PREFIXES = (".agents/", ".claude/", ".github/", ".zed/", "script/")

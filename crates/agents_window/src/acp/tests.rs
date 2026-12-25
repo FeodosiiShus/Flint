@@ -59,6 +59,8 @@ pub(crate) struct FakeLauncher {
     pub(crate) agents: Mutex<Vec<FakeAgentHandle>>,
     pub(crate) stderr: Vec<String>,
     pub(crate) home: PathBuf,
+    /// Answers the commands of the agent's program, by their arguments.
+    pub(crate) cli: Option<Box<dyn Fn(&[String]) -> CliOutput + Send + Sync>>,
 }
 
 impl FakeLauncher {
@@ -69,6 +71,7 @@ impl FakeLauncher {
             agents: Mutex::new(Vec::new()),
             stderr: Vec::new(),
             home: PathBuf::from("/nonexistent/agents-window-test-home"),
+            cli: None,
         }
     }
 
@@ -84,6 +87,21 @@ impl FakeLauncher {
 impl AgentLauncher for FakeLauncher {
     fn home_directory(&self) -> PathBuf {
         self.home.clone()
+    }
+
+    fn run(
+        &self,
+        command: &AgentCommand,
+        _directory: &Path,
+        _limit: std::time::Duration,
+        _executor: &BackgroundExecutor,
+    ) -> futures::future::BoxFuture<'static, Result<CliOutput>> {
+        let output = self
+            .cli
+            .as_ref()
+            .map(|cli| cli(&command.arguments))
+            .context("this agent has no commands");
+        futures::future::ready(output).boxed()
     }
 
     fn launch(

@@ -68,6 +68,8 @@ To hide a tool window, click — in its header or its button in the bar. To show
 
 `⌥F12` opens the Terminal tool window, and `⌘T` opens a terminal in the editor area. While you are in a terminal, `⌘T` adds another tab next to the current one.
 
+If the folder of a terminal was deleted, for example a removed worktree, a restored or split terminal opens in the closest parent folder that still exists, and Flint tells you which one.
+
 `⌘`-click opens a link; a plain click never does. To copy a link's address, right-click it and choose Copy Link. In a program that uses the mouse itself, hold `⇧` while you right-click.
 
 "Open External Terminal" in the `+` menu and in the command palette opens the project's folder in a window of [Ghostty](https://ghostty.org), or of the macOS Terminal app if Ghostty isn't in an Applications folder.
