@@ -250,7 +250,8 @@ impl AgentThread {
 
     /// Whether the running turn was told to stop, so that what it still asks
     /// is not worth a question.
-    pub(super) fn is_stopping(&self) -> bool {
+    /// Whether the user stopped the turn that still runs.
+    pub fn is_stopping(&self) -> bool {
         self.turn.as_ref().is_some_and(RunningTurn::is_stopping)
     }
 
@@ -721,7 +722,10 @@ impl AgentThread {
         if let Some(turn) = &self.turn {
             match turn.stop {
                 StopRequest::None => {}
-                StopRequest::Asked { .. } => return,
+                StopRequest::Asked { .. } => {
+                    self.send_held_cancel();
+                    return;
+                }
                 StopRequest::Overdue => {
                     self.end_agent(cx);
                     return;
@@ -771,6 +775,7 @@ impl AgentThread {
             };
         }
         self.settle_status(cx);
+        cx.notify();
     }
 
     /// Kiro can drop a cancel that comes right after the prompt, and then runs

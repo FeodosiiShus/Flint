@@ -1001,6 +1001,7 @@ impl ComposerArea {
             ThreadStatus::Starting => format!("Starting {}…", thread.harness.name()).into(),
             ThreadStatus::Idle if thread.last_turn_failed() => "Last turn failed".into(),
             ThreadStatus::Idle => "Ready".into(),
+            ThreadStatus::Working { .. } if thread.is_stopping() => "Stopping…".into(),
             ThreadStatus::Working { since } => {
                 format!("Working {}", format_duration(since.elapsed())).into()
             }
@@ -1184,7 +1185,12 @@ impl ComposerArea {
                 format_credits(credits).into(),
             );
         }
-        trailing(FooterRank::Status, "footer-status", None, status);
+        let status_selector = if thread.is_stopping() {
+            "footer-stopping"
+        } else {
+            "footer-status"
+        };
+        trailing(FooterRank::Status, status_selector, None, status);
         parts
     }
 

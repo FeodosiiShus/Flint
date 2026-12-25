@@ -1682,6 +1682,40 @@ async fn cmd_period_stops_the_turn(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn stop_shows_at_once_while_kiro_has_not_started(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {
+                    "_meta": {"kiro": {"extensionMethods": []}}}}),
+            ),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            _ => {}
+        }
+    }));
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "footer-status");
+    assert!(!has_bounds(cx, "footer-stopping"));
+
+    cx.simulate_keystrokes("cmd-.");
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "footer-stopping");
+    assert!(requests(&launcher, "session/cancel").is_empty());
+
+    cx.simulate_keystrokes("cmd-.");
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/cancel").len(), 1);
+}
+
+#[gpui::test]
 async fn the_history_button_starts_a_new_conversation(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = idle_agent();

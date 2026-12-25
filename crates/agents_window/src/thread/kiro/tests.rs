@@ -2911,6 +2911,35 @@ async fn stop_waits_until_kiro_works_on_the_prompt(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_second_stop_does_not_wait_for_kiro_to_start(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    cx.run_until_parked();
+    assert_eq!(cancels(&launcher), 0);
+    for _ in 0..2 {
+        thread.update(cx, |thread, cx| thread.cancel(cx));
+        cx.run_until_parked();
+        assert_eq!(cancels(&launcher), 1);
+    }
+}
+
+#[gpui::test]
+async fn closing_a_session_does_not_wait_for_a_held_stop(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    let connection = thread.read_with(cx, |thread, _| {
+        std::rc::Rc::downgrade(thread.connection.as_ref().unwrap())
+    });
+    drop(thread);
+    cx.run_until_parked();
+    assert!(connection.upgrade().is_none(), "the agent ends at once");
+}
+
+#[gpui::test]
 async fn stop_does_not_wait_long_for_kiro_to_start(cx: &mut TestAppContext) {
     let launcher = kiro_agent(|_, _| {});
     let thread = start(&launcher, cx);
