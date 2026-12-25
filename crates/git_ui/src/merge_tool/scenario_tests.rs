@@ -377,9 +377,6 @@ impl Scenario {
     }
 
     async fn close(&mut self, dialog: &mut OpenConflictsDialog) {
-        // A dialog that is still writing a result ignores the button behind its progress panel.
-        self.wait_until("the dialog to finish", |_| dialog.is_idle())
-            .await;
         dialog.close();
         self.wait_until("the dialog to close", |scenario| {
             scenario.dialog_windows() == 0
@@ -1437,6 +1434,30 @@ async fn a_manual_merge_asks_before_it_replaces_hand_edits(cx: &mut TestAppConte
     scenario.close(&mut dialog).await;
     assert_eq!(disk(&root, "a.txt"), "edited while merging\n");
     assert_eq!(unmerged(&root).await, ["a.txt"]);
+}
+
+#[gpui::test]
+async fn escape_right_after_a_manual_merge_closes_the_dialog_with_the_result(
+    cx: &mut TestAppContext,
+) {
+    let (directory, root) = new_directory(cx);
+    merge_conflicts(&root, &[changed("a.txt", "base\n", "main\n", "feature\n")]).await;
+    let mut scenario = Scenario::open(cx, directory, root.clone()).await;
+    let mut dialog = scenario.show_dialog().await;
+    let dialog_window = AnyWindowHandle::from(dialog.window);
+
+    let merge_window = scenario.open_manual_merge(&mut dialog).await;
+    scenario.dispatch_in(merge_window, AcceptRight);
+    scenario.wait_until_merge_window_closes(&dialog).await;
+    press(&mut scenario, dialog_window, "escape");
+    scenario
+        .wait_until("the dialog to close", |scenario| {
+            scenario.dialog_windows() == 0
+        })
+        .await;
+    scenario.wait_until_nothing_is_unmerged().await;
+
+    assert_resolved(&root, "a.txt", "feature\n").await;
 }
 
 #[gpui::test]

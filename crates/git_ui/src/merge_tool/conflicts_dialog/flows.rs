@@ -19,7 +19,7 @@ use super::model_loading::{
     read_working_tree_text,
 };
 use super::ordering::sorted_files;
-use super::overlay::ProgressOverlay;
+use super::overlay::{CloseRequest, ProgressOverlay};
 use super::pane_titles::{TitleContext, merge_pane_titles};
 use super::state::{ModelSummary, TreeStateStrategy};
 use crate::merge_tool::dialog_window::{CloseDecision, DialogOwner, close_dialog_window};
@@ -1094,10 +1094,7 @@ impl ConflictsDialog {
             self.apply_finished_merge(file, result, remaining, window, cx);
             return;
         }
-        self.show_progress(
-            ProgressOverlay::indeterminate(messages::RESOLVING_CONFLICTS),
-            cx,
-        );
+        self.begin_check();
         let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
             let confirmed = Self::confirm_discarding_hand_edits(
@@ -1111,7 +1108,20 @@ impl ConflictsDialog {
             Self::in_window(&this, window_handle, cx, move |dialog, window, cx| {
                 match confirmed {
                     Ok(Some(_)) => {
+                        let then_close = dialog.finish_check(cx);
                         dialog.apply_finished_merge(file, result, remaining, window, cx);
+                        match then_close {
+                            Some(CloseRequest::CloseButton) => {
+                                dialog.close_button_pressed(window, cx)
+                            }
+                            Some(CloseRequest::Silent) => {
+                                dialog.silent_close_requested(window, cx);
+                            }
+                            Some(CloseRequest::AcceptAndFinish) => {
+                                dialog.accept_and_finish(window, cx)
+                            }
+                            None => {}
+                        }
                         return;
                     }
                     Ok(None) => {}
@@ -1260,7 +1270,10 @@ impl ConflictsDialog {
     }
 
     pub(super) fn close_button_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay.is_some() || !self.table_enabled() || self.closing {
+        if !self.table_enabled()
+            || self.closing
+            || self.postpones_closing(CloseRequest::CloseButton)
+        {
             return;
         }
         if !self.state.has_partially_resolved_files() {
@@ -1300,7 +1313,7 @@ impl ConflictsDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> CloseDecision {
-        if self.closing || self.overlay.is_some() {
+        if self.closing || self.postpones_closing(CloseRequest::Silent) {
             return CloseDecision::Keep;
         }
         self.do_cancel_action(window, cx);
@@ -1308,7 +1321,10 @@ impl ConflictsDialog {
     }
 
     pub(super) fn accept_and_finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay.is_some() || self.closing || !self.state.accept_and_finish_enabled() {
+        if self.closing
+            || self.postpones_closing(CloseRequest::AcceptAndFinish)
+            || !self.state.accept_and_finish_enabled()
+        {
             return;
         }
         self.begin_closing(true, window, cx);
