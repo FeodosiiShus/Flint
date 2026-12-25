@@ -253,7 +253,19 @@ impl DerefMut for Stateful<Img> {
 struct ImgState {
     frame_index: usize,
     last_frame_time: Option<Instant>,
+    next_frame: Option<Task<()>>,
     started_loading: Option<(Instant, Task<()>)>,
+}
+
+/// How long an animated image shows a frame. Like browsers, plays files that ask for practically
+/// no delay at ten frames a second.
+fn frame_duration(image: &RenderImage, frame_index: usize) -> Duration {
+    let duration = Duration::from(image.delay(frame_index));
+    if duration <= Duration::from_millis(10) {
+        Duration::from_millis(100)
+    } else {
+        duration
+    }
 }
 
 /// The image layout state between frames
@@ -291,6 +303,7 @@ impl Element for Img {
                 state.unwrap_or(ImgState {
                     frame_index: 0,
                     last_frame_time: None,
+                    next_frame: None,
                     started_loading: None,
                 })
             });
@@ -320,17 +333,24 @@ impl Element for Img {
                                 state.frame_index = state.frame_index.min(max_frame_index);
                                 if frame_count > 1 && !cx.reduce_motion() {
                                     if window.is_window_active() {
-                                        let current_time = Instant::now();
+                                        let current_time = cx.background_executor().now();
                                         if let Some(last_frame_time) = state.last_frame_time {
                                             let elapsed = current_time - last_frame_time;
-                                            let frame_duration =
-                                                Duration::from(data.delay(state.frame_index));
+                                            let duration =
+                                                frame_duration(&data, state.frame_index);
 
-                                            if elapsed >= frame_duration {
+                                            if elapsed >= duration {
                                                 state.frame_index =
                                                     (state.frame_index + 1) % frame_count;
-                                                state.last_frame_time =
-                                                    Some(current_time - (elapsed - frame_duration));
+                                                // Go on from here after a pause, such as while
+                                                // out of view, instead of catching up.
+                                                let late = elapsed - duration;
+                                                let late = if late < duration {
+                                                    late
+                                                } else {
+                                                    Duration::ZERO
+                                                };
+                                                state.last_frame_time = Some(current_time - late);
                                             }
                                         } else {
                                             state.last_frame_time = Some(current_time);
@@ -377,14 +397,6 @@ impl Element for Img {
                                     }
                                     _ => Length::Definite(image_size.height.into()),
                                 };
-                            }
-
-                            if global_id.is_some()
-                                && data.frame_count() > 1
-                                && window.is_window_active()
-                                && !cx.reduce_motion()
-                            {
-                                window.request_animation_frame();
                             }
                         }
                         Some(_err) => {
@@ -487,6 +499,18 @@ impl Element for Img {
                     if data.frame_count() == 0 {
                         return;
                     }
+                    if let Some(global_id) = global_id
+                        && data.frame_count() > 1
+                    {
+                        schedule_next_frame(
+                            global_id,
+                            &data,
+                            layout_state.frame_index,
+                            bounds,
+                            window,
+                            cx,
+                        );
+                    }
                     let new_bounds = self
                         .style
                         .object_fit
@@ -508,6 +532,40 @@ impl Element for Img {
             },
         )
     }
+}
+
+/// Redraws the image when its next frame is due, unless nobody can see it.
+fn schedule_next_frame(
+    global_id: &GlobalElementId,
+    image: &RenderImage,
+    frame_index: usize,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let visible = window.is_window_active()
+        && !cx.reduce_motion()
+        && bounds.intersects(&window.content_mask().bounds);
+    window.with_element_state::<ImgState, _>(global_id, |state, window| {
+        let mut state = state.unwrap_or(ImgState {
+            frame_index,
+            last_frame_time: None,
+            next_frame: None,
+            started_loading: None,
+        });
+        state.next_frame = visible.then(|| {
+            let shown_for = state.last_frame_time.map_or(Duration::ZERO, |shown_at| {
+                cx.background_executor().now() - shown_at
+            });
+            let remaining = frame_duration(image, frame_index).saturating_sub(shown_for);
+            let view = window.current_view();
+            window.spawn(cx, async move |cx| {
+                cx.background_executor().timer(remaining).await;
+                cx.update(|_, cx| cx.notify(view)).ok();
+            })
+        });
+        ((), state)
+    });
 }
 
 impl Styled for Img {
