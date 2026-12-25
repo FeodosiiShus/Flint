@@ -491,10 +491,10 @@ pub fn open_agents_window(
 /// Every change of the activity redraws the title bars of all code windows, so a session with
 /// nothing to clear leaves it alone.
 fn mark_visited(id: AgentActivityId, cx: &mut App) {
-    let has_completed = cx.try_global::<AgentActivity>().is_some_and(|activity| {
-        activity.session_activity(id) == Some(ActivityIndicatorKind::Completed)
-    });
-    if has_completed {
+    let has_unseen_result = cx
+        .try_global::<AgentActivity>()
+        .is_some_and(|activity| activity.has_unseen_result(id));
+    if has_unseen_result {
         cx.update_global::<AgentActivity, _>(|activity, _| activity.visit_session(id));
     }
 }
@@ -801,7 +801,7 @@ pub struct AgentsWindow {
     sidebar_width: Option<Pixels>,
     sidebar_hidden: bool,
     sidebar_presence: SurfacePresence,
-    /// Whether the hidden sidebar has a session that finished or waits for the user.
+    /// Whether the hidden sidebar has a session that finished, failed or waits for the user.
     hidden_sidebar_wants_attention: bool,
     traffic_light_y: Option<Pixels>,
     store: Entity<ThreadStore>,
@@ -2728,6 +2728,7 @@ impl AgentsWindow {
         if let Some(OpenSessionSwitcher { switcher, .. }) = &self.session_switcher {
             switcher.update(cx, |switcher, cx| switcher.refresh(&snapshot.sessions, cx));
         }
+                                | ActivityIndicatorKind::Failed
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_snapshot(snapshot, cx));
     }
@@ -4688,9 +4689,13 @@ impl AgentsWindow {
                     this.usage.update(cx, |usage, cx| usage.retry(harness, cx));
                 }
                 if stopped {
+                    let turn_failed = thread.read(cx).last_turn_failed();
                     this.watch_usage_of_live_sessions(cx);
                 }
                 if matches!(status, Some(ThreadStatus::Working { .. })) {
+                        ThreadStatus::Idle if turn_failed => {
+                            activity.session_turn_failed(activity_id)
+                        }
                     this.touch_session(id, false, cx);
                 }
                 let thread = thread.read(cx);

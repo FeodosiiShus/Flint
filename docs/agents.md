@@ -44,7 +44,9 @@ Kiro CLI loads its models from its service, so its list can take some seconds, a
 
 The sidebar lists your sessions, grouped by folder. They are still there after a restart: click one and the end of its conversation shows at once, while its agent loads the rest. A message you send meanwhile goes out when the agent is ready. Double-click a session or press `F2` to rename it.
 
-`⌘N` starts the next session with the folder and the agent of the one you were in, or with the project you just came from in the editor. If that folder was deleted, you get the one used before it. Choose others on the page if you want them.
+The mark of a session shows that its agent works, waits for your answer or failed. A check mark means that it finished while you were elsewhere. A folded folder shows the mark that needs you most.
+
+`⌘N` starts the next session with the folder and the agent of the one you were in, or with the project you just came from in the editor. If that folder was deleted, you get the one used before it. Choose others on the page if you want them. The + beside a folder in the sidebar starts a session in that folder, and asks you for another one if it was deleted.
 
 The Agents window opens the way you left it: with the same session or start page, collapsed folders and text you haven't sent. Images and messages that wait for the end of a turn are not kept. Only the session you see starts its agent; the others start when you open them.
 

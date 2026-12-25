@@ -146,6 +146,7 @@ struct ProjectHeader {
     highlight_positions: Vec<usize>,
     has_running_sessions: bool,
     waiting_session_count: usize,
+    has_failed_sessions: bool,
     has_notifications: bool,
     is_active: bool,
 }
@@ -467,6 +468,9 @@ impl AgentsSidebar {
                     .clone()
                     .filter(|session| session.status == AgentThreadStatus::WaitingForConfirmation)
                     .count(),
+                has_failed_sessions: sessions
+                    .clone()
+                    .any(|session| session.status == AgentThreadStatus::Error),
                 has_notifications: sessions
                     .clone()
                     .any(|session| session.activity == Some(ActivityIndicatorKind::Completed)),
@@ -968,14 +972,8 @@ impl AgentsSidebar {
                 .truncate()
                 .into_any_element()
         };
-        let status = if header.has_running_sessions {
-            Some((
-                "running",
-                ActivityIndicator::new(ActivityIndicatorKind::Running)
-                    .size(IconSize::XSmall)
-                    .into_any_element(),
-            ))
-        } else if header.waiting_session_count > 0 {
+        // What needs the user comes first.
+        let status = if header.waiting_session_count > 0 {
             let message = if header.waiting_session_count == 1 {
                 "1 session is waiting for you".to_string()
             } else {
@@ -1002,6 +1000,20 @@ impl AgentsSidebar {
                 Icon::new(IconName::Check)
                     .size(IconSize::XSmall)
                     .color(Color::Success)
+                    .into_any_element(),
+            ))
+        } else if header.has_failed_sessions {
+            Some((
+                "failed",
+                ActivityIndicator::new(ActivityIndicatorKind::Failed)
+                    .size(IconSize::XSmall)
+                    .into_any_element(),
+            ))
+        } else if header.has_running_sessions {
+            Some((
+                "running",
+                ActivityIndicator::new(ActivityIndicatorKind::Running)
+                    .size(IconSize::XSmall)
                     .into_any_element(),
             ))
         } else {
