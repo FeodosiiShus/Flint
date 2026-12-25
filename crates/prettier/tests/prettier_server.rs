@@ -84,6 +84,10 @@ impl Drop for ServerProcess {
 }
 
 impl ServerProcess {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the test thread has nothing else to do while the process starts"
+    )]
     fn start(project: &Path) -> Self {
         let package = project.join("node_modules/prettier");
         fs::create_dir_all(&package).unwrap();
