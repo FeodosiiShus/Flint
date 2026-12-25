@@ -1487,14 +1487,11 @@ impl AgentsWindow {
             return;
         }
         self._hibernate = cx.spawn(async move |this, cx| {
-            loop {
-                let Some(wait) = this
-                    .update(cx, |this, cx| this.hibernation_wait(cx))
-                    .ok()
-                    .flatten()
-                else {
-                    break;
-                };
+            while let Some(wait) = this
+                .update(cx, |this, cx| this.hibernation_wait(cx))
+                .ok()
+                .flatten()
+            {
                 if !wait.is_zero() {
                     cx.background_executor().timer(wait).await;
                 }
