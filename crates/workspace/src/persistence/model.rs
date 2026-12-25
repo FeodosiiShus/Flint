@@ -1,7 +1,10 @@
 use super::{SerializedAxis, SerializedWindowBounds};
 use crate::{
-    Member, Pane, PaneAxis, SerializableItemRegistry, Workspace, WorkspaceId, item::ItemHandle,
-    multi_workspace::SerializedProjectGroupState, path_list::PathList,
+    Member, Pane, PaneAxis, SerializableItemRegistry, Workspace, WorkspaceId,
+    item::{ItemHandle, UnopenedItem},
+    multi_workspace::SerializedProjectGroupState,
+    pane::UnopenedTab,
+    path_list::PathList,
 };
 use anyhow::{Context, Result};
 use async_recursion::async_recursion;
@@ -10,7 +13,7 @@ use db::sqlez::{
     bindable::{Bind, Column, StaticColumnCount},
     statement::Statement,
 };
-use gpui::{AsyncWindowContext, Entity, WeakEntity, WindowId};
+use gpui::{AppContext as _, AsyncWindowContext, Entity, WeakEntity, WindowId};
 
 use language::{Toolchain, ToolchainScope};
 use project::{
@@ -299,7 +302,9 @@ impl SerializedPaneGroup {
                     .log_err()?;
 
                 if pane
-                    .read_with(cx, |pane, _| pane.items_len() != 0)
+                    .read_with(cx, |pane, _| {
+                        pane.items_len() != 0 || !pane.unopened_tabs.is_empty()
+                    })
                     .log_err()?
                 {
                     let pane = pane.upgrade()?;
@@ -376,11 +381,24 @@ impl SerializedPane {
             .into_iter()
             .enumerate()
         {
+            let pinned = index < self.pinned_count;
+            if let Err(error) = &item_handle
+                && let Some(item) = error.downcast_ref::<UnopenedItem>()
+            {
+                pane.update(cx, |pane, cx| {
+                    pane.unopened_tabs.push(UnopenedTab {
+                        index,
+                        pinned,
+                        kind: self.children[index].kind.clone(),
+                        item_id: cx.reserve_entity::<()>().entity_id().as_u64(),
+                        item: item.clone(),
+                    });
+                })?;
+            }
             let item_handle = item_handle.log_err();
             items.push(item_handle.clone());
 
             if let Some(item_handle) = item_handle {
-                let pinned = index < self.pinned_count;
                 pane.update_in(cx, |pane, window, cx| {
                     pane.add_item(item_handle.clone(), true, true, None, window, cx);
                     if pinned {

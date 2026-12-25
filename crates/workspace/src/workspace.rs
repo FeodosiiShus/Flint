@@ -5892,6 +5892,7 @@ impl Workspace {
         match event {
             pane::Event::AddItem { item } => {
                 item.added_to_pane(self, pane.clone(), window, cx);
+                self.forget_unopened_tabs_of(item.as_ref(), cx);
                 cx.emit(Event::ItemAdded {
                     item: item.boxed_clone(),
                 });
@@ -7120,6 +7121,77 @@ impl Workspace {
             .map_err(|err| anyhow!("failed to send serializable item over channel: {err}"))
     }
 
+    /// The user has the file open now, so the next launch must not add a second tab for it.
+    fn forget_unopened_tabs_of(&self, item: &dyn ItemHandle, cx: &mut App) {
+        let Some(abs_path) = item
+            .project_path(cx)
+            .and_then(|path| self.project.read(cx).absolute_path(&path, cx))
+        else {
+            return;
+        };
+        for pane in &self.panes {
+            if !pane.read(cx).unopened_tabs.is_empty() {
+                pane.update(cx, |pane, _| {
+                    pane.unopened_tabs
+                        .retain(|tab| tab.item.abs_path != abs_path)
+                });
+            }
+        }
+    }
+
+    fn show_unopened_tabs(&mut self, cx: &mut Context<Self>) {
+        const MAX_LISTED_FILES: usize = 5;
+
+        let mut lines = Vec::new();
+        for pane in &self.panes {
+            for tab in &pane.read(cx).unopened_tabs {
+                lines.push(format!(
+                    "{}: {}",
+                    tab.item.abs_path.display(),
+                    tab.item.error
+                ));
+            }
+        }
+        if lines.is_empty() {
+            return;
+        }
+
+        let count = lines.len();
+        let mut message = if count == 1 {
+            "Could not open a file of the last session.".to_string()
+        } else {
+            format!("Could not open {count} files of the last session.")
+        };
+        for line in lines.iter().take(MAX_LISTED_FILES) {
+            message.push('\n');
+            message.push_str(line);
+        }
+        if count > MAX_LISTED_FILES {
+            message.push_str(&format!("\nand {} more", count - MAX_LISTED_FILES));
+        }
+        message.push_str("\nFlint tries again at the next start.");
+
+        struct UnopenedTabs;
+        let workspace = self.weak_handle();
+        self.show_notification(NotificationId::unique::<UnopenedTabs>(), cx, |cx| {
+            cx.new(|cx| {
+                MessageNotification::new(message, cx)
+                    .primary_message("Don't Try Again")
+                    .primary_on_click(move |window, cx| {
+                        workspace
+                            .update(cx, |workspace, cx| {
+                                for pane in &workspace.panes {
+                                    pane.update(cx, |pane, _| pane.unopened_tabs.clear());
+                                }
+                                workspace.serialize_workspace(window, cx);
+                            })
+                            .log_err();
+                        cx.emit(gpui::DismissEvent);
+                    })
+            })
+        });
+    }
+
     pub(crate) fn load_workspace(
         serialized_workspace: SerializedWorkspace,
         paths_to_open: Vec<Option<ProjectPath>>,
@@ -7165,6 +7237,20 @@ impl Workspace {
                     all_deserialized_items.push(item);
                 }
             })?;
+
+            // Only now that all panes are loaded: the new IDs can be the ones of stored items.
+            let save_tasks = workspace.update(cx, |workspace, cx| {
+                let mut save_tasks = Vec::new();
+                for pane in &workspace.panes {
+                    for tab in &pane.read(cx).unopened_tabs {
+                        save_tasks.push((tab.item.save)(tab.item_id, serialized_workspace.id, cx));
+                    }
+                }
+                save_tasks
+            })?;
+            for result in futures::future::join_all(save_tasks).await {
+                result.log_err();
+            }
 
             let opened_items = paths_to_open
                 .into_iter()
@@ -7250,12 +7336,24 @@ impl Workspace {
             // the database filling up, we delete items that haven't been loaded now.
             //
             // The items that have been loaded are stored by now, and so are the panes that show them.
-            let clean_up_tasks = workspace.update_in(cx, |_, window, cx| {
+            let clean_up_tasks = workspace.update_in(cx, |workspace, window, cx| {
+                let mut item_ids_by_kind = item_ids_by_kind
+                    .into_iter()
+                    .map(|(kind, item_ids)| (Arc::<str>::from(kind), item_ids))
+                    .collect::<HashMap<_, _>>();
+                for pane in &workspace.panes {
+                    for tab in &pane.read(cx).unopened_tabs {
+                        item_ids_by_kind
+                            .entry(tab.kind.clone())
+                            .or_default()
+                            .push(tab.item_id);
+                    }
+                }
                 item_ids_by_kind
                     .into_iter()
                     .map(|(item_kind, loaded_items)| {
                         SerializableItemRegistry::cleanup(
-                            item_kind,
+                            &item_kind,
                             serialized_workspace.id,
                             loaded_items,
                             window,
@@ -7269,9 +7367,10 @@ impl Workspace {
             futures::future::join_all(clean_up_tasks).await;
 
             workspace
-                .update_in(cx, |workspace, window, _| {
+                .update_in(cx, |workspace, window, cx| {
                     // Ensure that we mark the window as edited if we did load dirty items
                     workspace.update_window_edited(window);
+                    workspace.show_unopened_tabs(cx);
                 })
                 .ok();
 
@@ -9630,6 +9729,25 @@ fn serialize_pane_handle(
                 })
             })
             .collect::<Vec<_>>();
+
+        let mut items = items;
+        for tab in &pane.unopened_tabs {
+            let index = if tab.pinned {
+                pinned_count += 1;
+                tab.index.min(pinned_count - 1)
+            } else {
+                tab.index.clamp(pinned_count, items.len())
+            };
+            items.insert(
+                index,
+                SerializedItem {
+                    kind: tab.kind.clone(),
+                    item_id: tab.item_id,
+                    active: false,
+                    preview: false,
+                },
+            );
+        }
 
         (items, pane.has_focus(window, cx), pinned_count)
     };

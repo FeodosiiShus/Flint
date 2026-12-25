@@ -435,6 +435,40 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
     }
 }
 
+/// The error of [`SerializableItem::deserialize`] for an item that couldn't be opened, although it
+/// still exists. Its tab is kept for the next launch.
+#[derive(Clone)]
+pub struct UnopenedItem {
+    pub abs_path: PathBuf,
+    pub error: SharedString,
+    /// Stores the item under a new ID. The one it had can already belong to another item, because
+    /// every launch counts from the same number.
+    pub save: Arc<dyn Fn(ItemId, WorkspaceId, &App) -> Task<Result<()>> + Send + Sync>,
+}
+
+impl std::fmt::Debug for UnopenedItem {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("UnopenedItem")
+            .field("abs_path", &self.abs_path)
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Display for UnopenedItem {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "could not open {}: {}",
+            self.abs_path.display(),
+            self.error
+        )
+    }
+}
+
+impl std::error::Error for UnopenedItem {}
+
 pub trait SerializableItem: Item {
     fn serialized_item_kind() -> &'static str;
 
