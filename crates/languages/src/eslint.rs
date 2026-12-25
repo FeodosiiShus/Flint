@@ -1519,7 +1519,7 @@ mod extra_tests {
     use std::collections::BTreeSet;
     use std::path::MAIN_SEPARATOR;
     use std::str::FromStr as _;
-    use util::{path, rel_path::rel_path};
+    use util::path;
 
     fn version(text: &str) -> Version {
         Version::parse(text).expect("valid version")
@@ -1782,17 +1782,18 @@ mod extra_tests {
             json!({
                 ".git": {},
                 "node_modules": { "eslint": { "package.json": r#"{ "version": "9.39.5" }"# } },
-                "eslint.config.mjs": "",
-                "main.ts": "",
-                "worktrees": { "feature": { "eslint.config.mjs": "", "main.ts": "" } },
+                "worktrees": {
+                    "feature": { "eslint.config.mjs": "", "main.ts": "" },
+                    "bugfix": { "eslint.config.mjs": "", "main.ts": "" },
+                },
             }),
         )
         .await;
         let project = Project::test(
             fs.clone(),
             [
-                path!("/repository").as_ref(),
                 path!("/repository/worktrees/feature").as_ref(),
+                path!("/repository/worktrees/bugfix").as_ref(),
             ],
             cx,
         )
@@ -1823,20 +1824,20 @@ mod extra_tests {
         );
 
         let mut handles = Vec::new();
-        for folder in [path!("/repository"), path!("/repository/worktrees/feature")] {
-            // Looked up by its absolute path, the nested file would open in the repository's folder.
-            let folder_id = project.read_with(cx, |project, cx| {
-                project
-                    .worktrees(cx)
-                    .find(|worktree| worktree.read(cx).abs_path().as_ref() == Path::new(folder))
-                    .expect("both folders are open")
-                    .read(cx)
-                    .id()
-            });
+        for (folder, file) in [
+            (
+                path!("/repository/worktrees/feature"),
+                path!("/repository/worktrees/feature/main.ts"),
+            ),
+            (
+                path!("/repository/worktrees/bugfix"),
+                path!("/repository/worktrees/bugfix/main.ts"),
+            ),
+        ] {
             handles.push(
                 project
                     .update(cx, |project, cx| {
-                        project.open_buffer_with_lsp((folder_id, rel_path("main.ts")), cx)
+                        project.open_local_buffer_with_lsp(file, cx)
                     })
                     .await
                     .unwrap(),
