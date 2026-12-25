@@ -2459,6 +2459,29 @@ async fn kiro_chooses_the_start_model_once_its_options_arrive(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn kiros_only_model_so_far_is_not_its_model_list(cx: &mut TestAppContext) {
+    let options_of = |frame: &str| {
+        let options = fixture(frame)["params"]["update"]["configOptions"].clone();
+        Arc::new(Mutex::new(options))
+    };
+    let loading = options_of(fixtures::MODELS_LOADING);
+    let loaded = options_of(fixtures::MODELS_LOADED);
+    let launcher = late_options_agent(loading.clone());
+    let thread = start(&launcher, cx);
+    send_options(&launcher, &loading, cx);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.option(OptionCategory::Model).is_none());
+    });
+
+    send_options(&launcher, &loaded, cx);
+    thread.read_with(cx, |thread, _| {
+        let models = thread.option(OptionCategory::Model).expect("the models");
+        assert_eq!(models.choices.len(), 3);
+        assert_eq!(models.current, "auto");
+    });
+}
+
+#[gpui::test]
 async fn a_choice_made_before_kiros_late_options_stays(cx: &mut TestAppContext) {
     let options = Arc::new(Mutex::new(options_with_a_model()));
     let launcher = late_options_agent(options.clone());
