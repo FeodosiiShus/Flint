@@ -1,6 +1,6 @@
 use crate::{git_panel::GitStatusEntry, git_panel_settings::GitPanelSettings, git_status_icon};
 use anyhow::{Context as _, Result};
-use buffer_diff::DiffHunkSecondaryStatus;
+use buffer_diff::{BufferDiffEvent, DiffHunkSecondaryStatus};
 use editor::{
     DiffStyleControls, Direction, Editor, EditorEvent, EditorSettings, SplittableEditor,
     ToggleSplitDiff,
@@ -46,7 +46,7 @@ pub struct SoloDiffView {
     editor: Entity<SplittableEditor>,
     workspace: WeakEntity<Workspace>,
     showing_full_file: bool,
-    _settings_subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl SoloDiffView {
@@ -171,6 +171,10 @@ impl SoloDiffView {
                     cx.notify();
                 }
             });
+        let diff_subscription = cx.subscribe(&diff, |this, _, event, cx| match event {
+            BufferDiffEvent::DiffChanged(_) => this.show_new_hunks(cx),
+            BufferDiffEvent::BaseTextChanged => {}
+        });
 
         Self {
             repository,
@@ -181,7 +185,7 @@ impl SoloDiffView {
             editor,
             workspace: workspace.downgrade(),
             showing_full_file,
-            _settings_subscription: settings_subscription,
+            _subscriptions: [settings_subscription, diff_subscription],
         }
     }
 
@@ -231,6 +235,45 @@ impl SoloDiffView {
             )
             .map(|diff_hunk| diff_hunk.buffer_range.to_point(buffer))
             .collect()
+    }
+
+    /// Updates the excerpts only if a hunk is not shown yet: updating drops excerpts without hunks,
+    /// and the lines being edited have to stay when their last change is undone.
+    fn show_new_hunks(&mut self, cx: &mut Context<Self>) {
+        if self.showing_full_file {
+            return;
+        }
+        let hunks = Self::hunk_ranges(&self.buffer, &self.diff, cx);
+        let excerpts = {
+            let buffer = self.buffer.read(cx);
+            let multibuffer = self.editor.read(cx).rhs_editor().read(cx).buffer().read(cx);
+            multibuffer
+                .snapshot(cx)
+                .excerpts_for_buffer(buffer.remote_id())
+                .map(|excerpt| excerpt.context.to_point(buffer))
+                .collect::<Vec<_>>()
+        };
+        let all_are_shown = hunks.iter().all(|hunk| {
+            excerpts.iter().any(|excerpt| {
+                excerpt.start.row <= hunk.start.row && hunk.end.row <= excerpt.end.row
+            })
+        });
+        if all_are_shown {
+            return;
+        }
+
+        let context_line_count = excerpt_context_lines(cx);
+        self.editor.update(cx, |editor, cx| {
+            editor.update_excerpts_for_path(
+                PathKey::for_buffer(&self.buffer, cx),
+                self.buffer.clone(),
+                hunks,
+                context_line_count,
+                self.diff.clone(),
+                cx,
+            );
+        });
+        cx.notify();
     }
 
     fn set_showing_full_file(&mut self, showing_full_file: bool, cx: &mut Context<Self>) {
