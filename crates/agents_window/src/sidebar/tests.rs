@@ -25,6 +25,13 @@ pub(crate) struct TestWindow {
     pub(crate) cx: VisualTestContext,
 }
 
+pub(crate) fn scroll_list(sidebar: &Entity<AgentsSidebar>, distance: Pixels, cx: &mut App) {
+    sidebar.update(cx, |sidebar, cx| {
+        sidebar.list_state.scroll_by(distance);
+        cx.notify();
+    });
+}
+
 /// An agent that takes prompts and leaves them unanswered, so that its turns end when a test
 /// says so.
 pub(crate) fn silent_agent() -> Arc<FakeLauncher> {
@@ -416,7 +423,13 @@ async fn archiving_moves_to_the_nearest_session_of_the_project(cx: &mut TestAppC
 
 #[gpui::test]
 async fn the_plus_of_a_project_starts_a_session_there(cx: &mut TestAppContext) {
-    let mut window = TestWindow::new(cx);
+    let app_state = init(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code", json!({"app": {}, "lib": {}}))
+        .await;
+    let mut window = TestWindow::open(app_state, cx);
     window.add("/code/lib", "library");
     window.add("/code/app", "application");
     window.hover("agent-project-/code/lib");
@@ -520,6 +533,54 @@ async fn renaming_scrolls_to_a_row_far_down_a_folded_project(cx: &mut TestAppCon
             .expect_bounds("agents-window-sidebar")
             .contains(&editor.center())
     );
+}
+
+#[gpui::test]
+async fn the_shown_session_is_in_view_past_rows_never_drawn(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    let sessions = (0..100)
+        .map(|index| window.add("/code/app", &format!("session {index}")))
+        .collect::<Vec<_>>();
+    window.draw();
+    // Its rows come back as new ones, of which only the first are drawn.
+    window.click("agent-project-/code/app");
+    window.click("agent-project-/code/app");
+
+    // The newest is on top: one at the end of the list, and one above it.
+    for index in [0, 40] {
+        let id = sessions[index];
+        window.view.update_in(&mut window.cx, |this, window, cx| {
+            this.activate_session(Some(id), window, cx)
+        });
+        window.draw();
+        let row = window.expect_bounds(&format!("agent-session-row-{id}"));
+        let sidebar = window.expect_bounds("agents-window-sidebar");
+        assert!(
+            sidebar.contains(&row.center()),
+            "session {index} is at {row:?} in {sidebar:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_new_session_that_is_in_view_does_not_scroll_the_list(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    for index in 0..5 {
+        window.add("/code/app", &format!("application {index}"));
+    }
+    for index in 0..40 {
+        window.add("/code/lib", &format!("library {index}"));
+    }
+    window.draw();
+    let header = window.expect_bounds("agent-project-/code/lib");
+
+    let id = window.add("/code/lib", "one more");
+    window.draw();
+
+    let row = window.expect_bounds(&format!("agent-session-row-{id}"));
+    let sidebar = window.expect_bounds("agents-window-sidebar");
+    assert!(sidebar.contains(&row.center()), "the row is at {row:?}");
+    assert_eq!(window.expect_bounds("agent-project-/code/lib"), header);
 }
 
 #[gpui::test]
@@ -1351,4 +1412,22 @@ async fn a_row_first_shown_long_after_it_joined_is_simply_there(cx: &mut TestApp
     window.click(&format!("agent-session-row-{hidden}"));
     assert_ne!(window.active(), Some(joining));
     assert!(shows_fill(&mut window), "others stay as they are");
+}
+
+#[test]
+fn only_the_rows_that_moved_are_not_kept() {
+    let kept = |previous: &str, current: &str| {
+        let letters = |text: &str| text.chars().collect::<Vec<_>>();
+        let previous = letters(previous);
+        kept_items(&previous, &letters(current))
+            .into_iter()
+            .filter_map(|(index, _)| previous.get(index).copied())
+            .collect::<String>()
+    };
+    assert_eq!(kept("abcdef", "aebcdf"), "abcdf", "one row went up");
+    assert_eq!(kept("abcdef", "acdebf"), "acdef", "one row went down");
+    assert_eq!(kept("abc", "xabyc"), "abc", "rows came");
+    assert_eq!(kept("abcdef", "bf"), "bf", "rows went");
+    assert_eq!(kept("", "ab"), "");
+    assert_eq!(kept("ab", ""), "");
 }

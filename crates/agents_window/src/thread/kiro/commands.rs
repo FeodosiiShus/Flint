@@ -47,7 +47,7 @@ fn kiro_preset_id(presets: &[(SharedString, SharedString)], typed: &str) -> Stri
 pub(crate) const CLI_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long `git` may take with a checkpoint of a large folder.
 const GIT_TIMEOUT: Duration = Duration::from_secs(600);
-const APPROVE_FOR_ME: &str = "approve-for-me";
+pub(in crate::thread) const APPROVE_FOR_ME: &str = "approve-for-me";
 const ASK_FOR_APPROVAL: &str = "ask-for-approval";
 const MODEL_FALLBACK_SETTING: &str = "krn:::setting/modelFallback/";
 /// How much of a message the tangent merge quotes, as the terminal does.
@@ -802,6 +802,19 @@ pub fn memory_lines(response: &Value) -> Vec<String> {
             })
         })
         .collect()
+}
+
+/// Whether the approve-for-me preset is on in a store of permissions and takes effect.
+pub fn has_approve_for_me(store: &Value) -> bool {
+    store
+        .pointer("/read/presets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|preset| {
+            text(preset, "id").as_deref() == Some(APPROVE_FOR_ME)
+                && text(preset, "status").as_deref() == Some("applies")
+        })
 }
 
 /// Whether a `_kiro/permissions/presets/stores` answer has the
@@ -2177,7 +2190,7 @@ impl AgentThread {
                     },
                 ),
                 Some(ASK_FOR_APPROVAL) => {
-                    self.set_kiro_auto_approval(false, cx);
+                    self.set_auto_approval(false, cx);
                     self.change_kiro_preset(
                         "_kiro/permissions/presets/remove",
                         "workspace",
@@ -2190,7 +2203,8 @@ impl AgentThread {
                     );
                 }
                 Some(APPROVE_FOR_ME) => {
-                    self.set_kiro_auto_approval(true, cx);
+                    // Kiro decides now, so what it still asks about is for the user.
+                    self.set_auto_approval(false, cx);
                     self.change_kiro_preset(
                         "_kiro/permissions/presets/add",
                         "workspace",
@@ -2295,6 +2309,7 @@ impl AgentThread {
         (changed, unchanged): (String, String),
         cx: &mut Context<Self>,
     ) {
+        let is_approve_for_me = preset == APPROVE_FOR_ME;
         self.kiro_request(
             method,
             json!({
@@ -2312,6 +2327,9 @@ impl AgentThread {
                         .and_then(Value::as_str)
                         .map(|file| format!(" ({file})"))
                         .unwrap_or_default();
+                    if is_approve_for_me && let Some(store) = response.get("store") {
+                        this.set_approves_for_me(has_approve_for_me(store));
+                    }
                     this.push_notice(
                         format!("{}{file}", if was_changed { changed } else { unchanged }),
                         false,
