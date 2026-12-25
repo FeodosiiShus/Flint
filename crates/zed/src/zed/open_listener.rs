@@ -561,6 +561,17 @@ pub async fn handle_cli_connection(
                     }
                 }
 
+                // `flint` that starts the app only has to show the windows that the launch restores.
+                if arrived_during_launch
+                    && paths.is_empty()
+                    && diff_paths.is_empty()
+                    && open_behavior != cli::OpenBehavior::AlwaysNew
+                    && workspace::activate_any_workspace_window(cx).is_some()
+                {
+                    responses.send(CliResponse::Exit { status: 0 }).log_err();
+                    return;
+                }
+
                 RestoringProjects::wait_for(&paths, cx).await;
 
                 if open_behavior == cli::OpenBehavior::Default {
@@ -599,7 +610,6 @@ pub async fn handle_cli_connection(
                     app_state.clone(),
                     env,
                     cwd,
-                    arrived_during_launch,
                     cx,
                 )
                 .await;
@@ -782,17 +792,12 @@ async fn open_workspaces(
     app_state: Arc<AppState>,
     env: Option<collections::HashMap<String, String>>,
     cwd: Option<PathBuf>,
-    arrived_during_launch: bool,
     cx: &mut AsyncApp,
 ) -> Result<()> {
     if paths.is_empty()
         && diff_paths.is_empty()
         && !matches!(open_behavior, cli::OpenBehavior::AlwaysNew)
     {
-        // `flint` that starts the app only has to show the windows that the launch restores.
-        if arrived_during_launch && workspace::activate_any_workspace_window(cx).is_some() {
-            return Ok(());
-        }
         return restore_or_create_workspace(app_state, cx).await;
     }
 
@@ -2579,8 +2584,16 @@ mod tests {
                 ))
                 .unwrap();
             loop {
-                if let CliResponse::Exit { status } = handshake.responses.recv().unwrap() {
-                    return status;
+                match handshake.responses.recv().unwrap() {
+                    CliResponse::Exit { status } => return status,
+                    CliResponse::PromptOpenBehavior => handshake
+                        .requests
+                        .send(CliRequest::SetOpenBehavior {
+                            behavior: cli::CliBehaviorSetting::ExistingWindow,
+                        })
+                        .unwrap(),
+                    CliResponse::Ping | CliResponse::Stdout { .. } | CliResponse::Stderr { .. } => {
+                    }
                 }
             }
         });
