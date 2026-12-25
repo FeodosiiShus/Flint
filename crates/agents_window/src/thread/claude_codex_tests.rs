@@ -403,7 +403,9 @@ async fn ultrathink_leaves_a_higher_effort_and_other_harnesses_alone(cx: &mut Te
     assert!(requests(&launcher, "session/set_config_option").is_empty());
     thread.read_with(cx, |thread, _| assert_eq!(effort(thread), "max"));
 
-    let launcher = replaying_agent(adapter(CODEX_SESSION), turn(""), |_, _| false);
+    let mut codex = adapter(CODEX_SESSION);
+    config_option_mut(&mut codex.new_session, "mode")["currentValue"] = json!("agent-full-access");
+    let launcher = replaying_agent(codex, turn(""), |_, _| false);
     let codex = start(Harness::Codex, &launcher, Some("ultrathink about it"), cx);
     cx.run_until_parked();
     assert!(requests(&launcher, "session/set_config_option").is_empty());
@@ -1073,7 +1075,9 @@ async fn a_failed_sign_in_can_be_tried_again(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn shift_tab_steps_through_codex_collaboration_modes(cx: &mut TestAppContext) {
-    let launcher = replaying_agent(adapter(CODEX_SESSION), turn(""), |_, _| false);
+    let mut codex = adapter(CODEX_SESSION);
+    config_option_mut(&mut codex.new_session, "mode")["currentValue"] = json!("agent-full-access");
+    let launcher = replaying_agent(codex, turn(""), |_, _| false);
     let thread = start(Harness::Codex, &launcher, None, cx);
     cx.run_until_parked();
     thread.update(cx, |thread, cx| thread.cycle_mode(cx));
