@@ -1383,6 +1383,73 @@ fn simple_tree() -> Value {
     })
 }
 
+fn shown_paths(panel: &Entity<ProjectPanel>, cx: &mut VisualTestContext) -> Vec<String> {
+    panel.read_with(cx, |panel, _| {
+        panel.state.visible_entries[0]
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_unix_str().to_string())
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn writing_to_existing_files_does_not_build_the_tree_again(cx: &mut TestAppContext) {
+    let (panel, fs, cx) = open_panel_with_tree(simple_tree(), cx).await;
+    let built_tree = |panel: &Entity<ProjectPanel>, cx: &mut VisualTestContext| {
+        panel.read_with(cx, |panel, _| {
+            assert!(!panel.update_visible_entries_task.is_running);
+            panel.state.visible_entries[0].entries.as_ptr()
+        })
+    };
+    let tree_before = built_tree(&panel, cx);
+
+    for (path, content) in [
+        (path!("/root/a.txt"), "shown"),
+        (path!("/root/b/c.txt"), "in a collapsed folder"),
+    ] {
+        fs.insert_file(path, content.into()).await;
+    }
+    cx.run_until_parked();
+    assert_eq!(built_tree(&panel, cx), tree_before);
+
+    fs.insert_file(path!("/root/new.txt"), Vec::new()).await;
+    cx.run_until_parked();
+    assert_eq!(
+        shown_paths(&panel, cx),
+        ["", "b", "d", "a.txt", "f.txt", "new.txt"]
+    );
+}
+
+#[gpui::test]
+async fn files_that_stop_being_ignored_appear_in_the_tree(cx: &mut TestAppContext) {
+    let (panel, fs, cx) = open_panel_with_tree(
+        json!({ ".git": {}, ".gitignore": "", "a.log": "", "b.txt": "" }),
+        cx,
+    )
+    .await;
+    cx.update(|_, cx| {
+        let settings = *ProjectPanelSettings::get_global(cx);
+        ProjectPanelSettings::override_global(
+            ProjectPanelSettings {
+                hide_gitignore: true,
+                ..settings
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    for (gitignore, is_shown) in [("*.log", false), ("", true), ("*.log", false)] {
+        fs.insert_file(path!("/root/.gitignore"), gitignore.into())
+            .await;
+        cx.run_until_parked();
+        let paths = shown_paths(&panel, cx);
+        assert_eq!(paths.iter().any(|path| path == "a.log"), is_shown);
+        assert!(paths.iter().any(|path| path == "b.txt"));
+    }
+}
+
 fn selected_path(panel: &Entity<ProjectPanel>, cx: &mut VisualTestContext) -> Option<String> {
     panel.read_with(cx, |panel, cx| {
         let (_, entry) = panel.selected_entry(cx)?;
