@@ -7348,6 +7348,62 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_text_typed_while_a_window_is_restored_is_stored(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| open_new(Default::default(), app_state.clone(), cx, |_, _, _| {}))
+            .await
+            .unwrap();
+        write_untitled_file(workspace_windows(cx)[0], "notes", cx);
+        quit_and_start_again(&app_state, cx).await;
+        let db = cx.update(|cx| workspace::WorkspaceDb::global(cx));
+        let stored_text = |editor: &gpui::Entity<Editor>| {
+            db.select_row_bound::<u64, Option<String>>(
+                "SELECT contents FROM editors WHERE item_id = ?",
+            )
+            .unwrap()(editor.entity_id().as_u64())
+            .unwrap()
+            .flatten()
+        };
+
+        let restore = cx.spawn({
+            let app_state = app_state.clone();
+            async move |mut cx| crate::restore_or_create_workspace(app_state, &mut cx).await
+        });
+        let (window, editor) = loop {
+            assert!(cx.executor().tick(), "the window should be restored");
+            let Some(window) = workspace_windows(cx).first().copied() else {
+                continue;
+            };
+            let editor = window
+                .read_with(cx, |multi_workspace, cx| {
+                    let workspace = multi_workspace.workspace().read(cx);
+                    workspace.active_item_as::<Editor>(cx)
+                })
+                .unwrap();
+            if let Some(editor) = editor
+                && stored_text(&editor).as_deref() == Some("notes")
+            {
+                break (window, editor);
+            }
+        };
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                assert!(multi_workspace.workspace().read(cx).is_restoring());
+                editor.update(cx, |editor, cx| editor.insert("more ", window, cx));
+            })
+            .unwrap();
+        restore.await.unwrap();
+        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+        cx.run_until_parked();
+        assert_eq!(stored_text(&editor).as_deref(), Some("more notes"));
+
+        drop(editor);
+        start_again(&app_state, cx);
+        restore_last_session(&app_state, cx).await;
+        assert_eq!(unsaved_texts(cx), ["more notes"]);
+    }
+
+    #[gpui::test]
     async fn test_quitting_while_windows_are_restored_loses_nothing(cx: &mut TestAppContext) {
         const TICKS_BETWEEN_QUITS: usize = 40;
 

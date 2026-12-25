@@ -1628,6 +1628,8 @@ pub struct Workspace {
     persisted_recent_navigation_history: Vec<PathBuf>,
     last_active_project_path: Option<ProjectPath>,
     restoring_workspace: bool,
+    /// Changed since the restored items were stored, but before the panes that show them were.
+    items_changed_while_restoring: Vec<Box<dyn SerializableItemHandle>>,
     background_image: background_image::BackgroundImageState,
 }
 
@@ -2096,6 +2098,7 @@ impl Workspace {
             persisted_recent_navigation_history: Vec::new(),
             last_active_project_path: None,
             restoring_workspace: false,
+            items_changed_while_restoring: Vec::new(),
             background_image: Default::default(),
         }
     }
@@ -7093,8 +7096,8 @@ impl Workspace {
             // the tasks and not kept alive while we're sleeping.
             for (_, item) in unique_items.into_iter() {
                 if let Ok(Some(task)) = this.update(cx, |workspace, cx| {
-                    // Loading the workspace ends with storing all of its items.
                     if workspace.restoring_workspace {
+                        workspace.items_changed_while_restoring.push(item);
                         return None;
                     }
                     item.serialize(workspace, false, cx)
@@ -7238,7 +7241,6 @@ impl Workspace {
                 }
             })?;
 
-            // Only now that all panes are loaded: the new IDs can be the ones of stored items.
             let save_tasks = workspace.update(cx, |workspace, cx| {
                 let mut save_tasks = Vec::new();
                 for pane in &workspace.panes {
@@ -7297,12 +7299,19 @@ impl Workspace {
 
             // The loaded items have new IDs. The stored panes keep the old ones until everything
             // is stored under the new ones, so that a crash in between loses nothing.
-            let stored_items =
-                workspace.update_in(cx, |workspace, _, cx| workspace.serialize_all_items(cx))?;
+            let stored_items = workspace.update(cx, |workspace, cx| {
+                workspace.items_changed_while_restoring.clear();
+                workspace.serialize_all_items(cx)
+            })?;
             for result in futures::future::join_all(stored_items).await {
                 result.log_err();
             }
-            workspace.update(cx, |workspace, _| workspace.restoring_workspace = false)?;
+            workspace.update(cx, |workspace, _| {
+                workspace.restoring_workspace = false;
+                for item in std::mem::take(&mut workspace.items_changed_while_restoring) {
+                    workspace.enqueue_item_serialization(item).log_err();
+                }
+            })?;
 
             project
                 .update(cx, |project, cx| {

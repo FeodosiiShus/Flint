@@ -441,8 +441,7 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
 pub struct UnopenedItem {
     pub abs_path: PathBuf,
     pub error: SharedString,
-    /// Stores the item under a new ID. The one it had can already belong to another item, because
-    /// every launch counts from the same number.
+    /// Stores the item under a new ID.
     pub save: Arc<dyn Fn(ItemId, WorkspaceId, &App) -> Task<Result<()>> + Send + Sync>,
 }
 
