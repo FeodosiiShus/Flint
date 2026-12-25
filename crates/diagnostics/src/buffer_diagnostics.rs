@@ -302,6 +302,7 @@ impl BufferDiagnosticsEditor {
 
             Ok(())
         }));
+        cx.notify();
     }
 
     /// Updates the excerpts in the `BufferDiagnosticsEditor` for a single

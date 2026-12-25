@@ -10,7 +10,7 @@ use gpui::{
 use language::Buffer;
 use project::{DiagnosticSummary, Project, ProjectPath};
 use settings::{IntoGpui, RegisterSetting, Settings};
-use ui::prelude::*;
+use ui::{LoadingGate, prelude::*};
 use util::ResultExt;
 use workspace::{
     HideButtonSetting, Workspace,
@@ -249,6 +249,7 @@ pub struct ProjectDiagnosticsPanel {
     pub(crate) selected_tab: ProblemsTab,
     pub(crate) project_view: Option<Entity<ProjectDiagnosticsEditor>>,
     file_problems: Option<FileProblems>,
+    updating: LoadingGate,
     header_tabs: Entity<ProblemsHeaderTabs>,
     error_count: usize,
     problem_count_update: Task<()>,
@@ -317,6 +318,7 @@ impl ProjectDiagnosticsPanel {
             selected_tab: ProblemsTab::Project,
             project_view: None,
             file_problems: None,
+            updating: LoadingGate::new(),
             header_tabs,
             error_count,
             problem_count_update: Task::ready(()),
@@ -364,6 +366,7 @@ impl ProjectDiagnosticsPanel {
         if self.selected_tab != tab {
             self.selected_tab = tab;
             self.sync_selected_tab(window, cx);
+            self.sync_updating(cx);
             cx.notify();
         }
         self.activation_focus_handle(cx).focus(window, cx);
@@ -387,6 +390,7 @@ impl ProjectDiagnosticsPanel {
         if panel_had_focus {
             self.activation_focus_handle(cx).focus(window, cx);
         }
+        self.sync_updating(cx);
         cx.notify();
     }
 
@@ -416,7 +420,7 @@ impl ProjectDiagnosticsPanel {
         self.attach_to_workspace(view.clone(), window, cx);
         FileProblems {
             project_path,
-            _view_observation: cx.observe(&view, |_, _, cx| cx.notify()),
+            _view_observation: cx.observe(&view, Self::view_changed),
             view,
         }
     }
@@ -492,11 +496,12 @@ impl ProjectDiagnosticsPanel {
         let view = cx.new(|cx| {
             ProjectDiagnosticsEditor::new(include_warnings, project, workspace, window, cx)
         });
-        self._project_view_observation = Some(cx.observe(&view, |_, _, cx| cx.notify()));
+        self._project_view_observation = Some(cx.observe(&view, Self::view_changed));
         if self.focus_handle.is_focused(window) {
             view.focus_handle(cx).focus(window, cx);
         }
         self.project_view = Some(view.clone());
+        self.sync_updating(cx);
         cx.notify();
         self.attach_to_workspace(view, window, cx);
     }
@@ -520,6 +525,12 @@ impl ProjectDiagnosticsPanel {
     }
 
     fn toggle_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_updating = self.selected_view_is_updating(cx).unwrap_or(false);
+        if is_updating != self.updating.indicator_visible() {
+            // What the button offers has already happened: a refresh is under way that it doesn't
+            // show yet, or the one that it could stop has just ended.
+            return;
+        }
         match self.selected_tab {
             ProblemsTab::Project => {
                 if let Some(view) = &self.project_view {
@@ -539,6 +550,16 @@ impl ProjectDiagnosticsPanel {
                 }
             }
         }
+    }
+
+    fn view_changed<V: 'static>(&mut self, _: Entity<V>, cx: &mut Context<Self>) {
+        self.sync_updating(cx);
+        cx.notify();
+    }
+
+    fn sync_updating(&mut self, cx: &mut Context<Self>) {
+        let is_updating = self.selected_view_is_updating(cx).unwrap_or(false);
+        self.updating.set_loading(is_updating, cx);
     }
 
     fn selected_view_is_updating(&self, cx: &App) -> Option<bool> {
@@ -767,8 +788,8 @@ impl Panel for ProjectDiagnosticsPanel {
 
     fn header_actions(&self, _: &Window, cx: &App) -> Vec<PanelHeaderAction> {
         let mut actions = Vec::new();
-        if let Some(is_updating) = self.selected_view_is_updating(cx) {
-            actions.push(if is_updating {
+        if self.selected_view_is_updating(cx).is_some() {
+            actions.push(if self.updating.indicator_visible() {
                 PanelHeaderAction::new(
                     "stop-diagnostics-update",
                     IconName::Stop,

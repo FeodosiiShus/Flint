@@ -397,6 +397,7 @@ impl ProjectDiagnosticsEditor {
             }
             Ok(())
         }));
+        cx.notify();
     }
 
     fn toggle_warnings(&mut self, _: &ToggleWarnings, _: &mut Window, cx: &mut Context<Self>) {

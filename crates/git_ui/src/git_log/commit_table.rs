@@ -30,7 +30,10 @@ use project::git_store::{CommitDataState, GitGraphEvent, Repository, RepositoryE
 use settings::Settings as _;
 use theme::Appearance;
 use theme_settings::ThemeSettings;
-use ui::{Button, ContextMenu, GatedSurface as _, ReadyGate, Tooltip, WithScrollbar, prelude::*};
+use ui::{
+    Button, ContextMenu, GatedSurface as _, LoadingGate, ReadyGate, Tooltip, WithScrollbar,
+    prelude::*,
+};
 use util::ResultExt as _;
 use workspace::Workspace;
 
@@ -219,6 +222,7 @@ pub(crate) struct CommitTable {
     reload_when_drawn: bool,
     displayed: Option<DisplayedLog>,
     is_loading: bool,
+    loading: LoadingGate,
     fully_loaded: bool,
     load_error: Option<SharedString>,
     build_task: Option<Task<()>>,
@@ -291,6 +295,7 @@ impl CommitTable {
             reload_when_drawn: false,
             displayed: None,
             is_loading: false,
+            loading: LoadingGate::new(),
             fully_loaded: false,
             load_error: None,
             build_task: None,
@@ -598,6 +603,13 @@ impl CommitTable {
             self.is_loading = is_loading;
             cx.emit(CommitTableEvent::LoadingChanged(is_loading));
         }
+        self.update_loading_gate(cx);
+    }
+
+    /// The first graph is built after the commits have arrived, and until then the table is empty.
+    fn update_loading_gate(&mut self, cx: &mut Context<Self>) {
+        let first_build = self.displayed.is_none() && self.build_task.is_some();
+        self.loading.set_loading(self.is_loading || first_build, cx);
     }
 
     fn forget_loaded_commits(&mut self) {
@@ -606,7 +618,18 @@ impl CommitTable {
         self.rebuild_requested = false;
         self.built_commit_count = 0;
         self.fully_loaded = false;
-        self.load_error = None;
+        if self.load_error.take().is_some() && self.row_count() == 0 {
+            // The table was empty because of the error, not because there are no commits.
+            self.displayed = None;
+        }
+    }
+
+    /// Whether the last load of this log found no commits. It counts until loading it again
+    /// takes long enough to say so.
+    fn known_to_be_empty(&self) -> bool {
+        self.displayed.as_ref().is_some_and(|displayed| {
+            displayed.filter == self.filter && displayed.graph.row_count() == 0
+        }) && !self.loading.placeholder_visible()
     }
 
     fn schedule_reload(&mut self, cx: &mut Context<Self>) {
@@ -737,6 +760,7 @@ impl CommitTable {
             })
             .log_err();
         }));
+        self.update_loading_gate(cx);
     }
 
     fn finish_graph_build(
@@ -754,6 +778,7 @@ impl CommitTable {
             commits,
             contained_in_head,
         });
+        self.update_loading_gate(cx);
         self.hovered_arrow = None;
         self.restore_scroll_anchor(anchor);
         if self.fully_loaded && !self.rebuild_requested {
@@ -2327,8 +2352,13 @@ impl CommitTable {
             };
             return (message.into(), Some(StatusAction::Refresh));
         }
-        if self.is_loading || self.displayed.is_none() {
-            return (SharedString::new_static(LOADING_STATUS), None);
+        if (self.is_loading || self.displayed.is_none()) && !self.known_to_be_empty() {
+            let status = if self.loading.placeholder_visible() {
+                LOADING_STATUS
+            } else {
+                ""
+            };
+            return (SharedString::new_static(status), None);
         }
         if self.filter == LogFilter::default() {
             (
@@ -2608,7 +2638,7 @@ impl Render for CommitTable {
                 cx.listener(|this, _, _, cx| this.finish_column_resize(cx)),
             )
             .child(bounds_tracker)
-            .when(self.is_loading, |this| {
+            .when(self.loading.indicator_visible(), |this| {
                 this.child(
                     div()
                         .absolute()
