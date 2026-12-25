@@ -255,6 +255,15 @@ class RelatedTestsTest(unittest.TestCase):
         self.assertIn("(package(=engine) & kind(test))", related.filter)
 
 
+class CostTest(unittest.TestCase):
+    def test_many_tests_of_a_small_crate_are_quick(self):
+        self.assertLess(ci_mutants.cost_of(5, 300).mutant_seconds, 8)
+
+    def test_a_few_tests_of_a_large_crate_take_less_than_all(self):
+        few, many = (ci_mutants.cost_of(50, tests).mutant_seconds for tests in (50, 300))
+        self.assertLess(few, many)
+
+
 class NoiseTest(unittest.TestCase):
     def test_replacements_that_never_compile_are_left_out(self):
         future = mutant("replace f -> BoxFuture<'_, ()> with BoxFuture::new(())")
