@@ -4259,6 +4259,197 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_a_file_written_without_changes_does_not_stop_autosave(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let (editor, mut cx) = open_file_in_new_workspace(&app_state, "contents", cx).await;
+        let cx = &mut cx;
+
+        cx.simulate_input("edited ");
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/file.txt"), b"contents".to_vec())
+            .await;
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| {
+            assert!(editor.is_dirty(cx));
+            assert!(
+                !editor.has_conflict(cx),
+                "the file still has the text that the edits started from"
+            );
+        });
+        wait_for_autosave(cx);
+        assert_eq!(file_on_disk(&app_state).await, "edited contents");
+        editor.read_with(cx, |editor, cx| assert!(!editor.is_dirty(cx)));
+    }
+
+    fn numbered_functions(count: usize) -> String {
+        (0..count)
+            .map(|ix| format!("fn function_{ix}() {{\n    call_{ix}();\n}}\n"))
+            .collect()
+    }
+
+    /// The scroll position, the text of the first row on the screen and that of the cursor's row.
+    fn visible_position(
+        editor: &Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) -> (f64, String, String) {
+        editor.update_in(cx, |editor, window, cx| {
+            let snapshot = editor.snapshot(window, cx);
+            let top = editor.scroll_position(cx).y;
+            let top_row = DisplayPoint::new(DisplayRow(top as u32), 0)
+                .to_point(&snapshot)
+                .row;
+            let cursor_row = editor
+                .selections
+                .newest::<Point>(&snapshot.display_snapshot)
+                .head()
+                .row;
+            let text = editor.text(cx);
+            let row_text = |row: u32| {
+                text.lines()
+                    .nth(row as usize)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            (top, row_text(top_row), row_text(cursor_row))
+        })
+    }
+
+    fn scroll_to_row_with_cursor(
+        editor: &Entity<Editor>,
+        row: u32,
+        cursor_row: u32,
+        cx: &mut VisualTestContext,
+    ) {
+        editor.update_in(cx, |editor, window, cx| {
+            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                selections.select_ranges([Point::new(cursor_row, 2)..Point::new(cursor_row, 2)])
+            });
+            editor.set_scroll_position(gpui::point(0., row as f64), window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_the_screen_stays_in_place_when_another_program_rewrites_what_it_shows(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        let original = numbered_functions(200);
+        let (editor, mut cx) = open_file_in_new_workspace(&app_state, &original, cx).await;
+        let cx = &mut cx;
+        scroll_to_row_with_cursor(&editor, 300, 304, cx);
+        assert_eq!(
+            visible_position(&editor, cx),
+            (
+                300.,
+                "fn function_100() {".to_string(),
+                "    call_101();".to_string()
+            )
+        );
+
+        // A formatter that indents every line.
+        let indented = original
+            .lines()
+            .map(|line| format!("  {line}\n"))
+            .collect::<String>();
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/file.txt"), indented.clone().into_bytes())
+            .await;
+        cx.run_until_parked();
+        assert_eq!(
+            visible_position(&editor, cx),
+            (
+                300.,
+                "  fn function_100() {".to_string(),
+                "      call_101();".to_string()
+            )
+        );
+
+        // An agent that writes the lines on the screen and around it anew.
+        let rewritten = indented
+            .lines()
+            .enumerate()
+            .map(|(row, line)| match row {
+                250..350 => format!("rewritten {row}\n"),
+                _ => format!("{line}\n"),
+            })
+            .collect::<String>();
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/file.txt"), rewritten.clone().into_bytes())
+            .await;
+        cx.run_until_parked();
+        assert_eq!(
+            visible_position(&editor, cx),
+            (
+                300.,
+                "rewritten 300".to_string(),
+                "rewritten 304".to_string()
+            )
+        );
+
+        // Each change is one step to undo.
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), rewritten));
+        cx.dispatch_action(editor::actions::Undo);
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), indented));
+        cx.dispatch_action(editor::actions::Undo);
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), original));
+    }
+
+    #[gpui::test]
+    async fn test_a_file_that_is_emptied_before_it_is_written_keeps_its_place(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        let original = numbered_functions(200);
+        let (editor, mut cx) = open_file_in_new_workspace(&app_state, &original, cx).await;
+        let cx = &mut cx;
+        scroll_to_row_with_cursor(&editor, 300, 304, cx);
+        let position = visible_position(&editor, cx);
+
+        // What `format > file.txt` does.
+        let write = async |content: &str| {
+            app_state
+                .fs
+                .as_fake()
+                .insert_file(path!("/root/file.txt"), content.as_bytes().to_vec())
+                .await;
+        };
+        write("").await;
+        cx.executor().advance_clock(Duration::from_millis(700));
+        cx.run_until_parked();
+        let formatted = format!("{original}// formatted\n");
+        write(&formatted).await;
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), formatted));
+        assert_eq!(visible_position(&editor, cx), position);
+        cx.dispatch_action(editor::actions::Undo);
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(
+                editor.text(cx),
+                original,
+                "the empty file isn't a step to undo"
+            );
+        });
+        wait_for_autosave(cx);
+        assert_eq!(file_on_disk(&app_state).await, original);
+
+        write("").await;
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "", "a file that stays empty is shown");
+            assert!(!editor.is_dirty(cx));
+        });
+    }
+
+    #[gpui::test]
     async fn test_switching_away_respects_saving_without_formatting(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         let (_editor, mut cx) = open_file_in_new_workspace(&app_state, "contents  ", cx).await;
