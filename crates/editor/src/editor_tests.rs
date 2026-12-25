@@ -186,6 +186,7 @@ fn test_highlighted_display_rows_in_range(cx: &mut TestAppContext) {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod property_test;
+mod typing_tests;
 
 #[gpui::test]
 fn test_edit_events(cx: &mut TestAppContext) {
@@ -29304,7 +29305,9 @@ async fn test_on_type_formatting_preserves_cursor_position(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-async fn test_on_type_formatting_does_not_rewind_over_intervening_edits(cx: &mut TestAppContext) {
+async fn test_on_type_formatting_is_dropped_when_the_text_changed_meanwhile(
+    cx: &mut TestAppContext,
+) {
     init_test(cx, |_| {});
 
     let mut cx = EditorLspTestContext::new_rust(
@@ -29344,7 +29347,7 @@ async fn test_on_type_formatting_does_not_rewind_over_intervening_edits(cx: &mut
     respond_tx.send(()).unwrap();
     cx.run_until_parked();
 
-    cx.assert_editor_state("let a = b.cxˇ;\n");
+    cx.assert_editor_state("let a = b.xˇ;\n");
 }
 
 #[gpui::test]
@@ -34761,6 +34764,74 @@ async fn test_restore_hunk_keeps_other_lines_in_index(cx: &mut TestAppContext) {
         three
     "});
     cx.assert_index_text(Some(index_text));
+}
+
+#[gpui::test]
+async fn test_restore_twice_before_diff_is_recalculated(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let head_text = indoc! {"
+        one
+        two
+        three
+        four
+        five
+    "};
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text(head_text);
+    cx.set_index_text(head_text);
+    cx.set_state(indoc! {"
+        ˇone
+        three
+        FOUR
+        five
+        added
+    "});
+    cx.run_until_parked();
+
+    cx.update_editor(|editor, window, cx| {
+        editor.select_all(&SelectAll, window, cx);
+        editor.git_restore(&Default::default(), window, cx);
+        assert_eq!(editor.text(cx), head_text);
+        editor.git_restore(&Default::default(), window, cx);
+        assert_eq!(editor.text(cx), head_text);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.buffer_text(), head_text);
+    cx.assert_index_text(Some(head_text));
+}
+
+#[gpui::test]
+async fn test_restore_hunk_right_after_joining_it_with_next_line(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let head_text = indoc! {"
+        one
+        two
+        three
+        four
+    "};
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text(head_text);
+    cx.set_index_text(head_text);
+
+    for (state, expected_text) in [
+        ("one\nTWO\nˇthree\nfour\n", head_text),
+        // Joining the lines around a deleted hunk hides it until the diff is recalculated, so
+        // there is nothing to restore yet.
+        ("one\nˇthree\nfour\n", "onethree\nfour\n"),
+    ] {
+        cx.set_state(state);
+        cx.run_until_parked();
+        cx.update_editor(|editor, window, cx| {
+            editor.backspace(&Backspace, window, cx);
+            editor.git_restore(&Default::default(), window, cx);
+            assert_eq!(editor.text(cx), expected_text);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.buffer_text(), expected_text);
+        cx.assert_index_text(Some(head_text));
+    }
 }
 
 #[gpui::test]
@@ -40788,7 +40859,7 @@ async fn test_linked_edits_on_typing_punctuation(cx: &mut TestAppContext) {
     cx.update_editor(|editor, _, cx| {
         set_linked_edit_ranges(
             (Point::new(0, 1), Point::new(0, 10)),
-            (Point::new(0, 13), Point::new(0, 21)),
+            (Point::new(0, 13), Point::new(0, 22)),
             editor,
             cx,
         );

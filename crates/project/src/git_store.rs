@@ -93,7 +93,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use sum_tree::{Edit, SumTree, TreeMap};
-use text::{Bias, BufferId, OffsetRangeExt, Rope, ToOffset};
+use text::{Bias, BufferId, Rope, ToOffset};
 use util::{
     ResultExt, debug_panic,
     paths::{PathStyle, SanitizedPath},
@@ -1654,20 +1654,10 @@ impl GitStore {
             // The worktree file is gone: staging removes it from the index.
             None
         } else {
-            Some(
-                unstaged_hunks
-                    .iter()
-                    .map(|hunk| {
-                        let worktree_range = hunk.buffer_range.to_offset(&buffer_snapshot);
-                        let replacement: Arc<str> = Arc::from(
-                            buffer_snapshot
-                                .text_for_range(worktree_range)
-                                .collect::<String>(),
-                        );
-                        (hunk.diff_base_byte_range.clone(), replacement)
-                    })
-                    .collect::<Vec<_>>(),
-            )
+            Some(unstaged_snapshot.edits_to_stage(
+                unstaged_hunks.iter().map(|hunk| hunk.buffer_range.clone()),
+                &buffer_snapshot,
+            ))
         };
 
         let version = buffer_snapshot.version().clone();

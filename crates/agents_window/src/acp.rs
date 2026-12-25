@@ -29,6 +29,7 @@ use parking_lot::Mutex;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+use crate::adapter_install::{Adapters, Package, UPDATE_DELAY};
 use crate::thread::kiro::commands::{CliOutput, ProcessKiroCli};
 use util::ResultExt as _;
 
@@ -597,6 +598,14 @@ pub struct AgentCommand {
 
 /// Starts agents as processes. Tests replace it with agents that run in
 /// memory.
+/// How far an agent got after it was launched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartOutcome {
+    Failed,
+    Answered,
+    OpenedSession,
+}
+
 pub trait AgentLauncher: Send + Sync {
     fn launch(
         &self,
@@ -604,6 +613,31 @@ pub trait AgentLauncher: Send + Sync {
         directory: &Path,
         executor: &BackgroundExecutor,
     ) -> Result<AgentTransport>;
+
+    /// Whether `command` first has to be made into the one that is launched.
+    fn resolves(&self, _command: &AgentCommand) -> bool {
+        false
+    }
+
+    /// The command to launch in the place of `command`.
+    fn resolve(
+        &self,
+        command: AgentCommand,
+        _executor: &BackgroundExecutor,
+    ) -> BoxFuture<'static, Result<AgentCommand>> {
+        futures::future::ready(Ok(command)).boxed()
+    }
+
+    /// Told how the start of `command` went, for which `program` was launched.
+    fn note_start(
+        &self,
+        _command: AgentCommand,
+        _program: PathBuf,
+        _outcome: StartOutcome,
+        _executor: &BackgroundExecutor,
+    ) -> BoxFuture<'static, ()> {
+        futures::future::ready(()).boxed()
+    }
 
     /// Runs a command of the agent's program to its end. Tests offer none
     /// unless they need one.
@@ -668,15 +702,75 @@ impl Drop for AgentProcess {
 
 pub struct ProcessLauncher {
     processes: AgentProcesses,
+    adapters: Option<Arc<Adapters>>,
 }
 
 impl ProcessLauncher {
-    pub fn new(processes: AgentProcesses) -> Self {
-        Self { processes }
+    /// Without `adapters`, `npx` runs the ones that are not installed.
+    pub(crate) fn new(processes: AgentProcesses, adapters: Option<Arc<Adapters>>) -> Self {
+        Self {
+            processes,
+            adapters,
+        }
     }
 }
 
 impl AgentLauncher for ProcessLauncher {
+    fn resolves(&self, command: &AgentCommand) -> bool {
+        self.adapters.is_some() && Package::of(command).is_some()
+    }
+
+    fn resolve(
+        &self,
+        command: AgentCommand,
+        executor: &BackgroundExecutor,
+    ) -> BoxFuture<'static, Result<AgentCommand>> {
+        let Some(adapters) = self.adapters.clone().filter(|_| self.resolves(&command)) else {
+            return futures::future::ready(Ok(command)).boxed();
+        };
+        let executor = executor.clone();
+        async move {
+            let Some(installed) = adapters.installed_command(&command) else {
+                return Ok(command);
+            };
+            executor
+                .spawn({
+                    let executor = executor.clone();
+                    async move {
+                        adapters
+                            .update(&command, UPDATE_DELAY, &executor)
+                            .await
+                            .context("updating an adapter")
+                            .log_err();
+                    }
+                })
+                .detach();
+            Ok(installed)
+        }
+        .boxed()
+    }
+
+    fn note_start(
+        &self,
+        command: AgentCommand,
+        program: PathBuf,
+        outcome: StartOutcome,
+        executor: &BackgroundExecutor,
+    ) -> BoxFuture<'static, ()> {
+        let Some(adapters) = self.adapters.clone().filter(|_| self.resolves(&command)) else {
+            return futures::future::ready(()).boxed();
+        };
+        let executor = executor.clone();
+        async move {
+            adapters
+                .note_start(&command, &program, outcome, &executor)
+                .await
+                .context("keeping an adapter installed")
+                .log_err();
+        }
+        .boxed()
+    }
+
     fn run(
         &self,
         command: &AgentCommand,
@@ -698,6 +792,10 @@ impl AgentLauncher for ProcessLauncher {
         directory: &Path,
         executor: &BackgroundExecutor,
     ) -> Result<AgentTransport> {
+        let held_version = match &self.adapters {
+            Some(adapters) => adapters.hold(&command.program)?,
+            None => None,
+        };
         let mut process = util::command::new_std_command(&command.program);
         process
             .args(&command.arguments)
@@ -749,7 +847,7 @@ impl AgentLauncher for ProcessLauncher {
         Ok(AgentTransport {
             incoming: lossy_lines(stdout),
             outgoing,
-            keep_alive: Box::new((process, stderr_task, writer_task)),
+            keep_alive: Box::new((process, stderr_task, writer_task, held_version)),
             stderr,
         })
     }

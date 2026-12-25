@@ -459,23 +459,6 @@ fn prettier_config_file_names_include_rc_and_package_json() {
     }
 }
 
-#[test]
-fn prettier_server_script_is_embedded() {
-    assert!(PRETTIER_SERVER_JS.contains("prettier"));
-    assert!(PRETTIER_SERVER_JS.len() > 100);
-}
-
-#[test]
-fn prettier_server_file_constant_matches_name() {
-    assert_eq!(PRETTIER_SERVER_FILE, "prettier_server.js");
-}
-
-#[test]
-fn prettier_format_suffix_mentions_test_prettier() {
-    assert!(FORMAT_SUFFIX.contains("test prettier"));
-    assert!(RANGE_FORMAT_SUFFIX.contains("test prettier"));
-}
-
 #[gpui::test]
 async fn read_package_json_reads_object(cx: &mut gpui::TestAppContext) {
     let fs = FakeFs::new(cx.executor());

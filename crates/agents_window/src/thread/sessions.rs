@@ -317,7 +317,7 @@ fn terminal_command(method: &schema::AuthMethodTerminal) -> String {
     named
         .unwrap_or_else(|| method.args.clone())
         .iter()
-        .map(|part| shell_quote(part))
+        .map(|part| shell_quote(&crate::adapter_install::lasting_path(part)))
         .collect::<Vec<_>>()
         .join(" ")
 }

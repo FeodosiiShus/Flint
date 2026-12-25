@@ -1,7 +1,8 @@
 mod app_menus;
 #[cfg(test)]
 mod design_tests;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod mac_only_instance;
 mod migrate;
 #[cfg(target_os = "macos")]
@@ -7347,6 +7348,62 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_text_typed_while_a_window_is_restored_is_stored(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| open_new(Default::default(), app_state.clone(), cx, |_, _, _| {}))
+            .await
+            .unwrap();
+        write_untitled_file(workspace_windows(cx)[0], "notes", cx);
+        quit_and_start_again(&app_state, cx).await;
+        let db = cx.update(|cx| workspace::WorkspaceDb::global(cx));
+        let stored_text = |editor: &gpui::Entity<Editor>| {
+            db.select_row_bound::<u64, Option<String>>(
+                "SELECT contents FROM editors WHERE item_id = ?",
+            )
+            .unwrap()(editor.entity_id().as_u64())
+            .unwrap()
+            .flatten()
+        };
+
+        let restore = cx.spawn({
+            let app_state = app_state.clone();
+            async move |mut cx| crate::restore_or_create_workspace(app_state, &mut cx).await
+        });
+        let (window, editor) = loop {
+            assert!(cx.executor().tick(), "the window should be restored");
+            let Some(window) = workspace_windows(cx).first().copied() else {
+                continue;
+            };
+            let editor = window
+                .read_with(cx, |multi_workspace, cx| {
+                    let workspace = multi_workspace.workspace().read(cx);
+                    workspace.active_item_as::<Editor>(cx)
+                })
+                .unwrap();
+            if let Some(editor) = editor
+                && stored_text(&editor).as_deref() == Some("notes")
+            {
+                break (window, editor);
+            }
+        };
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                assert!(multi_workspace.workspace().read(cx).is_restoring());
+                editor.update(cx, |editor, cx| editor.insert("more ", window, cx));
+            })
+            .unwrap();
+        restore.await.unwrap();
+        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+        cx.run_until_parked();
+        assert_eq!(stored_text(&editor).as_deref(), Some("more notes"));
+
+        drop(editor);
+        start_again(&app_state, cx);
+        restore_last_session(&app_state, cx).await;
+        assert_eq!(unsaved_texts(cx), ["more notes"]);
+    }
+
+    #[gpui::test]
     async fn test_quitting_while_windows_are_restored_loses_nothing(cx: &mut TestAppContext) {
         const TICKS_BETWEEN_QUITS: usize = 40;
 
@@ -7396,6 +7453,162 @@ mod tests {
             }
             assert!(ticks_before_quit > 0, "nothing interrupted the restore");
         }
+    }
+
+    #[gpui::test]
+    async fn test_opening_a_project_while_windows_are_restored_shows_it_once(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({
+                    "first": { "a.txt": "a" },
+                    "second": { "b.txt": "b" },
+                    "third": { "c.txt": "c" },
+                }),
+            )
+            .await;
+
+        let first_window = open_in_new_window(path!("/root/first"), &app_state, cx).await;
+        write_untitled_file(first_window, "notes of the first project", cx);
+        first_window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.retain_active_workspace(cx);
+                multi_workspace.open_project(
+                    vec![PathBuf::from(path!("/root/second"))],
+                    workspace::OpenMode::Activate,
+                    window,
+                    cx,
+                )
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        write_untitled_file(first_window, "notes of the second project", cx);
+        let second_window = open_in_new_window(path!("/root/third"), &app_state, cx).await;
+        write_untitled_file(second_window, "notes of the third project", cx);
+
+        let expected_texts = unsaved_texts(cx);
+        assert_eq!(expected_texts.len(), 3);
+        let expected_projects = open_projects(cx);
+        assert_eq!(expected_projects.len(), 3);
+
+        for (path, project) in [
+            (path!("/root/first"), path!("/root/first")),
+            (path!("/root/second"), path!("/root/second")),
+            (path!("/root/third"), path!("/root/third")),
+            (path!("/root/first/a.txt"), path!("/root/first")),
+            (path!("/root/second/b.txt"), path!("/root/second")),
+            (path!("/root/third/c.txt"), path!("/root/third")),
+        ] {
+            quit_and_start_again(&app_state, cx).await;
+            let restore = cx.spawn({
+                let app_state = app_state.clone();
+                async move |mut cx| crate::restore_or_create_workspace(app_state, &mut cx).await
+            });
+            while workspace_windows(cx).is_empty() {
+                assert!(cx.executor().tick(), "a window should open");
+            }
+            cx.update(|cx| {
+                let request = crate::OpenRequest::parse(crate::RawOpenRequest {
+                    urls: vec![format!("file://{path}")],
+                    ..Default::default()
+                })
+                .unwrap();
+                crate::handle_open_request(request, app_state.clone(), cx);
+            });
+            restore.await.unwrap();
+            cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+            cx.run_until_parked();
+
+            assert_eq!(
+                (open_projects(cx), unsaved_texts(cx), cx.windows().len()),
+                (expected_projects.clone(), expected_texts.clone(), 2),
+                "after opening {path}"
+            );
+            if path != project {
+                let projects_with_file = workspace_windows(cx)
+                    .into_iter()
+                    .flat_map(|window| {
+                        window
+                            .read_with(cx, |multi_workspace, cx| {
+                                multi_workspace
+                                    .workspaces()
+                                    .filter(|workspace| {
+                                        workspace.read(cx).items(cx).any(|item| {
+                                            item.project_path(cx).is_some_and(|project_path| {
+                                                Path::new(path)
+                                                    .ends_with(project_path.path.as_std_path())
+                                            })
+                                        })
+                                    })
+                                    .flat_map(|workspace| workspace.read(cx).root_paths(cx))
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    projects_with_file,
+                    [Arc::<Path>::from(Path::new(project))],
+                    "after opening {path}"
+                );
+            }
+        }
+    }
+
+    /// The app must go on: ending it would lose what isn't saved in the other windows.
+    #[gpui::test]
+    async fn test_closing_a_window_while_its_folder_opens_does_not_end_the_app(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.default_open_behavior =
+                    Some(settings::DefaultOpenBehavior::NewWindow);
+            });
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({ "first": { "a.txt": "a" }, "second": { "b.txt": "b" } }),
+            )
+            .await;
+        let first_window = open_in_new_window(path!("/root/first"), &app_state, cx).await;
+        write_untitled_file(first_window, "unsaved notes", cx);
+
+        cx.update(|cx| {
+            let request = crate::OpenRequest::parse(crate::RawOpenRequest {
+                urls: vec![format!("file://{}", path!("/root/second"))],
+                ..Default::default()
+            })
+            .unwrap();
+            crate::handle_open_request(request, app_state.clone(), cx);
+        });
+        let opening_window = loop {
+            assert!(cx.executor().tick(), "a window should open");
+            if let Some(window) = workspace_windows(cx)
+                .into_iter()
+                .find(|window| *window != first_window)
+            {
+                break window;
+            }
+        };
+        opening_window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        // Before the fix the process ends here with status 1.
+        cx.run_until_parked();
+
+        assert_eq!(workspace_windows(cx), [first_window]);
+        assert_eq!(unsaved_texts(cx), ["unsaved notes"]);
     }
 
     #[gpui::test]
