@@ -620,8 +620,6 @@ impl AgentSession {
 /// The stored session shown before its agent runs.
 struct SessionLoad {
     id: ThreadId,
-    /// Whether it goes on once the harnesses are known.
-    waits_for_harness: bool,
     /// Whether the user may only pass this session on the way to another one.
     waits_for_rest: bool,
     _task: Task<()>,
@@ -663,6 +661,17 @@ struct FolderCheckouts {
     /// The work directory of the repository the folder is in.
     work_directory: Option<PathBuf>,
     worktrees: Vec<WorktreeEntry>,
+}
+
+impl FolderCheckouts {
+    fn current_branch(&self) -> Option<SharedString> {
+        let work_directory = self.work_directory.as_ref()?;
+        self.worktrees
+            .iter()
+            .find(|worktree| worktree.path == *work_directory)
+            .and_then(|worktree| worktree.branch.clone())
+            .map(Into::into)
+    }
 }
 
 /// What the window reaches outside the app: programs it runs and where the
@@ -822,7 +831,7 @@ pub struct AgentsWindow {
     open_timer: Option<OpenTimer>,
     /// The conversation read ahead for this window.
     stored_conversation: Option<StoredConversation>,
-    waiting_agent: Option<WaitingAgent>,
+    waiting_agent: Vec<WaitingAgent>,
     /// The sessions the user opened, the last one first.
     recent_sessions: Vec<ThreadId>,
     /// The session the user turned to since a folder or harness was last chosen. A new session
@@ -850,6 +859,8 @@ pub struct AgentsWindow {
     remembered_model_labels: HashMap<Harness, SharedString>,
     model_catalogs: HashMap<Harness, ThreadOption>,
     model_menu: PopoverMenuHandle<Picker<ModelPickerDelegate>>,
+    #[cfg(test)]
+    model_lists_built: Cell<usize>,
     is_model_menu_refreshing: Rc<Cell<bool>>,
     remembered_efforts: HashMap<Harness, SharedString>,
     effort_menu: PopoverMenuHandle<ContextMenu>,
@@ -1068,7 +1079,7 @@ impl AgentsWindow {
             opening: None,
             open_timer: None,
             stored_conversation: conversation,
-            waiting_agent: None,
+            waiting_agent: Vec::new(),
             recent_sessions: Vec::new(),
             new_session_follows: None,
             state_restored: false,
@@ -1089,6 +1100,8 @@ impl AgentsWindow {
             remembered_model_labels: remembered.model_labels,
             model_catalogs: HashMap::new(),
             model_menu: PopoverMenuHandle::default(),
+            #[cfg(test)]
+            model_lists_built: Cell::new(0),
             is_model_menu_refreshing: Rc::default(),
             remembered_efforts: remembered.efforts,
             effort_menu: PopoverMenuHandle::default(),
@@ -1162,7 +1175,7 @@ impl AgentsWindow {
         // The window draws its first frame in the task that shows it, which comes first.
         cx.spawn(async move |this, cx| {
             this.update(cx, |this, cx| {
-                if let Some(waiting) = &mut this.waiting_agent {
+                for waiting in &mut this.waiting_agent {
                     waiting.for_window = false;
                 }
                 this.start_waiting_agent(cx);
@@ -1731,26 +1744,15 @@ impl AgentsWindow {
                         cx.notify();
                     }
                     this.start_waiting_agent(cx);
-                    let starts = std::mem::take(&mut this.start_when_detected);
-                    let loads = this
-                        .session_load
-                        .as_ref()
-                        .filter(|load| load.waits_for_harness)
-                        .map(|load| load.id);
-                    (starts || loads.is_some()).then_some((starts, loads, this.window_handle))
+                    std::mem::take(&mut this.start_when_detected).then_some(this.window_handle)
                 })
                 .ok()
                 .flatten();
-            if let Some((starts, loads, window_handle)) = resumed {
+            if let Some(window_handle) = resumed {
                 cx.update_window(window_handle, |_, window, cx| {
                     this.update(cx, |this, cx| {
-                        if starts {
-                            // The user may have gone on to another session meanwhile.
-                            this.start_composed_session(BaseFetch::FromRemote, window, cx);
-                        }
-                        if let Some(id) = loads {
-                            this.load_session(id, window, cx);
-                        }
+                        // The user may have gone on to another session meanwhile.
+                        this.start_composed_session(BaseFetch::FromRemote, window, cx);
                     })
                 })
                 .ok();
@@ -2036,6 +2038,8 @@ impl AgentsWindow {
     }
 
     fn start_model_option(&self, harness: Harness, catalog: Option<&ThreadOption>) -> ThreadOption {
+        #[cfg(test)]
+        self.model_lists_built.set(self.model_lists_built.get() + 1);
         let remembered = self.start_model(harness, catalog);
         let names_its_default = catalog.is_some_and(|catalog| {
             catalog
@@ -2137,26 +2141,29 @@ impl AgentsWindow {
     fn start_model_menu_builder(
         weak_this: WeakEntity<Self>,
         harness: Harness,
-        option: ThreadOption,
-        current: SharedString,
-        is_loading: bool,
-        problem: Option<SharedString>,
     ) -> Rc<dyn Fn(&mut Window, &mut App) -> Option<Entity<Picker<ModelPickerDelegate>>>> {
-        let weak_this_for_retry = weak_this.clone();
         Rc::new(move |window, cx| {
-            let weak_this = weak_this.clone();
-            let option = option.clone();
-            let current = current.clone();
+            let (option, current, is_loading, problem) = weak_this
+                .read_with(cx, |this, _| {
+                    let option =
+                        this.start_model_option(harness, this.model_catalogs.get(&harness));
+                    let current = option.current.clone();
+                    let is_loading = this.is_loading_models(harness);
+                    let problem = this.models_problem(harness);
+                    (option, current, is_loading, problem)
+                })
+                .ok()?;
+            let weak_this_for_pick = weak_this.clone();
             let on_pick: OnPick = Rc::new(move |value, _window, cx| {
-                weak_this
+                weak_this_for_pick
                     .update(cx, |this, cx| this.choose_start_model(harness, value, cx))
                     .ok();
             });
-            let retry_weak_this = weak_this_for_retry.clone();
-            let problem = problem.clone().map(|text| ModelsProblem {
+            let weak_this_for_retry = weak_this.clone();
+            let problem = problem.map(|text| ModelsProblem {
                 text,
                 on_retry: Rc::new(move |cx| {
-                    let weak_this = retry_weak_this.clone();
+                    let weak_this = weak_this_for_retry.clone();
                     // Deferred because the list that is clicked is drawn anew.
                     cx.defer(move |cx| {
                         weak_this
@@ -2177,35 +2184,26 @@ impl AgentsWindow {
         })
     }
 
-    fn refresh_start_model_menu(
-        &self,
-        weak_this: WeakEntity<Self>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let harness = self.selected_harness;
-        let catalog = self.model_catalogs.get(&harness);
-        let option = self.start_model_option(harness, catalog);
-        let current = option.current.clone();
-        let is_loading = self.is_loading_models(harness);
-        let problem = self.models_problem(harness);
-        let builder = Self::start_model_menu_builder(
-            weak_this, harness, option, current, is_loading, problem,
-        );
-        self.is_model_menu_refreshing.set(true);
-        self.model_menu.refresh_menu(window, cx, builder);
-        self.is_model_menu_refreshing.set(false);
-    }
-
     fn refresh_open_model_menu(&self, cx: &mut Context<Self>) {
         if !self.model_menu.is_deployed() {
             return;
         }
         let weak_this = cx.weak_entity();
-        cx.update_window(self.window_handle, |_, window, cx| {
-            self.refresh_start_model_menu(weak_this, window, cx);
-        })
-        .log_err();
+        let window_handle = self.window_handle;
+        let model_menu = self.model_menu.clone();
+        let is_refreshing = self.is_model_menu_refreshing.clone();
+        cx.defer(move |cx| {
+            cx.update_window(window_handle, |_, window, cx| {
+                let Ok(harness) = weak_this.read_with(cx, |this, _| this.selected_harness) else {
+                    return;
+                };
+                let builder = AgentsWindow::start_model_menu_builder(weak_this.clone(), harness);
+                is_refreshing.set(true);
+                model_menu.refresh_menu(window, cx, builder);
+                is_refreshing.set(false);
+            })
+            .log_err();
+        });
     }
 
     fn forget_model_probe(&mut self, harness: Harness) {
@@ -3001,10 +2999,7 @@ impl AgentsWindow {
         duration: Duration,
         cx: &mut Context<Self>,
     ) {
-        let is_read = self
-            .session_load
-            .as_ref()
-            .is_some_and(|load| !load.waits_for_harness);
+        let is_read = self.session_load.is_some();
         let Some(previous) = previous.filter(|_| is_read) else {
             return;
         };
@@ -3062,52 +3057,49 @@ impl AgentsWindow {
             .filter(|conversation| conversation.id == id)
         {
             self.show_stored_session(stored, conversation.tail, window, cx);
-            self.waiting_agent = Some(WaitingAgent {
-                id,
-                for_window: true,
-            });
+            self.let_agent_wait(id, true);
             return;
         }
-        let command = self.agent_command(stored.harness).cloned();
-        let waits_for_harness = command.is_none() && !self.harnesses_detected;
-        let task = if waits_for_harness {
-            Task::ready(())
-        } else {
-            let fs = self.app_state.fs.clone();
-            let tail = self.store.read(cx).transcript(id, cx);
-            cx.spawn_in(window, async move |this, cx| {
-                let (has_folder, tail) = futures::join!(fs.is_dir(&stored.directory), tail);
-                this.update_in(cx, |this, window, cx| {
-                    this.mark_opening("conversation read");
-                    let problem = if command.is_none() {
-                        Some(missing_harness_message(stored.harness).to_string())
-                    } else if !has_folder {
-                        Some(thread::folder_is_gone(&stored.directory))
+        let fs = self.app_state.fs.clone();
+        let tail = self.store.read(cx).transcript(id, cx);
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let (has_folder, tail) = futures::join!(fs.is_dir(&stored.directory), tail);
+            this.update_in(cx, |this, window, cx| {
+                this.mark_opening("conversation read");
+                let harness = stored.harness;
+                let command = this.agent_command(harness).cloned();
+                let harness_known = this.harnesses_detected;
+                let gone = (!has_folder).then(|| thread::folder_is_gone(&stored.directory));
+                let problem = if harness_known {
+                    if command.is_none() {
+                        Some(missing_harness_message(harness).to_string())
                     } else {
-                        None
-                    };
-                    if problem.is_some() {
-                        // No agent takes what was sent by now, so it stays in the composer.
-                        this.keep_early_enter(cx);
+                        gone
                     }
-                    this.show_stored_session(stored, tail, window, cx);
-                    match problem {
-                        Some(problem) => {
-                            if let Some(session) = this.session(id) {
-                                let thread = session.thread.clone();
-                                thread.update(cx, |thread, cx| thread.fail(problem, cx));
-                            }
+                } else {
+                    None
+                };
+                if problem.is_some() || !has_folder {
+                    // No agent takes what was sent by now, so it stays in the composer.
+                    this.keep_early_enter(cx);
+                }
+                this.show_stored_session(stored, tail, window, cx);
+                match problem {
+                    Some(problem) => {
+                        if let Some(session) = this.session(id) {
+                            let thread = session.thread.clone();
+                            thread.update(cx, |thread, cx| thread.fail(problem, cx));
                         }
-                        None => this.start_stored_agent(id, command, cx),
                     }
-                    this.mark_opening("session built");
-                })
-                .ok();
+                    None if harness_known => this.start_stored_agent(id, command, cx),
+                    None => this.let_agent_wait(id, this.opening.is_some()),
+                }
+                this.mark_opening("session built");
             })
-        };
+            .ok();
+        });
         self.session_load = Some(SessionLoad {
             id,
-            waits_for_harness,
             waits_for_rest: false,
             _task: task,
         });
@@ -3422,15 +3414,24 @@ impl AgentsWindow {
         }
     }
 
+    fn let_agent_wait(&mut self, id: ThreadId, for_window: bool) {
+        self.waiting_agent.retain(|waiting| waiting.id != id);
+        self.waiting_agent.push(WaitingAgent { id, for_window });
+    }
+
     fn start_waiting_agent(&mut self, cx: &mut Context<Self>) {
         if !self.harnesses_detected {
             return;
         }
-        if let Some(waiting) = self.waiting_agent.take_if(|waiting| !waiting.for_window)
-            && let Some(harness) = self.session(waiting.id).map(|session| session.harness)
-        {
-            let command = self.agent_command(harness).cloned();
-            self.start_stored_agent(waiting.id, command, cx);
+        let waiting = std::mem::take(&mut self.waiting_agent);
+        let (ready, still_waiting): (Vec<_>, Vec<_>) =
+            waiting.into_iter().partition(|waiting| !waiting.for_window);
+        self.waiting_agent = still_waiting;
+        for waiting in ready {
+            if let Some(harness) = self.session(waiting.id).map(|session| session.harness) {
+                let command = self.agent_command(harness).cloned();
+                self.start_stored_agent(waiting.id, command, cx);
+            }
         }
     }
 
@@ -3603,7 +3604,6 @@ impl AgentsWindow {
             });
             self.session_load = Some(SessionLoad {
                 id,
-                waits_for_harness: false,
                 waits_for_rest: true,
                 _task: task,
             });
@@ -4471,8 +4471,34 @@ impl AgentsWindow {
             CheckoutChoice::Local | CheckoutChoice::ExistingWorktree { .. } => None,
         };
 
-        self.starting = true;
         self.error = None;
+        if matches!(&checkout, CheckoutChoice::Local) {
+            self.add_started_session(
+                folder.clone(),
+                ResolvedCheckout {
+                    directory: folder.clone(),
+                    // As the start page knows it. The session reads it again on its own.
+                    branch: self.checkouts.current_branch(),
+                    is_linked_worktree: false,
+                },
+                harness,
+                command,
+                model,
+                effort,
+                message,
+                shown_model,
+                composed,
+                None,
+                window,
+                cx,
+            );
+            if let Some(folder) = self.selected_folder.clone() {
+                self.select_folder(folder, cx);
+            }
+            cx.notify();
+            return;
+        }
+        self.starting = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
@@ -4486,53 +4512,20 @@ impl AgentsWindow {
                 )
                 .await?;
                 this.update_in(cx, |this, window, cx| {
-                    let options = StartOptions {
+                    this.add_started_session(
+                        folder.clone(),
+                        checkout,
                         harness,
                         command,
-                        directory: checkout.directory.clone(),
                         model,
                         effort,
-                        client_version: release_channel::AppVersion::global(cx).to_string(),
-                    };
-                    let thread = match message {
-                        Some(message) => this.start_with_message(options, message, cx),
-                        None => this.start_thread(options, None, cx),
-                    };
-                    if let Some(shown_model) = shown_model {
-                        thread.update(cx, |thread, _| thread.show_model_until_loaded(shown_model));
-                    }
-                    let new_session = NewAgentSession {
-                        harness,
-                        project: folder.clone(),
-                        directory: checkout.directory,
-                        branch: checkout.branch,
-                        is_linked_worktree: checkout.is_linked_worktree,
-                        thread,
-                    };
-                    if this.active_session.is_none() {
-                        this.add_session(new_session, window, cx);
-                    } else {
-                        // The user went on to another session and may be typing there.
-                        this.insert_session(
-                            ThreadId::new(),
-                            SessionHistory::new(),
-                            new_session,
-                            window,
-                            cx,
-                        );
-                        this.sync_sidebar(cx);
-                    }
-                    if this.prompt_editor.read(cx).text(cx) == composed {
-                        this.prompt_images.clear();
-                        this.prompt_editor
-                            .update(cx, |editor, cx| editor.set_text("", window, cx));
-                    }
-                    if requested_worktree.is_some()
-                        && let Some(form) = this.worktree_form.clone()
-                    {
-                        form.update(cx, |form, cx| form.start_over(window, cx));
-                        this.base_fetch_failed = false;
-                    }
+                        message,
+                        shown_model,
+                        composed,
+                        requested_worktree.clone(),
+                        window,
+                        cx,
+                    );
                 })?;
                 anyhow::Ok(())
             }
@@ -4565,6 +4558,72 @@ impl AgentsWindow {
             .ok();
         })
         .detach();
+    }
+
+    /// Adds the session the start page asked for and takes the keyboard there.
+    #[allow(clippy::too_many_arguments)]
+    fn add_started_session(
+        &mut self,
+        project: PathBuf,
+        checkout: ResolvedCheckout,
+        harness: Harness,
+        command: AgentCommand,
+        model: Option<SharedString>,
+        effort: Option<SharedString>,
+        message: Option<UserMessage>,
+        shown_model: Option<ThreadOption>,
+        composed: String,
+        requested_worktree: Option<NewWorktreeRequest>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let options = StartOptions {
+            harness,
+            command,
+            directory: checkout.directory.clone(),
+            model,
+            effort,
+            client_version: release_channel::AppVersion::global(cx).to_string(),
+        };
+        let thread = match message {
+            Some(message) => self.start_with_message(options, message, cx),
+            None => self.start_thread(options, None, cx),
+        };
+        if let Some(shown_model) = shown_model {
+            thread.update(cx, |thread, _| thread.show_model_until_loaded(shown_model));
+        }
+        let new_session = NewAgentSession {
+            harness,
+            project,
+            directory: checkout.directory,
+            branch: checkout.branch,
+            is_linked_worktree: checkout.is_linked_worktree,
+            thread,
+        };
+        if self.active_session.is_none() {
+            self.add_session(new_session, window, cx);
+        } else {
+            // The user went on to another session and may be typing there.
+            self.insert_session(
+                ThreadId::new(),
+                SessionHistory::new(),
+                new_session,
+                window,
+                cx,
+            );
+            self.sync_sidebar(cx);
+        }
+        if self.prompt_editor.read(cx).text(cx) == composed {
+            self.prompt_images.clear();
+            self.prompt_editor
+                .update(cx, |editor, cx| editor.set_text("", window, cx));
+        }
+        if requested_worktree.is_some()
+            && let Some(form) = self.worktree_form.clone()
+        {
+            form.update(cx, |form, cx| form.start_over(window, cx));
+            self.base_fetch_failed = false;
+        }
     }
 
     fn start_thread(
@@ -5556,17 +5615,8 @@ impl AgentsWindow {
         let harness = self.selected_harness;
         let catalog = self.model_catalogs.get(&harness);
         let label = self.start_model_label(harness, catalog);
-        let option = self.start_model_option(harness, catalog);
-        let current = option.current.clone();
         let weak_this = cx.weak_entity();
-        let builder = Self::start_model_menu_builder(
-            weak_this.clone(),
-            harness,
-            option,
-            current,
-            self.is_loading_models(harness),
-            self.models_problem(harness),
-        );
+        let builder = Self::start_model_menu_builder(weak_this.clone(), harness);
         let open_weak_this = weak_this;
         let is_refreshing = self.is_model_menu_refreshing.clone();
         div()
