@@ -4773,7 +4773,9 @@ async fn an_agent_that_tells_its_limits_is_asked_for_them(cx: &mut TestAppContex
         assert_eq!(footer_limits(thread), Some(Vec::new()));
     });
 
-    launcher.agent().send(json!({"jsonrpc": "2.0", "method": "quota/status_update",
+    launcher
+        .agent()
+        .send(json!({"jsonrpc": "2.0", "method": "quota/status_update",
         "params": {"pools": crate::usage::tests::claude_pools()}}));
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
@@ -4796,7 +4798,9 @@ async fn limits_an_agent_cannot_tell_keep_the_last_numbers(cx: &mut TestAppConte
     thread.read_with(cx, |thread, _| {
         assert_eq!(footer_limits(thread), Some(Vec::new()));
     });
-    launcher.agent().send(json!({"jsonrpc": "2.0", "method": "quota/status_update",
+    launcher
+        .agent()
+        .send(json!({"jsonrpc": "2.0", "method": "quota/status_update",
         "params": {"pools": crate::usage::tests::claude_pools()}}));
     thread.update(cx, |thread, cx| thread.send("go".into(), cx));
     cx.run_until_parked();
@@ -4825,7 +4829,9 @@ async fn limits_that_did_not_change_draw_nothing_again(cx: &mut TestAppContext) 
         cx.observe(&thread, move |_, _| notified.set(notified.get() + 1))
     });
     let push = |pools: Value| {
-        launcher.agent().send(json!({"jsonrpc": "2.0", "method": "quota/status_update",
+        launcher
+            .agent()
+            .send(json!({"jsonrpc": "2.0", "method": "quota/status_update",
             "params": {"pools": pools}}))
     };
     push(crate::usage::tests::claude_pools());
@@ -4880,6 +4886,9 @@ async fn a_turn_that_hits_the_limit_says_so_in_plain_words(cx: &mut TestAppConte
             text.starts_with("Claude Code reached its usage limit (5h). It resets on "),
             "{text}"
         );
-        assert!(!text.contains("32003") && !text.contains("rejected"), "{text}");
+        assert!(
+            !text.contains("32003") && !text.contains("rejected"),
+            "{text}"
+        );
     });
 }
