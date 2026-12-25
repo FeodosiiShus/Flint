@@ -285,33 +285,32 @@ pub fn replace_value_in_json_text<T: AsRef<str>>(
             // We don't have the key, construct the nested objects
             let new_value = construct_json_value(&key_path[depth..], new_value);
             let indent_prefix_len = tab_size * depth;
-            let new_val = to_pretty_json(&new_value, tab_size, indent_prefix_len);
-            let existing_text = &text[existing_value_range.clone()];
-            let object_range = if depth == 0 {
-                find_value_range_in_json_text::<&str>(text, &[]).unwrap_or(0..text.len())
-            } else {
-                0..existing_text.len()
-            };
-            // There is no key in the object, so all that is inside its braces are comments.
-            // Keep them, and everything around the object.
-            let mut replacement = match existing_text[object_range.clone()]
-                .strip_prefix('{')
-                .and_then(|object| object.strip_suffix('}'))
-                .zip(new_val.strip_prefix('{'))
-            {
-                Some((comments, new_members)) => format!(
-                    "{}{{{}{new_members}{}",
-                    &existing_text[..object_range.start],
-                    comments.trim_end(),
-                    &existing_text[object_range.end..],
-                ),
-                None => new_val,
-            };
-            if depth == 0 && !replacement.ends_with('\n') {
-                replacement.push('\n');
+            let mut new_val = to_pretty_json(&new_value, tab_size, indent_prefix_len);
+            if depth == 0 {
+                new_val.push('\n');
+            }
+            // best effort to keep comments with best effort indentation
+            let mut replace_text = &text[existing_value_range.clone()];
+            while let Some(comment_start) = replace_text.rfind("//") {
+                if let Some(comment_end) = replace_text[comment_start..].find('\n') {
+                    let mut comment_with_indent_start = replace_text[..comment_start]
+                        .rfind('\n')
+                        .unwrap_or(comment_start);
+                    if !replace_text[comment_with_indent_start..comment_start]
+                        .trim()
+                        .is_empty()
+                    {
+                        comment_with_indent_start = comment_start;
+                    }
+                    new_val.insert_str(
+                        1,
+                        &replace_text[comment_with_indent_start..comment_start + comment_end],
+                    );
+                }
+                replace_text = &replace_text[..comment_start];
             }
 
-            (existing_value_range, replacement)
+            (existing_value_range, new_val)
         }
     }
 }

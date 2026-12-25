@@ -41,7 +41,7 @@ use crate::{
     },
 };
 
-use settings_json::{infer_json_indent_size, parse_json_with_comments, update_value_in_json_text};
+use settings_json::{infer_json_indent_size, update_value_in_json_text};
 
 pub const LSP_SETTINGS_SCHEMA_URL_PREFIX: &str = "zed://schemas/settings/lsp/";
 
@@ -360,12 +360,9 @@ impl SettingsStore {
             .block_on(user_settings_file_rx.next())
             .unwrap();
 
-        let mut reported_results = BTreeMap::default();
         let result = self.set_user_settings(&user_content, cx);
-        reported_results.insert(SettingsFile::User, result.clone());
         settings_changed(SettingsFile::User, result, cx);
         let result = self.set_global_settings(&global_content, cx);
-        reported_results.insert(SettingsFile::Global, result.clone());
         settings_changed(SettingsFile::Global, result, cx);
 
         self._settings_files_watcher = Some(cx.spawn(async move |cx| {
@@ -378,23 +375,11 @@ impl SettingsStore {
 
             while let Some((settings_file, content)) = settings_streams.next().await {
                 cx.update(|cx| {
-                    let store = cx.global::<SettingsStore>();
-                    if store.has_loaded(&settings_file, &content) {
-                        // The app loads what it writes at once, so this can be the first chance
-                        // to report that the write fixed or broke something.
-                        let result = store
-                            .file_errors
-                            .get(&settings_file)
-                            .filter(|result| reported_results.get(&settings_file) != Some(result))
-                            .cloned();
-                        let result = match result {
-                            Some(result) => {
-                                reported_results.insert(settings_file.clone(), result.clone());
-                                result
-                            }
-                            None => SettingsParseResult::unchanged(),
-                        };
-                        settings_changed(settings_file, result, cx);
+                    if cx
+                        .global::<SettingsStore>()
+                        .has_loaded(&settings_file, &content)
+                    {
+                        settings_changed(settings_file, SettingsParseResult::unchanged(), cx);
                         return;
                     }
                     cx.update_global(|store: &mut SettingsStore, cx| {
@@ -403,7 +388,6 @@ impl SettingsStore {
                             SettingsFile::Global => store.set_global_settings(&content, cx),
                             _ => return,
                         };
-                        reported_results.insert(settings_file.clone(), result.clone());
                         settings_changed(settings_file, result, cx);
                         cx.refresh_windows();
                     });
@@ -578,20 +562,10 @@ impl SettingsStore {
                 async move {
                     let res = async move {
                         let old_text = Self::load_settings(&fs).await?;
-                        let new_text = update(old_text.clone(), cx.clone())?;
+                        let new_text = update(old_text, cx.clone())?;
 
                         let settings_path = paths::settings_file().as_path();
                         if fs.is_file(settings_path).await {
-                            let was_migrated = migrated_text(&old_text).is_some()
-                                && migrated_text(&new_text).is_none();
-                            if was_migrated {
-                                fs.atomic_write(
-                                    paths::settings_backup_file().to_path_buf(),
-                                    old_text,
-                                )
-                                .await
-                                .context("Failed to back up settings before updating them")?;
-                            }
                             let resolved_path =
                                 fs.canonicalize(settings_path).await.with_context(|| {
                                     format!(
@@ -870,31 +844,12 @@ impl SettingsStore {
         old_text: String,
         update: &mut dyn FnMut(&mut SettingsContent),
     ) -> Result<String> {
-        preserving_crlf(old_text, |old_text| {
-            let Some(migrated_old_text) = migrated_text(&old_text) else {
-                let (old_value, new_value) = Self::values_for_update(&old_text, update)?;
-                return Ok(apply_update(old_text, &old_value, &new_value));
-            };
-
-            // The update sees settings by their current names and can't change or remove those that
-            // the file has under an old one. Only then is the file itself migrated.
-            let (old_value, new_value) = Self::values_for_update(&migrated_old_text, update)?;
-            let new_text = apply_update(old_text, &old_value, &new_value);
-            let new_migrated_text = apply_update(migrated_old_text, &old_value, &new_value);
-            let loaded_text = migrated_text(&new_text);
-            let takes_effect = match (
-                parse_json_with_comments::<Value>(loaded_text.as_deref().unwrap_or(&new_text)),
-                parse_json_with_comments::<Value>(&new_migrated_text),
-            ) {
-                (Ok(loaded), Ok(expected)) => loaded == expected,
-                _ => false,
-            };
-            Ok(if takes_effect {
-                new_text
-            } else {
-                new_migrated_text
-            })
-        })
+        let edits = self.edits_for_update_inner(&old_text, update)?;
+        let mut new_text = old_text;
+        for (range, replacement) in edits.into_iter() {
+            new_text.replace_range(range, &replacement);
+        }
+        Ok(new_text)
     }
 
     pub fn get_vscode_edits(&self, old_text: String, vscode: &VsCodeSettings) -> Result<String> {
@@ -921,15 +876,6 @@ impl SettingsStore {
         text: &str,
         update: &mut dyn FnMut(&mut SettingsContent),
     ) -> Result<Vec<(Range<usize>, String)>> {
-        let (old_value, new_value) = Self::values_for_update(text, update)?;
-        Ok(edits_between(text, &old_value, &new_value))
-    }
-
-    /// The settings in `text` before and after the update.
-    fn values_for_update(
-        text: &str,
-        update: &mut dyn FnMut(&mut SettingsContent),
-    ) -> Result<(Value, Value)> {
         let old_content = if text.trim().is_empty() {
             UserSettingsContent::default()
         } else {
@@ -945,7 +891,20 @@ impl SettingsStore {
 
         let old_value = serde_json::to_value(&old_content).unwrap();
         let new_value = serde_json::to_value(new_content).unwrap();
-        Ok((old_value, new_value))
+
+        let mut key_path = Vec::new();
+        let mut edits = Vec::new();
+        let tab_size = infer_json_indent_size(&text);
+        let mut text = text.to_string();
+        update_value_in_json_text(
+            &mut text,
+            &mut key_path,
+            tab_size,
+            &old_value,
+            &new_value,
+            &mut edits,
+        );
+        Ok(edits)
     }
 
     /// Mutates the default settings in place and recomputes all setting values.
@@ -1420,43 +1379,6 @@ impl SettingsStore {
             }
         }
     }
-}
-
-/// Edits text with Unix line endings, and gives back the Windows ones if the text had only those.
-pub(crate) fn preserving_crlf(
-    text: String,
-    edit: impl FnOnce(String) -> Result<String>,
-) -> Result<String> {
-    let line_count = text.matches('\n').count();
-    if line_count == 0 || text.matches("\r\n").count() != line_count {
-        return edit(text);
-    }
-    Ok(edit(text.replace("\r\n", "\n"))?.replace('\n', "\r\n"))
-}
-
-fn edits_between(text: &str, old_value: &Value, new_value: &Value) -> Vec<(Range<usize>, String)> {
-    let mut edits = Vec::new();
-    update_value_in_json_text(
-        &mut text.to_string(),
-        &mut Vec::new(),
-        infer_json_indent_size(text),
-        old_value,
-        new_value,
-        &mut edits,
-    );
-    edits
-}
-
-fn apply_update(mut text: String, old_value: &Value, new_value: &Value) -> String {
-    for (range, replacement) in edits_between(&text, old_value, new_value) {
-        text.replace_range(range, &replacement);
-    }
-    text
-}
-
-/// The settings in the current format, or `None` if they already are, or can't be migrated.
-fn migrated_text(text: &str) -> Option<String> {
-    migrator::migrate_settings(text).ok().flatten()
 }
 
 /// The result of parsing settings, including any migration attempts
