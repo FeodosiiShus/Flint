@@ -98,6 +98,10 @@ impl Capability {
 
 pub type BufferRow = u32;
 
+/// The indentation of a new line depends on the syntax tree. Waiting a little longer for it than
+/// for other edits spares a frame in which the cursor is at the wrong column.
+const NEW_LINE_PARSE_TIMEOUT: Duration = Duration::from_millis(8);
+
 struct Reparse {
     parse_task: Shared<Task<SyntaxSnapshot>>,
     language: Arc<Language>,
@@ -1998,7 +2002,12 @@ impl Buffer {
         drop(syntax_map);
 
         self.parse_status.0.send(ParseStatus::Parsing).unwrap();
-        if may_block && let Some(sync_parse_timeout) = self.sync_parse_timeout {
+        let sync_parse_timeout = if self.is_new_line_waiting_for_indentation() {
+            self.sync_parse_timeout.max(Some(NEW_LINE_PARSE_TIMEOUT))
+        } else {
+            self.sync_parse_timeout
+        };
+        if may_block && let Some(sync_parse_timeout) = sync_parse_timeout {
             if let Ok(()) = syntax_snapshot.reparse_with_timeout(
                 &text,
                 language_registry.clone(),
@@ -2042,6 +2051,13 @@ impl Buffer {
             parsed_version,
             _apply_task: apply_task,
         });
+    }
+
+    fn is_new_line_waiting_for_indentation(&self) -> bool {
+        self.autoindent_requests
+            .iter()
+            .flat_map(|request| &request.entries)
+            .any(|entry| entry.old_row.is_none())
     }
 
     fn apply_reparse(&mut self, new_syntax_map: SyntaxSnapshot, cx: &mut Context<Self>) {
