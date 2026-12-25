@@ -241,6 +241,7 @@ impl ComposerArea {
                     this.update_suggestions(cx);
                 }
                 this.streaming_refresh = None;
+                this.choose_usage_source(cx);
                 cx.notify();
             }),
             cx.subscribe(&thread, |this, _, event, cx| this.follow_thread(event, cx)),
@@ -300,6 +301,7 @@ impl ComposerArea {
             _subscriptions: subscriptions,
         };
         this.sync_elicitation_cards(window, cx);
+        this.choose_usage_source(cx);
         if !this.thread.read(cx).status.is_running() {
             this.settle_plan(cx);
         }
@@ -947,8 +949,20 @@ impl ComposerArea {
             .into_any_element()
     }
 
-    /// The subscription numbers for the model the session runs: omp's own
-    /// report for the model's provider, or the harness's sign-in otherwise.
+    /// Has the numbers read with the harness's own sign-in when its agent does
+    /// not tell them.
+    fn choose_usage_source(&self, cx: &mut Context<Self>) {
+        let thread = self.thread.read(cx);
+        if thread.features.quota == Some(false) {
+            let harness = thread.harness;
+            self.usage
+                .update(cx, |usage, cx| usage.read_from_sign_in(harness, cx));
+        }
+    }
+
+    /// The subscription numbers for the model the session runs: the agent's own
+    /// report, for omp the one of the model's provider, or the harness's
+    /// sign-in otherwise.
     fn quota(&self, cx: &App) -> Option<UsageReport> {
         let thread = self.thread.read(cx);
         if thread.harness == Harness::Omp {
@@ -959,6 +973,10 @@ impl ComposerArea {
                 model_id,
                 Utc::now(),
             );
+        }
+        if thread.features.quota == Some(true) {
+            let quota = thread.agent_quota.as_ref()?;
+            return Some(usage::agent_usage(&quota.pools));
         }
         match self.usage.read(cx).state(thread.harness) {
             UsageState::Ready(report) | UsageState::Stale { report, .. } => Some(report.clone()),
@@ -984,7 +1002,12 @@ impl ComposerArea {
         };
         let now = Utc::now();
         let mut parts = Vec::new();
-        let usage_problem = if thread.harness != Harness::Omp
+        let agent_quota = thread
+            .agent_quota
+            .as_ref()
+            .filter(|_| thread.features.quota == Some(true));
+        let usage_problem = if thread.features.quota != Some(true)
+            && thread.harness != Harness::Omp
             && let UsageState::Unavailable(reason) = self.usage.read(cx).state(thread.harness)
         {
             Some(reason.clone())
@@ -1022,6 +1045,23 @@ impl ComposerArea {
                     None,
                     usage::quota_text(window, now).into(),
                     quota_color(window.used_percent),
+                );
+            }
+            if agent_quota.is_some() && quota.windows.is_empty() && quota.credits.is_none() {
+                leading(
+                    FooterRank::Quota,
+                    "footer-no-usage",
+                    None,
+                    "No usage data".into(),
+                    Color::Muted,
+                );
+            } else if agent_quota.is_some_and(|quota| quota.is_stale) {
+                leading(
+                    FooterRank::Quota,
+                    "footer-usage-stale",
+                    None,
+                    "Not up to date".into(),
+                    Color::Muted,
                 );
             }
             if let Some(credits) = quota.credits {

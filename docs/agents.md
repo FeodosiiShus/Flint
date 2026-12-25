@@ -59,6 +59,14 @@ A mode that is not one of the asking modes, such as Claude Code's `plan`, is lef
 
 There is no setting that turns this off.
 
+## Usage limits
+
+The line under the message field shows how much of your subscription is used and when each limit resets. Current versions of the Claude Code and Codex adapters report this themselves. If they have no numbers yet, it says "No usage data", and "Not up to date" means that the last numbers could not be refreshed. The name of your plan is shown only with an older adapter.
+
+With an older adapter, Flint reads the numbers with the agent's own login. For Claude Code, macOS may then ask you to allow access to the Keychain. To avoid that, update the adapter with the command from [What to install](#what-to-install).
+
+When Claude Code or Codex stops because a limit is used up, the conversation says which limit it was and when it resets, in your time zone, if the agent reports it. Messages that wait in the queue stay there until you go on.
+
 ## Write messages
 
 - `/` lists the agent's commands and `@` adds a file. Codex also has `$` for skills, omp has `^` for models.

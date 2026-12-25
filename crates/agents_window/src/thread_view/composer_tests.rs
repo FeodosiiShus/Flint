@@ -1842,6 +1842,62 @@ async fn footer_says_that_plan_usage_could_not_be_read(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn footer_shows_the_limits_the_agent_tells(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let answers = Arc::new(parking_lot::Mutex::new(vec![
+        Some(json!({"pools": []})),
+        Some(json!({"pools": crate::usage::tests::claude_pools()})),
+        None,
+    ]));
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {"quota": {}}}),
+            ),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            Some("quota/status") => match answers.lock().remove(0) {
+                Some(answer) => agent.respond(id, answer),
+                None => agent.fail(id, "try again"),
+            },
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let usage = view.read_with(cx, |view, cx| view.composer_area.read(cx).usage.clone());
+    usage.update(cx, |usage, cx| {
+        usage.watch_harnesses(vec![Harness::ClaudeCode], cx)
+    });
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "footer-no-usage");
+    assert!(!has_bounds(cx, "footer-quota"));
+    assert!(
+        !has_bounds(cx, "footer-usage-problem"),
+        "the sign-in was not read"
+    );
+
+    let send = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.thread
+                .update(cx, |thread, cx| thread.send("go".into(), cx))
+        });
+        cx.run_until_parked();
+        draw(cx);
+    };
+    send(cx);
+    assert_bounds(cx, "footer-quota");
+    assert!(!has_bounds(cx, "footer-no-usage"));
+    assert!(!has_bounds(cx, "footer-usage-stale"));
+
+    send(cx);
+    assert_bounds(cx, "footer-quota");
+    assert_bounds(cx, "footer-usage-stale");
+}
+
+#[gpui::test]
 async fn footer_shows_live_rate_while_working_and_exact_rate_when_idle(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
