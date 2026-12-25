@@ -2252,13 +2252,15 @@ async fn test_requests_wait_for_the_scanner_that_replaces_theirs(cx: &mut TestAp
             .add_path_prefix_to_scan(rel_path("ignored").into());
         (loaded, tree.delete_entry(deleted, cx).unwrap())
     });
-    cx.executor().simulate_random_delay().await;
-    cx.update_global::<SettingsStore, _>(|store, cx| {
-        store.update_user_settings(cx, |settings| {
-            settings.project.worktree.file_scan_exclusions =
-                Some(SplicingVec::from(vec!["**/excluded".to_string()]));
+    for exclusion in ["**/first", "**/second"] {
+        cx.executor().simulate_random_delay().await;
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.worktree.file_scan_exclusions =
+                    Some(SplicingVec::from(vec![exclusion.to_string()]));
+            });
         });
-    });
+    }
 
     loaded.recv().await;
     tree.read_with(cx, |tree, _| {
@@ -2272,6 +2274,40 @@ async fn test_requests_wait_for_the_scanner_that_replaces_theirs(cx: &mut TestAp
     tree.read_with(cx, |tree, _| {
         assert!(tree.entry_for_path(rel_path("deleted.txt")).is_none());
     });
+}
+
+#[gpui::test(iterations = 20)]
+async fn test_closing_a_project_ends_requests_that_wait(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree("/root", json!({ "src": { "a.txt": "text" } }))
+        .await;
+    let tree = Worktree::local(
+        Path::new("/root"),
+        true,
+        fs.clone(),
+        Default::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+
+    let (file, mut loaded) = tree.update(cx, |tree, cx| {
+        let loaded = tree
+            .as_local()
+            .unwrap()
+            .add_path_prefix_to_scan(rel_path("src").into());
+        (tree.load_file(rel_path("src/a.txt"), cx), loaded)
+    });
+    cx.executor().simulate_random_delay().await;
+    drop(tree);
+    cx.run_until_parked();
+
+    // Neither may wait for ever. The file can have been loaded before the project was closed.
+    loaded.recv().await;
+    file.await.ok();
 }
 
 #[gpui::test]
