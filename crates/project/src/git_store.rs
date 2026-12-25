@@ -6344,9 +6344,9 @@ impl BufferGitState {
         let language_registry = buffer.read(cx).language_registry();
         self.share_syntax_with_head_task = cx.spawn(async move |this, cx| {
             let parsed = cx
-                .background_spawn(async move {
+                .background_spawn(future::lazy(move |_| {
                     snapshot.syntax_for_same_text(language_registry, &head_text)
-                })
+                }))
                 .await;
             let Some(parsed) = parsed else {
                 return;
@@ -6448,7 +6448,7 @@ impl BufferGitState {
                 {
                     let buffer_text = buffer.as_rope().clone();
                     head_shares_syntax = cx
-                        .background_spawn(async move { rope_equals(&buffer_text, &head) })
+                        .background_spawn(future::lazy(move |_| rope_equals(&buffer_text, &head)))
                         .await;
                 }
                 if !head_shares_syntax {
