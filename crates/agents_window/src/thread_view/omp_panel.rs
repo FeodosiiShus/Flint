@@ -511,7 +511,8 @@ impl ComposerArea {
                     .into_any_element(),
             );
         }
-        if extension.tree_loading && self.harness_panel_loading.placeholder_visible() {
+        // A tree that is read again stays where it is until there is another one.
+        if extension.tree.is_none() && self.harness_panel_loading.placeholder_visible() {
             rows.push(
                 Label::new("Reading omp's session tree…")
                     .size(LabelSize::Small)

@@ -123,6 +123,8 @@ pub(crate) struct Timeline {
     task_style: MarkdownStyle,
     text_metrics: Option<TextMetrics>,
     parsed_texts: HashMap<EntityId, ParsedText>,
+    /// The answer that is still being written.
+    streamed_answer: Option<Entity<Markdown>>,
     /// The status the last row shows.
     shown_status: ThreadStatus,
     #[cfg(test)]
@@ -146,6 +148,7 @@ impl Timeline {
         let subscriptions = vec![
             cx.subscribe(&thread, |this, _, event, cx| this.follow_thread(event, cx)),
             cx.observe(&thread, |this, thread, cx| {
+                this.sync_streamed_answer(cx);
                 let status = &thread.read(cx).status;
                 if this.shown_status != *status {
                     this.shown_status = status.clone();
@@ -176,6 +179,7 @@ impl Timeline {
             task_style: MarkdownStyle::default(),
             text_metrics: None,
             parsed_texts: HashMap::default(),
+            streamed_answer: None,
             shown_status,
             #[cfg(test)]
             renders: 0,
@@ -184,6 +188,7 @@ impl Timeline {
             _subscriptions: subscriptions,
         };
         this.reset_rows(cx);
+        this.sync_streamed_answer(cx);
         this.list.set_follow_mode(FollowMode::Tail);
         this
     }
@@ -215,8 +220,13 @@ impl Timeline {
                 self.forget_missing_entries();
             }
             ThreadEvent::EntriesReset => {
-                let place = self.place_after_load(cx);
+                let tail = self.stored_tail.take();
+                let place = tail
+                    .as_ref()
+                    .and_then(|tail| self.place_after_load(tail, cx));
+                let thoughts = tail.map_or_else(Vec::new, |tail| self.disclosed_thoughts(&tail));
                 self.reset_rows(cx);
+                self.disclose_thoughts(thoughts, cx);
                 self.forget_missing_entries();
                 if let Some(place) = place {
                     self.list.scroll_to(place);
@@ -231,22 +241,89 @@ impl Timeline {
             | ThreadEvent::TurnFinished
             | ThreadEvent::SpawnSession { .. } => return,
         }
+        self.sync_streamed_answer(cx);
         cx.notify();
+    }
+
+    /// Has the answer the agent is writing read as unfinished text, and every other one as it is.
+    fn sync_streamed_answer(&mut self, cx: &mut Context<Self>) {
+        let thread = self.thread.read(cx);
+        let last_reply = thread
+            .shown_entries()
+            .iter()
+            .rev()
+            .enumerate()
+            .find(|(_, entry)| !matches!(entry, ThreadEntry::User { .. }));
+        let written = match last_reply {
+            Some((messages_after, ThreadEntry::Assistant { markdown, .. }))
+                if thread.status.is_running()
+                    // An answer goes on past the messages that joined its turn, but the one
+                    // before the message that began a turn is finished.
+                    && (messages_after == 0 || self.streamed_answer.as_ref() == Some(markdown)) =>
+            {
+                Some(markdown.clone())
+            }
+            Some(_) | None => None,
+        };
+        if self.streamed_answer == written {
+            return;
+        }
+        if let Some(markdown) = &written {
+            markdown.update(cx, |markdown, cx| markdown.set_streaming(true, cx));
+        }
+        if let Some(markdown) = std::mem::replace(&mut self.streamed_answer, written) {
+            markdown.update(cx, |markdown, cx| markdown.set_streaming(false, cx));
+        }
     }
 
     /// Where the user, who scrolled back in the end of a stored conversation, goes on reading now
     /// that all of it is there.
-    fn place_after_load(&mut self, cx: &App) -> Option<ListOffset> {
-        let tail = self.stored_tail.take()?;
+    fn place_after_load(&self, tail: &[ThreadEntry], cx: &App) -> Option<ListOffset> {
         if self.list.is_following_tail() {
             return None;
         }
         let top = self.list.logical_scroll_top();
         let entries = self.thread.read(cx).shown_entries();
         Some(ListOffset {
-            item_ix: row_after_load(&tail, top.item_ix, entries)?,
+            item_ix: row_after_load(tail, top.item_ix, entries)?,
             offset_in_item: top.offset_in_item,
         })
+    }
+
+    /// The texts of the thoughts the user opened or closed in the end of a stored conversation.
+    fn disclosed_thoughts(&self, tail: &[ThreadEntry]) -> Vec<(String, bool)> {
+        tail.iter()
+            .zip(&self.keys)
+            .filter_map(|(entry, key)| match entry {
+                ThreadEntry::Thought { text, .. } => {
+                    let is_open = self.disclosed.get(key.as_ref()?)?;
+                    Some((text.clone(), *is_open))
+                }
+                ThreadEntry::User { .. }
+                | ThreadEntry::Assistant { .. }
+                | ThreadEntry::Tool(_)
+                | ThreadEntry::Notice { .. }
+                | ThreadEntry::TurnEnd(_)
+                | ThreadEntry::Subagent(_) => None,
+            })
+            .collect()
+    }
+
+    /// Leaves the thoughts with these texts open or closed in the conversation that was loaded.
+    /// The times they are otherwise told apart by are others there.
+    fn disclose_thoughts(&mut self, thoughts: Vec<(String, bool)>, cx: &mut Context<Self>) {
+        for (stored_text, is_open) in thoughts {
+            // Of a long thought only the end is stored.
+            let row = self.thread.read(cx).shown_entries().iter().rposition(
+                |entry| matches!(entry, ThreadEntry::Thought { text, .. } if text.ends_with(&stored_text)),
+            );
+            if let Some(row) = row
+                && let Some(key) = self.entry_key(row)
+            {
+                self.disclosed.insert(key, is_open);
+                self.sync_row(row, cx);
+            }
+        }
     }
 
     fn reset_rows(&mut self, cx: &mut Context<Self>) {
@@ -474,6 +551,39 @@ impl Timeline {
         texts
     }
 
+    /// The Markdown in a row that is still being parsed.
+    fn unparsed_texts_of(&self, row: usize, cx: &App) -> Vec<Entity<Markdown>> {
+        let of_card = |is_shown: &dyn Fn(&EntryKey) -> bool| {
+            self.card_texts
+                .iter()
+                .filter(|((card, _), _)| is_shown(card))
+                .map(|(_, markdown)| markdown.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut texts = match self.thread.read(cx).shown_entries().get(row) {
+            Some(ThreadEntry::Assistant { markdown, .. }) => vec![markdown.clone()],
+            Some(ThreadEntry::Thought { .. }) => self
+                .entry_key(row)
+                .and_then(|key| self.thoughts.get(&key).cloned())
+                .into_iter()
+                .collect(),
+            Some(ThreadEntry::Tool(tool)) => of_card(&|card| match card {
+                EntryKey::Tool(id) | EntryKey::Subagent { tool: id, .. } => *id == tool.id,
+                EntryKey::Thought { .. } | EntryKey::ChildSession(_) => false,
+            }),
+            Some(ThreadEntry::Subagent(session)) => of_card(&|card| match card {
+                EntryKey::ChildSession(id) => id == session,
+                EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::Subagent { .. } => false,
+            }),
+            Some(
+                ThreadEntry::User { .. } | ThreadEntry::Notice { .. } | ThreadEntry::TurnEnd(_),
+            )
+            | None => Vec::new(),
+        };
+        texts.retain(|markdown| markdown.read(cx).is_parsing());
+        texts
+    }
+
     fn agent_markdown(
         &self,
         markdown: &Entity<Markdown>,
@@ -691,6 +801,9 @@ impl Timeline {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        for markdown in self.unparsed_texts_of(index, cx) {
+            markdown.update(cx, |markdown, cx| markdown.parse_before_first_draw(cx));
+        }
         let thread = self.thread.clone();
         let thread = thread.read(cx);
         let row = match thread.shown_entries().get(index) {

@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    hash::Hash,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -133,7 +134,7 @@ pub(crate) enum AgentsSidebarEvent {
     CollapsedProjectsChanged,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum EntryId {
     Project(Arc<Path>),
     Session(ThreadId),
@@ -1408,7 +1409,7 @@ impl Render for AgentsSidebar {
             Some((history, _)) => history.clone().into_any_element(),
             None => self.render_list(window, cx).into_any_element(),
         };
-        let content = v_flex()
+        v_flex()
             .size_full()
             .uncovered_surface(cx)
             .child(
@@ -1446,37 +1447,90 @@ impl Render for AgentsSidebar {
                     .child(list)
                     .child(self.render_bottom_bar(cx)),
             )
-            .children(self.render_problem(cx));
-        ui::island(content, cx)
+            .children(self.render_problem(cx))
     }
 }
 
-/// Splices only the range of a list that changed, so that the rows around it keep their
-/// measurements and do not flicker.
-pub(crate) fn splice_changed_items<Id: PartialEq>(
+/// Splices only the rows of a list that came, went or moved, so that the others keep their
+/// measurements and their place on screen.
+pub(crate) fn splice_changed_items<Id: Eq + Hash>(
     list_state: &ListState,
     previous: &[Id],
     current: &[Id],
 ) {
-    let prefix_length = previous
-        .iter()
-        .zip(current)
-        .take_while(|(previous, current)| previous == current)
-        .count();
-    if prefix_length == previous.len() && prefix_length == current.len() {
-        return;
-    }
-    let suffix_length = previous
-        .iter()
-        .skip(prefix_length)
+    let is_at_start = {
+        let top = list_state.logical_scroll_top();
+        top.item_ix == 0 && top.offset_in_item <= px(0.)
+    };
+    let mut previous_end = previous.len();
+    let mut current_end = current.len();
+    let mut has_changed = false;
+    // From the end, so that the rows before a change are still where they were.
+    let kept = kept_items(previous, current);
+    for (previous_index, current_index) in kept
+        .into_iter()
         .rev()
-        .zip(current.iter().skip(prefix_length).rev())
-        .take_while(|(previous, current)| previous == current)
-        .count();
-    list_state.splice(
-        prefix_length..previous.len() - suffix_length,
-        current.len() - suffix_length - prefix_length,
-    );
+        .map(|(previous, current)| (Some(previous), Some(current)))
+        .chain([(None, None)])
+    {
+        let previous_start = previous_index.map_or(0, |index| index + 1);
+        let current_start = current_index.map_or(0, |index| index + 1);
+        if previous_start < previous_end || current_start < current_end {
+            list_state.splice(previous_start..previous_end, current_end - current_start);
+            has_changed = true;
+        }
+        previous_end = previous_index.unwrap_or_default();
+        current_end = current_index.unwrap_or_default();
+    }
+    if has_changed && is_at_start && !list_state.is_following_tail() {
+        list_state.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
+    }
+}
+
+/// Where the most rows that are in both lists in the same order are in each of them: when one
+/// row moved, all the others.
+fn kept_items<Id: Eq + Hash>(previous: &[Id], current: &[Id]) -> Vec<(usize, usize)> {
+    let places = previous
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (id, index))
+        .collect::<HashMap<_, _>>();
+    let in_both = current
+        .iter()
+        .enumerate()
+        .filter_map(|(index, id)| Some((*places.get(id)?, index)))
+        .collect::<Vec<_>>();
+    // The longest increasing subsequence of the previous places. `ends` holds, for each length,
+    // the row with the lowest place that such a sequence can end with.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut before = vec![None; in_both.len()];
+    for (row, (place, _)) in in_both.iter().enumerate() {
+        let length = ends.partition_point(|end| {
+            in_both
+                .get(*end)
+                .is_some_and(|(end_place, _)| end_place < place)
+        });
+        if let Some(before) = before.get_mut(row) {
+            *before = length
+                .checked_sub(1)
+                .and_then(|length| ends.get(length).copied());
+        }
+        match ends.get_mut(length) {
+            Some(end) => *end = row,
+            None => ends.push(row),
+        }
+    }
+    let mut kept = Vec::with_capacity(ends.len());
+    let mut row = ends.last().copied();
+    while let Some(index) = row {
+        kept.extend(in_both.get(index).copied());
+        row = before.get(index).copied().flatten();
+    }
+    kept.reverse();
+    kept
 }
 
 /// The field above a list that searches it. `clear` shows while something is typed.

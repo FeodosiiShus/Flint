@@ -5,8 +5,8 @@ use editor::Editor;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, Entity, FocusHandle,
     Focusable, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, SharedString,
-    Style, StyleRefinement, Subscription, WeakEntity, Window, actions, canvas, point, px, relative,
-    size,
+    Style, StyleRefinement, Subscription, Task, WeakEntity, Window, actions, canvas, point, px,
+    relative, size,
 };
 use settings::{Settings as _, SettingsStore};
 use theme_settings::ThemeSettings;
@@ -15,7 +15,7 @@ use workspace::AppState;
 
 use crate::{
     StopTurn, ToggleReview, floating_card,
-    inspector::{self, Inspector, InspectorEvent},
+    inspector::{self, Folder, Inspector, InspectorEvent},
     open_in_editor,
     thread::{AgentThread, ThreadEntry, ThreadStatus},
     usage::UsageMonitor,
@@ -48,7 +48,9 @@ pub(crate) use code_blocks::{PreparedDiff, copyable, render_diff};
 pub(crate) use composer::paint_keywords;
 #[cfg(test)]
 pub(crate) use format::tool_label;
-pub(crate) use format::{files_changed_label, line_counts, relative_path};
+pub(crate) use format::{
+    KnownCounts, files_changed_label, line_counts, relative_path, sum_of_counts,
+};
 
 use composer::{ComposerArea, ComposerEvent};
 use permission_prompts::{AllowAlways, AllowOnce, PermissionPrompts, RejectOnce};
@@ -135,6 +137,22 @@ fn panel_placement(room: Pixels, preferred: Pixels, gap: Pixels) -> PanelPlaceme
     }
 }
 
+/// A side panel whose island has its place from the first frame on, and whose content comes in on
+/// it. An island that faded in would leave a hole in the window until it is there.
+pub(crate) fn present_island(
+    presence: &SurfacePresence,
+    id: &'static str,
+    edge: PanelEdge,
+    content: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
+    if presence.is_shown() {
+        ui::island(presence.present_side_panel(id, edge, content, cx), cx).into_any_element()
+    } else {
+        presence.present_side_panel(id, edge, ui::island(content, cx), cx)
+    }
+}
+
 /// The chat for one agent: what it did, what it asks, and the box to answer. It only places its
 /// parts, which are views of their own, so that each is drawn again only for its own changes.
 pub struct ThreadView {
@@ -147,6 +165,10 @@ pub struct ThreadView {
     layout: Rc<ConversationLayout>,
     pulses: Pulses,
     inspector: Option<Entity<Inspector>>,
+    /// The session's folder, read before the panel is opened for the first time, so that its tree
+    /// does not come up empty.
+    folder: Option<Folder>,
+    _read_folder: Task<()>,
     _inspector_events: Option<Subscription>,
     pub(crate) review_open: bool,
     review_presence: SurfacePresence,
@@ -222,6 +244,17 @@ impl ThreadView {
                 cx.notify();
             }),
         ];
+        let directory = thread.read(cx).directory.clone();
+        let fs = AppState::try_global(cx).map(|app_state| app_state.fs.clone());
+        let read_folder = cx.spawn(async move |this, cx| {
+            let Some(fs) = fs else {
+                return;
+            };
+            // The panel reads the folder again, and says so if it cannot.
+            if let Ok(folder) = Folder::read(fs.as_ref(), &directory).await {
+                this.update(cx, |this, _| this.folder = Some(folder)).ok();
+            }
+        });
         Self {
             composer: composer_area.read(cx).composer().clone(),
             thread,
@@ -232,6 +265,8 @@ impl ThreadView {
             layout,
             pulses,
             inspector: None,
+            folder: None,
+            _read_folder: read_folder,
             _inspector_events: None,
             review_open: false,
             review_presence: SurfacePresence::new(),
@@ -376,6 +411,9 @@ impl ThreadView {
                 InspectorEvent::Close => this.toggle_review(&ToggleReview, window, cx),
             },
         ));
+        if let Some(folder) = self.folder.take() {
+            inspector.update(cx, |inspector, _| inspector.show_folder(folder));
+        }
         self.inspector = Some(inspector.clone());
         Some(inspector)
     }
@@ -426,13 +464,23 @@ impl ThreadView {
         window.defer(cx, |window, _| window.refresh());
     }
 
+    /// Tells the view how wide it is about to be drawn. Measured, it is only known afterwards, and
+    /// the panel would have the width of the last frame.
+    pub(crate) fn set_room(&self, room: Pixels) {
+        self.room.set(room);
+    }
+
     fn measure_room(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let room = self.room.clone();
         let view = cx.weak_entity();
         let review_open = self.review_open;
         canvas(
             move |bounds, window, cx| {
-                if room.replace(bounds.size.width) != bounds.size.width && review_open {
+                let has_changed = (room.get() - bounds.size.width).abs() >= px(1.);
+                if has_changed {
+                    room.set(bounds.size.width);
+                }
+                if has_changed && review_open {
                     window.defer(cx, move |_, cx| {
                         view.update(cx, |_, cx| cx.notify()).ok();
                     });
@@ -514,16 +562,15 @@ impl Render for ThreadView {
                             slot.absolute().top_0().right_0()
                         }
                     })
-                    .child(
-                        self.review_presence.present_side_panel(
-                            "review-panel",
-                            PanelEdge::Right,
-                            inspector
-                                .clone()
-                                .cached(StyleRefinement::default().size_full()),
-                            cx,
-                        ),
-                    )
+                    .child(present_island(
+                        &self.review_presence,
+                        "review-panel",
+                        PanelEdge::Right,
+                        inspector
+                            .clone()
+                            .cached(StyleRefinement::default().size_full()),
+                        cx,
+                    ))
             });
         h_flex()
             .track_focus(&self.focus_handle)

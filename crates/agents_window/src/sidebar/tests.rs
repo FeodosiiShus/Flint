@@ -25,6 +25,13 @@ pub(crate) struct TestWindow {
     pub(crate) cx: VisualTestContext,
 }
 
+pub(crate) fn scroll_list(sidebar: &Entity<AgentsSidebar>, distance: Pixels, cx: &mut App) {
+    sidebar.update(cx, |sidebar, cx| {
+        sidebar.list_state.scroll_by(distance);
+        cx.notify();
+    });
+}
+
 /// An agent that takes prompts and leaves them unanswered, so that its turns end when a test
 /// says so.
 pub(crate) fn silent_agent() -> Arc<FakeLauncher> {
@@ -1351,4 +1358,22 @@ async fn a_row_first_shown_long_after_it_joined_is_simply_there(cx: &mut TestApp
     window.click(&format!("agent-session-row-{hidden}"));
     assert_ne!(window.active(), Some(joining));
     assert!(shows_fill(&mut window), "others stay as they are");
+}
+
+#[test]
+fn only_the_rows_that_moved_are_not_kept() {
+    let kept = |previous: &str, current: &str| {
+        let letters = |text: &str| text.chars().collect::<Vec<_>>();
+        let previous = letters(previous);
+        kept_items(&previous, &letters(current))
+            .into_iter()
+            .filter_map(|(index, _)| previous.get(index).copied())
+            .collect::<String>()
+    };
+    assert_eq!(kept("abcdef", "aebcdf"), "abcdf", "one row went up");
+    assert_eq!(kept("abcdef", "acdebf"), "acdef", "one row went down");
+    assert_eq!(kept("abc", "xabyc"), "abc", "rows came");
+    assert_eq!(kept("abcdef", "bf"), "bf", "rows went");
+    assert_eq!(kept("", "ab"), "");
+    assert_eq!(kept("ab", ""), "");
 }

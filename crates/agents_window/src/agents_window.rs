@@ -71,9 +71,9 @@ use thread::{
     transcript_tail::TranscriptTail,
 };
 use thread_store::{ModelCatalog, ThreadId, ThreadMetadata, ThreadStore, WindowState};
-use thread_view::ThreadView;
 use thread_view::composer::ComposerDraft;
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
+use thread_view::{KnownCounts, ThreadView};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
 use worktree::{CheckoutChoice, FolderWorktreeFormBackend, WorktreeEntry};
 
@@ -135,6 +135,9 @@ const START_PAGE_BOTTOM_SPACE: Pixels = px(74.);
 const SESSION_TITLE_MAX_WIDTH: Pixels = px(560.);
 /// How long the user rests on a session they step to before its agent starts.
 const STEP_LOAD_DELAY: Duration = Duration::from_millis(300);
+/// How long the conversation of a stored session may take to be read before an empty page says
+/// that it takes a while.
+const CONTENT_HOLD: Duration = Duration::from_millis(100);
 /// How often timers of working agents update.
 const CLOCK_TICK: Duration = Duration::from_secs(1);
 /// How old the stored models of the chosen agent get before the start page fetches them again.
@@ -387,11 +390,7 @@ pub fn open_agents_window(
                 if code_window.is_some() {
                     agents_window.set_code_window(code_window, window, cx);
                 }
-                match code_window {
-                    Some(code_window) => window.take_place_of(code_window),
-                    None => window.activate_window(),
-                }
-                cx.activate(true);
+                agents_window.show_window(code_window, window, cx);
             })
             .is_ok()
     {
@@ -450,11 +449,7 @@ pub fn open_agents_window(
             handle
                 .update(cx, |agents_window, window, cx| {
                     agents_window.set_code_window(code_window, window, cx);
-                    match code_window {
-                        Some(code_window) => window.take_place_of(code_window),
-                        None => window.activate_window(),
-                    }
-                    cx.activate(true);
+                    agents_window.show_when_restored(code_window, window, cx);
                 })
                 .log_err();
         }
@@ -478,13 +473,20 @@ fn is_alive(status: &ThreadStatus) -> bool {
     !matches!(status, ThreadStatus::Failed(_) | ThreadStatus::Closed(_))
 }
 
-fn changed_lines(thread: &AgentThread) -> (usize, usize) {
-    thread
-        .changed_diffs()
-        .iter()
-        .fold((0, 0), |(added, removed), diff| {
-            (added + diff.added, removed + diff.removed)
-        })
+/// The lines added and removed in the session, `None` until every change has been compared.
+fn changed_lines(thread: &AgentThread) -> Option<(usize, usize)> {
+    let mut sum = (0, 0);
+    for diff in thread.changed_diffs() {
+        match KnownCounts::of(diff) {
+            KnownCounts::Lines(added, removed) => {
+                sum.0 += added;
+                sum.1 += removed;
+            }
+            KnownCounts::NotYet => return None,
+            KnownCounts::TooLarge => {}
+        }
+    }
+    Some(sum)
 }
 
 struct AgentSession {
@@ -580,6 +582,21 @@ struct SessionLoad {
     waits_for_harness: bool,
     problem: Option<SharedString>,
     _task: Task<()>,
+}
+
+/// What was on screen before a stored session, whose conversation takes a moment to be read. It
+/// stays there instead of an empty page.
+struct HeldContent {
+    /// The session that was shown, or `None` for the start page.
+    session: Option<ThreadId>,
+    _release: Task<()>,
+}
+
+/// A new window that is not on screen yet, because it still reads what the user left in it.
+struct Opening {
+    restored: Option<oneshot::Sender<()>>,
+    _show: Task<()>,
+    _subscription: Subscription,
 }
 
 #[derive(Default)]
@@ -719,6 +736,8 @@ pub struct AgentsWindow {
     sessions: Vec<AgentSession>,
     active_session: Option<ThreadId>,
     session_load: Option<SessionLoad>,
+    held_content: Option<HeldContent>,
+    opening: Option<Opening>,
     /// The sessions the user opened, the last one first.
     recent_sessions: Vec<ThreadId>,
     /// The session the user turned to since a folder or harness was last chosen. A new session
@@ -921,6 +940,8 @@ impl AgentsWindow {
             sessions: Vec::new(),
             active_session: None,
             session_load: None,
+            held_content: None,
+            opening: None,
             recent_sessions: Vec::new(),
             new_session_follows: None,
             state_restored: false,
@@ -989,6 +1010,64 @@ impl AgentsWindow {
         this
     }
 
+    /// Shows this window, in the place of `code_window` if there is one.
+    fn show_window(
+        &mut self,
+        code_window: Option<AnyWindowHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.opening = None;
+        match code_window.filter(|code_window| cx.windows().contains(code_window)) {
+            Some(code_window) => window.take_place_of(code_window),
+            None => window.activate_window(),
+        }
+        cx.activate(true);
+    }
+
+    /// Shows this window once it has what the user left in it, so that it does not come up with
+    /// the start page and turn to the last session a moment later.
+    fn show_when_restored(
+        &mut self,
+        code_window: Option<AnyWindowHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_restored() {
+            self.show_window(code_window, window, cx);
+            return;
+        }
+        let (sender, restored) = oneshot::channel();
+        self.opening = Some(Opening {
+            restored: Some(sender),
+            _show: cx.spawn_in(window, async move |this, cx| {
+                let deadline = cx.background_executor().timer(CONTENT_HOLD);
+                futures::future::select(restored, deadline).await;
+                this.update_in(cx, |this, window, cx| {
+                    this.show_window(code_window, window, cx)
+                })
+                .ok();
+            }),
+            _subscription: cx.observe_self(|this, _| {
+                if this.is_restored()
+                    && let Some(opening) = &mut this.opening
+                    && let Some(restored) = opening.restored.take()
+                {
+                    // Nobody waits any more once the window is shown.
+                    restored.send(()).ok();
+                }
+            }),
+        });
+    }
+
+    fn is_restored(&self) -> bool {
+        self.state_restored
+            && self
+                .session_load
+                .as_ref()
+                .is_none_or(|load| load.problem.is_some())
+    }
+
     /// Shows what the user left when the window was closed: the session or the page that starts
     /// one, with what they wrote there. Only the session shown gets an agent.
     fn restore_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1035,6 +1114,7 @@ impl AgentsWindow {
                 self.new_session_follows = None;
             }
         }
+        cx.notify();
     }
 
     /// Chooses the folder used last when the window is opened from none.
@@ -2096,13 +2176,21 @@ impl AgentsWindow {
         let thread = session.thread.read(cx);
         // Until its agent has loaded the conversation, the session counts as it was left.
         let is_loaded = thread.status != ThreadStatus::Starting && thread.session_id().is_some();
-        let stored = (!is_loaded)
-            .then(|| self.store.read(cx).entry(session.id))
-            .flatten();
-        let (lines_added, lines_removed) = match stored {
-            Some(stored) => (stored.lines_added, stored.lines_removed),
-            None => changed_lines(thread),
+        let stored = || {
+            let stored = self.store.read(cx).entry(session.id)?;
+            Some((stored.lines_added, stored.lines_removed))
         };
+        // While changes are compared, the numbers stay as they are.
+        let shown = || {
+            let shown = self.sidebar.read(cx).summary(session.id)?;
+            Some((shown.lines_added, shown.lines_removed))
+        };
+        let lines = if is_loaded {
+            changed_lines(thread).or_else(shown).or_else(stored)
+        } else {
+            stored().or_else(|| changed_lines(thread))
+        };
+        let (lines_added, lines_removed) = lines.unwrap_or_default();
         SessionSummary {
             id: session.id,
             project: session.project.clone(),
@@ -2168,6 +2256,21 @@ impl AgentsWindow {
             });
         if changed {
             self.sync_sidebar(cx);
+            self.store_changed_lines(id, cx);
+        }
+    }
+
+    /// Diffs can be worked out after the turn they belong to has ended.
+    fn store_changed_lines(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let lines = self.session(id).and_then(|session| {
+            let thread = session.thread.read(cx);
+            let is_idle = thread.status == ThreadStatus::Idle && thread.session_id().is_some();
+            is_idle.then(|| changed_lines(thread)).flatten()
+        });
+        if let Some((added, removed)) = lines {
+            self.store.update(cx, |store, cx| {
+                store.set_changed_lines(id, added, removed, cx)
+            });
         }
     }
 
@@ -2286,6 +2389,17 @@ impl AgentsWindow {
             .max(MIN_SIDEBAR_WIDTH)
     }
 
+    /// The width beside the sidebar.
+    fn content_width(&self, window: &Window, cx: &App) -> Pixels {
+        let gap = IslandMetrics::current(cx).column_gap;
+        let sidebar = if self.sidebar_hidden {
+            px(0.)
+        } else {
+            self.fitted_sidebar_width(window, cx) + gap
+        };
+        (window.viewport_size().width - gap * 2. - sidebar).max(px(0.))
+    }
+
     fn drag_sidebar_edge(
         &mut self,
         event: &DragMoveEvent<DraggedAgentsSidebar>,
@@ -2326,10 +2440,35 @@ impl AgentsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let previous = self.active_session;
         self.visit_session(id, window, cx);
         if let Some(id) = id {
             self.load_session(id, window, cx);
+            self.hold_content_of(previous, cx);
         }
+    }
+
+    /// Keeps `previous` on screen while the shown session is read.
+    fn hold_content_of(&mut self, previous: Option<ThreadId>, cx: &mut Context<Self>) {
+        let is_read = self
+            .session_load
+            .as_ref()
+            .is_some_and(|load| load.problem.is_none() && !load.waits_for_harness);
+        let was_drawn = previous.is_none_or(|previous| self.session(previous).is_some());
+        if !is_read || !was_drawn {
+            return;
+        }
+        self.held_content = Some(HeldContent {
+            session: previous,
+            _release: cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(CONTENT_HOLD).await;
+                this.update(cx, |this, cx| {
+                    this.held_content = None;
+                    cx.notify();
+                })
+                .ok();
+            }),
+        });
     }
 
     fn visit_session(&mut self, id: Option<ThreadId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -2352,6 +2491,7 @@ impl AgentsWindow {
     fn show_session(&mut self, id: Option<ThreadId>, cx: &mut Context<Self>) {
         self.active_session = id;
         self.session_load = None;
+        self.held_content = None;
         self.schedule_state_save(cx);
         self.sync_sidebar(cx);
         cx.notify();
@@ -3719,7 +3859,7 @@ impl AgentsWindow {
                 if thread.status != ThreadStatus::Starting {
                     let title = thread.title.clone();
                     // One that did not load knows of no changes, though there may be some.
-                    let lines = thread.session_id().is_some().then(|| changed_lines(thread));
+                    let lines = thread.session_id().and_then(|_| changed_lines(thread));
                     this.store.update(cx, |store, cx| {
                         store.set_title(id, title, cx);
                         if let Some((added, removed)) = lines {
@@ -4006,7 +4146,8 @@ impl AgentsWindow {
     }
 
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel = self.sidebar_presence.present_side_panel(
+        let panel = thread_view::present_island(
+            &self.sidebar_presence,
             "agents-sidebar",
             PanelEdge::Left,
             AnyView::from(self.sidebar.clone()).cached(StyleRefinement::default().size_full()),
@@ -4936,8 +5077,21 @@ async fn resolve_checkout(
 
 impl AgentsWindow {
     /// The active session, or the page that starts one.
-    fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(session) = self.active_session() {
+    fn render_content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let has_problem = self
+            .session_load
+            .as_ref()
+            .is_some_and(|load| load.problem.is_some());
+        let held = self.held_content.as_ref().filter(|_| !has_problem);
+        let shown = match held {
+            Some(held) => held.session.and_then(|id| self.session(id)),
+            None => self.active_session(),
+        };
+        if let Some(session) = shown {
+            session
+                .view
+                .read(cx)
+                .set_room(self.content_width(window, cx));
             // Not cached: a cached view draws all views in it again with it, and this one only
             // places the transcript, the composer and the inspector, which are cached.
             return div()
@@ -4948,7 +5102,8 @@ impl AgentsWindow {
         let is_stored = self
             .active_session
             .is_some_and(|id| self.store.read(cx).entry(id).is_some());
-        if is_stored {
+        let holds_start_page = held.is_some_and(|held| held.session.is_none());
+        if is_stored && !holds_start_page {
             let page = self.render_unloaded_session(cx).into_any_element();
             return ui::island(page, cx).into_any_element();
         }
@@ -4978,13 +5133,15 @@ impl AgentsContent {
 }
 
 impl Render for AgentsContent {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         {
             self.render_count += 1;
         }
         match self.agents_window.upgrade() {
-            Some(agents_window) => agents_window.update(cx, |this, cx| this.render_content(cx)),
+            Some(agents_window) => {
+                agents_window.update(cx, |this, cx| this.render_content(window, cx))
+            }
             None => Empty.into_any_element(),
         }
     }
@@ -5260,6 +5417,8 @@ pub mod bench_support;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod flicker_tests;
 #[cfg(test)]
 mod saved_sessions_tests;
 #[cfg(test)]
