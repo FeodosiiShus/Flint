@@ -265,7 +265,14 @@ pub(super) fn update_selection(
     true
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static SELECTION_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn selection_text(term: &AlacrittyTerm) -> Option<String> {
+    #[cfg(test)]
+    SELECTION_COPIES.with(|copies| copies.set(copies.get() + 1));
     term.selection_to_string()
 }
 
@@ -965,12 +972,6 @@ pub(super) fn make_content(term: &Term<ZedListener>, last_content: &Content) -> 
         cell: terminal_cell_from_alacritty(ic.cell),
     }));
 
-    let selection_text = if content.selection.is_some() {
-        term.selection_to_string()
-    } else {
-        None
-    };
-
     let grid = term.grid();
     let (last_hovered_word, grid_lines_change) = adjusted_last_hovered_word(grid, last_content);
 
@@ -989,7 +990,6 @@ pub(super) fn make_content(term: &Term<ZedListener>, last_content: &Content) -> 
         display_offset: grid.display_offset(),
         columns: grid.columns(),
         screen_lines: grid.screen_lines(),
-        selection_text,
         selection: content
             .selection
             .map(terminal_selection_range_from_alacritty),
@@ -1008,6 +1008,10 @@ pub(super) fn content_text(term: &Term<ZedListener>) -> String {
     let start = AlacPoint::new(term.topmost_line(), Column(0));
     let end = AlacPoint::new(term.bottommost_line(), term.last_column());
     term.bounds_to_string(start, end)
+}
+
+pub(super) fn is_alternate_screen(term: &AlacrittyTerm) -> bool {
+    term.mode().contains(TermMode::ALT_SCREEN)
 }
 
 pub(super) fn total_lines(term: &Term<ZedListener>) -> usize {

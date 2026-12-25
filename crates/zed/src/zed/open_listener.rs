@@ -1925,6 +1925,7 @@ mod tests {
     #[gpui::test]
     async fn test_e2e_prompt_user_picks_existing_window(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        app_state.fs.create_dir(paths::config_dir()).await.unwrap();
 
         app_state
             .fs
@@ -1975,6 +1976,7 @@ mod tests {
     #[gpui::test]
     async fn test_e2e_prompt_user_picks_new_window(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        app_state.fs.create_dir(paths::config_dir()).await.unwrap();
 
         app_state
             .fs

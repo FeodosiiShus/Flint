@@ -10,6 +10,7 @@ use editor::{
     Editor, EditorSettings, actions::SelectAll, blink_manager::BlinkManager,
     ui_scrollbar_settings_from_raw,
 };
+use futures::channel::oneshot;
 use gpui::{
     Action, AnyElement, App, BorrowAppContext as _, ClipboardEntry, ClipboardItem, DismissEvent,
     Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, Font, KeyContext, KeyDownEvent,
@@ -78,6 +79,8 @@ fn viewport_line_for_point(point: Point, display_offset: usize) -> Option<usize>
 }
 
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
+/// A search reads the whole scrollback and locks the terminal while it does.
+const SEARCH_REFRESH_PAUSE: Duration = Duration::from_millis(200);
 
 /// Event to transmit the scroll from the element to the view
 #[derive(Clone, Debug, PartialEq)]
@@ -149,6 +152,10 @@ pub struct TerminalView {
     agent_session: Option<AgentSession>,
     shown_tab_state: TabState,
     redraw_requested: bool,
+    /// Runs from the moment the matches are invalidated until they may be invalidated again.
+    search_refresh: Option<Task<()>>,
+    matches_outdated: bool,
+    running_search: Option<oneshot::Receiver<()>>,
     _subscriptions: Vec<Subscription>,
     _terminal_subscriptions: Vec<Subscription>,
 }
@@ -294,6 +301,9 @@ impl TerminalView {
             agent_session: None,
             shown_tab_state,
             redraw_requested: false,
+            search_refresh: None,
+            matches_outdated: false,
+            running_search: None,
             _subscriptions: subscriptions,
             _terminal_subscriptions: terminal_subscriptions,
         };
@@ -358,6 +368,36 @@ impl TerminalView {
             self.redraw_requested = true;
             cx.notify();
         }
+    }
+
+    /// Invalidating the matches starts a search, so doing it on every chunk of output would lock
+    /// the terminal almost without a pause, and hold up both the output and the frames.
+    fn invalidate_matches(&mut self, cx: &mut Context<Self>) {
+        if self.search_refresh.is_some() {
+            self.matches_outdated = true;
+            return;
+        }
+        self.matches_outdated = false;
+        cx.emit(SearchEvent::MatchesInvalidated);
+        self.search_refresh = Some(cx.spawn(async move |this, cx| {
+            let running_search = this
+                .update(cx, |this, _| this.running_search.take())
+                .ok()
+                .flatten();
+            if let Some(running_search) = running_search {
+                match running_search.await {
+                    Ok(()) | Err(oneshot::Canceled) => {}
+                }
+            }
+            cx.background_executor().timer(SEARCH_REFRESH_PAUSE).await;
+            this.update(cx, |this, cx| {
+                this.search_refresh = None;
+                if this.matches_outdated {
+                    this.invalidate_matches(cx);
+                }
+            })
+            .ok();
+        }));
     }
 
     fn visit_agent_session(&mut self, cx: &mut Context<Self>) {
@@ -1122,7 +1162,7 @@ fn subscribe_for_terminal_events(
                         window.invalidate_character_coordinates();
                     }
                     terminal_view.update_tab(cx);
-                    cx.emit(SearchEvent::MatchesInvalidated);
+                    terminal_view.invalidate_matches(cx);
                 }
 
                 Event::OutputReplaced => {
@@ -1418,9 +1458,7 @@ impl Render for TerminalView {
                         let has_selected_text = this
                             .terminal
                             .read(cx)
-                            .last_content
-                            .selection_text
-                            .as_ref()
+                            .selection_text()
                             .is_some_and(|text| !text.trim().is_empty());
                         if !has_selected_text {
                             this.terminal.update(cx, |terminal, _| {
@@ -2000,9 +2038,7 @@ impl SearchableItem for TerminalView {
     ) -> String {
         self.terminal()
             .read(cx)
-            .last_content
-            .selection_text
-            .clone()
+            .selection_text()
             .unwrap_or_default()
     }
 
@@ -2041,8 +2077,16 @@ impl SearchableItem for TerminalView {
         cx: &mut Context<Self>,
     ) -> Task<Vec<Self::Match>> {
         if let Some(s) = regex_search_for_query(&query) {
-            self.terminal()
-                .update(cx, |term, cx| term.find_matches(s, cx))
+            let matches = self
+                .terminal()
+                .update(cx, |term, cx| term.find_matches(s, cx));
+            let (finished_tx, finished_rx) = oneshot::channel();
+            self.running_search = Some(finished_rx);
+            cx.background_spawn(async move {
+                let matches = matches.await;
+                drop(finished_tx);
+                matches
+            })
         } else {
             Task::ready(vec![])
         }
@@ -2391,10 +2435,7 @@ mod tests {
         cx.simulate_keystrokes("v l");
         assert!(
             terminal
-                .read_with(&cx, |terminal, _| terminal
-                    .last_content
-                    .selection_text
-                    .clone())
+                .read_with(&cx, |terminal, _| terminal.selection_text())
                 .is_some_and(|text| !text.is_empty()),
         );
         cx.simulate_keystrokes("y");
@@ -3703,6 +3744,146 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    async fn search_keeps_up_with_output_without_restarting_on_every_chunk(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, terminal, terminal_view) =
+            add_display_only_terminal(&project, window_handle, true, false, cx);
+        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+
+        // Searches the way the search bar does: a new search replaces the one that is running.
+        let searches = Rc::new(std::cell::Cell::new(0));
+        let match_count = Rc::new(std::cell::Cell::new(0));
+        let running_search = Rc::new(std::cell::RefCell::new(None));
+        cx.update(|window, cx| {
+            let query = Arc::new(
+                SearchQuery::text(
+                    "needle",
+                    false,
+                    false,
+                    false,
+                    Default::default(),
+                    Default::default(),
+                    false,
+                    None,
+                )
+                .unwrap(),
+            );
+            let searches = searches.clone();
+            let match_count = match_count.clone();
+            window
+                .subscribe(&terminal_view, cx, move |view, event, window, cx| {
+                    if let SearchEvent::MatchesInvalidated = event {
+                        searches.set(searches.get() + 1);
+                        let matches = view
+                            .update(cx, |view, cx| view.find_matches(query.clone(), window, cx));
+                        let match_count = match_count.clone();
+                        running_search.replace(Some(cx.spawn(async move |_| {
+                            match_count.set(matches.await.len());
+                        })));
+                    }
+                })
+                .detach();
+        });
+
+        for _ in 0..100 {
+            terminal.update(&mut cx, |terminal, cx| {
+                terminal.write_output(b"needle\n", cx)
+            });
+            cx.executor().advance_clock(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        assert!(
+            (2..=6).contains(&searches.get()),
+            "half a second of output started {} searches",
+            searches.get()
+        );
+        assert!(match_count.get() > 1, "no result while output arrives");
+
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(match_count.get(), 100);
+    }
+
+    #[cfg(unix)]
+    async fn assert_opens_in(terminal: &Entity<Terminal>, directory: &Path, cx: &TestAppContext) {
+        let working_directory =
+            || terminal.read_with(cx, |terminal, _| terminal.working_directory());
+        for _ in 0..500 {
+            if working_directory().is_some() {
+                break;
+            }
+            cx.background_executor
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        assert_eq!(working_directory().as_deref(), Some(directory));
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn terminals_of_a_deleted_folder_open_in_its_closest_existing_parent(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (_, workspace) = init_test(cx).await;
+        let project = Project::test(project::RealFs::new(None, cx.executor()), [], cx).await;
+        let messages = Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let messages = messages.clone();
+            cx.subscribe(&project, move |_, event, _| {
+                if let project::Event::Toast { message, .. } = event {
+                    messages.borrow_mut().push(message.clone());
+                }
+            })
+        })
+        .detach();
+
+        let tree = util::test::TempTree::new(serde_json::json!({ "worktrees": { "feature": {} } }));
+        let parent = tree.path().canonicalize().unwrap().join("worktrees");
+        let folder = parent.join("feature");
+        let terminal = project
+            .update(cx, |project, cx| {
+                project.create_terminal_shell(Some(folder.clone()), cx)
+            })
+            .await
+            .unwrap();
+        assert_opens_in(&terminal, &folder, cx).await;
+        assert!(messages.borrow().is_empty());
+        std::fs::remove_dir(&folder).unwrap();
+
+        let restored = project
+            .update(cx, |project, cx| {
+                project.create_terminal_shell(Some(folder.clone()), cx)
+            })
+            .await
+            .unwrap();
+        assert_opens_in(&restored, &parent, cx).await;
+        let message = messages.borrow().last().cloned().expect("the user is told");
+        assert!(message.contains(folder.to_str().unwrap()), "{message}");
+        assert!(message.contains(parent.to_str().unwrap()), "{message}");
+
+        let window = cx.add_window(|window, cx| {
+            TerminalView::new(
+                terminal,
+                workspace.downgrade(),
+                None,
+                project.downgrade(),
+                window,
+                cx,
+            )
+        });
+        let split = window
+            .update(cx, |view, window, cx| view.clone_on_split(None, window, cx))
+            .unwrap()
+            .await
+            .expect("the terminal is split");
+        let split = split.read_with(cx, |view, _| view.terminal().clone());
+        assert_opens_in(&split, &parent, cx).await;
     }
 
     // Terminal rename tests
