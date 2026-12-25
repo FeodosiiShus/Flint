@@ -215,7 +215,7 @@ impl Adapters {
         };
         match outcome {
             StartOutcome::Failed => {
-                File::create(self.failed_path(package, &version))?;
+                open_file(&self.failed_path(package, &version))?;
                 self.point_to_usable(package)
             }
             StartOutcome::Answered => Ok(()),
@@ -246,7 +246,7 @@ impl Adapters {
 
     /// `None` while another one has it.
     fn lock_installs(&self, package: Package) -> Result<Option<File>> {
-        let lock = open_lock(&self.directory(package).join("install.lock"))?;
+        let lock = open_file(&self.directory(package).join("install.lock"))?;
         match lock.try_lock() {
             Ok(()) => Ok(Some(lock)),
             Err(TryLockError::WouldBlock) => Ok(None),
@@ -306,7 +306,7 @@ impl Adapters {
             if Some(&version) == kept.as_ref() {
                 continue;
             }
-            let lock = open_lock(&self.lock_path(package, &version))?;
+            let lock = open_file(&self.lock_path(package, &version))?;
             if lock.try_lock().is_err() {
                 is_all_removed = false;
                 continue;
@@ -357,7 +357,7 @@ impl Adapters {
         let Some((package, version)) = self.package_and_version(program) else {
             return Ok(None);
         };
-        let lock = open_lock(&self.lock_path(package, &version))?;
+        let lock = open_file(&self.lock_path(package, &version))?;
         if lock.try_lock_shared().is_err() {
             bail!(
                 "{} {version} is being replaced. Try again.",
@@ -385,7 +385,7 @@ pub(crate) fn lasting_path(path: &str) -> String {
     parts.join("/")
 }
 
-fn open_lock(path: &Path) -> Result<File> {
+fn open_file(path: &Path) -> Result<File> {
     if let Some(directory) = path.parent() {
         std::fs::create_dir_all(directory)?;
     }
