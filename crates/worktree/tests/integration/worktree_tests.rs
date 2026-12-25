@@ -2140,6 +2140,176 @@ async fn test_subtree_rescan_reports_unchanged_descendants_as_updated(cx: &mut T
     });
 }
 
+/// Flint opens the files of the last session while it scans their folder for the first time.
+#[gpui::test(iterations = 100)]
+async fn test_files_load_during_the_first_scan(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    let mut paths = Vec::new();
+    for directory in 0..8 {
+        for name in ["a.txt", "b.txt"] {
+            let path = format!("directory_{directory}/src/{name}");
+            fs.insert_tree(
+                Path::new("/root").join(&path).parent().unwrap(),
+                json!({ name: "text" }),
+            )
+            .await;
+            paths.push(path);
+        }
+    }
+
+    let tree = Worktree::local(
+        Path::new("/root"),
+        true,
+        fs.clone(),
+        Default::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    // Requests that wait in the queue together are answered together, so make them one by one.
+    let mut files = Vec::new();
+    for path in &paths {
+        files.push(tree.update(cx, |tree, cx| tree.load_file(rel_path(path), cx)));
+        cx.executor().simulate_random_delay().await;
+    }
+
+    for (path, file) in paths.iter().zip(files) {
+        if let Err(error) = file.await {
+            panic!("{path} did not open: {error:#}");
+        }
+    }
+}
+
+/// The settings of a project can arrive while its files are opened, and they restart the scanner.
+#[gpui::test(iterations = 20)]
+async fn test_files_load_when_the_scanner_restarts(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(
+        "/root",
+        json!({ "src": { "a.txt": "text" }, "excluded": { "b.txt": "text" } }),
+    )
+    .await;
+    let tree = Worktree::local(
+        Path::new("/root"),
+        true,
+        fs.clone(),
+        Default::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+
+    let files = ["src/a.txt", "excluded/b.txt"].map(|path| {
+        (
+            path,
+            tree.update(cx, |tree, cx| tree.load_file(rel_path(path), cx)),
+        )
+    });
+    cx.executor().simulate_random_delay().await;
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.project.worktree.file_scan_exclusions =
+                Some(SplicingVec::from(vec!["**/excluded".to_string()]));
+        });
+    });
+
+    for (path, file) in files {
+        if let Err(error) = file.await {
+            panic!("{path} did not open: {error:#}");
+        }
+    }
+}
+
+/// The project search loads ignored folders before it lists their files, and operations on files
+/// wait until the tree shows their result.
+#[gpui::test(iterations = 20)]
+async fn test_requests_wait_for_the_scanner_that_replaces_theirs(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(
+        "/root",
+        json!({
+            ".git": {},
+            ".gitignore": "ignored",
+            "ignored": { "nested": { "a.txt": "" } },
+            "deleted.txt": "",
+        }),
+    )
+    .await;
+    let tree = scanned_worktree("/root", fs.clone(), cx).await;
+
+    let (mut loaded, deleted) = tree.update(cx, |tree, cx| {
+        let deleted = tree.entry_for_path(rel_path("deleted.txt")).unwrap().id;
+        let loaded = tree
+            .as_local()
+            .unwrap()
+            .add_path_prefix_to_scan(rel_path("ignored").into());
+        (loaded, tree.delete_entry(deleted, cx).unwrap())
+    });
+    for exclusion in ["**/first", "**/second"] {
+        cx.executor().simulate_random_delay().await;
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.worktree.file_scan_exclusions =
+                    Some(SplicingVec::from(vec![exclusion.to_string()]));
+            });
+        });
+    }
+
+    loaded.recv().await;
+    tree.read_with(cx, |tree, _| {
+        assert!(
+            tree.entry_for_path(rel_path("ignored/nested/a.txt"))
+                .is_some(),
+            "the ignored folder is not loaded"
+        );
+    });
+    deleted.await.unwrap();
+    tree.read_with(cx, |tree, _| {
+        assert!(tree.entry_for_path(rel_path("deleted.txt")).is_none());
+    });
+}
+
+#[gpui::test(iterations = 20)]
+async fn test_closing_a_project_ends_requests_that_wait(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree("/root", json!({ "src": { "a.txt": "text" } }))
+        .await;
+    let tree = Worktree::local(
+        Path::new("/root"),
+        true,
+        fs.clone(),
+        Default::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+
+    let (file, mut loaded) = tree.update(cx, |tree, cx| {
+        let loaded = tree
+            .as_local()
+            .unwrap()
+            .add_path_prefix_to_scan(rel_path("src").into());
+        (tree.load_file(rel_path("src/a.txt"), cx), loaded)
+    });
+    cx.executor().simulate_random_delay().await;
+    drop(tree);
+    cx.run_until_parked();
+
+    // Neither may wait for ever. The file can have been loaded before the project was closed.
+    loaded.recv().await;
+    file.await.ok();
+}
+
 #[gpui::test]
 async fn test_open_gitignored_files(cx: &mut TestAppContext) {
     init_test(cx);
@@ -2500,6 +2670,65 @@ async fn test_a_batch_of_events_notices_added_and_removed_nested_repositories(
         cx.run_until_parked();
         expect_ignored(false, cx);
     }
+}
+
+#[gpui::test]
+async fn test_removing_a_folder_removes_the_repositories_in_it(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree("/root", json!({ ".git": {}, "src": { "main.rs": "" } }))
+        .await;
+    // Folders are scanned level by level, so the order of the paths is not that of the ids.
+    for index in 0..20 {
+        fs.insert_tree(
+            format!("/root/vendor/{index:02}"),
+            json!({ ".git": {}, "src": { "deep": { "lib.rs": "" } }, "z.rs": "" }),
+        )
+        .await;
+    }
+    let tree = Worktree::local(
+        Path::new("/root"),
+        true,
+        fs.clone(),
+        Default::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    cx.read(|cx| tree.read(cx).as_local().unwrap().scan_complete())
+        .await;
+    cx.run_until_parked();
+    tree.read_with(cx, |tree, _| {
+        assert_eq!(tree.as_local().unwrap().repositories().len(), 21);
+        let ids = tree
+            .entries(true, 0)
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>();
+        assert!(!ids.is_sorted(), "the ids must be out of order: {ids:?}");
+    });
+
+    fs.remove_dir(
+        Path::new("/root/vendor"),
+        RemoveOptions {
+            recursive: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    cx.run_until_parked();
+
+    tree.read_with(cx, |tree, _| {
+        assert_eq!(
+            tree.entries(true, 0)
+                .map(|entry| entry.path.as_ref())
+                .collect::<Vec<_>>(),
+            [rel_path(""), rel_path("src"), rel_path("src/main.rs")]
+        );
+        assert_eq!(tree.as_local().unwrap().repositories().len(), 1);
+    });
 }
 
 #[gpui::test]

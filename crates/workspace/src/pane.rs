@@ -10,6 +10,7 @@ use crate::{
     },
     move_item,
     notifications::NotifyResultExt,
+    shows_as_unsaved,
     tab_context_menu::{
         TAB_BAR_MORE_MENU_TOOLTIP, build_tab_bar_more_menu, build_tab_context_menu,
     },
@@ -695,6 +696,18 @@ impl Pane {
             || self
                 .active_item()
                 .is_some_and(|item| item.item_focus_handle(cx).contains_focused(window, cx))
+    }
+
+    /// What gets the focus when the pane does. Focusing it at once spares the frame in which only
+    /// the pane is focused and its item still looks inactive.
+    pub fn focus_target(&self, cx: &App) -> FocusHandle {
+        let Some(active_item) = self.active_item() else {
+            return self.focus_handle.clone();
+        };
+        self.last_focus_handle_by_item
+            .get(&active_item.item_id())
+            .and_then(|focus_handle| focus_handle.upgrade())
+            .unwrap_or_else(|| active_item.item_focus_handle(cx))
     }
 
     fn focus_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2073,6 +2086,10 @@ impl Pane {
                     .collect::<Vec<_>>()
             })?;
 
+            // Closing a tab says nothing about a file that stays open in another one, and the prompt
+            // doesn't list it.
+            let leaves_files_that_stay_open =
+                matches!(save_intent, SaveIntent::Close | SaveIntent::Skip);
             if save_intent == SaveIntent::Close && dirty_items.len() > 1 {
                 let answer = pane.update_in(cx, |_, window, cx| {
                     let detail = Self::file_names_for_prompt(&mut dirty_items.iter(), cx);
@@ -2095,7 +2112,7 @@ impl Pane {
             for item_to_close in items_to_close {
                 let mut should_close = true;
                 let mut should_save = true;
-                if save_intent == SaveIntent::Close {
+                if leaves_files_that_stay_open {
                     workspace.update(cx, |workspace, cx| {
                         if Self::skip_save_on_close(item_to_close.as_ref(), workspace, cx) {
                             should_save = false;
@@ -2107,7 +2124,7 @@ impl Pane {
                     let Some(pane_handle) = pane.upgrade() else {
                         return Ok(());
                     };
-                    match Self::save_item(
+                    match Self::save_item_before_closing(
                         project.clone(),
                         pane_handle,
                         &*item_to_close,
@@ -2546,12 +2563,15 @@ impl Pane {
                             force_format,
                             autosave: false,
                         },
-                        project,
+                        project.clone(),
                         window,
                         cx,
                     )
                 })?
                 .await?;
+                if matches!(save_intent, SaveIntent::Close | SaveIntent::SaveAll) {
+                    Self::save_edits_made_while_saving(item, &project, &pane, cx).await?;
+                }
             } else if can_save_as && is_singleton {
                 let suggested_name =
                     cx.update(|_window, cx| item.suggested_filename(cx).to_string())?;
@@ -2587,8 +2607,10 @@ impl Pane {
                     let new_path = ProjectPath { worktree_id, path };
 
                     pane.update_in(cx, |pane, window, cx| {
-                        if let Some(item) = pane.item_for_path(new_path.clone(), cx) {
-                            pane.remove_item(item.item_id(), false, false, window, cx);
+                        if let Some(replaced_item) = pane.item_for_path(new_path.clone(), cx)
+                            && replaced_item.item_id() != item.item_id()
+                        {
+                            pane.remove_item(replaced_item.item_id(), false, false, window, cx);
                         }
 
                         item.save_as(project.clone(), new_path, window, cx)
@@ -2607,12 +2629,15 @@ impl Pane {
                                 autosave: false,
                                 force_format,
                             },
-                            project,
+                            project.clone(),
                             window,
                             cx,
                         )
                     })?
                     .await?;
+                }
+                if matches!(save_intent, SaveIntent::Close | SaveIntent::SaveAll) {
+                    Self::save_edits_made_while_saving(item, &project, &pane, cx).await?;
                 }
                 return Ok(true);
             }
@@ -2625,6 +2650,72 @@ impl Pane {
             });
             true
         }))
+    }
+
+    async fn save_item_before_closing(
+        project: Entity<Project>,
+        pane: Entity<Pane>,
+        item: &dyn ItemHandle,
+        save_intent: SaveIntent,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<bool> {
+        let can_close =
+            Self::save_item(project.clone(), pane.clone(), item, save_intent, cx).await?;
+        let always_saves = match save_intent {
+            SaveIntent::Save
+            | SaveIntent::FormatAndSave
+            | SaveIntent::SaveWithoutFormat
+            | SaveIntent::SaveAs
+            | SaveIntent::Overwrite => true,
+            // With these the user can have chosen to discard the edits. When they are saved,
+            // `save_item` takes care of the later ones.
+            SaveIntent::Close | SaveIntent::SaveAll | SaveIntent::Skip => false,
+        };
+        if can_close && always_saves {
+            Self::save_edits_made_while_saving(item, &project, &pane, cx).await?;
+        }
+        Ok(can_close)
+    }
+
+    /// The tab closes as soon as its item is saved, and what the user typed in the meantime would
+    /// be gone with it.
+    async fn save_edits_made_while_saving(
+        item: &dyn ItemHandle,
+        project: &Entity<Project>,
+        pane: &Entity<Pane>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<()> {
+        const MAX_ATTEMPTS: usize = 10;
+
+        for _ in 0..MAX_ATTEMPTS {
+            let (is_dirty, has_conflict) =
+                cx.update(|_, cx| (item.is_dirty(cx), item.has_conflict(cx)))?;
+            if !is_dirty {
+                return Ok(());
+            }
+            // Saving a conflicting item means that the user chose to overwrite the file.
+            if has_conflict {
+                break;
+            }
+            pane.update_in(cx, |_, window, cx| {
+                item.save(
+                    SaveOptions {
+                        format: false,
+                        force_format: false,
+                        autosave: false,
+                    },
+                    project.clone(),
+                    window,
+                    cx,
+                )
+            })?
+            .await?;
+        }
+        anyhow::ensure!(
+            !cx.update(|_, cx| item.is_dirty(cx))?,
+            "it still has unsaved changes"
+        );
+        Ok(())
     }
 
     pub fn autosave_item(
@@ -5063,7 +5154,9 @@ pub fn tab_details(items: &[Box<dyn ItemHandle>], _window: &Window, cx: &App) ->
 }
 
 pub fn item_indicator_color(item: &dyn ItemHandle, cx: &App) -> Option<Color> {
-    match (item.has_conflict(cx), item.is_dirty(cx)) {
+    // While a file is saved, its new modification time looks like another program's change.
+    let has_conflict = item.has_conflict(cx) && !item.is_saving(cx);
+    match (has_conflict, shows_as_unsaved(item, cx)) {
         (true, _) => Some(Color::Warning),
         (_, true) => Some(Color::Accent),
         (false, false) => None,
