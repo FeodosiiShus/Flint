@@ -2303,8 +2303,7 @@ async fn a_failed_switch_gives_back_the_model_that_was_picked(cx: &mut TestAppCo
     );
     window.cx.run_until_parked();
     let thread = session_thread(&window, id);
-    let checks = Arc::new(Mutex::new(0u32));
-    let running_checks = checks.clone();
+    let running_checks = Mutex::new(0u32);
     thread.update(&mut window.cx, |thread, _| {
         thread.set_show_running_session(move |_, _| {
             let mut checks = running_checks.lock();
