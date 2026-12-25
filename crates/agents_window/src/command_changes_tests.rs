@@ -314,3 +314,87 @@ async fn a_commit_takes_what_commands_changed(cx: &mut TestAppContext) {
         &[("a.rs", Some("one\nTWO\n"), "one\nTWO\nthree\n"), other],
     );
 }
+
+#[gpui::test]
+async fn a_whole_file_write_that_shortens_a_file_is_not_committed(cx: &mut TestAppContext) {
+    let mut checkout = Checkout::new(&[("a.rs", "one\ntwo\n")], cx).await;
+    let id = checkout.start(Harness::ClaudeCode);
+    checkout.write("a.rs", "one\n").await;
+    checkout.agent().update(
+        "s",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "write", "title": "Write",
+            "kind": "edit", "status": "completed",
+            "content": [{"type": "diff", "path": Path::new(FOLDER).join("a.rs"),
+                "newText": "one\n"}]}),
+    );
+    end_turn(&checkout.agent());
+    checkout.assert_changes(id, &[("a.rs", None, "one\n")]);
+}
+
+#[gpui::test]
+async fn edits_of_files_with_tabs_or_crlf_are_not_commands_changes(cx: &mut TestAppContext) {
+    let committed = [
+        ("a.go", "\tone()\n\ttwo()\n\tthree()\n"),
+        ("b.txt", "one\r\ntwo\r\nthree\r\n"),
+    ];
+    let mut checkout = Checkout::new(&committed, cx).await;
+    let id = checkout.start(Harness::ClaudeCode);
+    checkout
+        .write("a.go", "\tone()\n\tTWO()\n\tthree()\n")
+        .await;
+    checkout.edit(
+        "a",
+        "a.go",
+        "  one()\n  two()\n  three()",
+        "  one()\n  TWO()\n  three()",
+    );
+    checkout.write("b.txt", "one\r\nTWO\r\nthree\r\n").await;
+    checkout.edit("b", "b.txt", "one\ntwo\nthree", "one\nTWO\nthree");
+    checkout.run_command("make");
+    checkout.assert_changes(
+        id,
+        &[
+            (
+                "a.go",
+                Some("  one()\n  two()\n  three()"),
+                "  one()\n  TWO()\n  three()",
+            ),
+            ("b.txt", Some("one\ntwo\nthree"), "one\nTWO\nthree"),
+        ],
+    );
+}
+
+#[gpui::test]
+async fn an_empty_file_a_command_makes_or_removes_is_a_change(cx: &mut TestAppContext) {
+    let mut checkout = Checkout::new(&[("empty.txt", "")], cx).await;
+    let id = checkout.start(Harness::ClaudeCode);
+    let path = Path::new(FOLDER).join("empty.txt");
+    let fs: &dyn fs::Fs = checkout.fs.as_ref();
+    fs.remove_file(&path, RemoveOptions::default())
+        .await
+        .expect("the file is there");
+    checkout.write("made.txt", "").await;
+    checkout.run_command("make");
+    checkout.assert_changes(id, &[("empty.txt", Some(""), ""), ("made.txt", None, "")]);
+}
+
+#[gpui::test]
+async fn a_committed_command_change_is_not_kept(cx: &mut TestAppContext) {
+    let mut checkout = Checkout::new(&[("a.rs", "one\n")], cx).await;
+    let id = checkout.start(Harness::ClaudeCode);
+    checkout.write("a.rs", "one\ntwo\n").await;
+    checkout.run_command("make");
+    checkout.settle();
+    let view = checkout.view.clone();
+    let count = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |this, cx| {
+            let session = this.session(id).expect("the session is there");
+            session.thread.read(cx).command_change_count()
+        })
+    };
+    assert_eq!(count(&mut checkout.cx), 1);
+    checkout.commit(&[("a.rs", "one\ntwo\n")], "second");
+    checkout.run_command("git commit");
+    checkout.settle();
+    assert_eq!(count(&mut checkout.cx), 0);
+}

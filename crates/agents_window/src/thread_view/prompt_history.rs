@@ -2,8 +2,11 @@
 
 use gpui::{App, Context, Window};
 
-use super::composer::{ComposerArea, ComposerDraft};
-use crate::thread::{AgentThread, ThreadEntry, message_queue::UserMessage};
+use super::{
+    attachments::without_marker_numbers,
+    composer::{ComposerArea, ComposerDraft},
+};
+use crate::thread::{AgentThread, ThreadEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Recall {
@@ -16,7 +19,8 @@ pub(super) struct RecalledPrompt {
     /// Its place among the [`earlier_prompts`].
     index: usize,
     text: String,
-    draft: ComposerDraft,
+    /// What the user had not sent, most recent first.
+    pub(super) drafts: Vec<ComposerDraft>,
 }
 
 impl ComposerArea {
@@ -31,34 +35,98 @@ impl ComposerArea {
         if self.is_searching_files(cx) || !self.is_cursor_at_edge(direction, cx) {
             return false;
         }
-        if !self.shows_recalled_prompt(cx) {
-            // One that was changed is a draft of its own.
-            self.recalled = None;
-        }
         let mut prompts = earlier_prompts(self.thread.read(cx));
-        let shown = self
-            .recalled
-            .as_ref()
-            .map(|recalled| recalled.index.min(prompts.len()));
-        let index = match direction {
-            Recall::Earlier => shown.unwrap_or(prompts.len()).checked_sub(1),
-            Recall::Later => shown.map(|index| index + 1),
-        };
-        let Some(index) = index else {
-            return false;
-        };
-        let draft = match self.recalled.take() {
-            Some(recalled) => recalled.draft,
-            None => self.draft(cx),
-        };
-        if index < prompts.len() {
+        if self.recalled.is_none() {
+            if direction == Recall::Later {
+                if self.below_drafts.is_empty() {
+                    return false;
+                }
+                let draft = self.below_drafts.remove(0);
+                let rest = std::mem::take(&mut self.below_drafts);
+                self.restore_draft(draft, window, cx);
+                self.below_drafts = rest;
+                return true;
+            }
+            let Some(index) = prompts.len().checked_sub(1) else {
+                return false;
+            };
+            let mut drafts = vec![ComposerDraft {
+                text: self.composer.read(cx).text(cx),
+                images: self.pasted_images.clone(),
+            }];
+            drafts.append(&mut self.below_drafts);
             let text = prompts.swap_remove(index);
             self.restore_draft(text.clone().into(), window, cx);
-            self.recalled = Some(RecalledPrompt { index, text, draft });
-        } else {
-            self.restore_draft(draft, window, cx);
+            self.recalled = Some(RecalledPrompt {
+                index,
+                text,
+                drafts,
+            });
+            return true;
         }
-        true
+        let Some(recalled) = self.recalled.take() else {
+            return false;
+        };
+        let is_changed = recalled.text != self.composer.read(cx).text(cx);
+        match direction {
+            Recall::Earlier => {
+                if is_changed {
+                    if prompts.is_empty() {
+                        self.recalled = Some(recalled);
+                        return false;
+                    }
+                    let mut drafts = vec![ComposerDraft {
+                        text: self.composer.read(cx).text(cx),
+                        images: self.pasted_images.clone(),
+                    }];
+                    drafts.extend(recalled.drafts);
+                    let index = prompts.len() - 1;
+                    let text = prompts.swap_remove(index);
+                    self.restore_draft(text.clone().into(), window, cx);
+                    self.recalled = Some(RecalledPrompt {
+                        index,
+                        text,
+                        drafts,
+                    });
+                    return true;
+                }
+                let Some(index) = recalled.index.min(prompts.len()).checked_sub(1) else {
+                    self.recalled = Some(recalled);
+                    return false;
+                };
+                let text = prompts.swap_remove(index);
+                self.restore_draft(text.clone().into(), window, cx);
+                self.recalled = Some(RecalledPrompt {
+                    index,
+                    text,
+                    drafts: recalled.drafts,
+                });
+                true
+            }
+            Recall::Later => {
+                let index = recalled.index.min(prompts.len()) + 1;
+                if index < prompts.len() {
+                    let text = prompts.swap_remove(index);
+                    self.restore_draft(text.clone().into(), window, cx);
+                    self.recalled = Some(RecalledPrompt {
+                        index,
+                        text,
+                        drafts: recalled.drafts,
+                    });
+                    true
+                } else {
+                    if recalled.drafts.is_empty() {
+                        self.recalled = Some(recalled);
+                        return false;
+                    }
+                    let mut drafts = recalled.drafts;
+                    let draft = drafts.remove(0);
+                    self.restore_draft(draft, window, cx);
+                    self.below_drafts = drafts;
+                    true
+                }
+            }
+        }
     }
 
     /// Whether the composer holds an earlier prompt that was not changed.
@@ -75,10 +143,8 @@ impl ComposerArea {
     ) -> Option<&'a ComposerDraft> {
         self.recalled
             .as_ref()
-            .filter(|recalled| {
-                !recalled.draft.text.trim().is_empty() && self.shows_recalled_prompt(cx)
-            })
-            .map(|recalled| &recalled.draft)
+            .filter(|_| self.shows_recalled_prompt(cx))
+            .and_then(|recalled| recalled.drafts.first())
     }
 
     /// Whether there is no line to go to in `direction`, counting the rows of wrapped lines.
@@ -107,15 +173,10 @@ fn earlier_prompts(thread: &AgentThread) -> Vec<String> {
             let ThreadEntry::User { text } = entry else {
                 return None;
             };
-            let message = UserMessage {
-                text: text.clone(),
-                images: thread
-                    .entries
-                    .user_images(index)
-                    .map(<[_]>::to_vec)
-                    .unwrap_or_default(),
+            let text = match thread.entries.user_image_numbers(index) {
+                Some(numbers) => without_marker_numbers(text, numbers.iter().copied()),
+                None => text.to_string(),
             };
-            let text = ComposerDraft::from(message).text_without_images();
             let text = text.trim();
             (!text.is_empty()).then(|| text.to_string())
         })

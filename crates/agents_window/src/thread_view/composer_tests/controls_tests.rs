@@ -3341,6 +3341,27 @@ async fn a_slash_before_the_text_lists_the_commands(cx: &mut TestAppContext) {
     assert_eq!(composer_text(&view, cx), "/review the tests");
 }
 
+#[gpui::test]
+async fn a_command_chosen_inside_its_word_replaces_the_whole_word(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(named_commands(&["review-changes"]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("review the tests");
+    cx.simulate_keystrokes("cmd-left");
+    cx.simulate_input("/");
+    cx.simulate_keystrokes("right right right right");
+    assert_eq!(suggested(&view, cx), ["/review-changes"]);
+    cx.simulate_keystrokes("tab");
+    assert_eq!(composer_text(&view, cx), "/review-changes the tests");
+
+    clear(&view, cx);
+    cx.simulate_input("/re the tests");
+    cx.simulate_keystrokes("cmd-left right right");
+    assert_eq!(suggested(&view, cx), ["/review-changes"]);
+    cx.simulate_keystrokes("tab");
+    assert_eq!(composer_text(&view, cx), "/review-changes the tests");
+}
+
 fn hold(cx: &mut VisualTestContext, key: &str) {
     for _ in 0..2 {
         cx.simulate_event(gpui::KeyDownEvent {
@@ -3426,6 +3447,54 @@ async fn the_send_button_says_when_a_message_waits(cx: &mut TestAppContext) {
     assert!(!button_sends_now(cx), "it waits behind the command");
     cx.simulate_keystrokes("enter");
     assert_eq!(queued_messages(&view, cx), ["/compact", "this too"]);
+}
+
+#[gpui::test]
+async fn the_send_button_tells_the_truth_for_commands_flint_runs(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = talking_agent(json!([]), omp_models());
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    type_and_send(cx, &["first", "second"]);
+    assert_eq!(queued_messages(&view, cx), ["second"]);
+
+    clear(&view, cx);
+    cx.simulate_input("/model ");
+    assert!(button_sends_now(cx), "/model opens the model hub at once");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(composer_text(&view, cx), "");
+    assert_eq!(queued_messages(&view, cx), ["second"]);
+    assert!(has_bounds(cx, "model-hub"));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+
+    clear(&view, cx);
+    cx.simulate_input("/resume ");
+    assert!(button_sends_now(cx), "omp's /resume runs at once");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "");
+    assert_eq!(queued_messages(&view, cx), ["second"]);
+
+    let model_option = json!([{
+        "id": "model", "name": "Model", "category": "model", "type": "select",
+        "currentValue": "default",
+        "options": [
+            {"value": "default", "name": "Default"},
+            {"value": "opus", "name": "Opus"},
+        ],
+    }]);
+    let launcher = talking_agent(json!([]), model_option);
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first", "second"]);
+    clear(&view, cx);
+    cx.simulate_input("/model ");
+    assert!(button_sends_now(cx), "the model menu opens at once");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "");
+    assert_eq!(queued_messages(&view, cx), ["second"]);
 }
 
 #[gpui::test]
@@ -3528,6 +3597,82 @@ async fn the_unsent_draft_comes_back_after_the_earlier_prompts(cx: &mut TestAppC
             vec!["dGhyZWU=".to_string()]
         ))
     );
+}
+
+#[gpui::test]
+async fn a_changed_recalled_prompt_keeps_the_unsent_draft_reachable(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = file_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first"]);
+    cx.simulate_input("my draft");
+    cx.simulate_keystrokes("up");
+    assert_eq!(composer_text(&view, cx), "first");
+    cx.simulate_input("!");
+    assert_eq!(composer_text(&view, cx), "first!");
+
+    cx.simulate_keystrokes("down");
+    assert_eq!(
+        composer_text(&view, cx),
+        "my draft",
+        "down past the newest prompt brings back what was not sent"
+    );
+
+    cx.simulate_keystrokes("up");
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("up");
+    cx.simulate_keystrokes("down");
+    assert_eq!(composer_text(&view, cx), "first!");
+    cx.simulate_keystrokes("down");
+    assert_eq!(
+        composer_text(&view, cx),
+        "my draft",
+        "up from the changed text keeps it reachable"
+    );
+
+    cx.simulate_keystrokes("up");
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "my draft");
+    assert_eq!(sent_messages(&view, cx), ["first", "first!"]);
+
+    cx.simulate_keystrokes("up up enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "my draft");
+    assert_eq!(sent_messages(&view, cx), ["first", "first!", "first"]);
+}
+
+#[gpui::test]
+async fn a_recalled_prompt_drops_only_the_markers_of_its_pictures(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("look at ");
+    paste_image(cx, b"one");
+    cx.simulate_input("this [Image #7]");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Done"}}),
+    );
+    cx.run_until_parked();
+    cx.simulate_keystrokes("up");
+    assert_eq!(composer_text(&view, cx), "look at this [Image #7]");
+    draw(cx);
+    assert!(!has_bounds(cx, "attached-image-1"));
+}
+
+#[gpui::test]
+async fn a_recalled_prompt_of_a_loaded_conversation_keeps_its_text(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(&view, cx, vec![user("look at [Image #1] this")]);
+    cx.simulate_keystrokes("up");
+    assert_eq!(composer_text(&view, cx), "look at [Image #1] this");
 }
 
 #[gpui::test]

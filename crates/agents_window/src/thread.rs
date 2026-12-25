@@ -7,7 +7,7 @@ use std::{
     ops::{Deref, Range},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -1546,6 +1546,7 @@ const LIVE_RATE_MIN_TOKENS: f64 = 1.;
 pub(in crate::thread) struct TranscriptState {
     entries: Vec<ThreadEntry>,
     user_images: HashMap<usize, Vec<Arc<Image>>>,
+    user_image_numbers: HashMap<usize, Vec<usize>>,
     answer_images: HashMap<usize, Vec<AgentImage>>,
     message_speeds: HashMap<usize, MeasuredMessage>,
     plan: Vec<PlanItem>,
@@ -1634,6 +1635,8 @@ struct SourceExcerpt {
     /// The index of the edit that sent it.
     edit: usize,
     combined: Option<ComputedDiff>,
+    /// `combined`'s or the edit's file as Claude Code shows it, once it was asked for.
+    shown: Option<Option<Arc<FileDiff>>>,
 }
 
 /// A message on its way into the running turn, which shows already.
@@ -2295,7 +2298,9 @@ impl AgentThread {
         if text.is_empty() {
             return;
         }
-        if self.run_kiro_command(&text, cx) || self.run_omp_local_command(&text, cx) {
+        if self.runs_command_itself(&text)
+            && (self.run_kiro_command(&text, cx) || self.run_omp_local_command(&text, cx))
+        {
             // A command that sends a message takes the images along.
             if !std::mem::take(&mut self.pending_images).is_empty() {
                 self.push_notice(
@@ -4375,6 +4380,11 @@ impl AgentThread {
         self.changed_files.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn command_change_count(&self) -> usize {
+        self.command_changes.files.len()
+    }
+
     pub(crate) fn uncommitted_files(&self) -> Vec<UncommittedFile> {
         self.changed_files
             .iter()
@@ -4543,10 +4553,17 @@ impl AgentThread {
             edits.insert(position.map_or(0, |position| position + 1), &change.diff);
             *writes += change.writes;
         }
-        let covered = command_changes
+        let covered = self
+            .command_changes
+            .covered
             .iter()
-            .flat_map(|change| &change.covers)
-            .map(Arc::as_ptr)
+            .map(Weak::as_ptr)
+            .chain(
+                command_changes
+                    .iter()
+                    .flat_map(|change| &change.covers)
+                    .map(Arc::as_ptr),
+            )
             .collect::<HashSet<_>>();
         for (edits, _) in &mut files {
             edits.retain(|edit| !covered.contains(&Arc::as_ptr(&edit.file)));
@@ -4592,25 +4609,29 @@ impl AgentThread {
                     return Some((ComputedDiff::clone(diff), source));
                 }
                 if !are_whole_files(&edits) {
-                    let combined = combined_excerpts(&edits, continued.map(|(_, known)| *known));
-                    let is_as_before = combined.iter().all(|(edit, file)| {
-                        let file = file.as_ref().or_else(|| Some(&edits.get(*edit)?.file));
-                        file.is_some_and(|file| file.old_text.as_ref() == Some(&file.new_text))
+                    let combined =
+                        combined_excerpt_results(&edits, continued.map(|(_, known)| *known));
+                    let is_as_before = combined.iter().all(|excerpt| {
+                        excerpt.file.old_text.as_ref() == Some(&excerpt.file.new_text)
                     });
                     if is_as_before {
                         return None;
                     }
                     let mut excerpts = Vec::new();
-                    for (edit, file) in combined {
-                        let Some(file) = file else {
+                    for excerpt in combined {
+                        let edit = excerpt.edit;
+                        let shown = excerpt.shown.into_inner();
+                        if !excerpt.is_combined {
                             excerpts.push(ComputedDiff::clone(edits.get(edit)?));
                             source.excerpts.push(SourceExcerpt {
                                 edit,
                                 combined: None,
+                                shown,
                             });
                             continue;
-                        };
-                        let excerpt = known
+                        }
+                        let file = excerpt.file;
+                        let computed = known
                             .and_then(|(_, source)| {
                                 source
                                     .excerpts
@@ -4620,14 +4641,15 @@ impl AgentThread {
                             })
                             .cloned()
                             .unwrap_or_else(|| ComputedDiff::deferred(Arc::unwrap_or_clone(file)));
-                        if excerpt.state == DiffState::Pending {
-                            pending.push(excerpt.clone());
+                        if computed.state == DiffState::Pending {
+                            pending.push(computed.clone());
                         }
                         source.excerpts.push(SourceExcerpt {
                             edit,
-                            combined: Some(excerpt.clone()),
+                            combined: Some(computed.clone()),
+                            shown,
                         });
-                        excerpts.push(excerpt);
+                        excerpts.push(computed);
                     }
                     let joined = match excerpts.as_slice() {
                         [only] => only.clone(),
@@ -5169,10 +5191,21 @@ fn are_whole_files(edits: &[&ComputedDiff]) -> bool {
 /// What `edits` of excerpts come to: the index of the edit that sent each excerpt and, if other
 /// edits touched the same place, what became of it. Goes on from `known`, whose edits are the
 /// first of `edits`.
+#[cfg(test)]
 fn combined_excerpts(
     edits: &[&ComputedDiff],
     known: Option<&ChangedFileSource>,
 ) -> Vec<(usize, Option<Arc<FileDiff>>)> {
+    combined_excerpt_results(edits, known)
+        .into_iter()
+        .map(|excerpt| (excerpt.edit, excerpt.is_combined.then_some(excerpt.file)))
+        .collect()
+}
+
+fn combined_excerpt_results(
+    edits: &[&ComputedDiff],
+    known: Option<&ChangedFileSource>,
+) -> Vec<CombinedExcerpt> {
     let known = known.filter(|known| !known.excerpts.is_empty());
     let mut excerpts = known
         .into_iter()
@@ -5182,10 +5215,11 @@ fn combined_excerpts(
                 Some(combined) => &combined.file,
                 None => &edits.get(excerpt.edit)?.file,
             };
-            Some(CombinedExcerpt::new(
+            Some(CombinedExcerpt::with_shown(
                 excerpt.edit,
                 file.clone(),
                 excerpt.combined.is_some(),
+                excerpt.shown.clone(),
             ))
         })
         .collect::<Vec<_>>();
@@ -5194,44 +5228,82 @@ fn combined_excerpts(
         add_excerpt(&mut excerpts, index, &edit.file);
     }
     excerpts
-        .into_iter()
-        .map(|excerpt| (excerpt.edit, excerpt.is_combined.then_some(excerpt.file)))
-        .collect()
 }
 
+#[derive(Debug)]
 struct CombinedExcerpt {
     edit: usize,
     file: Arc<FileDiff>,
     is_combined: bool,
     /// `file` as Claude Code shows it, if that is something else.
-    shown: Option<Arc<FileDiff>>,
+    shown: OnceCell<Option<Arc<FileDiff>>>,
+}
+
+impl PartialEq for CombinedExcerpt {
+    fn eq(&self, other: &Self) -> bool {
+        self.edit == other.edit && self.is_combined == other.is_combined && self.file == other.file
+    }
 }
 
 impl CombinedExcerpt {
     fn new(edit: usize, file: Arc<FileDiff>, is_combined: bool) -> Self {
         Self {
             edit,
-            shown: file.as_claude_shows().map(Arc::new),
             file,
             is_combined,
+            shown: OnceCell::new(),
         }
     }
 
-    fn text(&self, as_shown: bool) -> &Arc<FileDiff> {
+    fn with_shown(
+        edit: usize,
+        file: Arc<FileDiff>,
+        is_combined: bool,
+        shown: Option<Option<Arc<FileDiff>>>,
+    ) -> Self {
+        Self {
+            edit,
+            file,
+            is_combined,
+            shown: shown.map_or_else(OnceCell::new, OnceCell::from),
+        }
+    }
+
+    fn shown(&self) -> Option<&Arc<FileDiff>> {
         self.shown
+            .get_or_init(|| self.file.as_claude_shows().map(Arc::new))
             .as_ref()
-            .filter(|_| as_shown)
-            .unwrap_or(&self.file)
+    }
+
+    fn has_shown(&self) -> bool {
+        self.shown().is_some()
+    }
+
+    fn text(&self, as_shown: bool) -> &Arc<FileDiff> {
+        if as_shown {
+            self.shown().unwrap_or(&self.file)
+        } else {
+            &self.file
+        }
     }
 
     /// Whether `text`, which Claude Code shows as `shown_text`, has what was written here.
     fn is_written_in(&self, text: &str, shown_text: &str) -> bool {
+        if self.file.old_text.is_none() {
+            let shown = self.text(true);
+            return text == self.file.new_text || shown_text == shown.new_text;
+        }
+        if self.file.old_text.as_deref() == Some("") {
+            return false;
+        }
+        fn old_text(file: &FileDiff) -> &str {
+            file.old_text.as_deref().unwrap_or_default()
+        }
         let has = |text: &str, part: &str| memmem::find(text.as_bytes(), part.as_bytes()).is_some();
-        let old_text = |file: &FileDiff| file.old_text.clone().unwrap_or_default();
         let shown = self.text(true);
         has(shown_text, &shown.new_text)
-            && (has(&shown.new_text, &old_text(shown))
-                || !has(shown_text, &old_text(shown)) && !has(text, &old_text(&self.file)))
+            && (has(&shown.new_text, old_text(shown))
+                || !has(shown_text, old_text(shown)) && !has(text, old_text(&self.file)))
     }
 }
 
@@ -5249,12 +5321,11 @@ fn add_excerpt(excerpts: &mut Vec<CombinedExcerpt>, index: usize, edit: &Arc<Fil
         return;
     }
     // Claude Code sends what it writes as it is, but what it edits as it shows it.
-    let has_shown_texts =
-        added.shown.is_some() || excerpts.iter().any(|excerpt| excerpt.shown.is_some());
-    if !combine_excerpt(excerpts, &added, false)
-        && !(has_shown_texts && combine_excerpt(excerpts, &added, true))
-    {
-        excerpts.push(added);
+    if !combine_excerpt(excerpts, &added, false) {
+        let has_shown_texts = added.has_shown() || excerpts.iter().any(CombinedExcerpt::has_shown);
+        if !(has_shown_texts && combine_excerpt(excerpts, &added, true)) {
+            excerpts.push(added);
+        }
     }
 }
 

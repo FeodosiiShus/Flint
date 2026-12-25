@@ -867,6 +867,7 @@ fn excerpts_combined_one_by_one_come_to_the_same_as_all_at_once() {
                 .map(|(edit, file)| SourceExcerpt {
                     edit,
                     combined: file.map(|file| ComputedDiff::new(Arc::unwrap_or_clone(file))),
+                    shown: None,
                 })
                 .collect(),
         };
@@ -2314,6 +2315,33 @@ proptest::proptest! {
             proptest::prop_assert!(lines.iter().any(|present| present == line), "{} is gone", line);
         }
     }
+}
+
+#[test]
+fn only_an_edit_whose_text_is_the_commit_is_committed() {
+    let path = PathBuf::from("/code/app/a.rs");
+    let file = |old_text: Option<&str>, new_text: &str| UncommittedFile {
+        path: path.clone(),
+        edits: vec![Arc::new(FileDiff {
+            path: path.clone(),
+            old_text: old_text.map(str::to_string),
+            new_text: new_text.to_string(),
+        })],
+        written: Vec::new(),
+    };
+    assert!(
+        file(None, "one\n").committed_in("one\ntwo\n").is_none(),
+        "a shorter whole file is not the commit"
+    );
+    assert!(file(None, "one\n").committed_in("one\n").is_some());
+    assert!(
+        file(None, "\tone\n").committed_in("  one\n").is_some(),
+        "the form Claude Code shows counts as well"
+    );
+    assert!(
+        file(Some(""), "one\n").committed_in("one\n").is_none(),
+        "an empty old text says nothing about what is committed"
+    );
 }
 
 #[gpui::test]

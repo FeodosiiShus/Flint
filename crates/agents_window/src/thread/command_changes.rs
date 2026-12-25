@@ -6,7 +6,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::Instant,
 };
 
@@ -16,7 +16,8 @@ use git::repository::RepoPath;
 use gpui::Context;
 
 use super::{
-    AgentThread, ComputedDiff, DiffState, FileDiff, MAX_DIFF_BYTES, UncommittedFile, is_claude_plan,
+    AgentThread, ComputedDiff, DiffState, FileDiff, MAX_DIFF_BYTES, UncommittedFile,
+    as_claude_shows, is_claude_plan,
 };
 use crate::{harness::Harness, worktree};
 
@@ -29,6 +30,8 @@ pub(super) struct CommandChanges {
     /// How the checkout was when the turn started, until the turn's last changes are known.
     start: Option<Arc<TurnStart>>,
     pub files: Vec<CommandChange>,
+    /// The edits that committed changes of commands contain. The changes themselves are gone.
+    pub(super) covered: Vec<Weak<FileDiff>>,
 }
 
 #[derive(Clone)]
@@ -264,8 +267,7 @@ impl CommandCheck {
         before: Option<String>,
         now: Option<String>,
     ) -> Option<CommandChange> {
-        let is_missing = now.is_none();
-        let now = now.unwrap_or_default();
+        let now_text = now.as_deref().unwrap_or_default();
         let edits = self
             .files
             .iter()
@@ -297,9 +299,22 @@ impl CommandCheck {
                 .cloned(),
         );
         let is_known_to_tools = if covers.is_empty() {
-            before.as_ref() == Some(&now) || before.is_none() && is_missing
+            before.as_deref() == now.as_deref()
         } else {
-            text_after(before.as_deref().unwrap_or_default(), &covers).as_ref() == Some(&now)
+            let before_text = before.as_deref().unwrap_or_default();
+            let raw_matches = text_after(before_text, &covers).as_deref() == Some(now_text);
+            raw_matches || {
+                let shown_covers = covers
+                    .iter()
+                    .map(|edit| {
+                        edit.as_claude_shows()
+                            .map(Arc::new)
+                            .unwrap_or_else(|| edit.clone())
+                    })
+                    .collect::<Vec<_>>();
+                text_after(&as_claude_shows(before_text), &shown_covers).as_deref()
+                    == Some(as_claude_shows(now_text).as_ref())
+            }
         };
         if is_known_to_tools {
             return None;
@@ -314,7 +329,7 @@ impl CommandCheck {
         let file = FileDiff {
             path,
             old_text: before,
-            new_text: now,
+            new_text: now.unwrap_or_default(),
         };
         let (diff, writes) = match known {
             Some(known) if *known.diff.file == file => (known.diff.clone(), known.writes),
@@ -408,10 +423,16 @@ impl AgentThread {
         }
         let committed = self.committed_edit_pointers();
         let known = self.command_changes.files.len();
+        let mut retired = Vec::new();
         self.command_changes.files.retain(|change| {
-            change.turn != found.start.turn.started
-                || committed.contains(&Arc::as_ptr(&change.diff.file))
+            let is_committed = committed.contains(&Arc::as_ptr(&change.diff.file));
+            let keep = change.turn != found.start.turn.started && !is_committed;
+            if !keep && is_committed {
+                retired.extend(change.covers.iter().map(Arc::downgrade));
+            }
+            keep
         });
+        self.command_changes.covered.extend(retired);
         let is_as_before = self.command_changes.files.len() == known && found.files.is_empty();
         self.command_changes.files.extend(found.files);
         if !is_as_before {

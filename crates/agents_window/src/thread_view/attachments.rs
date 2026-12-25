@@ -35,10 +35,25 @@ pub(crate) fn image_marker(number: usize) -> String {
 
 /// `text` without the markers of `images`, for where they do not go along.
 pub(crate) fn without_markers(text: &str, images: &[PastedImage]) -> String {
-    images.iter().fold(text.to_string(), |text, image| {
-        let marker = image_marker(image.number);
-        text.replace(&format!("{marker} "), "").replace(&marker, "")
-    })
+    without_marker_numbers(text, images.iter().map(|image| image.number))
+}
+
+/// `text` without the last marker of each of `numbers`, which is the one that was inserted.
+pub(crate) fn without_marker_numbers(
+    text: &str,
+    numbers: impl IntoIterator<Item = usize>,
+) -> String {
+    let mut text = text.to_string();
+    for number in numbers {
+        let marker = image_marker(number);
+        let Some(start) = text.rfind(&marker) else {
+            continue;
+        };
+        let end = start + marker.len();
+        let end = end + usize::from(text[end..].starts_with(' '));
+        text.replace_range(start..end, "");
+    }
+    text
 }
 
 pub(crate) enum Attachment {

@@ -261,6 +261,8 @@ pub(crate) struct ComposerArea {
     pub(super) queued_edit_images: Vec<PastedImage>,
     /// The earlier prompt that Up and Down brought into the composer.
     pub(super) recalled: Option<RecalledPrompt>,
+    /// Drafts older than the one in the composer, most recent first.
+    pub(super) below_drafts: Vec<ComposerDraft>,
     pub(crate) suggestions: Option<Suggestions>,
     pub(super) suggestion_scroll: UniformListScrollHandle,
     /// The session folder's files for `@`, built when first needed.
@@ -385,6 +387,7 @@ impl ComposerArea {
             queued_edit: None,
             queued_edit_images: Vec::new(),
             recalled: None,
+            below_drafts: Vec::new(),
             suggestions: None,
             suggestion_scroll: UniformListScrollHandle::new(),
             mention_index: None,
@@ -464,12 +467,26 @@ impl ComposerArea {
 
     pub(crate) fn draft(&self, cx: &App) -> ComposerDraft {
         if let Some(draft) = self.draft_behind_recalled_prompt(cx) {
-            return draft.clone();
+            let mut draft = draft.clone();
+            if let Some(recalled) = &self.recalled {
+                for later in recalled.drafts.iter().skip(1) {
+                    draft.append(later.clone());
+                }
+            }
+            return draft;
         }
-        ComposerDraft {
+        let mut draft = ComposerDraft {
             text: self.composer.read(cx).text(cx),
             images: self.pasted_images.clone(),
+        };
+        let later = match &self.recalled {
+            Some(recalled) => recalled.drafts.iter().collect::<Vec<_>>(),
+            None => self.below_drafts.iter().collect(),
+        };
+        for later in later {
+            draft.append(later.clone());
         }
+        draft
     }
 
     /// Everything the user wrote here that no agent took, in the order it would go out.
@@ -497,6 +514,7 @@ impl ComposerArea {
         cx: &mut Context<Self>,
     ) {
         self.recalled = None;
+        self.below_drafts.clear();
         self.pasted_images = draft.images;
         self.composer.update(cx, |editor, cx| {
             editor.set_text(draft.text, window, cx);
@@ -674,16 +692,29 @@ impl ComposerArea {
         cx.emit(ComposerEvent::Sent);
     }
 
+    /// Empties the message field for what the user had not sent when an earlier prompt or a command
+    /// took its place.
     fn finish_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(draft) = self.prefill_draft.take() {
             self.restore_draft(draft, window, cx);
-        } else {
-            self.clear_composer(window, cx);
+            return;
+        }
+        let mut unsent = match self.recalled.take() {
+            Some(recalled) => recalled.drafts,
+            None => std::mem::take(&mut self.below_drafts),
+        };
+        unsent.retain(|draft| !draft.text.trim().is_empty());
+        self.clear_composer(window, cx);
+        if !unsent.is_empty() {
+            let draft = unsent.remove(0);
+            self.restore_draft(draft, window, cx);
+            self.below_drafts = unsent;
         }
     }
 
     pub(super) fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recalled = None;
+        self.below_drafts.clear();
         self.composer
             .update(cx, |editor, cx| editor.set_text("", window, cx));
         cx.notify();

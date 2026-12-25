@@ -2332,6 +2332,83 @@ async fn a_draft_behind_an_earlier_prompt_is_kept(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn no_draft_lies_behind_a_recalled_prompt_that_replaced_nothing(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
+    let id = add_session(&window.view, Harness::Codex, "first", &mut window.cx);
+    window.press("up");
+    assert_eq!(composer_text(&window), "first");
+    assert_eq!(saved_draft(&mut window, Some(id)), None);
+    window.press("down");
+    assert_eq!(composer_text(&window), "");
+}
+
+#[gpui::test]
+async fn a_changed_recalled_prompt_saves_both_texts(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
+    let id = add_session(&window.view, Harness::Codex, "first", &mut window.cx);
+    window.type_text("one more thing");
+    window.press("up");
+    window.type_text("!");
+    assert_eq!(composer_text(&window), "first!");
+    assert_eq!(
+        saved_draft(&mut window, Some(id)).as_deref(),
+        Some("first!\n\none more thing")
+    );
+}
+
+#[gpui::test]
+async fn a_draft_keeps_a_marker_the_user_typed_beside_a_picture(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |_, _| false);
+    let mut window = open(app_state, launcher, cx);
+    let id = add_session(&window.view, Harness::ClaudeCode, "first", &mut window.cx);
+    window.type_text("compare [Image #1]");
+    paste_image(&mut window, b"pixels");
+    assert_eq!(composer_text(&window), "compare [Image #1][Image #1] ");
+    assert_eq!(
+        saved_draft(&mut window, Some(id)).as_deref(),
+        Some("compare [Image #1]")
+    );
+}
+
+#[gpui::test]
+async fn a_picture_kept_for_a_stored_session_is_not_saved_as_a_marker(cx: &mut TestAppContext) {
+    let launcher = slow_agent(Harness::Codex);
+    let (mut window, id) = restarted(Harness::Codex, launcher, cx).await;
+    window.view.update_in(&mut window.cx, |this, window, cx| {
+        this.attach_ahead(
+            id,
+            vec![crate::thread_view::attachments::Attachment::Image(
+                Arc::new(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    b"pixels".to_vec(),
+                )),
+            )],
+            window,
+            cx,
+        );
+    });
+    assert_eq!(
+        stored(&window, id).and_then(|stored| stored.draft),
+        None,
+        "a picture does not survive a restart, so its marker is not stored"
+    );
+    window.click(&row(id));
+    assert_eq!(composer_text(&window), "[Image #1] ");
+    window.draw();
+    window.expect_bounds("attached-image-1");
+
+    let launcher = slow_agent(Harness::Codex);
+    let mut window = restart(window, launcher);
+    window.click(&row(id));
+    assert_eq!(composer_text(&window), "");
+    window.draw();
+    assert_eq!(window.bounds("attached-image-1"), None);
+}
+
+#[gpui::test]
 async fn a_new_session_starts_as_the_one_shown(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
     let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
