@@ -2181,11 +2181,21 @@ async fn going_back_to_a_session_shows_its_files_as_they_are_now(cx: &mut TestAp
         .await;
     window.cx.simulate_resize(gpui::size(px(1900.), px(900.)));
     let first = window.add(ROOT, "one");
+    let settle_motion = |window: &mut crate::sidebar::tests::TestWindow| {
+        window
+            .cx
+            .executor()
+            .advance_clock(Duration::from_millis(400));
+        window.draw();
+    };
     window.click("toggle-review");
+    settle_motion(&mut window);
     window.expect_bounds("inspector-tree-a.rs");
     window.add(ROOT, "two");
     fs.as_fake().insert_file(path("b.rs"), Vec::new()).await;
 
     window.click(&format!("agent-session-row-{first}"));
+    settle_motion(&mut window);
+    window.expect_bounds("inspector-tree-a.rs");
     window.expect_bounds("inspector-tree-b.rs");
 }
