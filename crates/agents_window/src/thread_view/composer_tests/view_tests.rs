@@ -1607,6 +1607,8 @@ async fn an_answer_shows_its_picture_between_its_texts(cx: &mut TestAppContext) 
         .map(|(_, bounds)| bounds)
         .min_by_key(|bounds| bounds.top())
         .expect("the text has a copy button");
+    cx.simulate_mouse_move(copy_first.center(), None::<MouseButton>, Modifiers::none());
+    cx.run_until_parked();
     cx.simulate_click(copy_first.center(), Modifiers::none());
     assert_eq!(copied(cx).as_deref(), Some("Here is the chart:"));
 }
