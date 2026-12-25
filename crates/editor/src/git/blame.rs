@@ -1586,6 +1586,91 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    #[allow(clippy::disallowed_methods)]
+    async fn test_blame_follows_commits_made_outside(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        cx.executor().allow_parking();
+
+        let directory = util::test::TempTree::new(json!({}));
+        let root = directory.path().canonicalize().unwrap();
+        let git = |arguments: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(&root)
+                .args(["-c", "user.name=test", "-c", "user.email=test@zed.dev"])
+                .args(arguments)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {arguments:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("file.txt"), "one\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+
+        let fs = fs::RealFs::new(None, cx.executor());
+        let project = Project::test(fs, [root.as_path()], cx).await;
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(root.join("file.txt"), cx)
+            })
+            .await
+            .unwrap();
+        let buffer_id = buffer.read_with(cx, |buffer, _| buffer.remote_id());
+        let multi_buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
+        let git_blame =
+            cx.new(|cx| GitBlame::new(multi_buffer.clone(), project.clone(), false, true, cx));
+
+        let steps: [(&str, &[&[&str]]); 5] = [
+            ("open", &[]),
+            ("amend", &[&["commit", "-q", "--amend", "-m", "amended"]]),
+            (
+                "commit",
+                &[
+                    &["rm", "-q", "--cached", "file.txt"],
+                    &["commit", "-q", "-m", "remove"],
+                    &["add", "file.txt"],
+                    &["commit", "-q", "-m", "add again"],
+                ],
+            ),
+            ("checkout", &[&["checkout", "-q", "-b", "other", "HEAD~2"]]),
+            ("reset", &[&["reset", "-q", "--hard", "main"]]),
+        ];
+        for (step, commands) in steps {
+            for command in commands {
+                git(command);
+            }
+            let expected = git(&["log", "-1", "--format=%H", "--", "file.txt"]);
+            let mut shown = None;
+            for _ in 0..200 {
+                cx.executor().run_until_parked();
+                shown = git_blame.update(cx, |blame, cx| {
+                    let row = RowInfo {
+                        buffer_row: Some(0),
+                        buffer_id: Some(buffer_id),
+                        ..Default::default()
+                    };
+                    blame
+                        .blame_for_rows(&[row], cx)
+                        .next()
+                        .flatten()
+                        .map(|(_, entry)| entry.sha.to_string())
+                });
+                if shown.as_ref() == Some(&expected) {
+                    break;
+                }
+                cx.executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+            }
+            assert_eq!(shown, Some(expected), "after {step}");
+        }
+    }
+
     #[gpui::test(iterations = 100)]
     async fn test_blame_random(mut rng: StdRng, cx: &mut gpui::TestAppContext) {
         let operations = env::var("OPERATIONS")
