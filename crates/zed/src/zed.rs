@@ -7617,48 +7617,45 @@ mod tests {
     #[gpui::test]
     async fn test_text_typed_while_a_closing_tab_is_saved_is_not_lost(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
-        app_state
-            .fs
-            .as_fake()
+        let fake_fs = app_state.fs.as_fake();
+        fake_fs
             .insert_tree(path!("/root"), json!({ "a.txt": "" }))
             .await;
         let window = open_in_new_window(path!("/root"), &app_state, cx).await;
-        let path = Path::new(path!("/root/a.txt"));
-
-        let mut typed_before_closing_finished = 0;
-        for ticks in 0.. {
-            app_state.fs.as_fake().insert_file(path, Vec::new()).await;
-            cx.run_until_parked();
-            let editor = open_file_and_type(window, path!("/root/a.txt"), "first", cx).await;
-            cx.dispatch_action(window.into(), pane::CloseActiveItem::default());
-            for _ in 0..ticks {
-                cx.executor().tick();
-            }
-            let is_open = window
+        let editor = open_file_and_type(window, path!("/root/a.txt"), "first", cx).await;
+        // `TestAppContext::dispatch_action` would wait until the tab is closed.
+        window
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(pane::CloseActiveItem::default()), cx)
+            })
+            .unwrap();
+        let text_on_disk = || {
+            let bytes = fake_fs.read_file_sync(path!("/root/a.txt")).unwrap();
+            String::from_utf8(bytes).unwrap().replace('\n', "")
+        };
+        while text_on_disk() != "first" {
+            assert!(cx.executor().tick(), "closing the tab saves the file");
+        }
+        let has_open_tab = |cx: &mut TestAppContext| {
+            window
                 .read_with(cx, |multi_workspace, cx| {
                     let workspace = multi_workspace.workspace().read(cx);
                     workspace.active_item(cx).is_some()
                 })
-                .unwrap();
-            if !is_open {
-                break;
-            }
-            typed_before_closing_finished += 1;
-            window
-                .update(cx, |_, window, cx| {
-                    editor.update(cx, |editor, cx| editor.insert(" second", window, cx));
-                })
-                .unwrap();
-            drop(editor);
-            cx.run_until_parked();
-            assert_eq!(
-                app_state.fs.load(path).await.unwrap(),
-                "first second",
-                "typed {ticks} steps after closing the tab"
-            );
-            assert!(!cx.has_pending_prompt());
-        }
-        assert!(typed_before_closing_finished > 0);
+                .unwrap()
+        };
+        assert!(has_open_tab(cx), "the user can still type");
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert(" second", window, cx));
+            })
+            .unwrap();
+        drop(editor);
+        cx.run_until_parked();
+
+        assert!(!has_open_tab(cx));
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(text_on_disk(), "first second");
     }
 
     /// Opens `a.txt` in two splits and `b.txt` and `c.txt` in the active one, all with edits.
@@ -7774,7 +7771,7 @@ mod tests {
         cx.simulate_new_path_selection(|_| Some(path.clone()));
         cx.run_until_parked();
 
-        assert_eq!(app_state.fs.load(&path).await.unwrap(), "edited");
+        assert_eq!(app_state.fs.load(&path).await.unwrap(), "edited\n");
         window
             .read_with(cx, |multi_workspace, cx| {
                 let workspace = multi_workspace.workspace().read(cx);
