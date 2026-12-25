@@ -1116,6 +1116,50 @@ async fn closing_the_last_tab_of_an_image_releases_its_pixels(cx: &mut TestAppCo
     );
 }
 
+#[gpui::test(iterations = 10)]
+async fn stepping_through_images_faster_than_they_load_keeps_only_the_last(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, _project, worktree_id, cx) = open_workspace(
+        cx,
+        json!({}),
+        &[
+            ("/root/first.png", &encoded_png(RED)),
+            ("/root/second.png", &encoded_png(RED)),
+            ("/root/third.png", &encoded_png(BLUE)),
+        ],
+    )
+    .await;
+
+    // Closed while the file is read: the project panel drops the task.
+    let project_path = ProjectPath {
+        worktree_id,
+        path: rel_path("first.png").into(),
+    };
+    drop(workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_path_preview(project_path, None, true, true, true, window, cx)
+    }));
+
+    // Closed while the image is decoded, which the first frame starts.
+    let second = open_path(&workspace, worktree_id, "second.png", true, cx)
+        .await
+        .downcast::<ImageView>()
+        .expect("active item is an ImageView")
+        .downgrade();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let third = open_path(&workspace, worktree_id, "third.png", true, cx)
+        .await
+        .downcast::<ImageView>()
+        .expect("active item is an ImageView");
+
+    assert!(is_blue(&displayed_image(&third, cx)));
+    active_pane(&workspace, cx).read_with(cx, |pane, _| assert_eq!(pane.items_len(), 1));
+    assert!(second.upgrade().is_none(), "the replaced tab is freed");
+}
+
 #[gpui::test]
 async fn an_image_that_changes_on_disk_replaces_the_old_one(cx: &mut TestAppContext) {
     let (workspace, project, worktree_id, cx) =
