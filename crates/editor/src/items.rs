@@ -892,7 +892,15 @@ impl Item for Editor {
     }
 
     fn is_dirty(&self, cx: &App) -> bool {
-        self.buffer().read(cx).read(cx).is_dirty()
+        let is_dirty = self.buffer().read(cx).read(cx).is_dirty();
+        // Nothing is lost with an untitled file that was emptied again.
+        let is_empty_untitled_file = || {
+            self.buffer().read(cx).as_singleton().is_some_and(|buffer| {
+                let buffer = buffer.read(cx);
+                buffer.file().is_none() && buffer.is_empty()
+            })
+        };
+        is_dirty && !is_empty_untitled_file()
     }
 
     fn capability(&self, cx: &App) -> Capability {
