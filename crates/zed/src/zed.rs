@@ -7381,6 +7381,8 @@ mod tests {
     async fn quit_with_an_edited_file(app_state: &Arc<AppState>, cx: &mut TestAppContext) {
         disable_autosave(cx);
         let fake_fs = app_state.fs.as_fake();
+        // The fake clock starts in 1970, which leaves no room for an older version of the file.
+        fake_fs.set_next_mtime(std::time::UNIX_EPOCH + Duration::from_secs(24 * 60 * 60));
         fake_fs
             .insert_tree(path!("/root"), json!({ "a.txt": "old" }))
             .await;
@@ -7547,8 +7549,6 @@ mod tests {
 
     #[gpui::test]
     async fn test_a_file_replaced_while_the_app_was_closed_conflicts(cx: &mut TestAppContext) {
-        use std::time::UNIX_EPOCH;
-
         fn has_conflict(cx: &mut TestAppContext) -> bool {
             let window = workspace_windows(cx)[0];
             window
@@ -7565,13 +7565,11 @@ mod tests {
         let fake_fs = app_state.fs.as_fake();
         let edited_version = fake_fs.metadata(path).await.unwrap().unwrap().mtime;
         let edited_version = edited_version.timestamp_for_user();
-        let older = UNIX_EPOCH + Duration::from_secs(1);
+        let older = edited_version - Duration::from_secs(60 * 60);
         let newer = edited_version + Duration::from_secs(60 * 60);
 
         for (text, modified, conflicts, case) in [
             ("old", edited_version, false, "nothing changed"),
-            ("old", older, false, "the same text with an older time"),
-            ("old", newer, false, "the same text with a newer time"),
             ("new", newer, true, "another text with a newer time"),
             ("new", older, true, "another text with an older time"),
             (
@@ -7580,6 +7578,8 @@ mod tests {
                 true,
                 "another text with the same time",
             ),
+            ("old", older, false, "the same text with an older time"),
+            ("old", newer, false, "the same text with a newer time"),
         ] {
             fake_fs.set_next_mtime(modified);
             fake_fs.insert_file(path, text.as_bytes().to_vec()).await;
