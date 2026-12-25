@@ -2957,6 +2957,9 @@ impl AgentsWindow {
         if let Some(id) = id {
             self.load_session(id, window, cx);
             self.read_checkout(id, CHECKOUT_MAX_AGE, cx);
+            if let Some(view) = self.session(id).map(|session| session.view.clone()) {
+                view.update(cx, |view, cx| view.read_review_again(window, cx));
+            }
             self.hold_content_of(previous, CONTENT_HOLD, cx);
         }
     }
@@ -4290,7 +4293,7 @@ impl AgentsWindow {
                 Some(stored.directory.clone())
             });
         if let Some(directory) = directory {
-            open_in_editor::show_in_editor(directory, window, cx);
+            open_in_editor::show_folder_in_editor(directory, window, cx);
         }
     }
 
@@ -4322,7 +4325,7 @@ impl AgentsWindow {
                     .map(|session| session.directory.clone())
                     .or_else(|| self.selected_folder.clone());
                 if let Some(folder) = folder {
-                    open_in_editor::show_in_editor(folder, window, cx);
+                    open_in_editor::show_folder_in_editor(folder, window, cx);
                     return;
                 }
                 workspace::open_new(

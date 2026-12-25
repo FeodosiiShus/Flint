@@ -16,7 +16,8 @@ use crate::{
     thread::{DiffLine, UNPLACED_HUNK},
 };
 
-/// Long tool output and diffs are cut here; the rest is in the file itself.
+/// Long tool output and diffs are cut here in the conversation; the rest is in the file itself
+/// and in the review.
 pub(crate) const MAX_SHOWN_LINES: usize = 400;
 /// The digits the narrowest line number column has room for.
 const MIN_GUTTER_DIGITS: usize = 4;
@@ -83,11 +84,20 @@ pub(crate) struct PreparedDiff {
 
 impl PreparedDiff {
     pub(crate) fn new(lines: Arc<[DiffLine]>) -> Rc<Self> {
+        Self::cut(lines, MAX_SHOWN_LINES)
+    }
+
+    /// Shows every line, for the review.
+    pub(crate) fn whole(lines: Arc<[DiffLine]>) -> Rc<Self> {
+        Self::cut(lines, usize::MAX)
+    }
+
+    fn cut(lines: Arc<[DiffLine]>, max_lines: usize) -> Rc<Self> {
         let mut numbers = diff_line_numbers(&lines);
-        numbers.truncate(MAX_SHOWN_LINES);
+        numbers.truncate(max_lines);
         let longest_line = lines
             .iter()
-            .take(MAX_SHOWN_LINES)
+            .take(max_lines)
             .map(|line| match line {
                 DiffLine::Hunk(text) => line_width(text),
                 DiffLine::Context(text) | DiffLine::Added(text) | DiffLine::Removed(text) => {
