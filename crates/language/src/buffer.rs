@@ -19,7 +19,7 @@ use crate::{
         SyntaxMapMatch, SyntaxMapMatches, SyntaxSnapshot, ToTreeSitterPoint,
         flattened_highlight_regions,
     },
-    text_diff::text_diff,
+    text_diff::text_diff_keeping_rows,
     unified_diff_with_offsets,
 };
 
@@ -132,6 +132,7 @@ pub struct Buffer {
     transaction_depth: usize,
     was_dirty_before_starting_transaction: Option<bool>,
     reload_task: Option<Task<Result<()>>>,
+    unchanged_file_task: Option<Task<()>>,
     language: Option<Arc<Language>>,
     content_language_detection_enabled: bool,
     autoindent_requests: Vec<Arc<AutoindentRequest>>,
@@ -1001,6 +1002,33 @@ pub enum AutoIndentExclusion {
     FollowingLine,
 }
 
+/// How long an open file has to stay empty before the editor shows it as empty. A command like
+/// `format > file` empties the file first and writes to it later. Showing that would lose the
+/// cursor, the scroll position and the folds.
+const EMPTY_FILE_DELAY: Duration = Duration::from_secs(1);
+/// The same for a file that ends early, because the program that writes it isn't done yet.
+const SHORTENED_FILE_DELAY: Duration = Duration::from_millis(250);
+
+/// How long to wait for the rest of a file, if `new_text` is only the beginning of `old_text`.
+fn unfinished_write_delay(old_text: &Rope, new_text: &str) -> Option<Duration> {
+    if old_text.is_empty() {
+        return None;
+    }
+    if new_text.is_empty() {
+        return Some(EMPTY_FILE_DELAY);
+    }
+    let mut new_text = new_text.to_owned();
+    LineEnding::normalize(&mut new_text);
+    let mut rest = new_text.as_str();
+    for chunk in old_text.chunks() {
+        if rest.len() < chunk.len() {
+            return chunk.starts_with(rest).then_some(SHORTENED_FILE_DELAY);
+        }
+        rest = rest.strip_prefix(chunk)?;
+    }
+    None
+}
+
 struct CurrentText {
     rope: Rope,
     encoding: &'static Encoding,
@@ -1242,6 +1270,7 @@ impl Buffer {
             autosaved_unformatted_version: None,
             preview_version: buffer.version(),
             reload_task: None,
+            unchanged_file_task: None,
             transaction_depth: 0,
             was_dirty_before_starting_transaction: None,
             has_unsaved_edits: Cell::new((buffer.version(), false)),
@@ -1793,33 +1822,47 @@ impl Buffer {
         cx: &Context<Self>,
     ) -> oneshot::Receiver<Option<Transaction>> {
         let (tx, rx) = futures::channel::oneshot::channel();
-        let prev_version = self.text.version();
+        // What is typed from here on isn't in the file, so it must not end up in the diff.
+        let current = self.snapshot().text;
+        // With unsaved edits the user asked for what is in the file now.
+        let mut can_wait = !self.is_dirty();
 
         self.reload_task = Some(cx.spawn(async move |this, cx| {
-            let Some((new_mtime, load_bytes_task, current)) = this.update(cx, |this, cx| {
-                let file = this.file.as_ref()?.as_local()?;
-                Some((
-                    file.disk_state().mtime(),
-                    file.load_bytes(cx),
-                    CurrentText {
-                        rope: this.as_rope().clone(),
-                        encoding: this.encoding,
-                        has_bom: this.has_bom,
-                    },
-                ))
-            })?
-            else {
-                return Ok(());
-            };
+            let (new_mtime, decoded, digest) = loop {
+                let Some((new_mtime, load_bytes_task, current_text)) =
+                    this.update(cx, |this, cx| {
+                        let file = this.file.as_ref()?.as_local()?;
+                        Some((
+                            file.disk_state().mtime(),
+                            file.load_bytes(cx),
+                            CurrentText {
+                                rope: current.as_rope().clone(),
+                                encoding: this.encoding,
+                                has_bom: this.has_bom,
+                            },
+                        ))
+                    })?
+                else {
+                    return Ok(());
+                };
 
-            let bytes = load_bytes_task.await?;
-            let (decoded, digest) = cx
-                .background_spawn(futures::future::lazy(move |_| {
-                    let digest = ContentDigest::of_bytes(&bytes);
-                    let decoded = decode_changed_file(bytes, &current, force_encoding)?;
-                    anyhow::Ok((decoded, digest))
-                }))
-                .await?;
+                let bytes = load_bytes_task.await?;
+                let (decoded, digest, delay) = cx
+                    .background_spawn(futures::future::lazy(move |_| {
+                        let digest = ContentDigest::of_bytes(&bytes);
+                        let decoded = decode_changed_file(bytes, &current_text, force_encoding)?;
+                        let delay = unfinished_write_delay(&current_text.rope, &decoded.text);
+                        anyhow::Ok((decoded, digest, delay))
+                    }))
+                    .await?;
+                match delay {
+                    Some(delay) if can_wait => {
+                        can_wait = false;
+                        cx.background_executor().timer(delay).await;
+                    }
+                    _ => break (new_mtime, decoded, digest),
+                }
+            };
 
             let DecodedText {
                 text: new_text,
@@ -1827,9 +1870,15 @@ impl Buffer {
                 has_bom,
             } = decoded;
 
-            let diff = this.update(cx, |this, cx| this.diff(new_text, cx))?.await;
+            let diff = this
+                .update(cx, |_, cx| Self::diff_with(&current, new_text, cx))?
+                .await;
             this.update(cx, |this, cx| {
-                if this.version() == diff.base_version {
+                if !this.has_edits_touching(&diff) {
+                    // What was typed in the meantime stays an unsaved edit of the new text.
+                    let typed_since = this
+                        .has_edits_since(&diff.base_version)
+                        .then(|| diff.base_version.clone());
                     this.finalize_last_transaction();
                     let old_encoding = this.encoding;
                     let old_has_bom = this.has_bom;
@@ -1852,18 +1901,11 @@ impl Buffer {
                     tx.send(transaction).ok();
                     this.has_conflict = false;
                     this.saved_digest = Some(digest);
-                    this.did_reload(this.version(), this.line_ending(), new_mtime, cx);
+                    let saved_version = typed_since.unwrap_or_else(|| this.version());
+                    this.did_reload(saved_version, this.line_ending(), new_mtime, cx);
                 } else {
-                    if !diff.edits.is_empty()
-                        || this
-                            .edits_since::<usize>(&diff.base_version)
-                            .next()
-                            .is_some()
-                    {
-                        this.has_conflict = true;
-                    }
-
-                    this.did_reload(prev_version, this.line_ending(), this.saved_mtime, cx);
+                    this.has_conflict = true;
+                    this.did_reload(diff.base_version, this.line_ending(), this.saved_mtime, cx);
                 }
 
                 this.reload_task.take();
@@ -1894,6 +1936,7 @@ impl Buffer {
     pub fn file_updated(&mut self, new_file: Arc<dyn File>, cx: &mut Context<Self>) {
         let was_dirty = self.is_dirty();
         let mut file_changed = false;
+        let mut may_conflict = false;
 
         if let Some(old_file) = self.file.as_ref() {
             if new_file.path() != old_file.path() {
@@ -1904,8 +1947,12 @@ impl Buffer {
             let new_state = new_file.disk_state();
             if old_state != new_state {
                 file_changed = true;
-                if !was_dirty && matches!(new_state, DiskState::Present { .. }) {
-                    cx.emit(BufferEvent::ReloadNeeded)
+                if matches!(new_state, DiskState::Present { .. }) {
+                    if was_dirty {
+                        may_conflict = true;
+                    } else {
+                        cx.emit(BufferEvent::ReloadNeeded)
+                    }
                 }
             }
         } else {
@@ -1913,6 +1960,9 @@ impl Buffer {
         };
 
         self.file = Some(new_file);
+        if may_conflict {
+            self.accept_unchanged_file(cx);
+        }
         if file_changed {
             self.refresh_resolved_settings(cx);
             self.was_changed();
@@ -1923,6 +1973,56 @@ impl Buffer {
             cx.emit(BufferEvent::FileHandleChanged);
             cx.notify();
         }
+    }
+
+    /// Another program can write a file without changing it, for example `git stash` followed by
+    /// `git stash pop`. Then the unsaved edits don't conflict with anything.
+    fn accept_unchanged_file(&mut self, cx: &mut Context<Self>) {
+        self.unchanged_file_task = Some(cx.spawn(async move |this, cx| {
+            // A save updates the file before it marks the buffer as saved, so this has to wait for
+            // the first poll to know whether there is a conflict.
+            let Some((mtime, saved_digest, load_bytes)) = this
+                .read_with(cx, |this, cx| {
+                    let file = this.file.as_ref()?.as_local()?;
+                    this.has_conflict().then_some(())?;
+                    Some((
+                        file.disk_state().mtime(),
+                        this.saved_digest?,
+                        file.load_bytes(cx),
+                    ))
+                })
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            let bytes = match load_bytes.await {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    // The file stays in conflict, and saving it reports the problem.
+                    log::error!("Failed to compare a changed file with the saved one: {error:#}");
+                    return;
+                }
+            };
+            let digest = cx
+                .background_spawn(async move { ContentDigest::of_bytes(&bytes) })
+                .await;
+            this.update(cx, |this, cx| {
+                let is_current = this
+                    .file
+                    .as_ref()
+                    .is_some_and(|file| file.disk_state().mtime() == mtime);
+                if digest != saved_digest || this.saved_digest != Some(digest) || !is_current {
+                    return;
+                }
+                this.saved_mtime = mtime;
+                this.was_changed();
+                this.non_text_state_update_count += 1;
+                cx.emit(BufferEvent::FileHandleChanged);
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     pub fn base_buffer(&self) -> Option<Entity<Self>> {
@@ -2519,14 +2619,21 @@ impl Buffer {
     where
         T: AsRef<str> + Send + 'static,
     {
-        let old_text = self.as_rope().clone();
-        let base_version = self.version();
+        Self::diff_with(&self.text, new_text, cx)
+    }
+
+    fn diff_with<T>(old_text: &TextBufferSnapshot, new_text: T, cx: &App) -> Task<Diff>
+    where
+        T: AsRef<str> + Send + 'static,
+    {
+        let base_version = old_text.version().clone();
+        let old_text = old_text.as_rope().clone();
         cx.background_spawn(futures::future::lazy(move |_| {
             let old_text = old_text.to_string();
             let mut new_text = new_text.as_ref().to_owned();
             let line_ending = LineEnding::detect(&new_text);
             LineEnding::normalize(&mut new_text);
-            let edits = text_diff(&old_text, &new_text);
+            let edits = text_diff_keeping_rows(&old_text, &new_text);
             Diff {
                 base_version,
                 line_ending,
@@ -2653,6 +2760,20 @@ impl Buffer {
         self.text.set_line_ending(diff.line_ending);
         self.edit(adjusted_edits, None, cx);
         self.end_transaction(cx)
+    }
+
+    /// Whether [`Self::apply_diff`] would discard a part of the diff.
+    fn has_edits_touching(&self, diff: &Diff) -> bool {
+        let mut diff_ranges = diff.edits.iter().map(|(range, _)| range).peekable();
+        self.edits_since::<usize>(&diff.base_version).any(|edit| {
+            while diff_ranges
+                .next_if(|range| range.end < edit.old.start)
+                .is_some()
+            {}
+            diff_ranges
+                .peek()
+                .is_some_and(|range| range.start <= edit.old.end)
+        })
     }
 
     pub fn has_unsaved_edits(&self) -> bool {
