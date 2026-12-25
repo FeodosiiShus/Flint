@@ -16,7 +16,7 @@ use agent_client_protocol_schema::v1::{
     SessionConfigOptionCategory, SessionConfigSelectOptions, SessionUpdate, ToolCallContent,
     ToolCallStatus, ToolKind,
 };
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use base64::Engine as _;
 use futures::future::LocalBoxFuture;
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Image, SharedString, Task};
@@ -875,6 +875,28 @@ impl SlashCommand {
     }
 }
 
+fn with_extension(options: StartOptions) -> StartOptions {
+    StartOptions {
+        command: command_with_extension(options.harness, options.command),
+        ..options
+    }
+}
+
+/// Adds the extension that Flint gives to omp.
+fn command_with_extension(harness: Harness, mut command: AgentCommand) -> AgentCommand {
+    if harness == Harness::Omp {
+        omp::extension::attach(&mut command, &omp::extension::install_directory());
+    }
+    command
+}
+
+pub(crate) fn folder_is_gone(directory: &Path) -> String {
+    format!(
+        "{} is gone, and the session ran there.",
+        directory.display()
+    )
+}
+
 /// What changed in a thread. The changes of what the transcript shows are only
 /// told here; `cx.notify` tells of everything else, such as the status.
 #[derive(Debug, Clone, PartialEq)]
@@ -1277,6 +1299,8 @@ pub struct AgentThread {
     /// The command the agent was started with, which omp's command line and
     /// terminal run as well.
     agent_command: AgentCommand,
+    /// Whether it is known yet how to start the agent.
+    has_agent_command: bool,
     launcher: Arc<dyn AgentLauncher>,
     client_version: String,
     startup_model: Option<SharedString>,
@@ -1345,7 +1369,10 @@ impl AgentThread {
         cx: &mut Context<Self>,
     ) -> Self {
         let prompt = prompt.map(UserMessage::from);
-        Self::launch(options, prompt, None, launcher, language_registry, cx)
+        let options = with_extension(options);
+        let mut this = Self::new(options, prompt, None, launcher, language_registry, cx);
+        this.start_agent(cx);
+        this
     }
 
     /// Starts an agent with a new session, and sends it `message`, which the agent before it
@@ -1357,14 +1384,16 @@ impl AgentThread {
         language_registry: Option<Arc<LanguageRegistry>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::launch(
-            options,
+        let mut this = Self::new(
+            with_extension(options),
             Some(message),
             None,
             launcher,
             language_registry,
             cx,
-        )
+        );
+        this.start_agent(cx);
+        this
     }
 
     /// Starts an agent that goes on in a session it stored: one of another
@@ -1376,17 +1405,52 @@ impl AgentThread {
         language_registry: Option<Arc<LanguageRegistry>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::launch(
+        let mut this = Self::new(
+            with_extension(options),
+            None,
+            Some(session),
+            launcher,
+            language_registry,
+            cx,
+        );
+        this.start_agent(cx);
+        this
+    }
+
+    /// Like [`Self::restore`], but the agent waits for [`Self::start_stored`], which tells how to
+    /// start it.
+    pub fn stored(
+        harness: Harness,
+        session: PastSession,
+        client_version: String,
+        launcher: Arc<dyn AgentLauncher>,
+        language_registry: Option<Arc<LanguageRegistry>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let options = StartOptions {
+            harness,
+            command: AgentCommand {
+                program: harness.program().into(),
+                arguments: Vec::new(),
+                environment: Vec::new(),
+            },
+            directory: session.cwd.clone(),
+            model: None,
+            client_version,
+        };
+        let mut this = Self::new(
             options,
             None,
             Some(session),
             launcher,
             language_registry,
             cx,
-        )
+        );
+        this.has_agent_command = false;
+        this
     }
 
-    fn launch(
+    fn new(
         options: StartOptions,
         prompt: Option<UserMessage>,
         restored_session: Option<PastSession>,
@@ -1396,14 +1460,11 @@ impl AgentThread {
     ) -> Self {
         let StartOptions {
             harness,
-            mut command,
+            command,
             directory,
             model,
             client_version,
         } = options;
-        if harness == Harness::Omp {
-            omp::extension::attach(&mut command, &omp::extension::install_directory());
-        }
         let restored_title = restored_session
             .as_ref()
             .and_then(|session| session.title.clone());
@@ -1464,6 +1525,7 @@ impl AgentThread {
                 )) as Arc<dyn omp::OmpCli>
             })),
             agent_command: command.clone(),
+            has_agent_command: true,
             launcher,
             client_version,
             startup_model: model,
@@ -1520,7 +1582,6 @@ impl AgentThread {
         // Most changes are followed by a notification, which so tells of the
         // entries as well.
         cx.observe_self(Self::publish).detach();
-        this.start_agent(cx);
         if harness == Harness::KiroCli {
             cx.on_release(|this, cx| this.remove_kiro_checkpoints(cx))
                 .detach();
@@ -1528,14 +1589,68 @@ impl AgentThread {
         this
     }
 
+    /// Starts the agent of a [`Self::stored`] session. Its process is made in the background, as
+    /// that copies the memory map of the whole app.
+    pub fn start_stored(&mut self, command: AgentCommand, cx: &mut Context<Self>) {
+        let launcher = self.launcher.clone();
+        let harness = self.harness;
+        let directory = self.directory.clone();
+        let fs = self.fs.clone();
+        let executor = cx.background_executor().clone();
+        self._turn = cx.spawn(async move |this, cx| {
+            let (command, transport) = cx
+                .background_spawn(async move {
+                    let command = command_with_extension(harness, command);
+                    let transport = match fs {
+                        Some(fs) if !fs.is_dir(&directory).await => {
+                            Err(anyhow!(folder_is_gone(&directory)))
+                        }
+                        _ => launcher.launch(&command, &directory, &executor),
+                    };
+                    (command, transport)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.set_agent_command(command, cx);
+                this.connect(transport, cx);
+            })
+            .ok();
+        });
+    }
+
+    fn set_agent_command(&mut self, command: AgentCommand, cx: &App) {
+        let executor = cx.background_executor();
+        if self.harness == Harness::Omp {
+            let cli = omp::ProcessOmpCli::new(&command, &self.directory, executor.clone());
+            self.omp.cli = Some(Arc::new(cli));
+        }
+        if let Some(kiro) = &mut self.kiro {
+            let cli =
+                kiro::commands::ProcessKiroCli::new(&command, &self.directory, executor.clone());
+            kiro.cli = Some(kiro::CliHandle(Arc::new(cli)));
+        }
+        self.agent_command = command;
+        self.has_agent_command = true;
+    }
+
+    pub fn has_agent_command(&self) -> bool {
+        self.has_agent_command
+    }
+
     /// Starts the agent's process, in the place of the one before it, and opens the thread's
     /// first session with it.
     fn start_agent(&mut self, cx: &mut Context<Self>) {
+        let transport = self.launcher.launch(
+            &self.agent_command,
+            &self.directory,
+            cx.background_executor(),
+        );
+        self.connect(transport, cx);
+    }
+
+    fn connect(&mut self, transport: Result<acp::AgentTransport>, cx: &mut Context<Self>) {
         let harness = self.harness;
         let executor = cx.background_executor().clone();
-        let transport = self
-            .launcher
-            .launch(&self.agent_command, &self.directory, &executor);
         let transport = match transport {
             Ok(transport) => transport,
             Err(error) => {
@@ -2547,7 +2662,7 @@ impl AgentThread {
         });
     }
 
-    fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+    pub(crate) fn fail(&mut self, message: String, cx: &mut Context<Self>) {
         // A prompt that waits for a login is sent once the agent signs in.
         if !sessions::is_auth_error(&message) {
             self.opening_prompt = None;

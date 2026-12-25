@@ -380,6 +380,13 @@ impl AgentsSidebar {
         }));
     }
 
+    /// Rebuilds the list for a frame that is drawn before anything else runs.
+    pub(crate) fn update_entries_now(&mut self, cx: &mut Context<Self>) {
+        if self.update_task.take().is_some() {
+            self.update_entries(cx);
+        }
+    }
+
     fn update_entries(&mut self, cx: &mut Context<Self>) {
         let previous_ids = self.entries.iter().map(ListEntry::id).collect::<Vec<_>>();
         let previous_selection = self.selected_index();
