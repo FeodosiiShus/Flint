@@ -1135,6 +1135,37 @@ async fn a_long_session_is_replayed_in_batches(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn output_that_changes_no_file_does_not_compare_changed_files(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "edit", cx);
+    update(&launcher, edit("a", "completed", "b\n"), cx);
+    let refreshes = thread.read_with(cx, |thread, _| thread.changed_file_refreshes);
+    for index in 0..20 {
+        launcher.agent().update(
+            "session-1",
+            json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "a",
+                "_meta": {"terminal_output_delta": {"data": format!("line {index}\n")}},
+            }),
+        );
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.changed_file_refreshes, refreshes,
+            "an update that streams output does not compare changed files"
+        );
+        assert!(
+            thread
+                .tool("a")
+                .and_then(|tool| tool.output.as_deref())
+                .is_some_and(|output| output.contains("line 19"))
+        );
+    });
+}
+
+#[gpui::test]
 async fn a_long_answer_costs_little(cx: &mut TestAppContext) {
     const CHUNKS: usize = 5_000;
     let launcher = agent(|_, _| false);

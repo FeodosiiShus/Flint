@@ -1433,7 +1433,7 @@ async fn narrow_layout_keeps_content_and_diffs_inside_the_viewport(cx: &mut Test
         old_text: Some("old\n".into()),
         new_text: format!("{long_line}\n"),
     }));
-    edit.output = Some(SharedString::from(format!("{long_line}\n{long_line}")));
+    edit.output = Some(SharedString::from(format!("{long_line}\n{long_line}")).into());
     push_entries(&view, cx, vec![ThreadEntry::Tool(edit)]);
     draw(cx);
     click_at(cx, "thread-tool-0");

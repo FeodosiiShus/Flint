@@ -40,7 +40,7 @@ use crate::{
     harness::Harness,
     text_style::{AgentText, StyledAgentText as _, markdown_style},
     thread::{
-        AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus, ToolEntry,
+        AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus, ToolEntry, ToolOutput,
         keywords::{self, KeywordLetter},
     },
 };
@@ -493,7 +493,13 @@ impl Timeline {
         if tool.kind != ToolKind::SwitchMode {
             return;
         }
-        let Some(plan) = tool.output.clone().filter(|plan| !plan.trim().is_empty()) else {
+        let Some(plan) = tool
+            .output
+            .as_ref()
+            .and_then(ToolOutput::as_ref)
+            .filter(|plan| !plan.trim().is_empty())
+            .cloned()
+        else {
             return;
         };
         let key = (EntryKey::Tool(tool.id.clone()), CardPart::Plan);

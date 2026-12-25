@@ -4809,17 +4809,20 @@ impl AgentsWindow {
             cx.observe(&thread, {
                 let mut changed_files = thread.read(cx).changed_file_count();
                 move |this, thread, cx| {
-                    if let Some(id) = this.session_of(&thread) {
+                    let id = this.session_of(&thread);
+                    if let Some(id) = id {
                         this.sync_changed_session(id, cx);
                     }
                     let previous = changed_files;
                     changed_files = thread.read(cx).changed_file_count();
-                    if changed_files != previous {
+                    if changed_files != previous
+                        && id.is_some_and(|id| this.active_session == Some(id))
+                    {
                         cx.notify();
                     }
                     if changed_files > previous
                         && !thread.read(cx).status.is_running()
-                        && let Some(id) = this.session_of(&thread)
+                        && let Some(id) = id
                     {
                         this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                     }

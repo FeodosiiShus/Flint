@@ -464,17 +464,33 @@ fn forget_request(pending: &Weak<Mutex<PendingResponses>>, id: u64) {
     }
 }
 
+fn take_params(message: &mut Value) -> Value {
+    message
+        .get_mut("params")
+        .map(Value::take)
+        .unwrap_or(Value::Null)
+}
+
 fn handle_message(
-    message: Value,
+    mut message: Value,
     pending: &Mutex<PendingResponses>,
     outgoing: &mpsc::UnboundedSender<String>,
     events: &EventSender,
 ) {
-    let method = message.get("method").and_then(Value::as_str);
-    let id = message.get("id").cloned().filter(|id| !id.is_null());
+    let method = message
+        .get_mut("method")
+        .map(Value::take)
+        .and_then(|method| match method {
+            Value::String(method) => Some(method),
+            _ => None,
+        });
+    let id = message
+        .get_mut("id")
+        .map(Value::take)
+        .filter(|id| !id.is_null());
     match (method, id) {
         (Some(method), Some(id)) => {
-            let params = message.get("params").cloned().unwrap_or(Value::Null);
+            let params = take_params(&mut message);
             if method == CLIENT_METHOD_NAMES.session_request_permission {
                 match serde_json::from_value::<RequestPermissionRequest>(params) {
                     Ok(request) => {
@@ -494,7 +510,7 @@ fn handle_message(
             } else if method.starts_with('_') {
                 events.send(AgentEvent::ExtensionRequest {
                     request_id: id,
-                    method: method.to_string(),
+                    method,
                     params,
                 });
             } else {
@@ -502,7 +518,7 @@ fn handle_message(
             }
         }
         (Some(method), None) => {
-            let params = message.get("params").cloned().unwrap_or(Value::Null);
+            let params = take_params(&mut message);
             if method == CLIENT_METHOD_NAMES.session_update {
                 match serde_json::from_value::<SessionNotification>(params) {
                     Ok(notification) => {
@@ -522,10 +538,7 @@ fn handle_message(
                 || method == CLIENT_METHOD_NAMES.elicitation_complete
                 || method == CLIENT_METHOD_NAMES.quota_status_update
             {
-                events.send(AgentEvent::Extension {
-                    method: method.to_string(),
-                    params,
-                });
+                events.send(AgentEvent::Extension { method, params });
             }
         }
         (None, Some(id)) => {
