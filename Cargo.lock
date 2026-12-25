@@ -6312,6 +6312,7 @@ dependencies = [
  "fuzzy",
  "gpui",
  "language",
+ "menu",
  "open_path_prompt",
  "picker",
  "project",
