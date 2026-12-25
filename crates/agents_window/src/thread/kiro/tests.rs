@@ -2964,15 +2964,15 @@ async fn stop_does_not_wait_long_for_kiro_to_start(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn a_turn_that_ended_is_not_stopped_afterwards(cx: &mut TestAppContext) {
-    let launcher = kiro_agent(|_, _| {});
+    let (launcher, turn) = busy_agent();
     let thread = start(&launcher, cx);
     send(&thread, "go", cx);
     thread.update(cx, |thread, cx| thread.cancel(cx));
     cx.run_until_parked();
-    let prompt = requests(&launcher, "session/prompt")[0]["id"].clone();
-    launcher
-        .agent()
-        .respond(&prompt, json!({"stopReason": "end_turn"}));
+    end_turn(&launcher, &turn, cx);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+    });
     cx.executor().advance_clock(Duration::from_secs(5));
     cx.run_until_parked();
     assert_eq!(cancels(&launcher), 0);
