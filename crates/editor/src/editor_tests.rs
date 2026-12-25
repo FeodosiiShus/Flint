@@ -44429,7 +44429,8 @@ async fn test_enter_between_tags_puts_the_closing_tag_on_its_own_line(cx: &mut T
 async fn test_no_sticky_header_for_a_wrapped_first_line(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let mut cx = EditorTestContext::new(cx).await;
-    cx.set_state(&format!("fn foo() {{ {}ˇ }}\n", "call(); ".repeat(100)));
+    let calls = "call(); ".repeat(100);
+    cx.set_state(&format!("fn foo() {{ {calls}ˇ{calls}}}\n"));
     cx.update_buffer(|buffer, cx| buffer.set_language(Some(rust_lang()), cx));
     cx.update_editor(|editor, _, cx| {
         editor.set_soft_wrap_mode(language_settings::SoftWrap::EditorWidth, cx)
