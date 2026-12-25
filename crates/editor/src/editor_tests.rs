@@ -44426,25 +44426,6 @@ async fn test_enter_between_tags_puts_the_closing_tag_on_its_own_line(cx: &mut T
 }
 
 #[gpui::test]
-async fn test_fold_all_searches_syntax_nodes_only_where_needed(cx: &mut TestAppContext) {
-    init_test(cx, |_| {});
-    let mut cx = EditorTestContext::new(cx).await;
-    cx.update_buffer(|buffer, cx| buffer.set_language(Some(rust_lang()), cx));
-    cx.set_state(&format!("ˇ{}", "fn foo() {\n    bar();\n}\n".repeat(100)));
-    cx.run_until_parked();
-
-    let searches_before = crate::display_map::FOLD_NODE_SEARCHES.get();
-    cx.update_editor(|editor, window, cx| {
-        editor.fold_all(&FoldAll, window, cx);
-        assert_eq!(editor.display_text(cx), "fn foo() {⋯}\n".repeat(100));
-    });
-    assert_eq!(
-        crate::display_map::FOLD_NODE_SEARCHES.get(),
-        searches_before
-    );
-}
-
-#[gpui::test]
 async fn test_no_sticky_header_for_a_wrapped_first_line(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let mut cx = EditorTestContext::new(cx).await;

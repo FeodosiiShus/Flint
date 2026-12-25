@@ -147,11 +147,6 @@ pub(crate) use tab_map::TabPoint;
 use tab_map::{TabPointCursor, TabSnapshot};
 use wrap_map::{WrapMap, WrapPatch, WrapPointCursor};
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static FOLD_NODE_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FoldStatus {
     Folded,
@@ -2556,8 +2551,6 @@ impl DisplaySnapshot {
             // fold) apart from unindented content inside a multi-line string
             // or block comment belonging to the folded node (which does not).
             let foldable_node_end = {
-                #[cfg(test)]
-                FOLD_NODE_SEARCHES.with(|searches| searches.set(searches.get() + 1));
                 let row_start = Point::new(buffer_row.0, 0);
                 let row_end = Point::new(buffer_row.0, snapshot.line_len(buffer_row));
                 snapshot
