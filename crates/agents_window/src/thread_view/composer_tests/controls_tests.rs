@@ -3685,7 +3685,16 @@ async fn omps_menu_runs_its_commands(cx: &mut TestAppContext) {
         .flat_map(|(_, actions)| *actions);
     for action in actions {
         open_popover(cx, "omp-menu");
+        let sent_before = prompts(&launcher).len();
         click_at(cx, &format!("MENU_ITEM-{}", action.label));
+        if action.command == "/model" {
+            assert_bounds(cx, "model-hub");
+            assert_eq!(prompts(&launcher).len(), sent_before);
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+            assert!(!has_bounds(cx, "model-hub"));
+            continue;
+        }
         let sent = prompts(&launcher).pop().expect("omp is asked");
         assert_eq!(sent[0]["text"], json!(action.command), "{}", action.label);
     }
