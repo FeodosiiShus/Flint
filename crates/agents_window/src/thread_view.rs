@@ -3,10 +3,10 @@ use std::{cell::Cell, rc::Rc};
 use agent_client_protocol_schema::v1::PermissionOptionKind;
 use editor::Editor;
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, Entity, FocusHandle,
-    Focusable, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, SharedString,
-    Style, StyleRefinement, Subscription, Task, WeakEntity, Window, actions, canvas, point, px,
-    relative, size,
+    AnyElement, App, AvailableSpace, Bounds, Context, DismissEvent, Element, ElementId, Entity,
+    FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement, KeyDownEvent,
+    LayoutId, Pixels, SharedString, Style, StyleRefinement, Subscription, Task, WeakEntity, Window,
+    actions, canvas, point, px, relative, size,
 };
 use settings::{Settings as _, SettingsStore};
 use theme_settings::ThemeSettings;
@@ -27,6 +27,7 @@ mod child_session_view;
 mod code_blocks;
 pub(crate) mod composer;
 mod elicitation_card;
+mod find;
 mod format;
 mod kiro_panel;
 mod kiro_tools;
@@ -55,6 +56,7 @@ pub(crate) use format::{
 
 use child_session_view::SubagentClocks;
 use composer::{ComposerArea, ComposerEvent};
+use find::FindBar;
 use permission_prompts::{AllowAlways, AllowOnce, PermissionPrompts, RejectOnce};
 use pulse::Pulses;
 use timeline::{Timeline, TimelineEvent};
@@ -78,6 +80,12 @@ actions!(
         ScrollToPreviousPrompt,
         /// Scrolls to the next message you sent.
         ScrollToNextPrompt,
+        /// Finds text in the conversation.
+        FindInConversation,
+        /// Goes to the next match in the conversation.
+        FindNextMatch,
+        /// Goes to the previous match in the conversation.
+        FindPreviousMatch,
     ]
 );
 
@@ -179,6 +187,9 @@ pub struct ThreadView {
     focus_handle: FocusHandle,
     /// Takes the focus from the composer when the transcript is clicked, so that keys scroll it.
     transcript_focus: FocusHandle,
+    find: Option<Entity<FindBar>>,
+    find_return_focus: Option<FocusHandle>,
+    _find_subscription: Option<Subscription>,
     #[cfg(test)]
     renders: usize,
     /// Where the side panel was drawn, once for each time.
@@ -270,6 +281,7 @@ impl ThreadView {
                             window.focus(&this.composer.focus_handle(cx), cx);
                         }
                     }
+                    TimelineEvent::TextsChanged => {}
                 },
             ),
             cx.observe(&composer_area, |this, _, cx| {
@@ -311,6 +323,9 @@ impl ThreadView {
             conversation_covered: false,
             focus_handle: cx.focus_handle(),
             transcript_focus: cx.focus_handle(),
+            find: None,
+            find_return_focus: None,
+            _find_subscription: None,
             #[cfg(test)]
             renders: 0,
             #[cfg(test)]
@@ -321,6 +336,111 @@ impl ThreadView {
 
     pub fn composer(&self) -> &Entity<Editor> {
         &self.composer
+    }
+
+    fn transcript_has_text_focus(&self, window: &Window, cx: &App) -> bool {
+        if self.conversation_covered {
+            return false;
+        }
+        if self.transcript_focus.is_focused(window)
+            || self.timeline.read(cx).subagent_focus.is_focused(window)
+        {
+            return true;
+        }
+        let stack = window.context_stack();
+        !stack.iter().any(|context| context.contains("Elicitation"))
+            && stack
+                .last()
+                .is_some_and(|context| context.contains("Markdown"))
+    }
+
+    fn focus_composer_for_transcript(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.composer.focus_handle(cx), cx);
+    }
+
+    fn transcript_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.transcript_has_text_focus(window, cx) {
+            return;
+        }
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.platform || modifiers.control || modifiers.function {
+            return;
+        }
+        let Some(typed) = event.keystroke.key_char.as_deref() else {
+            return;
+        };
+        if typed.is_empty() || typed.chars().any(char::is_control) {
+            return;
+        }
+        self.focus_composer_for_transcript(window, cx);
+        self.composer
+            .update(cx, |editor, cx| editor.handle_input(typed, window, cx));
+        cx.stop_propagation();
+    }
+
+    fn transcript_paste(
+        &mut self,
+        _: &editor::actions::Paste,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.transcript_has_text_focus(window, cx) {
+            cx.propagate();
+            return;
+        }
+        self.focus_composer_for_transcript(window, cx);
+        window.dispatch_action(Box::new(editor::actions::Paste), cx);
+    }
+
+    fn find_in_conversation(
+        &mut self,
+        _: &FindInConversation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(find) = &self.find {
+            find.update(cx, |find, cx| find.focus_and_select(window, cx));
+            return;
+        }
+        let return_focus = window.focused(cx);
+        let timeline = self.timeline.clone();
+        let find = cx.new(|cx| FindBar::new(timeline, window, cx));
+        let subscription =
+            cx.subscribe_in(&find, window, |this, _, _: &DismissEvent, window, cx| {
+                this.close_find(window, cx)
+            });
+        self.find = Some(find);
+        self.find_return_focus = return_focus;
+        self._find_subscription = Some(subscription);
+        cx.notify();
+    }
+
+    fn find_next(&mut self, _: &FindNextMatch, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(find) = &self.find {
+            find.update(cx, |find, cx| find.next_match(cx));
+        }
+    }
+
+    fn find_previous(&mut self, _: &FindPreviousMatch, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(find) = &self.find {
+            find.update(cx, |find, cx| find.previous_match(cx));
+        }
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.take();
+        self._find_subscription.take();
+        let focus = self
+            .find_return_focus
+            .take()
+            .unwrap_or_else(|| self.composer.focus_handle(cx));
+        window.focus(&focus, cx);
+        cx.notify();
     }
 
     pub fn is_linked_worktree(&self) -> bool {
@@ -560,6 +680,7 @@ impl Render for ThreadView {
             permission_prompts: self.permission_prompts.clone(),
             layout: self.layout.clone(),
             pulses: self.pulses.clone(),
+            find: self.find.clone(),
         };
         let column_gap = IslandMetrics::current(cx).column_gap;
         let room = self.room.get();
@@ -641,6 +762,11 @@ impl Render for ThreadView {
                     self.with_scroll_actions(div())
                         .key_context("AgentThread")
                         .track_focus(&self.transcript_focus)
+                        .on_key_down(cx.listener(Self::transcript_key_down))
+                        .on_action(cx.listener(Self::transcript_paste))
+                        .on_action(cx.listener(Self::find_in_conversation))
+                        .on_action(cx.listener(Self::find_next))
+                        .on_action(cx.listener(Self::find_previous))
                         .debug_selector(|| "thread-island".into())
                         .flex_1()
                         .min_w_0()
@@ -685,12 +811,14 @@ struct Conversation {
     permission_prompts: Entity<PermissionPrompts>,
     layout: Rc<ConversationLayout>,
     pulses: Pulses,
+    find: Option<Entity<FindBar>>,
 }
 
 struct PlacedConversation {
     timeline: AnyElement,
     composer_area: AnyElement,
     jump_to_latest: Option<AnyElement>,
+    find: Option<AnyElement>,
 }
 
 impl Conversation {
@@ -846,10 +974,28 @@ impl Element for Conversation {
             jump_to_latest
         });
         composer_area.prepaint_at(point(bounds.left(), composer_top), window, cx);
+        let find = self.find.as_ref().map(|find| {
+            let mut find = find.clone().into_any_element();
+            let size = find.layout_as_root(
+                size(
+                    AvailableSpace::Definite(px(380.)),
+                    AvailableSpace::MinContent,
+                ),
+                window,
+                cx,
+            );
+            find.prepaint_at(
+                point(bounds.right() - size.width - px(8.), bounds.top() + px(8.)),
+                window,
+                cx,
+            );
+            find
+        });
         PlacedConversation {
             timeline,
             composer_area,
             jump_to_latest,
+            find,
         }
     }
 
@@ -868,6 +1014,9 @@ impl Element for Conversation {
         placed.composer_area.paint(window, cx);
         if let Some(jump_to_latest) = &mut placed.jump_to_latest {
             jump_to_latest.paint(window, cx);
+        }
+        if let Some(find) = &mut placed.find {
+            find.paint(window, cx);
         }
     }
 }

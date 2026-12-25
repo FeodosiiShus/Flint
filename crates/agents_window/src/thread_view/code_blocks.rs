@@ -5,9 +5,10 @@ use std::{borrow::Cow, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClipboardItem, Element, ElementId, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Length, Pixels, ScrollHandle, SharedString, Style,
-    Window, relative, size,
+    Hsla, InspectorElementId, IntoElement, LayoutId, Length, Pixels, RenderOnce, ScrollHandle,
+    SharedString, Style, Window, relative, size,
 };
+use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
 use ui::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, VisibleOnHover as _, prelude::*};
 
@@ -465,7 +466,52 @@ fn code_panel(cx: &App) -> Div {
         .agent_text(AgentText::Code, cx)
 }
 
-fn output_lines(output: &PreparedOutput, cx: &App) -> Vec<AnyElement> {
+#[derive(IntoElement)]
+struct SelectableText {
+    id: SharedString,
+    text: SharedString,
+    color: Hsla,
+}
+
+impl SelectableText {
+    fn new(id: impl Into<SharedString>, text: impl Into<SharedString>, color: Hsla) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+            color,
+        }
+    }
+}
+
+impl RenderOnce for SelectableText {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let markdown = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
+            Markdown::new_text(self.text.clone(), cx)
+        });
+        if markdown.read(cx).source() != &self.text {
+            markdown.update(cx, |markdown, cx| markdown.replace(self.text.clone(), cx));
+        }
+        markdown.update(cx, |markdown, cx| markdown.parse_before_first_draw(cx));
+        if markdown.read(cx).is_parsing() {
+            return div().w_full().min_w_0().child(self.text).into_any_element();
+        }
+        let mut style = MarkdownStyle {
+            paragraph_spacing: gpui::px(0.),
+            ..Default::default()
+        };
+        style.base_text_style = AgentText::Code.text_style(self.color, cx);
+        style.paragraph_line_height = AgentText::Code.line_height(cx);
+        style.selection_background_color = cx.theme().colors().element_selection_background;
+        style.syntax = cx.theme().syntax().clone();
+        div()
+            .w_full()
+            .min_w_0()
+            .child(MarkdownElement::new(markdown, style))
+            .into_any_element()
+    }
+}
+
+fn output_lines(id: &SharedString, output: &PreparedOutput, cx: &App) -> Vec<AnyElement> {
     let colors = cx.theme().colors();
     let skipped = (output.skipped > 0)
         .then(|| hidden_note(format!("… {} earlier lines", output.skipped), cx).into_any_element());
@@ -475,7 +521,11 @@ fn output_lines(output: &PreparedOutput, cx: &App) -> Vec<AnyElement> {
         .min_w_0()
         .whitespace_normal()
         .text_color(colors.text_muted)
-        .child(output.shown.clone())
+        .child(SelectableText::new(
+            format!("{id}-output"),
+            output.shown.clone(),
+            colors.text_muted,
+        ))
         .into_any_element();
     skipped.into_iter().chain([shown]).collect()
 }
@@ -485,12 +535,13 @@ pub(super) fn render_output(
     output: &PreparedOutput,
     cx: &App,
 ) -> AnyElement {
+    let id = id.into();
     let full = output.full.clone();
     copyable(
-        id,
+        id.clone(),
         code_panel(cx)
             .debug_selector(|| "thread-output".into())
-            .children(output_lines(output, cx)),
+            .children(output_lines(&id, output, cx)),
         move |_| full.to_string(),
         cx,
     )
@@ -505,10 +556,11 @@ pub(super) fn render_command(
     output: Option<&PreparedOutput>,
     cx: &App,
 ) -> AnyElement {
+    let id = id.into();
     let colors = cx.theme().colors();
     let copied = output.map_or(command, |output| &output.full).clone();
     copyable(
-        id,
+        id.clone(),
         code_panel(cx)
             .debug_selector(|| selector.into())
             .child(
@@ -525,12 +577,16 @@ pub(super) fn render_command(
                             .min_w_0()
                             .whitespace_normal()
                             .text_color(colors.text)
-                            .child(command.clone()),
+                            .child(SelectableText::new(
+                                format!("{id}-command"),
+                                command.clone(),
+                                colors.text,
+                            )),
                     ),
             )
             .children(
                 output
-                    .map(|output| output_lines(output, cx))
+                    .map(|output| output_lines(&id, output, cx))
                     .unwrap_or_default(),
             ),
         move |_| copied.to_string(),

@@ -730,6 +730,23 @@ async fn messages_with_keywords_are_set_like_the_others(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn a_message_with_a_keyword_in_front_of_a_link_is_drawn(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    let message = |word: &str| user(&format!("{word} on https://zed.dev/docs and more"));
+    push_entries(
+        &view,
+        cx,
+        vec![user("first"), message("ultrathonk"), message("ultrathink")],
+    );
+    draw(cx);
+    let plain = assert_bounds(cx, "message-text-1");
+    let keyword = assert_bounds(cx, "message-text-2");
+    assert_eq!(plain.size, keyword.size);
+}
+
+#[gpui::test]
 async fn the_way_back_to_the_end_shows_while_rows_below_are_unmeasured(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));

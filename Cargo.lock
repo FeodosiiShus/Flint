@@ -154,6 +154,7 @@ dependencies = [
  "platform_title_bar",
  "project",
  "proptest",
+ "regex",
  "release_channel",
  "semver",
  "serde",

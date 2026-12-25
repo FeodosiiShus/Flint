@@ -3062,6 +3062,14 @@ impl AgentThread {
         self.stored_tail.as_deref().unwrap_or(&self.entries)
     }
 
+    /// The pictures sent with the entry at `index`.
+    pub(crate) fn shown_images(&self, index: usize) -> Option<&[Arc<Image>]> {
+        if self.stored_tail.is_some() {
+            return None;
+        }
+        self.entries.user_images(index)
+    }
+
     pub(crate) fn rows_with_subagents(&self) -> Vec<usize> {
         match &self.stored_tail {
             Some(tail) => tail

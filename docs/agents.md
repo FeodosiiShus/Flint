@@ -135,6 +135,8 @@ Every answer says how fast it was written, in tokens per second. The time that t
 
 To copy the address of a link in an answer, right-click it and choose Copy Link.
 
+Text in your messages, commands and output can be selected and copied with the menu like an answer; long messages start folded under Show more, and pictures you sent stay above their message. `⌘F` finds text in the conversation while you are in it (`Enter`/`⇧Enter` or `⌘G`/`⇧⌘G` move between matches, `Esc` closes the bar), elsewhere it still searches sessions; typing or pasting after clicking the conversation goes to the message field, and an opened subagent has Jump to latest and the same right-click menu.
+
 ## Keys
 
 | Key               | Action                                  |
