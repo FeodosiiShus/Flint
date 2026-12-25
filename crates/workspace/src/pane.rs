@@ -697,6 +697,18 @@ impl Pane {
                 .is_some_and(|item| item.item_focus_handle(cx).contains_focused(window, cx))
     }
 
+    /// What gets the focus when the pane does. Focusing it at once spares the frame in which only
+    /// the pane is focused and its item still looks inactive.
+    pub fn focus_target(&self, cx: &App) -> FocusHandle {
+        let Some(active_item) = self.active_item() else {
+            return self.focus_handle.clone();
+        };
+        self.last_focus_handle_by_item
+            .get(&active_item.item_id())
+            .and_then(|focus_handle| focus_handle.upgrade())
+            .unwrap_or_else(|| active_item.item_focus_handle(cx))
+    }
+
     fn focus_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.was_focused {
             self.was_focused = true;

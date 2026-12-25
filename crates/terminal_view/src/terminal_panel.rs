@@ -1430,7 +1430,7 @@ impl Focusable for TerminalPanel {
 
 impl Panel for TerminalPanel {
     fn activation_focus_handle(&self, cx: &App) -> FocusHandle {
-        self.active_pane.focus_handle(cx)
+        self.active_pane.read(cx).focus_target(cx)
     }
 
     fn position(&self, _window: &Window, cx: &App) -> DockPosition {

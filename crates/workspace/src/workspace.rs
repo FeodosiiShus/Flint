@@ -4449,8 +4449,8 @@ impl Workspace {
         }
 
         if focus_center {
-            self.active_pane
-                .update(cx, |pane, cx| window.focus(&pane.focus_handle(cx), cx))
+            let focus_target = self.active_pane.read(cx).focus_target(cx);
+            window.focus(&focus_target, cx);
         }
 
         cx.notify();
@@ -4643,8 +4643,8 @@ impl Workspace {
                 });
 
                 if focus_center {
-                    self.active_pane
-                        .update(cx, |pane, cx| window.focus(&pane.focus_handle(cx), cx))
+                    let focus_target = self.active_pane.read(cx).focus_target(cx);
+                    window.focus(&focus_target, cx);
                 }
 
                 result_panel = panel;
@@ -4695,7 +4695,8 @@ impl Workspace {
             })
         }
         if focus_center {
-            cx.focus_self(window);
+            let focus_target = self.active_pane.read(cx).focus_target(cx);
+            window.focus(&focus_target, cx);
         }
     }
 
@@ -4754,8 +4755,8 @@ impl Workspace {
         }
 
         if focus_center {
-            self.active_pane
-                .update(cx, |pane, cx| window.focus(&pane.focus_handle(cx), cx))
+            let focus_target = self.active_pane.read(cx).focus_target(cx);
+            window.focus(&focus_target, cx);
         }
 
         if self.zoomed_position != dock_to_reveal {
