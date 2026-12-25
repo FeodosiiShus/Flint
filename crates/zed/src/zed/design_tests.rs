@@ -2554,6 +2554,19 @@ mod tool_window_film {
         }
     }
 
+    fn active_panel_name(project: &mut Project, position: DockPosition) -> &'static str {
+        let workspace = project.workspace.clone();
+        project.cx.update(|_, cx| {
+            workspace
+                .read(cx)
+                .dock_at_position(position)
+                .read(cx)
+                .active_panel()
+                .expect("the button opened a panel")
+                .persistent_name()
+        })
+    }
+
     fn press(project: &mut Project, position: Point<Pixels>) {
         project
             .cx
@@ -2625,21 +2638,22 @@ mod tool_window_film {
                 .collect::<Vec<_>>();
             assert!(!buttons.is_empty(), "the bar has buttons");
             for (selector, position, _) in buttons {
+                let mut panel = "";
                 for step in ["opened first", "closed", "opened again", "closed again"] {
                     let button = painted(&mut project, &selector).center();
                     press(&mut project, button);
                     let film = film(&mut project, release(button));
-                    let what = format!("{selector} {step} with the mouse");
-                    // A panel loads its content when it is opened for the first time.
                     if step == "opened first" {
-                        continue;
+                        panel = active_panel_name(&mut project, position);
                     }
+                    let what = format!("{panel} {step} with the mouse");
                     problems.extend(
                         film.flickers()
                             .into_iter()
                             .map(|flicker| format!("{what}: {flicker}")),
                     );
-                    if !film.changed_later.is_empty() {
+                    // A panel loads its content when it is opened for the first time.
+                    if step != "opened first" && !film.changed_later.is_empty() {
                         problems.push(format!("{what}: {}", describe_change(&film.changed_later)));
                     }
                 }
@@ -2652,7 +2666,7 @@ mod tool_window_film {
                         };
                         window.dispatch_action(action, cx);
                     });
-                    let what = format!("{selector} {step} with the keyboard");
+                    let what = format!("{panel} {step} with the keyboard");
                     problems.extend(
                         film.flickers()
                             .into_iter()

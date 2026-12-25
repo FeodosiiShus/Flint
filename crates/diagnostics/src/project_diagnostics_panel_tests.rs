@@ -9,7 +9,7 @@ use lsp::LanguageServerId;
 use project::{FakeFs, Project, ProjectPath};
 use serde_json::json;
 use settings::SettingsStore;
-use ui::IconName;
+use ui::{IconName, LOADING_MIN_VISIBLE, LOADING_SHOW_DELAY};
 use util::{path, rel_path::rel_path};
 use workspace::{
     MultiWorkspace, SplitDirection, Workspace,
@@ -434,14 +434,49 @@ async fn test_project_diagnostics_panel_header_actions_follow_hosted_view(cx: &m
     );
 
     focus_workspace(&workspace, cx);
+    let view = panel.read_with(cx, |panel, _| {
+        panel.project_view.clone().expect("the panel has a view")
+    });
+    let is_updating = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| view.update_excerpts_task.is_some())
+    };
+
     cx.dispatch_action(ToggleDiagnosticsRefresh);
+    assert!(is_updating(cx));
+    cx.dispatch_action(ToggleDiagnosticsRefresh);
+    assert!(
+        is_updating(cx),
+        "the button still says refresh, so pressing it again doesn't stop anything"
+    );
+    let start = cx.executor().now();
+    while is_updating(cx) {
+        assert_eq!(
+            header_action_ids(&panel, cx),
+            ["refresh-diagnostics", "toggle-warnings"],
+            "a short refresh doesn't show the stop button"
+        );
+        assert!(cx.executor().now() - start < LOADING_SHOW_DELAY);
+        cx.executor().advance_clock(Duration::from_millis(10));
+    }
+
+    view.update(cx, |view, cx| {
+        view.update_excerpts_task = Some(cx.spawn(async |_, _| std::future::pending().await));
+        cx.notify();
+    });
+    assert_eq!(
+        header_action_ids(&panel, cx),
+        ["refresh-diagnostics", "toggle-warnings"]
+    );
+    cx.executor().advance_clock(LOADING_SHOW_DELAY);
     assert_eq!(
         header_action_ids(&panel, cx),
         ["stop-diagnostics-update", "toggle-warnings"],
-        "refreshing shows the stop button"
+        "a long refresh shows the stop button"
     );
 
+    cx.executor().advance_clock(LOADING_MIN_VISIBLE);
     cx.dispatch_action(ToggleDiagnosticsRefresh);
+    assert!(!is_updating(cx), "the stop button stops the refresh");
     assert_eq!(
         header_action_ids(&panel, cx),
         ["refresh-diagnostics", "toggle-warnings"],

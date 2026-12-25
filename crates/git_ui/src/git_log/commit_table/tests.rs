@@ -203,6 +203,135 @@ async fn history_loads_once_the_table_is_first_drawn(cx: &mut TestAppContext) {
     table.read_with(&*cx, |table, _| assert_eq!(table.row_count(), 3));
 }
 
+async fn table_as_window(
+    commits: Vec<Arc<InitialGraphCommitData>>,
+    cx: &mut TestAppContext,
+) -> (Entity<CommitTable>, &mut VisualTestContext) {
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        Path::new("/project"),
+        json!({ ".git": {}, "file.txt": "content" }),
+    )
+    .await;
+    fs.set_graph_commits(Path::new("/project/.git"), commits);
+    let project = Project::test(fs, [Path::new("/project")], cx).await;
+    cx.run_until_parked();
+    let repository = project.read_with(cx, |project, cx| {
+        project
+            .active_repository(cx)
+            .expect("the project should have a repository")
+    });
+    let workspace = cx
+        .add_window(|window, cx| workspace::MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = workspace
+        .read_with(cx, |multi, _| multi.workspace().downgrade())
+        .expect("the window is open");
+    cx.add_window_view(|window, cx| {
+        let mut table = CommitTable::new(
+            workspace,
+            LogAppProperties::default(),
+            LogTabProperties::default(),
+            window,
+            cx,
+        );
+        table.set_repository(Some(repository), cx);
+        table
+    })
+}
+
+fn shows_progress(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| {
+        let accent = cx.theme().colors().text_accent;
+        let height = PROGRESS_STRIPE_HEIGHT.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .iter()
+            .any(|quad| quad.bounds.size.height == height && quad.background == accent.into())
+    })
+}
+
+fn status_text(table: &Entity<CommitTable>, cx: &VisualTestContext) -> String {
+    table.read_with(cx, |table, _| table.status().0.to_string())
+}
+
+/// Every text that takes the place of the commits until nothing is left to do.
+fn film_status(table: &Entity<CommitTable>, cx: &mut VisualTestContext) -> Vec<String> {
+    let mut texts = vec![status_text(table, cx)];
+    while cx.executor().tick() {
+        texts.push(status_text(table, cx));
+    }
+    texts.dedup();
+    texts
+}
+
+#[gpui::test]
+async fn only_a_slow_history_shows_that_it_loads(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (table, cx) = table_as_window(vec![graph_commit(1, &[], &["HEAD -> main"])], cx).await;
+    cx.run_until_parked();
+    assert!(!shows_progress(cx));
+
+    table.update(cx, |table, cx| {
+        table.set_loading(true, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        !shows_progress(cx),
+        "a history that loads at once doesn't flash the stripe"
+    );
+    cx.executor().advance_clock(ui::LOADING_SHOW_DELAY);
+    cx.run_until_parked();
+    assert!(shows_progress(cx), "a slow one shows the stripe");
+
+    cx.executor().advance_clock(ui::LOADING_MIN_VISIBLE);
+    table.update(cx, |table, cx| {
+        table.set_loading(false, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(!shows_progress(cx), "the stripe goes with the work");
+
+    table.update(cx, |table, cx| {
+        table.displayed = None;
+        table.set_loading(true, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(status_text(&table, cx), "");
+    cx.executor().advance_clock(ui::LOADING_SHOW_DELAY);
+    cx.run_until_parked();
+    assert_eq!(status_text(&table, cx), LOADING_STATUS);
+}
+
+#[gpui::test]
+async fn an_empty_history_is_called_empty_only_once_it_is_known(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (table, cx) = table_as_window(Vec::new(), cx).await;
+    table.update(cx, |table, cx| {
+        table.displayed = None;
+        table.schedule_reload(cx);
+    });
+    assert_eq!(film_status(&table, cx), ["", NO_COMMITS_STATUS]);
+
+    table.update(cx, |table, cx| table.schedule_reload(cx));
+    assert_eq!(
+        film_status(&table, cx),
+        [NO_COMMITS_STATUS],
+        "loading it again keeps the text"
+    );
+
+    table.update(cx, |table, cx| {
+        table.load_error = Some("broken".into());
+        table.schedule_reload(cx);
+    });
+    assert_eq!(
+        film_status(&table, cx),
+        ["", NO_COMMITS_STATUS],
+        "a history that failed to load wasn't known to be empty"
+    );
+}
+
 #[gpui::test]
 async fn keyboard_selection_follows_jtable_and_copies_hashes_oldest_first(cx: &mut TestAppContext) {
     init_test(cx);
