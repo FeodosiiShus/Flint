@@ -1638,13 +1638,13 @@ async fn an_old_conversation_does_not_choose_the_model_of_new_ones(cx: &mut Test
     window.view.update(&mut window.cx, |this, cx| {
         let session = this.active_session().expect("the session is shown");
         session.thread.update(cx, |thread, cx| {
-            thread.set_option("model", "fakeco/fake-small".into(), cx)
+            thread.set_option("model", "opencode-go/fake-small".into(), cx)
         });
     });
     window.cx.run_until_parked();
     assert_eq!(
         remembered(&mut window).as_deref(),
-        Some("fakeco/fake-small"),
+        Some("opencode-go/fake-small"),
         "the user picked this one"
     );
 }

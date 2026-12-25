@@ -927,7 +927,10 @@ impl AgentThread {
             .choices
             .iter()
             .any(|offered| offered.value == choice.value);
-        if !is_offered {
+        let runs_unoffered_model = self.harness == Harness::Omp
+            && choice.category == OptionCategory::Model
+            && !super::omp::is_offered_model(&choice.value);
+        if !is_offered && !runs_unoffered_model {
             return None;
         }
         self.change_option(

@@ -911,6 +911,16 @@ pub fn parse_extensions(response: &Value) -> Vec<OmpExtension> {
 
 pub fn decorate_options(options: &mut [ThreadOption]) {
     for option in options {
+        if option.category == OptionCategory::Model {
+            option
+                .choices
+                .retain(|choice| is_offered_model(&choice.value));
+            for choice in &mut option.choices {
+                if let Some(provider) = offered_provider(&choice.value) {
+                    choice.group = Some(provider.into());
+                }
+            }
+        }
         if option.id != "mode" && option.category != OptionCategory::Mode {
             continue;
         }
@@ -921,6 +931,28 @@ pub fn decorate_options(options: &mut [ThreadOption]) {
             }
         }
     }
+}
+
+/// The providers whose models Flint offers, by omp's ids for them (`@oh-my-pi/pi-catalog`), and
+/// what the lists call them. `openai-codex` is OpenAI too, signed in with a ChatGPT subscription.
+const OFFERED_PROVIDERS: [(&str, &str); 4] = [
+    ("anthropic", "Anthropic"),
+    ("openai", "OpenAI"),
+    ("openai-codex", "OpenAI (ChatGPT)"),
+    ("opencode-go", "OpenCode Go"),
+];
+
+fn offered_provider(model: &str) -> Option<&'static str> {
+    let (provider, _) = model.split_once('/')?;
+    OFFERED_PROVIDERS
+        .iter()
+        .find(|(id, _)| *id == provider)
+        .map(|(_, name)| *name)
+}
+
+/// Whether `model`, a `provider/id`, is offered. A session that runs another one goes on with it.
+pub(super) fn is_offered_model(model: &str) -> bool {
+    !model.contains('/') || offered_provider(model).is_some()
 }
 
 /// The roles panel's view of omp's settings, and the work that keeps it.
