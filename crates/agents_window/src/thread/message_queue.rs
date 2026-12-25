@@ -252,8 +252,7 @@ impl AgentThread {
     pub fn take_queue(&mut self, cx: &mut Context<Self>) -> MessageQueue {
         // A message that waits for a sign-in goes along, unless it is one of
         // the unanswered ones, which are sent again anyway.
-        if false
-            && let Some(message) = self.opening_prompt.take()
+        if let Some(message) = self.opening_prompt.take()
             && self.unanswered_messages().is_empty()
         {
             self.queue.push_front(message);
