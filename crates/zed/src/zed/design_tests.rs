@@ -2455,10 +2455,47 @@ mod tool_window_film {
         })
     }
 
+    /// Smaller than an icon, so that one that blinks fills a good part of a cell.
+    const CELL: u32 = 16;
+    /// Antialiased edges change a few pixels of a cell, a line of text or an icon many.
+    const CHANGED_PIXELS_IN_A_CELL: usize = 24;
+
+    /// The top left corners of the cells of the window that look different in the two images.
+    fn changed_cells(before: &image::RgbaImage, after: &image::RgbaImage) -> Vec<(u32, u32)> {
+        assert_eq!(before.dimensions(), after.dimensions());
+        let (width, height) = after.dimensions();
+        (0..height)
+            .step_by(CELL as usize)
+            .flat_map(|top| {
+                (0..width)
+                    .step_by(CELL as usize)
+                    .map(move |left| (left, top))
+            })
+            .filter(|(left, top)| {
+                let size = (CELL.min(width - left), CELL.min(height - top));
+                let cell = |image: &image::RgbaImage| {
+                    image::imageops::crop_imm(image, *left, *top, size.0, size.1).to_image()
+                };
+                changed_pixels(&cell(before), &cell(after)) >= CHANGED_PIXELS_IN_A_CELL
+            })
+            .collect()
+    }
+
+    fn describe_change(cells: &[(u32, u32)]) -> String {
+        let left = cells.iter().map(|cell| cell.0).min().unwrap_or_default();
+        let top = cells.iter().map(|cell| cell.1).min().unwrap_or_default();
+        let right = cells.iter().map(|cell| cell.0).max().unwrap_or_default() + CELL;
+        let bottom = cells.iter().map(|cell| cell.1).max().unwrap_or_default() + CELL;
+        format!(
+            "{} cells between ({left}, {top}) and ({right}, {bottom}) changed after the first frame",
+            cells.len()
+        )
+    }
+
     struct Film {
         frames: Vec<Frame>,
-        /// The share of the window that changed after the first frame.
-        changed_later: f64,
+        /// Where the window changed after the first frame.
+        changed_later: Vec<(u32, u32)>,
     }
 
     fn film(project: &mut Project, action: impl FnOnce(&mut Window, &mut App)) -> Film {
@@ -2490,10 +2527,9 @@ mod tool_window_film {
         settle(project);
         frames.push(capture_elements(project));
         let last_image = capture_image(project);
-        let pixels = f64::from(last_image.width()) * f64::from(last_image.height());
         Film {
             frames,
-            changed_later: changed_pixels(&first_image, &last_image) as f64 * 100. / pixels,
+            changed_later: changed_cells(&first_image, &last_image),
         }
     }
 
@@ -2551,11 +2587,34 @@ mod tool_window_film {
         }
     }
 
-    /// What may change after the first frame, in percent of the window: a few antialiased pixels.
-    const SETTLED_PERCENT: f64 = 0.02;
+    #[test]
+    fn a_blinking_icon_counts_as_a_change() {
+        let before = image::RgbaImage::from_pixel(200, 100, image::Rgba([40, 40, 40, 255]));
+        let mut after = before.clone();
+        for (x, y) in (0..14).flat_map(|x| (0..14).map(move |y| (x, y))) {
+            after.put_pixel(57 + x, 41 + y, image::Rgba([200, 200, 200, 255]));
+        }
+        assert!(!changed_cells(&before, &after).is_empty());
+        assert!(changed_cells(&before, &before).is_empty());
+    }
+
+    // One test for each bar, because every frame is painted and compared.
+    #[test]
+    fn left_tool_windows_open_and_close_in_one_frame() {
+        assert_tool_windows_open_and_close_in_one_frame(DockPosition::Left);
+    }
 
     #[test]
-    fn tool_windows_open_and_close_in_one_frame() {
+    fn bottom_tool_windows_open_and_close_in_one_frame() {
+        assert_tool_windows_open_and_close_in_one_frame(DockPosition::Bottom);
+    }
+
+    #[test]
+    fn right_tool_windows_open_and_close_in_one_frame() {
+        assert_tool_windows_open_and_close_in_one_frame(DockPosition::Right);
+    }
+
+    fn assert_tool_windows_open_and_close_in_one_frame(bar: DockPosition) {
         run_design_test_with_renderer(gpui_platform::current_headless_renderer, async |cx| {
             let (mut project, _) = open_design_project(cx).await;
             apply(&mut project, DEFAULT_CONFIGURATION);
@@ -2564,7 +2623,12 @@ mod tool_window_film {
             settle(&mut project);
 
             let mut problems = Vec::new();
-            for (selector, position, _) in tool_window_buttons(&mut project) {
+            let buttons = tool_window_buttons(&mut project)
+                .into_iter()
+                .filter(|(_, position, _)| *position == bar)
+                .collect::<Vec<_>>();
+            assert!(!buttons.is_empty(), "the bar has buttons");
+            for (selector, position, _) in buttons {
                 for step in ["opened first", "closed", "opened again", "closed again"] {
                     let button = painted(&mut project, &selector).center();
                     press(&mut project, button);
@@ -2575,11 +2639,8 @@ mod tool_window_film {
                             .into_iter()
                             .map(|flicker| format!("{what}: {flicker}")),
                     );
-                    if step != "opened first" && film.changed_later > SETTLED_PERCENT {
-                        problems.push(format!(
-                            "{what}: {:.3}% of the window changed after the first frame",
-                            film.changed_later
-                        ));
+                    if step != "opened first" && !film.changed_later.is_empty() {
+                        problems.push(format!("{what}: {}", describe_change(&film.changed_later)));
                     }
                 }
                 for step in ["opened", "closed"] {
@@ -2597,11 +2658,8 @@ mod tool_window_film {
                             .into_iter()
                             .map(|flicker| format!("{what}: {flicker}")),
                     );
-                    if film.changed_later > SETTLED_PERCENT {
-                        problems.push(format!(
-                            "{what}: {:.3}% of the window changed after the first frame",
-                            film.changed_later
-                        ));
+                    if !film.changed_later.is_empty() {
+                        problems.push(format!("{what}: {}", describe_change(&film.changed_later)));
                     }
                 }
             }
