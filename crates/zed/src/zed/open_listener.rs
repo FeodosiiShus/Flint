@@ -14,6 +14,7 @@ use git_ui::multi_diff_view::MultiDiffView;
 use git_ui_core::file_diff_view::FileDiffView;
 use gpui::{App, AsyncApp, Global, TaskExt, WindowHandle};
 use settings::Settings;
+use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -29,6 +30,9 @@ use workspace::{AppState, MultiWorkspace, OpenOptions, OpenResult, SerializedWor
 #[derive(Default, Debug)]
 pub struct OpenRequest {
     pub kind: Option<OpenRequestKind>,
+    pub unsupported_urls: Vec<String>,
+    /// Whether the launch was still restoring windows. Such a request may have started Flint.
+    pub arrived_during_launch: bool,
     pub open_paths: Vec<String>,
     pub diff_paths: Vec<[String; 2]>,
     pub diff_all: bool,
@@ -148,6 +152,7 @@ impl OpenRequest {
                 this.parse_git_commit_url(commit_path)?
             } else {
                 log::error!("unhandled url: {}", url);
+                this.unsupported_urls.push(url);
             }
         }
 
@@ -291,6 +296,60 @@ fn connect_to_cli(
     Ok((async_request_rx, Box::new(response_tx)))
 }
 
+/// The projects that a launch brings back one after the other. Until the last one is open, a
+/// request for one of them has to wait: it would be opened a second time, or a file of it in the
+/// wrong project.
+pub struct RestoringProjects {
+    paths: Vec<PathBuf>,
+    finished: future::Shared<oneshot::Receiver<()>>,
+}
+
+impl Global for RestoringProjects {}
+
+impl RestoringProjects {
+    /// The projects count as restored when the returned sender is dropped.
+    pub fn start(
+        multi_workspaces: &[workspace::SerializedMultiWorkspace],
+        cx: &mut AsyncApp,
+    ) -> oneshot::Sender<()> {
+        let (sender, receiver) = oneshot::channel();
+        let paths = multi_workspaces
+            .iter()
+            .flat_map(|multi_workspace| {
+                iter::once(&multi_workspace.active_workspace)
+                    .chain(&multi_workspace.other_workspaces)
+            })
+            .flat_map(|workspace| workspace.paths.paths().iter().cloned())
+            .collect();
+        cx.update(|cx| {
+            cx.set_global(Self {
+                paths,
+                finished: receiver.shared(),
+            })
+        });
+        sender
+    }
+
+    async fn wait_for(paths: impl IntoIterator<Item = impl AsRef<Path>>, cx: &mut AsyncApp) {
+        let finished = cx.update(|cx| {
+            let restoring = cx.try_global::<Self>()?;
+            paths
+                .into_iter()
+                .any(|path| {
+                    restoring
+                        .paths
+                        .iter()
+                        .any(|project| path.as_ref().starts_with(project))
+                })
+                .then(|| restoring.finished.clone())
+        });
+        if let Some(finished) = finished {
+            // Always an error, because the sender only gets dropped.
+            finished.await.ok();
+        }
+    }
+}
+
 pub async fn open_paths_with_positions(
     path_positions: &[PathWithPosition],
     diff_paths: &[[String; 2]],
@@ -306,6 +365,7 @@ pub async fn open_paths_with_positions(
         .iter()
         .map(|path_with_position| path_with_position.path.clone())
         .collect::<Vec<_>>();
+    RestoringProjects::wait_for(&paths, cx).await;
 
     let OpenResult {
         window: multi_workspace,
@@ -439,6 +499,7 @@ pub async fn handle_cli_connection(
         mpsc::UnboundedReceiver<CliRequest>,
         Box<dyn CliResponseSink>,
     ),
+    arrived_during_launch: bool,
     app_state: Arc<AppState>,
     cx: &mut AsyncApp,
 ) {
@@ -446,7 +507,7 @@ pub async fn handle_cli_connection(
         match request {
             CliRequest::Open {
                 urls,
-                paths,
+                mut paths,
                 diff_paths,
                 diff_all,
                 wait,
@@ -455,31 +516,63 @@ pub async fn handle_cli_connection(
                 user_data_dir: _,
                 cwd,
             } => {
+                let mut has_unsupported_urls = false;
                 if !urls.is_empty() {
-                    cx.update(|cx| {
-                        match OpenRequest::parse(RawOpenRequest {
-                            urls,
-                            diff_paths,
-                            diff_all,
-                            open_behavior: Some(open_behavior),
-                        }) {
-                            Ok(open_request) => {
-                                cx.activate(true);
-                                handle_open_request(open_request, app_state.clone(), cx);
-                                responses.send(CliResponse::Exit { status: 0 }).log_err();
-                            }
-                            Err(e) => {
-                                responses
-                                    .send(CliResponse::Stderr {
-                                        message: format!("{e}"),
-                                    })
-                                    .log_err();
-                                responses.send(CliResponse::Exit { status: 1 }).log_err();
-                            }
-                        };
-                    });
+                    let mut request = match OpenRequest::parse(RawOpenRequest {
+                        urls,
+                        diff_paths: Vec::new(),
+                        diff_all,
+                        open_behavior: Some(open_behavior),
+                    }) {
+                        Ok(request) => request,
+                        Err(error) => {
+                            responses
+                                .send(CliResponse::Stderr {
+                                    message: format!("{error}"),
+                                })
+                                .log_err();
+                            responses.send(CliResponse::Exit { status: 1 }).log_err();
+                            return;
+                        }
+                    };
+                    for url in &request.unsupported_urls {
+                        has_unsupported_urls = true;
+                        responses
+                            .send(CliResponse::Stderr {
+                                message: format!("Flint can't open {url}"),
+                            })
+                            .log_err();
+                    }
+
+                    // Files are opened like the ones given as paths, so that `--wait`, the
+                    // environment and errors work for them too.
+                    if request.kind.is_none() {
+                        paths.append(&mut request.open_paths);
+                    } else {
+                        cx.update(|cx| {
+                            cx.activate(true);
+                            handle_open_request(request, app_state.clone(), cx);
+                        });
+                    }
+                    if paths.is_empty() && diff_paths.is_empty() {
+                        let status = if has_unsupported_urls { 1 } else { 0 };
+                        responses.send(CliResponse::Exit { status }).log_err();
+                        return;
+                    }
+                }
+
+                // `flint` that starts the app only has to show the windows that the launch restores.
+                if arrived_during_launch
+                    && paths.is_empty()
+                    && diff_paths.is_empty()
+                    && open_behavior != cli::OpenBehavior::AlwaysNew
+                    && workspace::activate_any_workspace_window(cx).is_some()
+                {
+                    responses.send(CliResponse::Exit { status: 0 }).log_err();
                     return;
                 }
+
+                RestoringProjects::wait_for(&paths, cx).await;
 
                 if open_behavior == cli::OpenBehavior::Default {
                     match resolve_open_behavior(
@@ -521,7 +614,11 @@ pub async fn handle_cli_connection(
                 )
                 .await;
 
-                let status = if open_workspace_result.is_err() { 1 } else { 0 };
+                let status = if open_workspace_result.is_err() || has_unsupported_urls {
+                    1
+                } else {
+                    0
+                };
                 responses.send(CliResponse::Exit { status }).log_err();
             }
             CliRequest::SetOpenBehavior { .. } => {
@@ -1847,7 +1944,7 @@ mod tests {
         let response_sink: Box<dyn CliResponseSink> = Box::new(SyncResponseSender(response_tx));
 
         cx.spawn(|mut cx| async move {
-            handle_cli_connection((request_rx, response_sink), app_state, &mut cx).await;
+            handle_cli_connection((request_rx, response_sink), false, app_state, &mut cx).await;
         })
         .detach();
 
@@ -2405,5 +2502,236 @@ mod tests {
         );
         // File opened in existing window
         assert_eq!(cx.windows().len(), 1);
+    }
+
+    /// Starts Flint again after a session with one window, and runs `flint` without paths, before
+    /// or after the window is restored. Returns how many windows there are then.
+    async fn windows_after_cli_without_paths(
+        during_launch: bool,
+        cx: &mut TestAppContext,
+    ) -> usize {
+        cx.executor().allow_parking();
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/project"), json!({ "file.txt": "content" }))
+            .await;
+        let last_session_id = cx.read(|cx| app_state.session.read(cx).id().to_owned());
+        open_workspace_file(path!("/project"), Default::default(), app_state.clone(), cx).await;
+        let window = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+        let serialization_tasks = window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.flush_all_serialization(window, cx)
+            })
+            .unwrap();
+        futures::future::join_all(serialization_tasks).await;
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 0);
+        cx.update(|cx| {
+            app_state.session.update(cx, |app_session, _| {
+                app_session
+                    .replace_session_for_test(Session::test_with_old_session(last_session_id));
+            });
+        });
+
+        let (first_window_tx, first_window_rx) = oneshot::channel();
+        let restore_finished = cx
+            .spawn({
+                let app_state = app_state.clone();
+                async move |mut cx| {
+                    restore_or_create_workspace(app_state, &mut cx)
+                        .await
+                        .unwrap();
+                    first_window_tx.send(()).ok();
+                }
+            })
+            .shared();
+        let (open_listener, open_rx) = OpenListener::new();
+        cx.spawn({
+            let restore_finished = restore_finished.clone();
+            async move |mut cx| {
+                crate::serve_open_requests(
+                    open_rx,
+                    restore_finished,
+                    first_window_rx.shared(),
+                    app_state,
+                    &mut cx,
+                )
+                .await
+            }
+        })
+        .detach();
+        if !during_launch {
+            restore_finished.clone().await;
+        }
+
+        let (server, server_name) = ipc::IpcOneShotServer::<IpcHandshake>::new().unwrap();
+        open_listener.open(RawOpenRequest {
+            urls: vec![format!("zed-cli://{server_name}")],
+            ..Default::default()
+        });
+        let cli_thread = std::thread::spawn(move || {
+            let (_, handshake) = server.accept().unwrap();
+            handshake
+                .requests
+                .send(make_cli_open_request(
+                    Vec::new(),
+                    cli::OpenBehavior::Default,
+                ))
+                .unwrap();
+            loop {
+                match handshake.responses.recv().unwrap() {
+                    CliResponse::Exit { status } => return status,
+                    CliResponse::PromptOpenBehavior => handshake
+                        .requests
+                        .send(CliRequest::SetOpenBehavior {
+                            behavior: cli::CliBehaviorSetting::ExistingWindow,
+                        })
+                        .unwrap(),
+                    CliResponse::Ping | CliResponse::Stdout { .. } | CliResponse::Stderr { .. } => {
+                    }
+                }
+            }
+        });
+        while !cli_thread.is_finished() {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(cli_thread.join().unwrap(), 0);
+        cx.run_until_parked();
+        cx.windows().len()
+    }
+
+    #[gpui::test]
+    async fn test_cli_that_starts_flint_adds_no_window_to_the_restored_ones(
+        cx: &mut TestAppContext,
+    ) {
+        assert_eq!(windows_after_cli_without_paths(true, cx).await, 1);
+    }
+
+    #[gpui::test]
+    async fn test_cli_without_paths_opens_a_new_window_in_a_running_flint(cx: &mut TestAppContext) {
+        assert_eq!(windows_after_cli_without_paths(false, cx).await, 2);
+    }
+
+    #[gpui::test]
+    async fn test_cli_opens_paths_next_to_urls(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/project"), json!({ "a.txt": "a", "b.txt": "b" }))
+            .await;
+
+        let mut request = make_cli_open_request(
+            vec![path!("/project/b.txt").to_string()],
+            cli::OpenBehavior::Default,
+        );
+        let CliRequest::Open { urls, .. } = &mut request else {
+            unreachable!()
+        };
+        urls.push(format!("file://{}", path!("/project/a.txt")));
+        let (status, _) = run_cli_with_zed_handler(cx, app_state, request, None);
+
+        assert_eq!(status, 0);
+        assert_eq!(
+            open_file_names(cx),
+            [vec!["a.txt".to_string(), "b.txt".to_string()]]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_cli_reports_a_url_that_flint_cannot_open(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+
+        let (status, _) = run_cli_with_zed_handler(
+            cx,
+            app_state,
+            make_cli_url_open_request(
+                vec!["https://example.com/file.txt".to_string()],
+                cli::OpenBehavior::Default,
+            ),
+            None,
+        );
+
+        assert_eq!(status, 1);
+    }
+
+    #[gpui::test]
+    async fn test_cli_waits_for_a_file_url_to_be_closed(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/project"), json!({ "file.txt": "content" }))
+            .await;
+
+        let mut request = make_cli_url_open_request(
+            vec![format!("file://{}", path!("/project/file.txt"))],
+            cli::OpenBehavior::Default,
+        );
+        let CliRequest::Open { wait, .. } = &mut request else {
+            unreachable!()
+        };
+        *wait = true;
+
+        let (request_tx, request_rx) = mpsc::unbounded::<CliRequest>();
+        let (response_tx, response_rx) = std::sync::mpsc::channel::<CliResponse>();
+        let response_sink: Box<dyn CliResponseSink> = Box::new(SyncResponseSender(response_tx));
+        cx.spawn(|mut cx| async move {
+            handle_cli_connection((request_rx, response_sink), false, app_state, &mut cx).await;
+        })
+        .detach();
+        request_tx.unbounded_send(request).unwrap();
+        cx.run_until_parked();
+
+        let has_ended = || {
+            response_rx
+                .try_iter()
+                .any(|response| matches!(response, CliResponse::Exit { .. }))
+        };
+        assert_eq!(open_file_names(cx), [vec!["file.txt".to_string()]]);
+        assert!(!has_ended(), "the file is still open");
+
+        let window = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let pane = multi_workspace.workspace().read(cx).active_pane().clone();
+                pane.update(cx, |pane, cx| {
+                    pane.close_active_item(&Default::default(), window, cx)
+                })
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(open_file_names(cx), [Vec::<String>::new()]);
+        assert!(has_ended());
+    }
+
+    /// The files that are open in each workspace window.
+    fn open_file_names(cx: &mut TestAppContext) -> Vec<Vec<String>> {
+        cx.windows()
+            .into_iter()
+            .filter_map(|window| window.downcast::<MultiWorkspace>())
+            .map(|window| {
+                window
+                    .read_with(cx, |multi_workspace, cx| {
+                        let mut names = multi_workspace
+                            .workspace()
+                            .read(cx)
+                            .items(cx)
+                            .map(|item| item.tab_content_text(0, cx).to_string())
+                            .collect::<Vec<_>>();
+                        names.sort();
+                        names
+                    })
+                    .unwrap()
+            })
+            .collect()
     }
 }
