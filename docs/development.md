@@ -23,7 +23,27 @@ cargo run -p zed
 
 The first build also downloads and compiles FFmpeg, which takes a few minutes. On Linux this needs `nasm`, `libclang` and the ALSA headers (`nasm`, `libclang-dev` and `libasound2-dev` on Ubuntu).
 
-`target/` grows quickly. If [cargo-sweep](https://github.com/holmgr/cargo-sweep) is installed, the test script keeps it under 100 GB; `cargo sweep --maxsize 100GB .` does the same by hand.
+### Limit the disk space
+
+Cargo never deletes old build files, so they can take hundreds of gigabytes. To set a hard limit, keep them on a volume of their own with a quota. It shares the free space of the disk and takes only what is stored on it:
+
+```sh
+diskutil apfs addVolume "$(diskutil info -plist / | plutil -extract APFSContainerReference raw -)" APFS RustBuild -quota 60g
+```
+
+Then add this to `~/.cargo/config.toml`:
+
+```toml
+[build]
+build-dir = "/Volumes/RustBuild/{workspace-path-hash}"
+incremental = false
+```
+
+It applies to every Rust project on the Mac. Finished programs and the DMG are still in `target/`.
+
+Most of the space goes to incremental compilation. Without it, compiling a crate again after a change takes longer. `script/local-ci-tests` never uses it.
+
+When the volume is full, builds stop with "No space left on device". `cargo clean` deletes the build files of the repository it runs in.
 
 ## Test
 
@@ -86,12 +106,12 @@ Some of them open real windows, take the focus and switch to full screen. Outsid
 
 Pull requests open, edit and scroll large files and large diffs, and stream, edit, type, scroll and switch sessions in the Agents window, using the scenarios in [`crates/performance_checks`](../crates/performance_checks). The checks fail when:
 
-- the interface thread needs over 10% more processor instructions for one of them than on the base branch ("Performance", one job for each scenario);
-- opening and closing an editor or an agent session again and again keeps more and more memory ("Memory").
+- the interface thread needs over 10% more processor instructions for one of them than on the base branch;
+- opening and closing an editor or an agent session again and again keeps more and more memory.
 
-Both versions of a scenario run on the same machine, because the number of instructions also depends on the processor.
+Both checks are steps of the job "Memory and performance". The numbers of the base branch usually come from the pull request that was merged last. They are measured again when there are none for the same code, scenarios, build settings, libraries and processor features. Both versions run the scenarios of the pull request, unless those don't compile on the base branch; then a warning says so.
 
-Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of each scenario are in the summary of its job. When a change is slower on purpose, say why in the pull request.
+Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of each scenario are in the summary of the job, and every scenario that got slower has its own error. When a change is slower on purpose, say why in the pull request.
 
 Valgrind doesn't run on Apple Silicon, so on a Mac only the memory check works:
 

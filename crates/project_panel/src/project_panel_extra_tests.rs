@@ -769,11 +769,10 @@ fn state_with(
     State {
         last_worktree_root_id: Some(id(1)),
         ancestors,
-        visible_entries: vec![VisibleEntriesForWorktree {
-            worktree_id: WorktreeId::from_usize(1),
-            entries: Vec::new(),
-            index: OnceCell::new(),
-        }],
+        visible_entries: vec![VisibleEntriesForWorktree::new(
+            WorktreeId::from_usize(1),
+            Vec::new(),
+        )],
         max_width_item_index: Some(4),
         edit_state,
         temporarily_unfolded_pending_state: Some(TemporaryUnfoldedPendingState {

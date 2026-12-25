@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Measures the scenarios of crates/performance_checks for .github/workflows/checks.yml.
+
+The numbers are kept as artifacts named after the code and the environment they depend on, so the
+numbers of a pull request are the base of the next one, and nothing is measured twice."""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
+PACKAGE = "performance_checks"
+BENCHMARK = "foreground"
+SAVED_NAME = "measured"
+SAVED_SUFFIX = f".base@{SAVED_NAME}"
+GUNGRAUN_REGRESSED = 3
+DYNAMIC_LINKER = "/lib64/ld-linux-x86-64.so.2"
+REGRESSION = re.compile(rf"^  {BENCHMARK}::(?P<scenario>.+):\n    \w+: (?P<reason>.+)$", re.MULTILINE)
+
+
+def github(path: str) -> bytes:
+    return subprocess.run(["gh", "api", path], check=True, stdout=subprocess.PIPE).stdout
+
+
+def error(message: str) -> int:
+    print(f"::error::{message}")
+    return 1
+
+
+def set_output(name: str, value: str) -> None:
+    line = f"{name}={value}\n"
+    print(line, end="")
+    if path := os.environ.get("GITHUB_OUTPUT"):
+        with Path(path).open("a", encoding="utf-8") as file:
+            file.write(line)
+
+
+def git(*arguments: str) -> None:
+    subprocess.run(["git", *arguments], cwd=REPOSITORY_ROOT, check=True)
+
+
+def compiled_benchmark() -> str | None:
+    command = ["cargo", "bench", "--locked", "--package", PACKAGE, "--features", "bench-support"]
+    command += ["--profile", "release-fast", "--bench", BENCHMARK, "--no-run"]
+    command += ["--message-format=json-render-diagnostics"]
+    process = subprocess.run(command, cwd=REPOSITORY_ROOT, stdout=subprocess.PIPE, check=False)
+    if process.returncode != 0:
+        return None
+    for line in process.stdout.splitlines():
+        message = json.loads(line)
+        if message["reason"] == "compiler-artifact" and message["target"]["name"] == BENCHMARK:
+            return message["executable"]
+    return None
+
+
+def build(output: Path) -> int:
+    executable = compiled_benchmark()
+    if executable is None:
+        return error("The scenarios don't compile")
+    shutil.copy2(executable, output)
+    return 0
+
+
+def build_base(output: Path, revision: str) -> int:
+    """Builds the code of `revision` with the scenarios of the checked out commit, because two
+    versions of a scenario do different work. The build uses the same checkout, so that cargo only
+    rebuilds the crates that differ."""
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=REPOSITORY_ROOT,
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    ).stdout.strip()
+    scenarios = f"crates/{PACKAGE}"
+    git("checkout", "--quiet", "--detach", revision)
+    try:
+        git("rm", "-r", "--quiet", scenarios)
+        git("checkout", "--quiet", head, "--", scenarios)
+        executable = compiled_benchmark()
+        if executable is None:
+            print(
+                "::warning::The base branch is measured with its own scenarios, because the new "
+                "ones don't compile there"
+            )
+            git("reset", "--quiet", "--hard")
+            set_output("scenarios", "base")
+            return build(output)
+        set_output("scenarios", "head")
+        shutil.copy2(executable, output)
+        return 0
+    finally:
+        git("checkout", "--quiet", "--force", "--detach", head)
+
+
+def environment_key(diagnostics: str, libraries: dict[str, str], versions: list[str]) -> str:
+    processor = [line for line in diagnostics.splitlines() if line.startswith("x86.")]
+    if not processor:
+        sys.exit("error: the dynamic linker doesn't describe the processor")
+    content = json.dumps([processor, libraries, versions], sort_keys=True)
+    return hashlib.sha256(content.encode()).hexdigest()[:16]
+
+
+def print_environment(executable: Path) -> int:
+    """The number of instructions depends on the libraries and on the processor, because libraries
+    choose their code by what it supports. Under Valgrind that is not the real processor."""
+
+    def output(*command: str) -> str:
+        return subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True).stdout
+
+    diagnostics = output(
+        "valgrind", "-q", "--tool=none", DYNAMIC_LINKER, "--list-diagnostics"
+    )
+    paths = sorted(set(re.findall(r"(/\S+) \(0x", output("ldd", str(executable)))))
+    libraries = {path: hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in paths}
+    versions = [output("valgrind", "--version"), output("gungraun-runner", "--version")]
+    print(environment_key(diagnostics, libraries, versions))
+    return 0
+
+
+def run_benchmark(executable: Path, home: Path, *arguments: str) -> tuple[int, str]:
+    environment = os.environ | {
+        "GUNGRAUN_COLOR": "never",
+        "GUNGRAUN_HOME": str(home),
+        "GUNGRAUN_WORKSPACE_ROOT": str(REPOSITORY_ROOT),
+    }
+    process = subprocess.run(
+        [str(executable.resolve()), "--bench", *arguments],
+        cwd=REPOSITORY_ROOT / "crates" / PACKAGE,
+        env=environment,
+        stdout=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    print(process.stdout, flush=True)
+    return process.returncode, process.stdout
+
+
+def without_functions(profile: str) -> str:
+    """The totals are all that is compared; the costs of every function take over 100 MB."""
+    header, marker, body = profile.partition("\nsummary:")
+    if not marker:
+        return profile
+    lines = body.splitlines()
+    totals = [line for line in lines if line.startswith("totals:")]
+    return "\n".join([header + marker + lines[0], "", *totals, ""])
+
+
+def measure(executable: Path, numbers: Path) -> int:
+    numbers.mkdir(parents=True)
+    status, _ = run_benchmark(
+        executable, numbers.resolve(), f"--save-baseline={SAVED_NAME}", "--parallel=auto"
+    )
+    if status != 0:
+        return error(f"The measurement ended with status {status}")
+    for path in numbers.rglob(f"*.out{SAVED_SUFFIX}"):
+        path.write_text(without_functions(path.read_text(encoding="utf-8")), encoding="utf-8")
+    return 0
+
+
+def find(name: str, numbers: Path) -> int:
+    artifacts_path = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts"
+    found = False
+    try:
+        listing = json.loads(github(f"{artifacts_path}?name={name}&per_page=100"))
+        usable = [
+            artifact
+            for artifact in listing["artifacts"]
+            if not artifact["expired"]
+            # Anyone can upload any numbers from a fork.
+            and artifact["workflow_run"]["head_repository_id"]
+            == artifact["workflow_run"]["repository_id"]
+        ]
+        if usable:
+            newest = max(usable, key=lambda artifact: artifact["created_at"])
+            content = github(f"{artifacts_path}/{newest['id']}/zip")
+            with zipfile.ZipFile(io.BytesIO(content)) as archive:
+                archive.extractall(numbers)
+            found = True
+    except (subprocess.CalledProcessError, zipfile.BadZipFile) as problem:
+        print(f"::warning::Could not download the earlier numbers {name}: {problem}", file=sys.stderr)
+        shutil.rmtree(numbers, ignore_errors=True)
+    set_output("found", json.dumps(found))
+    return 0
+
+
+def saved_files(numbers: Path) -> dict[str, Path]:
+    return {
+        str(path.relative_to(numbers)).removesuffix(SAVED_SUFFIX): path
+        for path in numbers.rglob(f"*{SAVED_SUFFIX}")
+    }
+
+
+def compare(executable: Path, head: Path, base: Path) -> int:
+    sides = {"head": saved_files(head), "base": saved_files(base)}
+    if not sides["head"].keys() & sides["base"].keys():
+        return error("The two versions have no scenario in common")
+    with tempfile.TemporaryDirectory() as directory:
+        for side, files in sides.items():
+            for name, path in files.items():
+                target = Path(directory) / f"{name}.base@{side}"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+        status, output = run_benchmark(
+            executable, Path(directory), "--load-baseline=head", "--baseline=base"
+        )
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary).open("a", encoding="utf-8") as file:
+            file.write(f"```\n{output}```\n")
+    regressions = list(REGRESSION.finditer(output))
+    for regression in regressions:
+        print(f"::error title=Slower::{regression['scenario']}: {regression['reason']}")
+    if status == 0:
+        return 0
+    if status == GUNGRAUN_REGRESSED and regressions:
+        return 1
+    return error(f"The comparison ended with status {status}")
+
+
+def main(arguments: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="script/ci-performance")
+    commands = parser.add_subparsers(dest="command", required=True)
+    build_parser = commands.add_parser("build")
+    build_parser.add_argument("output", type=Path)
+    base_parser = commands.add_parser("build-base")
+    base_parser.add_argument("output", type=Path)
+    base_parser.add_argument("--revision", required=True)
+    environment_parser = commands.add_parser("environment")
+    environment_parser.add_argument("executable", type=Path)
+    measure_parser = commands.add_parser("measure")
+    measure_parser.add_argument("executable", type=Path)
+    measure_parser.add_argument("--numbers", type=Path, required=True)
+    find_parser = commands.add_parser("find")
+    find_parser.add_argument("name")
+    find_parser.add_argument("--numbers", type=Path, required=True)
+    compare_parser = commands.add_parser("compare")
+    compare_parser.add_argument("executable", type=Path)
+    compare_parser.add_argument("--head", type=Path, required=True)
+    compare_parser.add_argument("--base", type=Path, required=True)
+    options = parser.parse_args(arguments)
+    match options.command:
+        case "build":
+            return build(options.output)
+        case "build-base":
+            return build_base(options.output, options.revision)
+        case "environment":
+            return print_environment(options.executable)
+        case "measure":
+            return measure(options.executable, options.numbers)
+        case "find":
+            return find(options.name, options.numbers)
+        case "compare":
+            return compare(options.executable, options.head, options.base)
+        case _:
+            raise ValueError(f"unknown command {options.command}")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
