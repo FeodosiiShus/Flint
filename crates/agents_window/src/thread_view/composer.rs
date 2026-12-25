@@ -675,7 +675,17 @@ impl ComposerArea {
         let mut options = thread
             .options
             .iter()
-            .filter(|option| option.choices.len() > 1)
+            .filter(|option| {
+                // One model is a choice too when the session runs one that is not offered.
+                let runs_unoffered_model = thread.harness == Harness::Omp
+                    && option.category == OptionCategory::Model
+                    && !option.choices.is_empty()
+                    && !option
+                        .choices
+                        .iter()
+                        .any(|choice| choice.value == option.current);
+                option.choices.len() > 1 || runs_unoffered_model
+            })
             .filter(|option| !is_kiro || !kiro::is_session_setting(&option.id))
             .collect::<Vec<_>>();
         options.sort_by_key(|option| match option.category {

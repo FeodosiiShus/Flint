@@ -465,7 +465,7 @@ impl ComposerArea {
                 "kiro-trust-all",
                 Switch::new(
                     "kiro-trust-all",
-                    if kiro.trust_all_tools {
+                    if thread.approves_all_tools() {
                         ToggleState::Selected
                     } else {
                         ToggleState::Unselected

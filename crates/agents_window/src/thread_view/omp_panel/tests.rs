@@ -30,10 +30,10 @@ fn omp_models() -> Value {
     json!([
         {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
          "options": [{"value": "default", "name": "Default"}, {"value": "plan", "name": "Plan"}]},
-        {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "fakeco/fake-large",
+        {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "opencode-go/fake-large",
          "options": [
-            {"value": "fakeco/fake-large", "name": "Fake Large", "description": "fakeco/fake-large"},
-            {"value": "fakeco/fake-small", "name": "Fake Small", "description": "fakeco/fake-small"},
+            {"value": "opencode-go/fake-large", "name": "Fake Large", "description": "opencode-go/fake-large"},
+            {"value": "opencode-go/fake-small", "name": "Fake Small", "description": "opencode-go/fake-small"},
          ]},
     ])
 }
@@ -281,12 +281,12 @@ async fn an_omp_role_button_names_the_provider_when_names_alike(cx: &mut TestApp
                 id,
                 json!({"sessionId": SESSION, "configOptions": [{
                     "id": "model", "name": "Model", "category": "model", "type": "select",
-                    "currentValue": "fakeco/fake-small",
+                    "currentValue": "opencode-go/fake-small",
                     "options": [
-                        {"value": "fakeco/fake-small", "name": "Fake Small",
-                            "description": "fakeco/fake-small"},
-                        {"value": "otherco/fake-small", "name": "Fake Small",
-                            "description": "otherco/fake-small"},
+                        {"value": "opencode-go/fake-small", "name": "Fake Small",
+                            "description": "opencode-go/fake-small"},
+                        {"value": "openai/fake-small", "name": "Fake Small",
+                            "description": "openai/fake-small"},
                     ],
                 }]}),
             ),
@@ -337,7 +337,7 @@ async fn the_omp_menu_opens_roles_from_omps_settings(cx: &mut TestAppContext) {
             .config
             .as_ref()
             .expect("opening the panel reads omp's settings");
-        assert_eq!(config.role("smol"), Some("fakeco/fake-small"));
+        assert_eq!(config.role("smol"), Some("opencode-go/fake-small"));
         assert_eq!(view.composer_area.read(cx).omp_tab, Some(OmpTab::Roles));
     });
     view.update(cx, |view, cx| {
@@ -352,7 +352,7 @@ async fn the_omp_menu_opens_roles_from_omps_settings(cx: &mut TestAppContext) {
         let scout = &config.agents[0];
         assert_eq!(
             config.agent_model(scout).as_deref(),
-            Some("fakeco/fake-small")
+            Some("opencode-go/fake-small")
         );
     });
 }
@@ -365,7 +365,7 @@ impl crate::thread::omp::OmpCli for StaticCli {
         arguments: Vec<String>,
     ) -> futures::future::BoxFuture<'static, anyhow::Result<String>> {
         let value = match arguments.get(2).map(String::as_str) {
-            Some("modelRoles") => json!({"smol": "fakeco/fake-small"}),
+            Some("modelRoles") => json!({"smol": "opencode-go/fake-small"}),
             Some("task.agentModelOverrides") => json!({}),
             Some("task.disabledAgents") => json!([]),
             _ => Value::Null,
@@ -735,7 +735,7 @@ fn parse_extensions_handles_missing_array() {
 }
 
 #[test]
-fn decorate_options_renames_mode_default_to_yolo() {
+fn decorate_options_renames_the_default_mode() {
     let mut options = vec![ThreadOption {
         id: "mode".into(),
         name: "Mode".into(),
@@ -758,10 +758,10 @@ fn decorate_options_renames_mode_default_to_yolo() {
         source: crate::thread::OptionSource::ConfigOption,
     }];
     omp_module::decorate_options(&mut options);
-    assert_eq!(options[0].choices[0].name.as_ref(), "YOLO");
+    assert_eq!(options[0].choices[0].name.as_ref(), "Ask before commands");
     assert_eq!(
         options[0].choices[0].description.as_deref(),
-        Some("Auto-approve all tools")
+        Some("Read and edit files, ask before running commands")
     );
     assert_eq!(options[0].choices[1].name.as_ref(), "Plan");
 }
