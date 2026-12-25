@@ -288,7 +288,7 @@ fn shown_confirmation(open: &OpenDialog) -> Option<ShownConfirmation> {
             accept: confirmation.yes_label.to_string(),
             decline: confirmation.no_label.to_string(),
         }),
-        Some(Overlay::Progress(_)) | None => None,
+        Some(Overlay::Progress(_) | Overlay::Check { .. }) | None => None,
     })
 }
 
