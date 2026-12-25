@@ -2,11 +2,13 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use imara_diff::{Algorithm, Diff, InternedInput, sources::lines};
 use language::{
     Capability, DiffOptions, Language, LanguageName, LanguageRegistry,
-    language_settings::LanguageSettings, word_diff_ranges,
+    language_settings::LanguageSettings, line_diff, word_diff_ranges,
 };
 use rope::Rope;
 use std::{
     cmp::Ordering,
+    collections::HashSet,
+    hash::{DefaultHasher, Hash as _, Hasher as _},
     iter,
     ops::{Range, RangeInclusive},
     sync::Arc,
@@ -173,6 +175,8 @@ pub struct DiffHunk {
 struct InternalDiffHunk {
     buffer_range: Range<Anchor>,
     diff_base_byte_range: Range<usize>,
+    /// Tells whether hunks of two diffs replace the same text without reading it in every frame.
+    base_text_hash: u64,
     added_rows: u32,
     removed_rows: u32,
     base_word_diffs: Vec<Range<usize>>,
@@ -215,6 +219,7 @@ pub enum PendingSense {
 
 #[derive(Debug, Clone)]
 pub struct DiffHunkSummary {
+    is_empty: bool,
     buffer_range: Range<Anchor>,
     diff_base_byte_range: Range<usize>,
     added_rows: u32,
@@ -226,6 +231,7 @@ impl sum_tree::Item for InternalDiffHunk {
 
     fn summary(&self, _buffer: &text::BufferSnapshot) -> Self::Summary {
         DiffHunkSummary {
+            is_empty: false,
             buffer_range: self.buffer_range.clone(),
             diff_base_byte_range: self.diff_base_byte_range.clone(),
             added_rows: self.added_rows,
@@ -239,6 +245,7 @@ impl sum_tree::Item for PendingHunk {
 
     fn summary(&self, _cx: &text::BufferSnapshot) -> Self::Summary {
         DiffHunkSummary {
+            is_empty: false,
             buffer_range: self.buffer_range.clone(),
             diff_base_byte_range: self.diff_base_byte_range.clone(),
             added_rows: 0,
@@ -252,6 +259,7 @@ impl sum_tree::Summary for DiffHunkSummary {
 
     fn zero(buffer: &text::BufferSnapshot) -> Self {
         DiffHunkSummary {
+            is_empty: true,
             buffer_range: Anchor::min_min_range_for_buffer(buffer.remote_id()),
             diff_base_byte_range: 0..0,
             added_rows: 0,
@@ -260,6 +268,16 @@ impl sum_tree::Summary for DiffHunkSummary {
     }
 
     fn add_summary(&mut self, other: &Self, buffer: Self::Context<'_>) {
+        if other.is_empty {
+            return;
+        }
+        // The start of the zero summary is the start of the buffer. If it were kept, every node of
+        // the tree would seem to begin there, and no search could skip the hunks after its range.
+        if self.is_empty {
+            *self = other.clone();
+            return;
+        }
+
         self.buffer_range.start = *self
             .buffer_range
             .start
@@ -878,11 +896,11 @@ impl BufferDiffSnapshot {
             }
         };
 
-        let mut unstaged_hunk_cursor = unstaged_diff.hunks.cursor::<DiffHunkSummary>(buffer);
-        unstaged_hunk_cursor.next();
-
-        let mut prev_unstaged_hunk_buffer_end = 0;
-        let mut prev_unstaged_hunk_base_text_end = 0;
+        // These patches also map the text between the hunks, and they account for edits made since
+        // the diffs were computed.
+        let whole_buffer = Point::zero()..=buffer.max_point();
+        let index_patch = unstaged_diff.patch_for_buffer_range(whole_buffer.clone(), buffer);
+        let head_patch = self.patch_for_buffer_range(whole_buffer, buffer);
         let mut edits = Vec::<(Range<usize>, Arc<str>)>::new();
         let mut pending = Vec::<PendingHunk>::new();
 
@@ -898,99 +916,78 @@ impl BufferDiffSnapshot {
             .peekable();
 
         while let Some(hunk) = hunks_iter.next() {
-            let buffer_range = hunk.buffer_range.clone();
-            let diff_base_byte_range = hunk.diff_base_byte_range.clone();
-            pending.push(PendingHunk::new(
-                buffer_range.clone(),
-                diff_base_byte_range.clone(),
-                version.clone(),
-                sense,
-            ));
+            let pending_hunk = |hunk: &DiffHunk| {
+                PendingHunk::new(
+                    hunk.buffer_range.clone(),
+                    hunk.diff_base_byte_range.clone(),
+                    version.clone(),
+                    sense,
+                )
+            };
+            pending.push(pending_hunk(hunk));
+            let mut acted_hunks = vec![hunk];
 
-            // Advance unstaged_hunk_cursor to skip unstaged hunks before current hunk
-            let skipped_unstaged = unstaged_hunk_cursor.slice(&buffer_range.start, Bias::Left);
-
-            if let Some(unstaged_hunk) = skipped_unstaged.last() {
-                prev_unstaged_hunk_base_text_end = unstaged_hunk.diff_base_byte_range.end;
-                prev_unstaged_hunk_buffer_end = unstaged_hunk.buffer_range.end.to_offset(buffer);
-            }
-
-            // Find where this hunk is in the index if it doesn't overlap
-            let mut buffer_offset_range = buffer_range.to_offset(buffer);
-            let start_overshoot = buffer_offset_range.start - prev_unstaged_hunk_buffer_end;
-            let mut index_start = prev_unstaged_hunk_base_text_end + start_overshoot;
-
+            // Only the text outside of the hunks has an exact counterpart in the index and in HEAD.
+            // Extend the replaced region until it begins and ends there. When unstaging, that
+            // includes the hunks against HEAD, whose text is needed for all of the region.
+            let mut region = hunk.buffer_range.to_point(buffer);
             loop {
-                // Merge this hunk with any overlapping unstaged hunks.
-                if let Some(unstaged_hunk) = unstaged_hunk_cursor.item() {
-                    let unstaged_hunk_offset_range = unstaged_hunk.buffer_range.to_offset(buffer);
-                    if unstaged_hunk_offset_range.start <= buffer_offset_range.end {
-                        prev_unstaged_hunk_base_text_end = unstaged_hunk.diff_base_byte_range.end;
-                        prev_unstaged_hunk_buffer_end = unstaged_hunk_offset_range.end;
-
-                        index_start = index_start.min(unstaged_hunk.diff_base_byte_range.start);
-                        buffer_offset_range.start = buffer_offset_range
-                            .start
-                            .min(unstaged_hunk_offset_range.start);
-                        buffer_offset_range.end =
-                            buffer_offset_range.end.max(unstaged_hunk_offset_range.end);
-
-                        unstaged_hunk_cursor.next();
-                        continue;
-                    }
+                let previous_region = region.clone();
+                for patch in iter::once(&index_patch).chain((!stage).then_some(&head_patch)) {
+                    region.start = region
+                        .start
+                        .min(patch.edit_for_old_position(region.start).old.start);
+                    region.end = region
+                        .end
+                        .max(patch.edit_for_old_position(region.end).old.end);
                 }
-
-                // If any unstaged hunks were merged, then subsequent acted-on hunks
-                // may now overlap this hunk. Merge them.
-                if let Some(next_hunk) = hunks_iter.peek() {
-                    let next_hunk_offset_range = next_hunk.buffer_range.to_offset(buffer);
-                    if next_hunk_offset_range.start <= buffer_offset_range.end {
-                        buffer_offset_range.end =
-                            buffer_offset_range.end.max(next_hunk_offset_range.end);
-                        let merged_hunk = hunks_iter.next().expect("peeked hunk exists");
-                        pending.push(PendingHunk::new(
-                            merged_hunk.buffer_range.clone(),
-                            merged_hunk.diff_base_byte_range.clone(),
-                            version.clone(),
-                            sense,
-                        ));
-                        continue;
-                    }
+                while let Some(next_hunk) = hunks_iter
+                    .next_if(|hunk| hunk.buffer_range.start.to_point(buffer) <= region.end)
+                {
+                    region.end = region.end.max(next_hunk.buffer_range.end.to_point(buffer));
+                    pending.push(pending_hunk(next_hunk));
+                    acted_hunks.push(next_hunk);
                 }
-
-                break;
+                if region == previous_region {
+                    break;
+                }
             }
 
-            let end_overshoot = buffer_offset_range
-                .end
-                .saturating_sub(prev_unstaged_hunk_buffer_end);
-            let index_end = prev_unstaged_hunk_base_text_end + end_overshoot;
-
-            // Clamp to the index text bounds. The overshoot mapping assumes that
-            // text between unstaged hunks is identical in the buffer and index.
-            // When the buffer has been edited since the diff was computed, anchor
-            // positions shift while diff_base_byte_range values don't, which can
-            // cause index_end to exceed index_text.len().
-            // See `test_stage_all_with_stale_buffer` which would hit an assert
-            // without these min calls
-            let index_end = index_end.min(index_text.len());
-            let index_start = index_start.min(index_end);
-            let index_byte_range = index_start..index_end;
-
+            let base_range = |patch: &Patch<Point>, base_text: &Rope| {
+                let start = patch.edit_for_old_position(region.start).new.start;
+                let end = patch.edit_for_old_position(region.end).new.end;
+                let end = base_text.point_to_offset(end.min(base_text.max_point()));
+                base_text
+                    .point_to_offset(start.min(base_text.max_point()))
+                    .min(end)..end
+            };
+            let index_byte_range = base_range(&index_patch, &index_text);
             let replacement_text: Arc<str> = if stage {
-                log::debug!("staging hunk {:?}", buffer_offset_range);
-                Arc::from(
-                    buffer
-                        .text_for_range(buffer_offset_range)
-                        .collect::<String>(),
-                )
+                log::debug!("staging region {region:?}");
+                Arc::from(buffer.text_for_range(region.clone()).collect::<String>())
             } else {
-                log::debug!("unstaging hunk {:?}", buffer_offset_range);
-                Arc::from(
-                    head_text
-                        .chunks_in_range(diff_base_byte_range)
+                log::debug!("unstaging region {region:?}");
+                let head_range = base_range(&head_patch, &head_text);
+                let acted_head_ranges = acted_hunks
+                    .iter()
+                    .map(|hunk| {
+                        let range = &hunk.diff_base_byte_range;
+                        range.start.saturating_sub(head_range.start)
+                            ..range.end.saturating_sub(head_range.start)
+                    })
+                    .collect::<Vec<_>>();
+                let acted_text = acted_hunks
+                    .iter()
+                    .flat_map(|hunk| buffer.text_for_range(hunk.buffer_range.clone()))
+                    .collect::<String>();
+                Arc::from(revert_staged_changes(
+                    &head_text.chunks_in_range(head_range).collect::<String>(),
+                    &index_text
+                        .chunks_in_range(index_byte_range.clone())
                         .collect::<String>(),
-                )
+                    &acted_head_ranges,
+                    &acted_text,
+                ))
             };
 
             // Distinct worktree hunks can project to touching index ranges
@@ -1145,7 +1142,10 @@ impl BufferDiffSnapshot {
                             && secondary_hunk.diff_base_byte_range.is_empty()
                         {
                             // ignore
-                        } else if secondary_range == (start_point..end_point) {
+                        } else if secondary_range == (start_point..end_point)
+                            // Otherwise an older version of these lines is staged.
+                            && secondary_hunk.base_text_hash == hunk.base_text_hash
+                        {
                             secondary_status = DiffHunkSecondaryStatus::HasSecondaryHunk;
                         } else if secondary_range.start <= end_point {
                             secondary_status = DiffHunkSecondaryStatus::OverlapsWithSecondaryHunk;
@@ -1234,6 +1234,7 @@ fn compute_hunks(
                 InternalDiffHunk {
                     buffer_range: buffer.anchor_before(0)..buffer.anchor_before(0),
                     diff_base_byte_range: 0..diff_base.len() - 1,
+                    base_text_hash: hash_text(&diff_base[..diff_base.len() - 1]),
                     added_rows: 0,
                     removed_rows: lines(&diff_base[..diff_base.len() - 1]).count() as u32,
                     base_word_diffs: Vec::default(),
@@ -1266,6 +1267,7 @@ fn compute_hunks(
             InternalDiffHunk {
                 buffer_range: Anchor::min_max_range_for_buffer(buffer.remote_id()),
                 diff_base_byte_range: 0..0,
+                base_text_hash: hash_text(""),
                 added_rows: max_point.row + u32::from(max_point.column > 0),
                 removed_rows: 0,
                 base_word_diffs: Vec::default(),
@@ -1277,7 +1279,81 @@ fn compute_hunks(
 
     tree
 }
+
+/// Returns `index_text` with the changes that belong to the given ranges of `head_text` reverted.
+/// `buffer_text` is the text that the buffer has in place of these ranges.
+///
+/// The other changes stay, because their text may exist only in the index.
+fn revert_staged_changes(
+    head_text: &str,
+    index_text: &str,
+    ranges: &[Range<usize>],
+    buffer_text: &str,
+) -> String {
+    let head_lines = lines(head_text).collect::<Vec<_>>();
+    let index_lines = lines(index_text).collect::<Vec<_>>();
+    let head_offsets = HunkSink::compute_line_offsets(head_text);
+    let buffer_lines = lines(buffer_text).collect::<HashSet<_>>();
+    let overlaps = |rows: Range<usize>| {
+        let (start, end) = (head_offsets[rows.start], head_offsets[rows.end]);
+        ranges.iter().any(|range| {
+            (range.start < end && start < range.end) || (range.start == start && range.end == end)
+        })
+    };
+
+    let mut result = String::with_capacity(index_text.len());
+    let mut last_index_row = 0;
+    for (head_rows, index_rows) in line_diff(head_text, index_text) {
+        let head_rows = head_rows.start as usize..head_rows.end as usize;
+        let index_rows = index_rows.start as usize..index_rows.end as usize;
+        result.extend(
+            index_lines[last_index_row..index_rows.start]
+                .iter()
+                .copied(),
+        );
+        last_index_row = index_rows.end;
+
+        let is_inside_change = ranges.iter().any(|range| {
+            range.is_empty()
+                && head_offsets[head_rows.start] < range.start
+                && range.start < head_offsets[head_rows.end]
+        });
+        if head_rows.len() == index_rows.len() && !is_inside_change {
+            for (head_row, index_row) in head_rows.zip(index_rows) {
+                result.push_str(if overlaps(head_row..head_row + 1) {
+                    head_lines[head_row]
+                } else {
+                    index_lines[index_row]
+                });
+            }
+            continue;
+        }
+
+        // A change that only touches the range belongs to it if it has some of the same lines.
+        let touches = ranges.iter().any(|range| {
+            range.start <= head_offsets[head_rows.end] && head_offsets[head_rows.start] <= range.end
+        });
+        let shares_lines = index_lines[index_rows.clone()]
+            .iter()
+            .any(|line| buffer_lines.contains(line));
+        if overlaps(head_rows.clone()) || is_inside_change || (touches && shares_lines) {
+            result.extend(head_lines[head_rows].iter().copied());
+        } else {
+            result.extend(index_lines[index_rows].iter().copied());
+        }
+    }
+    result.extend(index_lines[last_index_row..].iter().copied());
+    result
+}
+
+fn hash_text(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
 struct HunkSink<'a> {
+    diff_base: &'a str,
     diff_base_rope: &'a Rope,
     buffer: &'a text::BufferSnapshot,
     diff_options: Option<&'a DiffOptions>,
@@ -1294,6 +1370,7 @@ impl<'a> HunkSink<'a> {
     ) -> Self {
         let old_line_offsets = Self::compute_line_offsets(diff_base);
         Self {
+            diff_base,
             diff_base_rope,
             buffer,
             diff_options,
@@ -1366,9 +1443,11 @@ impl HunkSink<'_> {
             (Vec::default(), Vec::default())
         };
 
+        let base_text_hash = hash_text(&self.diff_base[diff_base_byte_range.clone()]);
         self.hunks.push(InternalDiffHunk {
             buffer_range,
             diff_base_byte_range,
+            base_text_hash,
             added_rows: buffer_line_count as u32,
             removed_rows: base_line_count as u32,
             base_word_diffs,
@@ -3014,9 +3093,10 @@ mod tests {
             diff
         });
 
-        uncommitted_diff.update(cx, |diff, cx| {
-            diff.stage_or_unstage_all_hunks(true, &buffer, true, cx);
+        let new_index_text = uncommitted_diff.update(cx, |diff, cx| {
+            diff.stage_or_unstage_all_hunks(true, &buffer, true, cx)
         });
+        assert_eq!(new_index_text.unwrap().to_string(), buffer.text());
     }
 
     #[gpui::test]
@@ -3059,9 +3139,253 @@ mod tests {
         // but not the unstaged hunk end.
         buffer.edit([(9..9, "Z")]);
 
-        uncommitted_diff.update(cx, |diff, cx| {
-            diff.stage_or_unstage_all_hunks(true, &buffer, true, cx);
+        let new_index_text = uncommitted_diff.update(cx, |diff, cx| {
+            diff.stage_or_unstage_all_hunks(true, &buffer, true, cx)
         });
+        assert_eq!(new_index_text.unwrap().to_string(), buffer.text());
+    }
+
+    fn uncommitted_diff(
+        head_text: &str,
+        index_text: &str,
+        buffer: &text::BufferSnapshot,
+        cx: &mut TestAppContext,
+    ) -> Entity<BufferDiff> {
+        let unstaged_diff = cx.new(|cx| BufferDiff::new_with_base_text(index_text, buffer, cx));
+        cx.new(|cx| {
+            let mut diff = BufferDiff::new_with_base_text(head_text, buffer, cx);
+            diff.set_secondary_diff(unstaged_diff);
+            diff
+        })
+    }
+
+    fn unstage_hunks(
+        diff: &Entity<BufferDiff>,
+        rows: &[u32],
+        buffer: &text::BufferSnapshot,
+        cx: &mut TestAppContext,
+    ) -> String {
+        diff.update(cx, |diff, cx| {
+            let hunks = diff
+                .snapshot(cx)
+                .hunks(buffer)
+                .filter(|hunk| rows.contains(&hunk.range.start.row))
+                .collect::<Vec<_>>();
+            assert_eq!(hunks.len(), rows.len());
+            diff.stage_or_unstage_hunks(false, &hunks, buffer, true, cx)
+                .unwrap()
+                .to_string()
+        })
+    }
+
+    #[gpui::test]
+    async fn test_unstage_hunk_inside_larger_unstaged_hunk(cx: &mut TestAppContext) {
+        // "two" was changed and staged, then changed back in the buffer. Together with the change
+        // of "one" that is a single hunk against the index, but only one line against HEAD. "TWO"
+        // exists only in the index, so it has to stay there.
+        let head_text = "one\ntwo\nthree\nfour\n";
+        let buffer = Buffer::new(
+            ReplicaId::LOCAL,
+            BufferId::new(1).unwrap(),
+            "ONE\ntwo\nthree\nfour\n".to_string(),
+        );
+        let diff = uncommitted_diff(head_text, "one\nTWO\nthree\nFOUR\n", &buffer, cx);
+        assert_eq!(
+            unstage_hunks(&diff, &[0], &buffer, cx),
+            "one\nTWO\nthree\nFOUR\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_unstage_several_hunks_inside_one_unstaged_hunk(cx: &mut TestAppContext) {
+        let head_text = "one\ntwo\nthree\nfour\n";
+        let buffer = Buffer::new(
+            ReplicaId::LOCAL,
+            BufferId::new(1).unwrap(),
+            "ONE\ntwo\nTHREE\nfour\n".to_string(),
+        );
+        let diff = uncommitted_diff(head_text, "1\n2\n3\nfour\n", &buffer, cx);
+        assert_eq!(
+            unstage_hunks(&diff, &[0, 2], &buffer, cx),
+            "one\n2\nthree\nfour\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_unstage_hunk_after_typing_above_it(cx: &mut TestAppContext) {
+        let head_text = "one\ntwo\nthree\nfour\nfive\n";
+        let staged_text = "one\ntwo\nthree\nFOUR\nfive\n";
+        let mut buffer = Buffer::new(
+            ReplicaId::LOCAL,
+            BufferId::new(1).unwrap(),
+            staged_text.to_string(),
+        );
+        let diff = uncommitted_diff(head_text, staged_text, &buffer, cx);
+
+        // The diffs are recalculated in the background, so they don't know this text yet.
+        buffer.edit([(0..0, "typed\n")]);
+        assert_eq!(unstage_hunks(&diff, &[4], &buffer, cx), head_text);
+    }
+
+    #[gpui::test(iterations = 200)]
+    async fn test_unstaging_random_hunk_only_removes_staged_changes(
+        cx: &mut TestAppContext,
+        mut rng: StdRng,
+    ) {
+        fn edit_lines(rng: &mut StdRng, lines: &[String]) -> Vec<String> {
+            let mut result = Vec::new();
+            for line in lines {
+                let new_line = format!("new {}", rng.random_range(0..100_000));
+                match rng.random_range(0..12) {
+                    0 => {}
+                    1 => result.extend([new_line, line.clone()]),
+                    2 => result.push(new_line),
+                    _ => result.push(line.clone()),
+                }
+            }
+            result
+        }
+
+        fn changes(
+            old_text: &str,
+            new_text: &str,
+            cx: &mut TestAppContext,
+        ) -> Vec<(Range<usize>, String)> {
+            let buffer = Buffer::new(
+                ReplicaId::LOCAL,
+                BufferId::new(2).unwrap(),
+                new_text.to_string(),
+            );
+            let diff = BufferDiffSnapshot::new_sync(&buffer, old_text.to_string(), cx);
+            diff.hunks(&buffer)
+                .map(|hunk| {
+                    let new_text = buffer.text_for_range(hunk.range.clone()).collect();
+                    (hunk.diff_base_byte_range, new_text)
+                })
+                .collect()
+        }
+
+        let head_lines = (0..rng.random_range(1..12))
+            .map(|row| format!("line {row}"))
+            .collect::<Vec<_>>();
+        let index_lines = edit_lines(&mut rng, &head_lines);
+        let buffer_lines = if rng.random() {
+            edit_lines(&mut rng, &index_lines)
+        } else {
+            edit_lines(&mut rng, &head_lines)
+        };
+        let join = |lines: &[String]| lines.iter().map(|line| format!("{line}\n")).collect();
+        let head_text: String = join(&head_lines);
+        let index_text: String = join(&index_lines);
+        let buffer = Buffer::new(
+            ReplicaId::LOCAL,
+            BufferId::new(1).unwrap(),
+            join(&buffer_lines),
+        );
+
+        let diff = uncommitted_diff(&head_text, &index_text, &buffer, cx);
+        let hunks = diff.read_with(cx, |diff, cx| {
+            diff.snapshot(cx).hunks(&buffer).collect::<Vec<_>>()
+        });
+        let Some(hunk) = (!hunks.is_empty()).then(|| &hunks[rng.random_range(0..hunks.len())])
+        else {
+            return;
+        };
+        let new_index_text = unstage_hunks(&diff, &[hunk.range.start.row], &buffer, cx);
+
+        let old_changes = changes(&head_text, &index_text, cx);
+        let new_changes = changes(&head_text, &new_index_text, cx);
+        for change @ (head_range, _) in &old_changes {
+            if head_range.end < hunk.diff_base_byte_range.start
+                || head_range.start > hunk.diff_base_byte_range.end
+            {
+                assert!(
+                    new_changes.contains(change),
+                    "unstaging lost another staged change\nhead: {head_text:?}\n\
+                     old index: {index_text:?}\nnew index: {new_index_text:?}\nbuffer: {:?}",
+                    buffer.text()
+                );
+            }
+        }
+        for (head_range, new_text) in new_changes {
+            assert!(
+                old_changes.iter().any(|(old_range, old_text)| {
+                    old_range.start <= head_range.start
+                        && old_range.end >= head_range.end
+                        && old_text.contains(&new_text)
+                }),
+                "unstaging changed other lines of the index\nhead: {head_text:?}\n\
+                 old index: {index_text:?}\nnew index: {new_index_text:?}\nbuffer: {:?}",
+                buffer.text()
+            );
+            let unstaged_range = &hunk.diff_base_byte_range;
+            assert!(
+                head_range.end <= unstaged_range.start || head_range.start >= unstaged_range.end,
+                "the hunk is still staged"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_older_version_of_a_hunk_is_staged(cx: &mut TestAppContext) {
+        let head_text = "one\ntwo\nthree\n";
+        let buffer = Buffer::new(
+            ReplicaId::LOCAL,
+            BufferId::new(1).unwrap(),
+            "one\nnewer\nthree\n".to_string(),
+        );
+        let diff = uncommitted_diff(head_text, "one\nstaged\nthree\n", &buffer, cx);
+        diff.read_with(cx, |diff, cx| {
+            assert_hunks(
+                diff.snapshot(cx).hunks(&buffer),
+                &buffer,
+                head_text,
+                &[(
+                    1..2,
+                    "two\n",
+                    "newer\n",
+                    DiffHunkStatus::modified(DiffHunkSecondaryStatus::OverlapsWithSecondaryHunk),
+                )],
+            );
+        });
+        assert_eq!(unstage_hunks(&diff, &[1], &buffer, cx), head_text);
+    }
+
+    #[gpui::test]
+    async fn test_searching_hunks_skips_the_ones_outside_the_range(cx: &mut TestAppContext) {
+        let line_count = 20_000;
+        let head_text = (0..line_count).fold(String::new(), |mut text, row| {
+            writeln!(&mut text, "line {row}").unwrap();
+            text
+        });
+        let buffer_text = (0..line_count).fold(String::new(), |mut text, row| {
+            let kind = if row % 10 == 5 { "changed" } else { "line" };
+            writeln!(&mut text, "{kind} {row}").unwrap();
+            text
+        });
+        let buffer = Buffer::new(ReplicaId::LOCAL, BufferId::new(1).unwrap(), buffer_text);
+        let diff = BufferDiffSnapshot::new_sync(&buffer, head_text, cx);
+        assert_eq!(diff.hunks(&buffer).count(), line_count / 10);
+
+        for row in [0, line_count as u32 / 2, line_count as u32 - 10] {
+            let range = buffer.anchor_before(Point::new(row, 0))
+                ..buffer.anchor_before(Point::new(row + 10, 0));
+            let mut visited_nodes = 0;
+            let found = diff
+                .hunks
+                .filter::<_, DiffHunkSummary>(&buffer, |summary| {
+                    visited_nodes += 1;
+                    summary.buffer_range.end.cmp(&range.start, &buffer).is_ge()
+                        && summary.buffer_range.start.cmp(&range.end, &buffer).is_le()
+                })
+                .count();
+            assert_eq!(found, 1);
+            assert!(
+                visited_nodes < 200,
+                "looked at {visited_nodes} nodes to find one of {} hunks at row {row}",
+                line_count / 10
+            );
+        }
     }
 
     #[gpui::test]
