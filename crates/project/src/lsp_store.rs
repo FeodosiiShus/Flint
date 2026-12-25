@@ -7508,6 +7508,7 @@ impl LspStore {
                             trigger,
                             options,
                             push_to_history,
+                            buffer_version: buffer.read(cx).version(),
                         },
                         cx,
                     )

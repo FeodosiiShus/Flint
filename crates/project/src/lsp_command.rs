@@ -6,14 +6,17 @@ use crate::{
     InlayHintLabel, InlayHintLabelPart, InlayHintLabelPartTooltip, InlayHintTooltip, Location,
     LocationLink, LspAction, LspPullDiagnostics, MarkupContent, PrepareRenameResponse,
     ProjectTransaction, PulledDiagnostics, ResolveState,
+    buffer_store::BufferStore,
     lsp_store::{LanguageServerToQuery, LocalLspStore, LspDocumentLink, LspFoldingRange, LspStore},
 };
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use client::proto::{self, PeerId};
 use clock::Global;
-use collections::HashMap;
-use gpui::{App, AsyncApp, Entity, SharedString, Task, TaskExt, prelude::FluentBuilder};
+use collections::{HashMap, HashSet};
+use gpui::{
+    App, AsyncApp, Entity, SharedString, Task, TaskExt, WeakEntity, prelude::FluentBuilder,
+};
 use language::{
     Anchor, Bias, Buffer, BufferSnapshot, CachedLspAdapter, CharKind, CharScopeContext,
     OffsetRangeExt, PointUtf16, SymbolKind, ToOffset, ToPointUtf16, Transaction, Unclipped,
@@ -167,6 +170,80 @@ pub(crate) struct PerformRename {
     pub new_name: String,
     pub push_to_history: bool,
     pub language_server_id: Option<LanguageServerId>,
+    pub open_buffer_versions: OpenBufferVersions,
+}
+
+/// The versions of all open buffers at the time of a request. The positions in an answer without
+/// document versions refer to them.
+#[derive(Debug)]
+pub(crate) struct OpenBufferVersions(Vec<(WeakEntity<Buffer>, Global)>);
+
+impl OpenBufferVersions {
+    pub fn new(buffer_store: &BufferStore, cx: &App) -> Self {
+        Self(
+            buffer_store
+                .buffers()
+                .map(|buffer| (buffer.downgrade(), buffer.read(cx).version()))
+                .collect(),
+        )
+    }
+
+    /// Fails if a file changed for which `edit` has positions without a version. Edits with a
+    /// version are applied to the snapshot of that version.
+    pub fn ensure_unchanged(&self, edit: &lsp::WorkspaceEdit, cx: &App) -> Result<()> {
+        let unversioned_uris = match (&edit.document_changes, &edit.changes) {
+            (Some(lsp::DocumentChanges::Edits(edits)), _) => edits
+                .iter()
+                .filter(|edit| edit.text_document.version.is_none())
+                .map(|edit| &edit.text_document.uri)
+                .collect::<Vec<_>>(),
+            (Some(lsp::DocumentChanges::Operations(operations)), _) => operations
+                .iter()
+                .filter_map(|operation| match operation {
+                    lsp::DocumentChangeOperation::Edit(edit)
+                        if edit.text_document.version.is_none() =>
+                    {
+                        Some(&edit.text_document.uri)
+                    }
+                    lsp::DocumentChangeOperation::Edit(_) | lsp::DocumentChangeOperation::Op(_) => {
+                        None
+                    }
+                })
+                .collect(),
+            (None, Some(changes)) => changes.keys().collect(),
+            (None, None) => Vec::new(),
+        };
+        let edited_paths = unversioned_uris
+            .into_iter()
+            .filter_map(|uri| uri.to_file_path().ok())
+            .collect::<HashSet<_>>();
+        if edited_paths.is_empty() {
+            return Ok(());
+        }
+
+        for (buffer, version) in &self.0 {
+            let Some(buffer) = buffer.upgrade() else {
+                continue;
+            };
+            let buffer = buffer.read(cx);
+            if !buffer.has_edits_since(version) {
+                continue;
+            }
+            let Some(path) = buffer
+                .file()
+                .and_then(|file| file.as_local())
+                .map(|file| file.abs_path(cx))
+            else {
+                continue;
+            };
+            anyhow::ensure!(
+                !edited_paths.contains(&path),
+                "{} changed in the meantime, so no edits were applied. Try again.",
+                path.display()
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -231,6 +308,7 @@ pub(crate) struct OnTypeFormatting {
     pub trigger: String,
     pub options: lsp::FormattingOptions,
     pub push_to_history: bool,
+    pub buffer_version: Global,
 }
 
 #[derive(Clone, Debug)]
@@ -1161,6 +1239,7 @@ impl LspCommand for PerformRename {
         mut cx: AsyncApp,
     ) -> Result<ProjectTransaction> {
         if let Some(edit) = message {
+            cx.update(|cx| self.open_buffer_versions.ensure_unchanged(&edit, cx))?;
             let (_, lsp_server) =
                 language_server_for_buffer(&lsp_store, &buffer, server_id, &mut cx)?;
             LocalLspStore::deserialize_workspace_edit(
@@ -1209,6 +1288,9 @@ impl LspCommand for PerformRename {
             new_name: message.new_name,
             push_to_history: false,
             language_server_id: message.language_server_id.map(LanguageServerId::from_proto),
+            open_buffer_versions: lsp_store.read_with(&cx, |lsp_store, cx| {
+                OpenBufferVersions::new(lsp_store.buffer_store().read(cx), cx)
+            }),
         };
         if let Some(server_id) = request.language_server_id {
             // Only a store that runs the servers can judge the id; non-local stores forward
@@ -3434,6 +3516,12 @@ impl LspCommand for OnTypeFormatting {
         server_id: LanguageServerId,
         mut cx: AsyncApp,
     ) -> Result<Option<Transaction>> {
+        // The edits have no version. After more typing they would land inside the new text.
+        if buffer.read_with(&cx, |buffer, _| {
+            buffer.has_edits_since(&self.buffer_version)
+        }) {
+            return Ok(None);
+        }
         if let Some(edits) = message {
             let (lsp_adapter, lsp_server) =
                 language_server_for_buffer(&lsp_store, &buffer, server_id, &mut cx)?;
@@ -3489,6 +3577,7 @@ impl LspCommand for OnTypeFormatting {
             trigger: message.trigger.clone(),
             options,
             push_to_history: false,
+            buffer_version: buffer.read_with(&cx, |buffer, _| buffer.version()),
         })
     }
 
