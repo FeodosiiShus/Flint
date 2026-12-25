@@ -1,11 +1,12 @@
-use std::path::Path;
+use std::{path::Path, rc::Rc, sync::Arc};
 
 use gpui::{
-    Entity, EntityId, EventEmitter, FocusHandle, Focusable, ObjectFit, Subscription, Task, img,
+    Entity, EntityId, EventEmitter, FocusHandle, Focusable, ObjectFit, RenderImage, Subscription,
+    Task, img,
 };
 use project::{ImageItem, Project, image_store::ImageItemEvent};
 use ui::prelude::*;
-use util::truncate_and_trailoff;
+use util::{ResultExt as _, truncate_and_trailoff};
 use workspace::{
     Pane, WorkspaceId,
     invalid_item_view::InvalidItemView,
@@ -17,11 +18,38 @@ use crate::MediaViewerEvent;
 pub struct ImageView {
     image: Entity<ImageItem>,
     focus_handle: FocusHandle,
+    /// The ID of the file contents that are decoded or being decoded.
+    requested_contents: Option<u64>,
+    decoded: Option<Rc<DecodedImage>>,
+    /// Images that the next drawn frame no longer shows.
+    replaced: Vec<Rc<DecodedImage>>,
+    decode_task: Task<()>,
     _subscription: Subscription,
+}
+
+/// An image shared by the split views of one tab. The view that drops it last also has to remove
+/// its texture from the sprite atlas. GPUI's asset cache would keep the pixels until the app quits.
+struct DecodedImage {
+    contents: u64,
+    result: Result<Arc<RenderImage>, SharedString>,
+}
+
+impl DecodedImage {
+    fn into_unused_image(self: Rc<Self>) -> Option<Arc<RenderImage>> {
+        Rc::into_inner(self)?.result.ok()
+    }
 }
 
 impl ImageView {
     pub(crate) fn new(image: Entity<ImageItem>, cx: &mut Context<Self>) -> Self {
+        Self::with_decoded(image, None, cx)
+    }
+
+    fn with_decoded(
+        image: Entity<ImageItem>,
+        decoded: Option<Rc<DecodedImage>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let subscription = cx.subscribe(&image, |_, _, event, cx| match event {
             ImageItemEvent::FileHandleChanged | ImageItemEvent::ReloadNeeded => {
                 cx.emit(MediaViewerEvent::UpdateTab);
@@ -29,21 +57,62 @@ impl ImageView {
             }
             ImageItemEvent::Reloaded | ImageItemEvent::MetadataUpdated => cx.notify(),
         });
+        cx.on_release(|this, cx| {
+            for decoded in this.replaced.drain(..).chain(this.decoded.take()) {
+                if let Some(image) = decoded.into_unused_image() {
+                    cx.drop_image(image, None);
+                }
+            }
+        })
+        .detach();
         Self {
             image,
             focus_handle: cx.focus_handle(),
+            requested_contents: decoded.as_ref().map(|decoded| decoded.contents),
+            decoded,
+            replaced: Vec::new(),
+            decode_task: Task::ready(()),
             _subscription: subscription,
         }
     }
 
+    /// Runs while rendering, so that tabs in the background don't decode anything.
+    fn decode_if_changed(&mut self, cx: &mut Context<Self>) {
+        let source = self.image.read(cx).image.clone();
+        let contents = source.id();
+        if self.requested_contents.replace(contents) == Some(contents) {
+            return;
+        }
+        let svg_renderer = cx.svg_renderer();
+        let decoded = cx.background_spawn(async move { source.to_image_data(svg_renderer) });
+        self.decode_task = cx.spawn(async move |this, cx| {
+            let result = decoded.await.map_err(|error| {
+                log::error!("failed to decode an image: {error:#}");
+                SharedString::from(format!("{error:#}"))
+            });
+            this.update(cx, |this, cx| {
+                let decoded = Rc::new(DecodedImage { contents, result });
+                this.replaced.extend(this.decoded.replace(decoded));
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    fn release_replaced_images(&mut self, window: &mut Window) {
+        for decoded in self.replaced.drain(..) {
+            // It is part of the presented scene until the next frame is drawn.
+            window.on_next_frame(move |window, _cx| {
+                if let Some(image) = decoded.into_unused_image() {
+                    window.drop_image(image).log_err();
+                }
+            });
+        }
+    }
+
     #[cfg(test)]
-    pub(crate) fn displayed_image(
-        &self,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<std::sync::Arc<gpui::RenderImage>> {
-        let image = self.image.read(cx).image.clone();
-        image.get_render_image(window, cx)
+    pub(crate) fn displayed_image(&self) -> Option<Arc<RenderImage>> {
+        self.decoded.as_ref()?.result.clone().ok()
     }
 }
 
@@ -56,7 +125,17 @@ impl Focusable for ImageView {
 }
 
 impl Render for ImageView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.decode_if_changed(cx);
+        self.release_replaced_images(window);
+        let content = self.decoded.as_ref().map(|decoded| match &decoded.result {
+            Ok(image) => img(image.clone())
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .debug_selector(|| "image-preview".into())
+                .into_any_element(),
+            Err(_) => div().into_any_element(),
+        });
         v_flex()
             .size_full()
             .track_focus(&self.focus_handle)
@@ -65,12 +144,7 @@ impl Render for ImageView {
             .items_center()
             .justify_center()
             .overflow_hidden()
-            .child(
-                img(self.image.read(cx).image.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain)
-                    .debug_selector(|| "image-preview".into()),
-            )
+            .children(content)
     }
 }
 
@@ -141,7 +215,8 @@ impl Item for ImageView {
         cx: &mut Context<Self>,
     ) -> Task<Option<Entity<Self>>> {
         let image = self.image.clone();
-        Task::ready(Some(cx.new(|cx| Self::new(image, cx))))
+        let decoded = self.decoded.clone();
+        Task::ready(Some(cx.new(|cx| Self::with_decoded(image, decoded, cx))))
     }
 
     fn show_toolbar(&self) -> bool {
