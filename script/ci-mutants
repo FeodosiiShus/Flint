@@ -85,10 +85,10 @@ SHARD_BUDGET_SECONDS = 570
 
 
 def cost_of(compile_seconds: float, tests: float) -> "Cost":
-    """Fitted to runs of terminal, git, project and agents_window on GitHub's runners. A survivor
-    needs all related tests, others about half of them."""
+    """Fitted to runs of git_ui on GitHub's runners, where the first build took two to three
+    minutes and a mutant 22 seconds. A survivor needs all related tests, others about half."""
     test_seconds = 3 + SECONDS_PER_TEST * tests
-    return Cost(35 + 0.6 * compile_seconds + test_seconds, 2 + compile_seconds / 9 + 0.6 * test_seconds)
+    return Cost(35 + 1.5 * compile_seconds + test_seconds, 2 + compile_seconds / 9 + 0.6 * test_seconds)
 
 
 TESTED = {"CaughtMutant": "caught", "MissedMutant": "missed", "Timeout": "timeout", "Unviable": "unviable"}
