@@ -461,7 +461,7 @@ pub(crate) fn render_pull_request(
     pull_request: &PullRequest,
     monitor: &Entity<PullRequestMonitor>,
     composer: &Entity<Editor>,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let label = format!("#{} · {}", pull_request.number, pull_request.summary());
     let menu = pull_request.clone();
     let monitor = monitor.downgrade();
