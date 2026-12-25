@@ -6315,10 +6315,11 @@ impl BufferGitState {
         if mem::replace(&mut self.head_text_buffer_language_enabled, true) {
             return;
         }
-        let is_highlighted = self
-            .head_text_buffer
-            .upgrade()
-            .is_none_or(|head_text_buffer| head_text_buffer.read(cx).language().is_some());
+        // The committed text may have its syntax by now, but not the diff that was made before.
+        let is_highlighted = self.uncommitted_diff().is_none_or(|uncommitted_diff| {
+            let snapshot = uncommitted_diff.read(cx).snapshot(cx);
+            snapshot.base_text().language().is_some()
+        });
         if !is_highlighted && self.language.is_some() {
             self.recalculate_diffs(buffer, cx);
         }
