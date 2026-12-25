@@ -21,8 +21,8 @@ use language::{Buffer, LanguageAwareStyling, rust_lang};
 use multi_buffer::MultiBufferOffset;
 use pretty_assertions::assert_eq;
 use settings::{
-    DocumentColorsRenderMode, GlobalLspSettingsContent, SemanticTokenRule, SemanticTokenRules,
-    SettingsContent, SettingsStore,
+    AutosaveSetting, DocumentColorsRenderMode, GlobalLspSettingsContent, SemanticTokenRule,
+    SemanticTokenRules, SettingsContent, SettingsStore,
 };
 
 use crate::{
@@ -274,6 +274,8 @@ fn configure(cx: &mut TestAppContext, change: impl Fn(&mut SettingsContent)) {
     cx.update(|cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| {
+                // The unsaved mark on the tab comes and goes with every autosave.
+                settings.workspace.autosave = Some(AutosaveSetting::Off);
                 settings.editor.cursor_blink = Some(false);
                 settings
                     .editor
