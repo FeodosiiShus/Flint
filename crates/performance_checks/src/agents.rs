@@ -4,15 +4,14 @@ use agents_window::bench_support::AgentsScenario;
 use client::{Client, UserStore};
 use db::{AppDatabase, kvp::KeyValueStore};
 use fs::{Fs, RealFs};
-use gpui::{App, AppContext as _, UpdateGlobal as _, px};
+use gpui::{App, AppContext as _, px};
 use http_client::{BlockedHttpClient, HttpClientWithUrl};
 use language::LanguageRegistry;
 use node_runtime::NodeRuntime;
 use session::{AppSession, Session};
-use settings::SettingsStore;
 use workspace::{AppState, WorkspaceStore};
 
-use crate::{AppContext, start_app, wait_for};
+use crate::{AppContext, draw_until_still, start_app, wait_for};
 
 const STREAMED_TEXT: &str = "The next part of the answer explains `add` a little more. ";
 const ROWS_PER_STEP: usize = 5;
@@ -73,17 +72,6 @@ impl OpenAgents {
 
     fn with_steps(steps: usize) -> Self {
         let mut app = start_app();
-        // Motion and the blinking caret draw as many frames as fit into the time, so no two runs
-        // would do the same work.
-        app.update(|cx| {
-            cx.set_reduce_motion(true);
-            SettingsStore::update_global(cx, |store, cx| {
-                store
-                    .set_user_settings(r#"{"cursor_blink": false}"#, cx)
-                    .result()
-                    .expect("the settings are valid");
-            });
-        });
         let app_state = app_state(&mut app);
         let scenario = app
             .update(|cx| AgentsScenario::open(app_state, steps, cx))
@@ -114,51 +102,61 @@ impl OpenAgents {
         self.app.settle();
     }
 
-    pub fn switch_sessions(&mut self, count: usize) {
+    pub fn switch_sessions(&mut self, count: usize) -> usize {
+        let mut frame_count = 0;
         for index in 0..count {
             self.app
                 .update(|cx| self.scenario.show_session(index % 2, cx))
                 .expect("the window is open");
-            self.draw();
+            frame_count += draw_until_still(&self.app);
         }
+        frame_count
     }
 
-    pub fn stream(&mut self, chunk_count: usize) {
+    pub fn stream(&mut self, chunk_count: usize) -> usize {
+        let mut frame_count = 0;
         for _ in 0..chunk_count {
             self.app
                 .update(|cx| self.scenario.stream(STREAMED_TEXT, cx))
                 .expect("the window is open");
-            self.draw();
+            frame_count += draw_until_still(&self.app);
         }
+        frame_count
     }
 
-    pub fn edit_files(&mut self, count: usize) {
+    pub fn edit_files(&mut self, count: usize) -> usize {
+        let mut frame_count = 0;
         for _ in 0..count {
             self.app
                 .update(|cx| self.scenario.edit_file(cx))
                 .expect("the window is open");
-            self.draw();
+            frame_count += draw_until_still(&self.app);
         }
+        frame_count
     }
 
-    pub fn type_text(&mut self, text: &str) {
+    pub fn type_text(&mut self, text: &str) -> usize {
+        let mut frame_count = 0;
         for character in text.chars() {
             let mut encoded = [0; 4];
             let character = character.encode_utf8(&mut encoded);
             self.app
                 .update(|cx| self.scenario.type_in_composer(character, cx))
                 .expect("the window is open");
-            self.draw();
+            frame_count += draw_until_still(&self.app);
         }
+        frame_count
     }
 
-    pub fn scroll(&mut self, frame_count: usize, pixels_per_frame: f32) {
-        for _ in 0..frame_count {
+    pub fn scroll(&mut self, step_count: usize, pixels_per_step: f32) -> usize {
+        let mut frame_count = 0;
+        for _ in 0..step_count {
             self.app
-                .update(|cx| self.scenario.scroll(px(pixels_per_frame), cx))
+                .update(|cx| self.scenario.scroll(px(pixels_per_step), cx))
                 .expect("the window is open");
-            self.draw();
+            frame_count += draw_until_still(&self.app);
         }
+        frame_count
     }
 
     /// The rows of the shown conversation, the bytes of its answers and the changed files.
@@ -166,13 +164,6 @@ impl OpenAgents {
         self.app
             .read(|cx| self.scenario.shown_work(cx))
             .expect("the window is open")
-    }
-
-    /// Draws what changed at once, and then what followed from it in the background.
-    fn draw(&mut self) {
-        self.app.draw_scheduled_frames();
-        self.app.run_until_idle_without_frames();
-        self.app.draw_scheduled_frames();
     }
 }
 

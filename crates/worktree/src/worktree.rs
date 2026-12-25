@@ -7843,9 +7843,8 @@ async fn stream_utf8_into_rope(
             return Ok(None);
         }
 
-        // `LineEnding::detect` only inspects the first 1000 bytes, so the first
-        // block gives the same answer the whole file would.
-        if line_ending.is_none() && !text.is_empty() {
+        // `LineEnding::detect` looks at the first line only, which can span several blocks.
+        if line_ending.is_none() && text.contains('\n') {
             line_ending = Some(LineEnding::detect(text));
         }
 
