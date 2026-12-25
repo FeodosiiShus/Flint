@@ -1001,14 +1001,20 @@ async fn a_new_line_has_its_indentation_in_the_first_frame_of_a_large_file(
 ) {
     configure(cx, |_| {});
     let mut cx = EditorLspTestContext::new_rust(lsp::ServerCapabilities::default(), cx).await;
-    // A large file isn't parsed within the millisecond that typing waits for.
+    // Like a file that isn't parsed within the time that typing waits for. The parser looks at the
+    // time only every now and then, so the block has to be large enough.
     singleton_buffer(&mut cx).update(&mut cx.cx.cx, |buffer, _| {
-        buffer.set_sync_parse_timeout(None)
+        buffer.set_sync_parse_timeout(Some(Duration::ZERO))
     });
-    cx.set_state("fn main() {\n    if true {ˇ\n    }\n}\n");
+    let rest = "        let value = Some(call(1, 2));\n".repeat(200);
+    cx.set_state(&format!(
+        "fn main() {{\n    if true {{ˇ\n{rest}    }}\n}}\n"
+    ));
     let film = Film::shoot(&mut cx, |cx| act(cx, Newline));
     film.assert_steady("a new line");
-    cx.assert_editor_state("fn main() {\n    if true {\n        ˇ\n    }\n}\n");
+    cx.assert_editor_state(&format!(
+        "fn main() {{\n    if true {{\n        ˇ\n{rest}    }}\n}}\n"
+    ));
 }
 
 /// The syntax nodes in the first line, as the highlighter sees them.
