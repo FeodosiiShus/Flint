@@ -19,7 +19,7 @@ use crate::{
         SyntaxMapMatch, SyntaxMapMatches, SyntaxSnapshot, ToTreeSitterPoint,
         flattened_highlight_regions,
     },
-    text_diff::text_diff,
+    text_diff::text_diff_keeping_rows,
     unified_diff_with_offsets,
 };
 
@@ -2526,7 +2526,7 @@ impl Buffer {
             let mut new_text = new_text.as_ref().to_owned();
             let line_ending = LineEnding::detect(&new_text);
             LineEnding::normalize(&mut new_text);
-            let edits = text_diff(&old_text, &new_text);
+            let edits = text_diff_keeping_rows(&old_text, &new_text);
             Diff {
                 base_version,
                 line_ending,
