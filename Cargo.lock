@@ -8935,13 +8935,17 @@ name = "picker_preview"
 version = "0.1.0"
 dependencies = [
  "editor",
+ "fs",
  "gpui",
  "language",
  "multi_buffer",
  "picker",
  "project",
  "rope",
+ "serde_json",
  "settings",
+ "theme",
+ "theme_settings",
  "ui",
  "util",
 ]

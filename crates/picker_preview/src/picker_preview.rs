@@ -368,3 +368,112 @@ impl EditorPreview {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use fs::FakeFs;
+    use gpui::{TestAppContext, VisualTestContext};
+    use serde_json::json;
+    use settings::SettingsStore;
+    use util::path;
+
+    use super::*;
+
+    async fn open_preview(
+        cx: &mut TestAppContext,
+    ) -> (Entity<EditorPreview>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/project"),
+            json!({ "first.txt": "first file", "second.txt": "second file" }),
+        )
+        .await;
+        fs.insert_file(path!("/project/image.bin"), vec![0, 159, 146, 150, 0])
+            .await;
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| Editor::single_line(window, cx));
+        let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+        let preview = cx.update(|window, cx| cx.new(|cx| EditorPreview::new(project, window, cx)));
+        (preview, cx)
+    }
+
+    fn select(
+        preview: &Entity<EditorPreview>,
+        update: PreviewUpdate,
+        cx: &mut VisualTestContext,
+    ) {
+        preview.update_in(cx, |preview, window, cx| preview.update(update, window, cx));
+    }
+
+    fn file(path: &str) -> PreviewUpdate {
+        PreviewUpdate::from_path(PathBuf::from(path))
+    }
+
+    /// The message or the text that the preview shows.
+    fn shown(preview: &Entity<EditorPreview>, cx: &VisualTestContext) -> String {
+        preview.read_with(cx, |preview, cx| match &preview.message {
+            Some(message) => message.text.to_string(),
+            None => preview.preview_editor.read(cx).text(cx),
+        })
+    }
+
+    #[gpui::test]
+    async fn the_file_selected_last_is_shown(cx: &mut TestAppContext) {
+        let (preview, cx) = open_preview(cx).await;
+        assert_eq!(shown(&preview, cx), "No results to preview");
+
+        select(&preview, file(path!("/project/first.txt")), cx);
+        select(&preview, file(path!("/project/second.txt")), cx);
+        cx.run_until_parked();
+        assert_eq!(shown(&preview, cx), "second file");
+    }
+
+    #[gpui::test]
+    async fn a_file_that_finishes_loading_late_does_not_replace_what_is_selected_now(
+        cx: &mut TestAppContext,
+    ) {
+        let (preview, cx) = open_preview(cx).await;
+
+        select(&preview, file(path!("/project/first.txt")), cx);
+        preview.update(cx, |preview, _| preview.clear());
+        cx.run_until_parked();
+        assert_eq!(
+            shown(&preview, cx),
+            "No results to preview",
+            "the search has no results any more"
+        );
+
+        select(&preview, file(path!("/project/first.txt")), cx);
+        let mut message = HighlightedTextBuilder::default();
+        message.push_plain("Create new.txt");
+        select(&preview, PreviewUpdate::message(message.build()), cx);
+        cx.run_until_parked();
+        assert_eq!(shown(&preview, cx), "Create new.txt");
+    }
+
+    #[gpui::test]
+    async fn a_file_that_cannot_be_opened_does_not_leave_the_previous_one_in_the_preview(
+        cx: &mut TestAppContext,
+    ) {
+        let (preview, cx) = open_preview(cx).await;
+        select(&preview, file(path!("/project/first.txt")), cx);
+        cx.run_until_parked();
+        assert_eq!(shown(&preview, cx), "first file");
+
+        select(&preview, file(path!("/project/image.bin")), cx);
+        cx.run_until_parked();
+        assert_ne!(
+            shown(&preview, cx),
+            "first file",
+            "another file is selected"
+        );
+    }
+}

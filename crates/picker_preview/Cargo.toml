@@ -11,7 +11,6 @@ workspace = true
 [lib]
 path = "src/picker_preview.rs"
 doctest = false
-test = false
 
 [dependencies]
 
@@ -25,3 +24,12 @@ rope.workspace = true
 settings.workspace = true
 ui.workspace = true
 util.workspace = true
+
+[dev-dependencies]
+fs = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
+settings = { workspace = true, features = ["test-support"] }
+theme = { workspace = true, features = ["test-support"] }
+theme_settings = { workspace = true, features = ["test-support"] }
