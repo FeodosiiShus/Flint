@@ -1,7 +1,11 @@
 //! Sessions beyond the life of their agents: restarts, the history, names and deletion, driven
 //! with clicks and keys.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
 use parking_lot::Mutex;
@@ -2155,6 +2159,48 @@ async fn a_stored_session_shows_before_its_agent_has_loaded_it(cx: &mut TestAppC
     assert_eq!(transcript(&window), whole);
     assert_eq!(prompts(&launcher), [("and the tests".to_string(), 0)]);
     assert_eq!(status(&window), Some(ThreadStatus::Idle));
+}
+
+#[gpui::test]
+async fn a_loaded_session_leaves_out_what_is_committed(cx: &mut TestAppContext) {
+    let launcher = slow_agent(Harness::ClaudeCode);
+    let (mut window, id) = restarted(Harness::ClaudeCode, launcher.clone(), cx).await;
+    let fs = window.app_state.fs.clone();
+    fs.as_fake()
+        .insert_tree(
+            "/code/app",
+            json!({".git": {}, "a.rs": "2\n", "b.rs": "2\n"}),
+        )
+        .await;
+    fs.as_fake().set_head_and_index_for_repo(
+        Path::new("/code/app/.git"),
+        &[("a.rs", "2\n".to_string()), ("b.rs", "1\n".to_string())],
+    );
+    window.click(&row(id));
+    let session_id = requests(&launcher, "session/load")[0]["sessionId"]
+        .as_str()
+        .expect("the session has an id")
+        .to_string();
+    for path in ["/code/app/a.rs", "/code/app/b.rs"] {
+        launcher.agent().update(
+            &session_id,
+            json!({"sessionUpdate": "tool_call", "toolCallId": path, "title": "Edit",
+                "kind": "edit", "status": "completed",
+                "content": [{"type": "diff", "path": path, "oldText": "1\n", "newText": "2\n"}]}),
+        );
+    }
+    window.cx.run_until_parked();
+    finish_loading(&mut window, &launcher, &[]);
+    window.cx.executor().advance_clock(Duration::from_secs(4));
+    window.cx.run_until_parked();
+    let changed = window.view.read_with(&window.cx, |this, cx| {
+        let session = this.active_session().expect("the session has an agent");
+        let changed = session.thread.read(cx).changed_diffs().iter();
+        changed
+            .map(|diff| diff.path().display().to_string())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(changed, ["/code/app/b.rs"]);
 }
 
 #[gpui::test]
