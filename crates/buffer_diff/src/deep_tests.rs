@@ -2054,3 +2054,40 @@ async fn diff_staging_and_unstaging_hunks_matches_git_apply(
         assert_eq!(new_index_text.to_string(), index_text());
     }
 }
+
+#[gpui::test(iterations = 100)]
+async fn diff_restoring_random_hunks_again_changes_nothing(
+    cx: &mut TestAppContext,
+    mut rng: StdRng,
+) {
+    let base_text = random_text(&mut rng);
+    let buffer_text = mutate_text(&mut rng, &base_text);
+    let mut buffer = Buffer::new(ReplicaId::LOCAL, BufferId::new(1).unwrap(), buffer_text);
+    let diff = cx.new(|cx| BufferDiff::new_with_base_text(&base_text, &buffer, cx));
+    let diff = diff.read_with(cx, |diff, cx| diff.snapshot(cx));
+    let hunks = diff.hunks(&buffer).collect::<Vec<_>>();
+
+    let mut expected = buffer.text();
+    let mut restored = Vec::new();
+    for hunk in hunks.iter().rev() {
+        if rng.random_bool(0.6) {
+            expected.replace_range(
+                hunk.buffer_range.to_offset(&buffer),
+                &base_text[hunk.diff_base_byte_range.clone()],
+            );
+            restored.push(hunk.buffer_range.clone());
+        }
+    }
+
+    // The diff isn't recalculated in between, so the second time its hunks are outdated.
+    for _ in 0..2 {
+        let edits = diff.edits_to_restore(restored.clone(), &buffer);
+        buffer.edit(edits);
+        assert_eq!(buffer.text(), expected);
+    }
+
+    let all_hunks = hunks.iter().map(|hunk| hunk.buffer_range.clone());
+    let edits = diff.edits_to_restore(all_hunks, &buffer);
+    buffer.edit(edits);
+    assert_eq!(buffer.text(), base_text);
+}
