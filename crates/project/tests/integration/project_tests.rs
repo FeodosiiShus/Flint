@@ -21669,6 +21669,43 @@ async fn test_escape_sequences_of_a_terminal_survive_a_save(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+async fn test_files_with_invalid_bytes_open(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let utf_16 =
+        file_content::encode_text("one\ntwo\n".to_owned(), encoding_rs::UTF_16LE, true).unwrap();
+    for (bytes, encoding, text) in [
+        (
+            [utf_16.as_slice(), b"x"].concat(),
+            encoding_rs::UTF_16LE,
+            "one\ntwo\n\u{FFFD}",
+        ),
+        (
+            b"one\ntw\xFFo\nthree\n".to_vec(),
+            encoding_rs::WINDOWS_1252,
+            "one\ntwÿo\nthree\n",
+        ),
+        (
+            b"one\n\x1b(Btw\xFFo\n".to_vec(),
+            encoding_rs::WINDOWS_1252,
+            "one\n\x1b(Btwÿo\n",
+        ),
+        (
+            b"\xEF\xBB\xBFone\ntw\xFFo\n".to_vec(),
+            encoding_rs::UTF_8,
+            "one\ntw\u{FFFD}o\n",
+        ),
+    ] {
+        let (_, _, buffer) = open_file_with_bytes(&bytes, cx).await;
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), text);
+            assert_eq!(buffer.encoding(), encoding);
+            assert!(!buffer.is_dirty());
+        });
+    }
+}
+
+#[gpui::test]
 async fn test_a_file_rewritten_in_another_encoding_is_read_in_it(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
