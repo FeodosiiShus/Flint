@@ -35,11 +35,11 @@ use git_ui_core::worktree_dialog::{
 };
 use gpui::{
     Anchor, AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, AsyncApp,
-    BorrowAppContext as _, Context, Corners, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, Global, KeyContext, MouseButton, MouseUpEvent, PathPromptOptions,
-    Pixels, PromptLevel, Render, SharedString, StyleRefinement, Subscription, Task,
-    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowControlArea, WindowHandle, WindowId,
-    WindowOptions, actions, deferred, point, px, size,
+    BorrowAppContext as _, ClipboardEntry, Context, Corners, DragMoveEvent, Empty, Entity,
+    EntityId, EventEmitter, FocusHandle, Focusable, Global, KeyContext, KeyDownEvent, Modifiers,
+    MouseButton, MouseUpEvent, PathPromptOptions, Pixels, PromptLevel, Render, SharedString,
+    StyleRefinement, Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds,
+    WindowControlArea, WindowHandle, WindowId, WindowOptions, actions, deferred, point, px, size,
 };
 use picker::Picker;
 use theme::ActiveTheme as _;
@@ -76,6 +76,7 @@ use thread::{
 };
 use thread_store::{ModelCatalog, ThreadId, ThreadMetadata, ThreadStore, WindowState};
 use thread_view::composer::ComposerDraft;
+use thread_view::image_paste::{PastedImage, image_marker, next_image_number};
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
 use thread_view::{KnownCounts, ThreadView};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
@@ -601,8 +602,18 @@ struct SessionLoad {
     id: ThreadId,
     /// Whether it goes on once the harnesses are known.
     waits_for_harness: bool,
+    /// Whether the user may only pass this session on the way to another one.
+    waits_for_rest: bool,
     problem: Option<SharedString>,
     _task: Task<()>,
+}
+
+/// The user pressed Enter in a session that was still being read. Its draft is sent when it is
+/// there.
+struct EarlyEnter {
+    id: ThreadId,
+    /// What was typed after that.
+    typed_after: String,
 }
 
 /// The agent of the session the window came up with. It starts once the agents that are installed
@@ -764,6 +775,9 @@ pub struct AgentsWindow {
     sessions: Vec<AgentSession>,
     active_session: Option<ThreadId>,
     session_load: Option<SessionLoad>,
+    early_enter: Option<EarlyEnter>,
+    /// The images pasted in sessions that had no composer yet.
+    early_images: HashMap<ThreadId, Vec<PastedImage>>,
     held_content: Option<HeldContent>,
     opening: Option<Opening>,
     open_timer: Option<OpenTimer>,
@@ -986,6 +1000,8 @@ impl AgentsWindow {
             sessions: Vec::new(),
             active_session: None,
             session_load: None,
+            early_enter: None,
+            early_images: HashMap::new(),
             held_content: None,
             opening: None,
             open_timer: None,
@@ -2509,28 +2525,61 @@ impl AgentsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let previous = self.active_session;
+        let previous = self.content_on_screen();
         self.visit_session(id, window, cx);
         if let Some(id) = id {
             self.load_session(id, window, cx);
-            self.hold_content_of(previous, cx);
+            self.hold_content_of(previous, CONTENT_HOLD, cx);
         }
     }
 
-    /// Keeps `previous` on screen while the shown session is read.
-    fn hold_content_of(&mut self, previous: Option<ThreadId>, cx: &mut Context<Self>) {
+    /// The session whose conversation is on screen, `Some(None)` for the start page. It is not the
+    /// active one while that is read.
+    fn content_on_screen(&self) -> Option<Option<ThreadId>> {
+        let shown = match self.content_held() {
+            Some(held) => held.session,
+            None => self.active_session,
+        };
+        match shown {
+            Some(id) => self.session(id).map(|session| Some(session.id)),
+            None => Some(None),
+        }
+    }
+
+    fn content_held(&self) -> Option<&HeldContent> {
+        let has_problem = self
+            .session_load
+            .as_ref()
+            .is_some_and(|load| load.problem.is_some());
+        self.held_content.as_ref().filter(|_| !has_problem)
+    }
+
+    /// The session whose conversation is drawn.
+    fn content_session(&self) -> Option<&AgentSession> {
+        self.content_on_screen()
+            .flatten()
+            .and_then(|id| self.session(id))
+    }
+
+    /// Keeps `previous`, which was on screen, there while the shown session is read, but not for
+    /// longer than `duration`.
+    fn hold_content_of(
+        &mut self,
+        previous: Option<Option<ThreadId>>,
+        duration: Duration,
+        cx: &mut Context<Self>,
+    ) {
         let is_read = self
             .session_load
             .as_ref()
             .is_some_and(|load| load.problem.is_none() && !load.waits_for_harness);
-        let was_drawn = previous.is_none_or(|previous| self.session(previous).is_some());
-        if !is_read || !was_drawn {
+        let Some(previous) = previous.filter(|_| is_read) else {
             return;
-        }
+        };
         self.held_content = Some(HeldContent {
             session: previous,
             _release: cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(CONTENT_HOLD).await;
+                cx.background_executor().timer(duration).await;
                 this.update(cx, |this, cx| {
                     this.held_content = None;
                     cx.notify();
@@ -2561,6 +2610,7 @@ impl AgentsWindow {
         self.active_session = id;
         self.session_load = None;
         self.held_content = None;
+        self.keep_early_enter(cx);
         self.schedule_state_save(cx);
         self.sync_sidebar(cx);
         cx.notify();
@@ -2615,6 +2665,7 @@ impl AgentsWindow {
         self.session_load = Some(SessionLoad {
             id,
             waits_for_harness,
+            waits_for_rest: false,
             problem,
             _task: task,
         });
@@ -2665,12 +2716,160 @@ impl AgentsWindow {
             window,
             cx,
         );
-        if let Some(draft) = stored.draft {
+        // Read again, because the user may have typed since the session was chosen.
+        let draft = self
+            .store
+            .read(cx)
+            .entry(stored.id)
+            .and_then(|stored| stored.draft.clone());
+        let early_images = self.early_images.remove(&stored.id).unwrap_or_default();
+        if let Some(draft) = draft {
+            let draft = ComposerDraft::new(draft, early_images.clone());
             self.restore_session_draft(stored.id, draft, window, cx);
         }
+        let early_enter = self.early_enter.take_if(|enter| enter.id == stored.id);
         self.show_session(Some(stored.id), cx);
         if takes_focus {
             window.focus(&self.focus_handle(cx), cx);
+        }
+        if let Some(enter) = early_enter
+            && let Some(session) = self.session(stored.id)
+        {
+            let composer_area = session.view.read(cx).composer_area.clone();
+            composer_area.update(cx, |composer_area, cx| {
+                composer_area.send_or_accept_suggestion(window, cx)
+            });
+            if !enter.typed_after.is_empty() {
+                let draft = ComposerDraft::new(enter.typed_after, early_images);
+                self.restore_session_draft(stored.id, draft, window, cx);
+            }
+        }
+    }
+
+    /// Takes what the user types while the session is read, which has no composer yet: it is in
+    /// the session's draft when that comes up.
+    fn type_ahead(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = event.keystroke.modifiers;
+        let is_command = modifiers.platform || modifiers.control || modifiers.function;
+        match event.keystroke.key.as_str() {
+            "v" if modifiers == Modifiers::command() => self.paste_ahead(window, cx),
+            "enter" if modifiers.shift && !is_command => {
+                self.write_ahead(|text| text.push('\n'), window, cx)
+            }
+            "enter" if !modifiers.control && !modifiers.alt => self.enter_ahead(window, cx),
+            "backspace" if !is_command && !modifiers.alt => self.write_ahead(
+                |text| {
+                    text.pop();
+                },
+                window,
+                cx,
+            ),
+            "tab" | "escape" => {}
+            _ => {
+                if let Some(typed) = event.keystroke.key_char.as_ref().filter(|_| !is_command) {
+                    self.write_ahead(|text| text.push_str(typed), window, cx)
+                }
+            }
+        }
+    }
+
+    fn paste_ahead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.session_without_composer(window) else {
+            return;
+        };
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let mut pasted = String::new();
+        for entry in item.entries() {
+            if let ClipboardEntry::Image(image) = entry
+                && !image.bytes.is_empty()
+            {
+                let images = self.early_images.entry(id).or_default();
+                let number = next_image_number(images);
+                images.push(PastedImage {
+                    number,
+                    image: Arc::new(image.clone()),
+                });
+                pasted.push_str(&image_marker(number));
+                pasted.push(' ');
+            }
+        }
+        if pasted.is_empty() {
+            pasted = item.text().unwrap_or_default();
+        }
+        self.write_ahead(|text| text.push_str(&pasted), window, cx);
+    }
+
+    fn enter_ahead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.session_without_composer(window) else {
+            return;
+        };
+        let has_draft = self
+            .store
+            .read(cx)
+            .entry(id)
+            .is_some_and(|stored| stored.draft.is_some());
+        if self.early_enter.is_none() && has_draft {
+            self.early_enter = Some(EarlyEnter {
+                id,
+                typed_after: String::new(),
+            });
+        }
+        cx.stop_propagation();
+    }
+
+    /// The shown session if the keyboard is there but it is still being read.
+    fn session_without_composer(&self, window: &Window) -> Option<ThreadId> {
+        let load = self.session_load.as_ref()?;
+        (load.problem.is_none()
+            && self.session(load.id).is_none()
+            && self.focus_handle.is_focused(window))
+        .then_some(load.id)
+    }
+
+    fn write_ahead(
+        &mut self,
+        write: impl FnOnce(&mut String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.session_without_composer(window) else {
+            return;
+        };
+        if let Some(enter) = &mut self.early_enter {
+            write(&mut enter.typed_after);
+        } else {
+            self.store.update(cx, |store, cx| {
+                let draft = store.entry(id).and_then(|stored| stored.draft.clone());
+                let mut draft = draft.unwrap_or_default();
+                write(&mut draft);
+                store.set_draft(id, draft, cx);
+            });
+        }
+        cx.stop_propagation();
+        let waits_for_rest = self
+            .session_load
+            .as_ref()
+            .is_some_and(|load| load.waits_for_rest);
+        if waits_for_rest {
+            // Who types here does not go on to the next session.
+            self.load_session(id, window, cx);
+        }
+    }
+
+    /// Leaves what was typed in a session that is not shown any more in its draft.
+    fn keep_early_enter(&mut self, cx: &mut Context<Self>) {
+        if let Some(enter) = self.early_enter.take()
+            && !enter.typed_after.is_empty()
+        {
+            self.store.update(cx, |store, cx| {
+                let draft = store
+                    .entry(enter.id)
+                    .and_then(|stored| stored.draft.clone());
+                let draft = draft.unwrap_or_default();
+                store.set_draft(enter.id, format!("{draft}\n{}", enter.typed_after), cx);
+            });
         }
     }
 
@@ -2709,14 +2908,14 @@ impl AgentsWindow {
     fn restore_session_draft(
         &mut self,
         id: ThreadId,
-        text: String,
+        draft: ComposerDraft,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(session) = self.session(id) {
             let composer_area = session.view.read(cx).composer_area.clone();
             composer_area.update(cx, |composer_area, cx| {
-                composer_area.restore_draft(ComposerDraft::from(text), window, cx)
+                composer_area.restore_draft(draft, window, cx)
             });
         }
     }
@@ -2863,6 +3062,7 @@ impl AgentsWindow {
         let Some(id) = order.get(next).copied() else {
             return;
         };
+        let previous = self.content_on_screen();
         self.visit_session(Some(id), window, cx);
         if self.session(id).is_none() {
             // Held down, the key passes many sessions, and their agents need not start.
@@ -2874,9 +3074,11 @@ impl AgentsWindow {
             self.session_load = Some(SessionLoad {
                 id,
                 waits_for_harness: false,
+                waits_for_rest: true,
                 problem: None,
                 _task: task,
             });
+            self.hold_content_of(previous, STEP_LOAD_DELAY + CONTENT_HOLD, cx);
         }
     }
 
@@ -3333,7 +3535,7 @@ impl AgentsWindow {
             self.store
                 .update(cx, |store, cx| store.set_draft(id, String::new(), cx));
         } else if let Some(draft) = stored.and_then(|stored| stored.draft) {
-            self.restore_session_draft(next_id, draft, window, cx);
+            self.restore_session_draft(next_id, draft.into(), window, cx);
         }
         self.schedule_state_save(cx);
         self.sync_sidebar(cx);
@@ -4489,11 +4691,22 @@ impl AgentsWindow {
 
     fn render_session_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.active_session?;
-        let Some(session) = self.active_session() else {
+        let has_problem = self
+            .session_load
+            .as_ref()
+            .is_some_and(|load| load.problem.is_some());
+        if self.active_session().is_none() && has_problem {
             return Some(Self::render_close_session_button(cx).into_any_element());
-        };
-        let changed_files = session.thread.read(cx).changed_file_count();
-        let review_open = session.view.read(cx).review_open;
+        }
+        // While a session is read, the buttons look as they did, but do nothing: what is on screen
+        // is another session.
+        let session = self.content_session();
+        let view = self
+            .active_session()
+            .map(|session| session.view.downgrade());
+        let changed_files =
+            session.map_or(0, |session| session.thread.read(cx).changed_file_count());
+        let review_open = session.is_some_and(|session| session.view.read(cx).review_open);
         let review_label = if changed_files == 0 {
             "Review".to_string()
         } else {
@@ -4515,8 +4728,9 @@ impl AgentsWindow {
                             .start_icon(Icon::new(IconName::FileDiff).size(IconSize::Small))
                             .tooltip(Tooltip::for_action_title("Review Changes", &ToggleReview))
                             .on_click({
-                                let view = session.view.downgrade();
+                                let view = view.clone();
                                 move |_, window, cx| {
+                                    let Some(view) = &view else { return };
                                     view.update(cx, |view, cx| {
                                         view.toggle_review(&ToggleReview, window, cx)
                                     })
@@ -4532,12 +4746,10 @@ impl AgentsWindow {
                             IconButton::new("browse-session-files", IconName::FolderOpen)
                                 .icon_size(IconSize::Small)
                                 .tooltip(Tooltip::text("Browse Files"))
-                                .on_click({
-                                    let view = session.view.downgrade();
-                                    move |_, window, cx| {
-                                        view.update(cx, |view, cx| view.browse_files(window, cx))
-                                            .ok();
-                                    }
+                                .on_click(move |_, window, cx| {
+                                    let Some(view) = &view else { return };
+                                    view.update(cx, |view, cx| view.browse_files(window, cx))
+                                        .ok();
                                 }),
                         ),
                 )
@@ -5205,16 +5417,28 @@ async fn resolve_checkout(
 impl AgentsWindow {
     /// The active session, or the page that starts one.
     fn render_content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let has_problem = self
-            .session_load
-            .as_ref()
-            .is_some_and(|load| load.problem.is_some());
-        let held = self.held_content.as_ref().filter(|_| !has_problem);
-        let shown = match held {
-            Some(held) => held.session.and_then(|id| self.session(id)),
-            None => self.active_session(),
-        };
-        if let Some(session) = shown {
+        let content = self.render_content_on_screen(window, cx);
+        if self.content_held().is_none() {
+            return content;
+        }
+        // The title is that of the session being read, so nothing may be sent to or answered in
+        // the one that is still on screen. The keyboard has left it already.
+        div()
+            .relative()
+            .size_full()
+            .child(content)
+            .child(
+                div()
+                    .id("held-agents-content")
+                    .absolute()
+                    .inset_0()
+                    .occlude(),
+            )
+            .into_any_element()
+    }
+
+    fn render_content_on_screen(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(session) = self.content_session() {
             session
                 .view
                 .read(cx)
@@ -5229,8 +5453,7 @@ impl AgentsWindow {
         let is_stored = self
             .active_session
             .is_some_and(|id| self.store.read(cx).entry(id).is_some());
-        let holds_start_page = held.is_some_and(|held| held.session.is_none());
-        if is_stored && !holds_start_page {
+        if is_stored && self.content_on_screen().is_none() {
             let page = self.render_unloaded_session(cx).into_any_element();
             return ui::island(page, cx).into_any_element();
         }
@@ -5318,6 +5541,13 @@ impl Render for AgentsWindow {
             .on_action(cx.listener(Self::rename_selected_session))
             .on_action(cx.listener(Self::toggle_review))
             .on_action(cx.listener(Self::stop_turn))
+            .on_key_down(cx.listener(Self::type_ahead))
+            .when(self.session_load.is_some(), |this| {
+                // The Edit menu has Paste, too.
+                this.on_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
+                    this.paste_ahead(window, cx)
+                }))
+            })
             .on_action(cx.listener(|this, _: &ToggleAgentsWindow, window, cx| {
                 this.show_code_window(window, cx)
             }))

@@ -1696,13 +1696,16 @@ impl AgentThread {
         });
     }
 
+    /// Whether a message can have images. An agent that is still starting has not said yet whether
+    /// it takes them.
+    pub(crate) fn may_accept_images(&self) -> bool {
+        self.accepts_images || matches!(self.loading, Some(Loading::First | Loading::Restored))
+    }
+
     /// Adds images to the next message, as a pasted screenshot goes with the
     /// message in the terminal.
     pub fn attach_images(&mut self, images: Vec<Arc<Image>>) {
-        // An agent that is still starting has not said yet whether it takes images. The composer
-        // only has some then when the agent before it did.
-        let is_starting = matches!(self.loading, Some(Loading::First | Loading::Restored));
-        if self.accepts_images || is_starting {
+        if self.may_accept_images() {
             self.pending_images.extend(images);
         }
     }
