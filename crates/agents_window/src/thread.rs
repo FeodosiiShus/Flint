@@ -213,6 +213,8 @@ pub struct ToolEntry {
     pub tool_name: Option<SharedString>,
     /// Why a failed tool did not do its work, when it did not simply go wrong.
     pub failure: Option<ToolFailure>,
+    /// Whether the tool goes on without a turn, as a command the agent runs in the background.
+    pub background: bool,
     /// The line of the file the tool is about, counted from 1.
     pub line: Option<u32>,
     /// The pictures it returned.
@@ -296,8 +298,17 @@ impl ToolEntry {
         refusal.is_some()
     }
 
+    fn note_background_notice(&mut self, text: &str) -> bool {
+        if claude::background_notice(text) {
+            self.background = true;
+            true
+        } else {
+            false
+        }
+    }
+
     fn replace_streamed_output(&mut self, text: &str) {
-        if self.note_refusal(text) {
+        if self.note_background_notice(text) || self.note_refusal(text) {
             return;
         }
         let mut buffer = self.readings.streamed_output.borrow_mut();
@@ -307,7 +318,7 @@ impl ToolEntry {
     }
 
     fn append_streamed_output(&mut self, delta: &str) {
-        if delta.is_empty() || self.note_refusal(delta) {
+        if delta.is_empty() || self.note_background_notice(delta) || self.note_refusal(delta) {
             return;
         }
         let mut buffer = self.readings.streamed_output.borrow_mut();
@@ -2178,6 +2189,37 @@ impl AgentThread {
         self.permissions.is_empty() && !self.elicitations.is_empty()
     }
 
+    /// Whether a command or subagent runs on in the background without a turn.
+    pub fn has_background_work(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| matches!(entry, ThreadEntry::Tool(tool) if tool.background))
+            || self.children.any_running()
+            || self.has_unfinished_subagents()
+    }
+
+    /// What the background work is called, such as the command that runs on.
+    pub fn background_work_label(&self) -> Option<SharedString> {
+        self.entries.iter().find_map(|entry| match entry {
+            ThreadEntry::Tool(tool) if tool.background => Some(match self.harness {
+                Harness::Omp => {
+                    omp::tool_view(tool).map_or_else(|| tool.title.clone(), |view| view.label)
+                }
+                Harness::ClaudeCode | Harness::Codex | Harness::KiroCli => tool.title.clone(),
+            }),
+            _ => None,
+        })
+    }
+
+    /// Whether a turn the agent keeps open waits only on background work.
+    pub fn is_waiting_for_background(&self) -> bool {
+        self.harness == Harness::Omp
+            && self.turn.is_some()
+            && !self.is_stopping()
+            && self.has_background_work()
+            && matches!(self.entries.last(), Some(ThreadEntry::Assistant { .. }))
+    }
+
     pub fn last_turn_failed(&self) -> bool {
         self.last_turn_failed
     }
@@ -2484,7 +2526,21 @@ impl AgentThread {
             Err(_) => true,
         };
         if ended_early {
-            self.cancel_open_tools();
+            self.cancel_open_tools_of_turn();
+        } else {
+            self.entries.update_each(|entry| match entry {
+                ThreadEntry::Tool(tool)
+                    if !tool.background
+                        && matches!(
+                            tool.status,
+                            ToolCallStatus::Pending | ToolCallStatus::InProgress
+                        ) =>
+                {
+                    tool.background = true;
+                    true
+                }
+                _ => false,
+            });
         }
         if was_cancelled {
             let children = self.children.cancel_open_tools();
@@ -3489,6 +3545,9 @@ impl AgentThread {
     fn apply_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
         match update {
             SessionUpdate::AgentMessageChunk(chunk) => {
+                if self.turn.as_ref().is_some_and(|turn| turn.silent) {
+                    return;
+                }
                 if self.kiro.is_some()
                     && let Some(subtask_id) = kiro::tool_subtask_id(chunk.meta.as_ref())
                 {
@@ -3525,6 +3584,9 @@ impl AgentThread {
                 }
             }
             SessionUpdate::AgentThoughtChunk(chunk) => {
+                if self.turn.as_ref().is_some_and(|turn| turn.silent) {
+                    return;
+                }
                 if self.kiro.is_some()
                     && let Some(subtask_id) = kiro::tool_subtask_id(chunk.meta.as_ref())
                 {
@@ -4063,6 +4125,14 @@ impl AgentThread {
         if self.harness == Harness::Omp
             && let Some(raw_output) = &update.fields.raw_output
         {
+            let running = omp::async_running(raw_output);
+            if self
+                .tool(&id)
+                .is_some_and(|tool| tool.background != running)
+                && let Some(tool) = self.entries.tool_mut(&id)
+            {
+                tool.background = running;
+            }
             self.settle_waited_subagents(raw_output);
         }
     }
@@ -4591,6 +4661,13 @@ fn live_token_rate(generating: Duration, tokens: f64) -> Option<f64> {
         .then(|| tokens / generating.as_secs_f64())
 }
 
+fn starts_in_background(raw_input: Option<&Value>) -> bool {
+    raw_input
+        .and_then(|input| input.get("run_in_background"))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
 fn text_of(content: &ContentBlock) -> Option<String> {
     match content {
         ContentBlock::Text(text) => Some(text.text.clone()),
@@ -4639,6 +4716,11 @@ fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> 
             .map(|tool| tool.images.as_slice())
             .unwrap_or_default(),
     );
+    let background = starts_in_background(tool_call.raw_input.as_ref())
+        || tool_call
+            .raw_output
+            .as_ref()
+            .is_some_and(omp::async_running);
     let mut tool = ToolEntry {
         id: tool_call.tool_call_id.0.to_string().into(),
         title: tool_call.title.into(),
@@ -4656,6 +4738,7 @@ fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> 
         raw_input: tool_call.raw_input,
         tool_name,
         failure: tool_failure(tool_call.status, tool_call.meta.as_ref()),
+        background,
         images,
         readings: ToolReadings::default(),
     };
@@ -4684,6 +4767,7 @@ fn new_tool(update: &schema::ToolCallUpdate) -> ToolEntry {
         raw_input: None,
         tool_name: None,
         failure: None,
+        background: false,
         line: None,
         images: Vec::new(),
         readings: ToolReadings::default(),
@@ -4735,6 +4819,9 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
     if let Some(raw_input) = &fields.raw_input {
         tool.raw_input = Some(raw_input.clone());
     }
+    if starts_in_background(tool.raw_input.as_ref()) {
+        tool.background = true;
+    }
     if let Some(name) = tool_name_of(fields.name.as_deref(), update.meta.as_ref()) {
         tool.tool_name = Some(name);
     }
@@ -4773,6 +4860,24 @@ fn apply_tool_output_meta(tool: &mut ToolEntry, meta: Option<&schema::Meta>) {
     }
     if let Some(delta) = data("mcp_output_delta") {
         tool.append_streamed_output(delta);
+    }
+    if let Some(exit) = meta.get("terminal_exit") {
+        if !tool.raw_output.as_ref().is_some_and(omp::async_running) {
+            tool.background = false;
+        }
+        let code_failed = exit
+            .get("exit_code")
+            .and_then(Value::as_i64)
+            .is_some_and(|code| code != 0);
+        let signalled = exit.get("signal").is_some_and(|signal| !signal.is_null());
+        let output_failed = tool
+            .output
+            .as_deref()
+            .is_some_and(|output| claude::exit_failure(output).is_some());
+        if (code_failed || signalled || output_failed) && tool.status != ToolCallStatus::Failed {
+            tool.status = ToolCallStatus::Failed;
+            tool.failure = None;
+        }
     }
 }
 

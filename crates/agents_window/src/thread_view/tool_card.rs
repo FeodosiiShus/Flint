@@ -9,7 +9,7 @@ use util::paths::PathWithPosition;
 
 use super::{
     child_session_view::SubagentState,
-    format::{line_counts, tool_icon},
+    format::{format_duration, line_counts, tool_icon},
     links,
     permission_prompts::{PermissionPrompts, is_in_transcript},
     timeline::{CardPart, EntryKey, Timeline, tool_detail},
@@ -182,6 +182,25 @@ impl Timeline {
             Some(location) => self.render_location(index, location, label, cx),
             None => div().min_w_0().child(label).into_any_element(),
         };
+        let background_time = tool
+            .background
+            .then(|| {
+                let key = EntryKey::Tool(tool.id.clone());
+                let elapsed = self
+                    .clocks
+                    .running_for(&key, cx.background_executor().now());
+                (elapsed.as_secs() > 0).then(|| {
+                    div()
+                        .flex_none()
+                        .debug_selector(move || format!("thread-tool-background-time-{index}"))
+                        .child(
+                            Label::new(format_duration(elapsed))
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder),
+                        )
+                })
+            })
+            .flatten();
         h_flex()
             .id(SharedString::from(format!("tool-{}", tool.id)))
             .debug_selector(move || format!("thread-tool-header-{index}"))
@@ -214,6 +233,7 @@ impl Timeline {
             .child(label)
             .child(div().flex_1())
             .children(detail)
+            .children(background_time)
             .children(counts)
             .when(needs_answer, |this| {
                 this.child(
@@ -271,6 +291,12 @@ impl Timeline {
     }
 
     pub(super) fn tool_status_icon(&self, tool: &ToolEntry, cx: &App) -> AnyElement {
+        if tool.background && tool.status != ToolCallStatus::Failed {
+            return self
+                .pulses
+                .icon(tool_icon(tool.kind), IconSize::Small, Color::Muted, cx)
+                .into_any_element();
+        }
         match tool.status {
             ToolCallStatus::Pending | ToolCallStatus::InProgress => self
                 .pulses

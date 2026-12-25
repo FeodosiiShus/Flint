@@ -892,6 +892,7 @@ impl Element for Conversation {
 pub(crate) fn needs_ticks(thread: &AgentThread) -> bool {
     matches!(thread.status, ThreadStatus::Working { .. })
         || thread.children.any_running()
+        || thread.has_background_work()
         || thread
             .entries
             .iter()

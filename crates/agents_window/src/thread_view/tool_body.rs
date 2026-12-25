@@ -110,13 +110,17 @@ fn summarize(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
 fn failure_reason(look: ToolLook, tool: &ToolEntry) -> Option<SharedString> {
     let output = shown_output(tool)?;
     let cleaned = (look == ToolLook::Kiro).then(|| clean_kiro_command_output(output));
-    let reason = cleaned
-        .as_deref()
-        .unwrap_or(output)
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with("```"))?;
-    Some(cut_to(reason.to_string(), MAX_REASON_CHARS).into())
+    let output = cleaned.as_deref().unwrap_or(output);
+    let reason = crate::thread::claude::exit_failure(output)
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            output
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty() && !line.starts_with("```"))
+                .map(ToOwned::to_owned)
+        })?;
+    Some(cut_to(reason, MAX_REASON_CHARS).into())
 }
 
 fn summary_in(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
@@ -539,6 +543,9 @@ impl CachedTool {
         } else {
             started_subagents_summary(&subagents)
         };
+        if tool.background {
+            summary.detail = Some("Running in the background".into());
+        }
         summary.label = one_line(summary.label);
         Self {
             version,

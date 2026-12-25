@@ -20,7 +20,7 @@ use crate::{
     inspector::file_icon,
     text_style::{AgentText, text_field},
     thread::{
-        PlanItem, ThreadStatus,
+        PlanItem, ThreadEntry, ThreadStatus,
         message_queue::{QueuedMessageId, UserMessage},
     },
 };
@@ -72,6 +72,7 @@ impl ComposerArea {
     pub(super) fn render_activity_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let queued = self.queued_rows(cx);
         let sections = [
+            self.render_background(cx),
             self.render_plan(cx),
             self.render_subagents(cx),
             self.render_edits(cx),
@@ -183,6 +184,70 @@ impl ComposerArea {
                 }
                 cx.notify();
             }))
+    }
+
+    fn render_background(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let thread = self.thread.read(cx);
+        let count = thread
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry, ThreadEntry::Tool(tool) if tool.background))
+            .count();
+        if count == 0 {
+            return None;
+        }
+        let title = match count {
+            1 => "1 command runs in the background".to_string(),
+            count => format!("{count} commands run in the background"),
+        };
+        let name = thread.background_work_label();
+        let stop = thread.can_stop_background_work().then(|| {
+            named(
+                "thread-background-stop",
+                Button::new("thread-background-stop", "Stop")
+                    .size(ButtonSize::Compact)
+                    .label_size(LabelSize::Small)
+                    .tooltip(Tooltip::text("Stop Background Work"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.thread
+                            .update(cx, |thread, cx| thread.stop_background_work(cx));
+                    })),
+            )
+        });
+        Some(
+            v_flex()
+                .debug_selector(|| "thread-background".into())
+                .w_full()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .px_2()
+                        .py_1p5()
+                        .gap_2()
+                        .child(
+                            Icon::new(IconName::ToolTerminal)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "thread-background-label".into())
+                                .min_w_0()
+                                .child(Label::new(title).size(LabelSize::Small).truncate()),
+                        )
+                        .children(name.map(|name| {
+                            Label::new(name)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate()
+                        }))
+                        .child(div().flex_1())
+                        .children(stop),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_plan(&self, cx: &Context<Self>) -> Option<AnyElement> {

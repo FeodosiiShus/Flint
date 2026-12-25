@@ -176,6 +176,21 @@ pub(super) fn applied_in_part(tool: &ToolEntry) -> bool {
     tool.tool_name.as_deref() == Some("edit") && string_at(details, "rejected").is_some()
 }
 
+/// Whether omp's async job in `raw_output` still runs.
+pub(super) fn async_running(raw_output: &Value) -> bool {
+    let Some(details) = raw_output.get("details") else {
+        return false;
+    };
+    let Some(state) = details
+        .get("async")
+        .filter(|value| !value.is_null())
+        .map(|async_details| string_at(Some(async_details), "state"))
+    else {
+        return false;
+    };
+    !matches!(state, Some("completed" | "failed" | "cancelled"))
+}
+
 fn started_job(tool: &ToolEntry, job: &str) -> bool {
     let Some(started) = tool
         .raw_output
@@ -202,6 +217,22 @@ impl AgentThread {
         self.entries
             .iter()
             .any(|entry| matches!(entry, ThreadEntry::Tool(tool) if started_job(tool, job)))
+    }
+
+    pub(super) fn settle_reported_job(&mut self, report: &str) {
+        let Some((job, _)) = report
+            .strip_prefix("Background job ")
+            .and_then(|report| report.split_once(' '))
+        else {
+            return;
+        };
+        self.entries.update_each(|entry| match entry {
+            ThreadEntry::Tool(tool) if tool.background && started_job(tool, job) => {
+                tool.background = false;
+                true
+            }
+            _ => false,
+        });
     }
 }
 

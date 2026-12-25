@@ -469,6 +469,132 @@ fn a_running_omp_subagent_never_shows_zero_seconds() {
 }
 
 #[test]
+fn a_background_command_shows_in_its_row_and_above_the_message_field() {
+    run(0..1, async |cx| {
+        let mut window = working(Harness::Omp, cx).await;
+        update(
+            &window,
+            json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_A", "name": "bash",
+                "title": "$ sleep 47", "kind": "execute", "status": "in_progress",
+                "rawInput": {"command": "sleep 47"}}),
+        );
+        update(
+            &window,
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_A",
+                "status": "completed",
+                "rawOutput": {"details": {"async": {"state": "running", "jobId": "sleep-1",
+                    "type": "bash"}}}}),
+        );
+        settle(&mut window);
+        let frame = Frame::take(&mut window.cx);
+        assert!(
+            frame
+                .text_in("thread-tool-header-1")
+                .contains("Runninginthebackground"),
+            "{}",
+            frame.text_in("thread-tool-header-1")
+        );
+        assert!(
+            frame
+                .text_in("thread-background")
+                .contains("1commandrunsinthebackground"),
+            "{}",
+            frame.text_in("thread-background")
+        );
+        window.cx.executor().advance_clock(Duration::from_secs(5));
+        window.cx.run_until_parked();
+        window.draw();
+        let frame = Frame::take(&mut window.cx);
+        let time = frame.text_in("thread-tool-background-time-1");
+        assert!(
+            time.ends_with('s') && time.len() > 1,
+            "the row shows how long the command runs in the background: {time:?}"
+        );
+
+        end_turn(&window.launcher.agent());
+        settle(&mut window);
+        let frame = Frame::take(&mut window.cx);
+        assert!(frame.place("thread-background-stop").is_some());
+        click(&mut window.cx, "thread-background-stop");
+        window.cx.run_until_parked();
+        assert_eq!(
+            requests(&window.launcher, "session/prompt")
+                .last()
+                .map(|prompt| prompt["prompt"][0]["text"].clone()),
+            Some(json!("/jobs kill all"))
+        );
+        end_turn(&window.launcher.agent());
+        settle(&mut window);
+        let frame = Frame::take(&mut window.cx);
+        assert_eq!(frame.place("thread-background"), None);
+        assert!(frame.text_in("thread-tool-header-1").contains("Stopped"));
+    });
+}
+
+#[test]
+fn background_work_without_a_way_to_stop_shows_no_stop_button() {
+    run(0..1, async |cx| {
+        let mut window = working(Harness::Codex, cx).await;
+        update(
+            &window,
+            json!({"sessionUpdate": "tool_call", "toolCallId": "exec-1",
+                "title": "sleep 60", "kind": "execute", "status": "in_progress",
+                "rawInput": {"command": "sleep 60"}}),
+        );
+        end_turn(&window.launcher.agent());
+        settle(&mut window);
+        let frame = Frame::take(&mut window.cx);
+        assert!(
+            frame
+                .text_in("thread-tool-header-1")
+                .contains("Runninginthebackground"),
+            "{}",
+            frame.text_in("thread-tool-header-1")
+        );
+        assert!(
+            frame
+                .text_in("thread-background")
+                .contains("1commandrunsinthebackground"),
+            "{}",
+            frame.text_in("thread-background")
+        );
+        assert_eq!(frame.place("thread-background-stop"), None);
+    });
+}
+
+#[test]
+fn a_next_answer_that_waits_for_a_background_command_says_so() {
+    run(0..1, async |cx| {
+        let mut window = working(Harness::Omp, cx).await;
+        update(
+            &window,
+            json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_A", "name": "bash",
+                "title": "$ sleep 47", "kind": "execute", "status": "in_progress",
+                "rawInput": {"command": "sleep 47"}}),
+        );
+        update(
+            &window,
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_A",
+                "status": "completed",
+                "rawOutput": {"details": {"async": {"state": "running", "jobId": "sleep-1",
+                    "type": "bash"}}}}),
+        );
+        end_turn(&window.launcher.agent());
+        settle(&mut window);
+        window.press("f i n e enter");
+        window.cx.run_until_parked();
+        say(&window.launcher.agent(), "s", "agent_message_chunk", "fine");
+        settle(&mut window);
+        let frame = Frame::take(&mut window.cx);
+        let line = frame.text_in("thread-generating");
+        assert!(line.contains("Waitingforabackgroundcommand"), "{line}");
+        assert!(line.contains("sleep47"), "{line}");
+        end_turn(&window.launcher.agent());
+        settle(&mut window);
+    });
+}
+
+#[test]
 fn an_opened_thought_shows_its_text_at_once() {
     run(SEEDS, async |cx| {
         let mut window = working(Harness::ClaudeCode, cx).await;

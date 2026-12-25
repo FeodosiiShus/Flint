@@ -8,17 +8,20 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use agent_client_protocol_schema::v1::{self as schema, AGENT_METHOD_NAMES, ContentBlock};
-use gpui::{Context, SharedString, Task};
+use base64::Engine as _;
+use gpui::{Context, Image, ImageFormat, SharedString, Task};
 use serde_json::Value;
 use util::ResultExt as _;
 
 use super::{
     AgentThread, SessionChange, SessionCost, ThreadEntry, ThreadEvent, ThreadOption, ThreadStatus,
-    ToolCallStatus, TranscriptState, UNTITLED,
+    ToolCallStatus, ToolFailure, TranscriptState, UNTITLED,
     claude::{self, ReplayedText, WorkSign},
     elicitation::{Elicitation, ElicitationResponse},
     live_token_rate,
@@ -316,6 +319,8 @@ pub(super) struct RunningTurn {
     has_started: bool,
     /// Sends the `session/cancel` that waits for the agent to start.
     held_cancel: Option<Task<()>>,
+    /// A command Flint sends for its own sake, whose reply is not the agent's answer.
+    pub(super) silent: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,6 +349,17 @@ fn send_cancel(connection: &acp::AcpConnection, session_id: schema::SessionId) {
         .log_err();
 }
 
+fn user_image(content: &ContentBlock) -> Option<Arc<Image>> {
+    let ContentBlock::Image(image) = content else {
+        return None;
+    };
+    let format = ImageFormat::from_mime_type(&image.mime_type)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(image.data.as_bytes())
+        .log_err()?;
+    Some(Arc::new(Image::from_bytes(format, bytes)))
+}
+
 impl RunningTurn {
     pub(super) fn new(cost: Option<&SessionCost>, messages: MidTurnMessages) -> Self {
         Self {
@@ -360,6 +376,7 @@ impl RunningTurn {
             unprompted: None,
             has_started: false,
             held_cancel: None,
+            silent: false,
         }
     }
 
@@ -866,8 +883,30 @@ impl AgentThread {
         if is_background_report {
             if let Some(text) = text_of(&chunk.content) {
                 self.settle_reported_subagents(&text);
+                self.settle_reported_job(&text);
                 self.push_notice(text.trim().to_string(), false);
             }
+            return;
+        }
+        if let Some(image) = user_image(&chunk.content) {
+            if self.continues_reported_message(&id) {
+                if let Some(ThreadEntry::User { .. }) = self.entries.last() {
+                    let index = self.entries.len().saturating_sub(1);
+                    let mut images = self
+                        .entries
+                        .user_images(index)
+                        .map(<[_]>::to_vec)
+                        .unwrap_or_default();
+                    images.push(image);
+                    self.entries.set_user_images(index, images);
+                }
+            } else {
+                self.reported_message = Some((self.entries.len(), id));
+                self.push_user_entry("");
+                let index = self.entries.len().saturating_sub(1);
+                self.entries.set_user_images(index, vec![image]);
+            }
+            self.note_kiro_user_message(chunk.meta.as_ref(), None);
             return;
         }
         if let Some(text) = text_of(&chunk.content) {
@@ -926,6 +965,101 @@ impl AgentThread {
             }
         });
         self.changed_files_are_stale = true;
+    }
+
+    /// Marks what still runs of this turn as cancelled, leaving background work alone.
+    pub(super) fn cancel_open_tools_of_turn(&mut self) {
+        self.stopped_on_restore.clear();
+        self.entries.update_each(|entry| match entry {
+            ThreadEntry::Tool(tool) if !tool.background => tool.cancel_if_open(),
+            _ => false,
+        });
+        self.changed_files_are_stale = true;
+    }
+
+    /// Whether Flint can stop the background work, which omp's `/jobs kill all` does.
+    pub fn can_stop_background_work(&self) -> bool {
+        self.harness == Harness::Omp
+            && self.has_background_work()
+            && !self.omp.in_terminal
+            && self.turn.is_none()
+            && self.loading.is_none()
+            && self.connection.is_some()
+            && self.session_id.is_some()
+    }
+
+    /// Stops the background work without ending the conversation.
+    pub fn stop_background_work(&mut self, cx: &mut Context<Self>) {
+        if !self.can_stop_background_work() {
+            return;
+        }
+        let (Some(connection), Some(session_id)) = (
+            self.connection.as_ref().map(Rc::downgrade),
+            self.session_id.clone(),
+        ) else {
+            return;
+        };
+        let mut turn = RunningTurn::new(self.cost.as_ref(), MidTurnMessages::Wait);
+        turn.silent = true;
+        self.turn = Some(turn);
+        self.sent_messages.push(SentMessage {
+            text: "/jobs kill all".into(),
+            entry: None,
+        });
+        self.settle_status(cx);
+        self._turn = cx.spawn(async move |this, cx| {
+            let result = match connection.upgrade() {
+                Some(connection) => {
+                    connection
+                        .request::<_, Value>(
+                            AGENT_METHOD_NAMES.session_prompt,
+                            serde_json::json!({
+                                "sessionId": session_id.0.as_ref(),
+                                "prompt": [{"type": "text", "text": "/jobs kill all"}],
+                            }),
+                        )
+                        .await
+                }
+                None => Err(anyhow::anyhow!("The agent stopped.")),
+            };
+            this.update(cx, |this, cx| {
+                let was_stopped = this.turn.take().is_some_and(|turn| turn.is_stopping());
+                this.sent_messages.clear();
+                if !was_stopped {
+                    match result {
+                        Ok(_) => {
+                            this.entries.update_each(|entry| match entry {
+                                ThreadEntry::Tool(tool) if tool.background => {
+                                    tool.background = false;
+                                    if tool.status != ToolCallStatus::Failed {
+                                        tool.status = ToolCallStatus::Failed;
+                                    }
+                                    tool.failure = Some(ToolFailure::Cancelled);
+                                    true
+                                }
+                                _ => false,
+                            });
+                            this.changed_files_are_stale = true;
+                        }
+                        Err(error) => {
+                            if this.is_agent_gone() {
+                                log::info!("the agent did not stop its background work: {error:#}");
+                            } else {
+                                this.push_notice(
+                                    format!("Could not stop the background work: {error:#}"),
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                }
+                this.publish(cx);
+                this.settle_status(cx);
+                this.run_waiting_work(cx);
+                cx.notify();
+            })
+            .log_err();
+        });
     }
 
     fn stop_unfinished_tools(&mut self) {
@@ -1100,7 +1234,7 @@ impl AgentThread {
         } else {
             send_cancel(&connection, session_id);
         }
-        self.cancel_open_tools();
+        self.cancel_open_tools_of_turn();
         let children = self.children.cancel_open_tools();
         self.note_child_updates(children);
         if let Some(turn) = &mut self.turn {

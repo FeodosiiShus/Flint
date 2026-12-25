@@ -436,6 +436,7 @@ mod tests {
             raw_input: None,
             tool_name: Some("task".into()),
             failure: None,
+            background: false,
             line: None,
             images: Vec::new(),
             readings: Default::default(),

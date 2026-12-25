@@ -473,6 +473,10 @@ impl Timeline {
             return;
         };
         let now = cx.background_executor().now();
+        if tool.background {
+            self.clocks
+                .running_for(&EntryKey::Tool(tool.id.clone()), now);
+        }
         for subagent in tool
             .reading(ToolEntry::subagents)
             .iter()
@@ -723,6 +727,7 @@ impl Timeline {
     pub(super) fn tick(&mut self, cx: &mut Context<Self>) {
         let thread = self.thread.read(cx);
         let has_clock = thread.children.any_running()
+            || thread.has_background_work()
             || thread
                 .shown_entries()
                 .iter()

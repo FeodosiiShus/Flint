@@ -17,7 +17,7 @@ use crate::{
     },
     harness::Harness,
     thread::{
-        AgentThread, StartOptions, SubagentStatus, ThreadEntry, ThreadStatus,
+        AgentThread, StartOptions, SubagentStatus, ThreadEntry, ThreadStatus, ToolFailure,
         elicitation::{ElicitationResponse, FieldInput},
     },
 };
@@ -503,6 +503,7 @@ fn read_ranges_and_answers() {
         raw_input: Some(json!({"html": "<form></form>"})),
         tool_name: Some("ask".into()),
         failure: None,
+        background: false,
         line: None,
         images: Vec::new(),
         readings: Default::default(),
@@ -1502,6 +1503,7 @@ fn omp_tool(
         raw_input: Some(input),
         tool_name: Some(name.to_string().into()),
         failure: None,
+        background: false,
         line: None,
         images: Vec::new(),
         readings: Default::default(),
@@ -3094,6 +3096,7 @@ fn omp_subagents_prefer_assignments_and_format_recent_tools() {
             ],
         }})),
         failure: None,
+        background: false,
         line: None,
         images: Vec::new(),
         readings: Default::default(),
@@ -8526,6 +8529,232 @@ async fn omp_reports_on_background_jobs_are_not_the_users_words(cx: &mut TestApp
             entry,
             ThreadEntry::Notice { text, is_error: false }
                 if text == "Background job sleep-4 finished after 15.0s: sleep 15"
+        )));
+    });
+}
+
+#[gpui::test]
+async fn omp_background_command_survives_stop_and_waits_before_the_next_answer(
+    cx: &mut TestAppContext,
+) {
+    let first_prompt = Arc::new(Mutex::new(None::<Value>));
+    let second_prompt = Arc::new(Mutex::new(None::<Value>));
+    let launcher = omp_agent({
+        let first = first_prompt.clone();
+        let second = second_prompt.clone();
+        move |message, agent| {
+            let session = session_id();
+            match method(message) {
+                Some("session/prompt") => {
+                    let text = message["params"]["prompt"][0]["text"]
+                        .as_str()
+                        .unwrap_or_default();
+                    if text == "run sleep 47" {
+                        *first.lock() = Some(message["id"].clone());
+                        agent.update(
+                            &session,
+                            json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_A",
+                                "name": "bash", "title": "$ sleep 47", "kind": "execute",
+                                "status": "in_progress",
+                                "rawInput": {"command": "sleep 47"}}),
+                        );
+                    } else if text == "say only the word fine" {
+                        *second.lock() = Some(message["id"].clone());
+                        agent.update(
+                            &session,
+                            json!({"sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": "fine"}}),
+                        );
+                    }
+                }
+                Some("session/cancel") => {
+                    agent.update(
+                        &session,
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_A",
+                            "_meta": {"terminal_exit": {"terminal_id": "T",
+                                "exit_code": null, "signal": null}}}),
+                    );
+                    if let Some(id) = first.lock().take() {
+                        agent.respond(&id, json!({"stopReason": "cancelled"}));
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("run sleep 47".into(), cx));
+    cx.run_until_parked();
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_A",
+            "status": "completed",
+            "rawOutput": {
+                "content": [{"type": "text", "text":
+                    "[backgrounded as sleep-1 (incoming message), deadline 60s total; result arrives as follow-up; never poll]"}],
+                "details": {"async": {"state": "running", "jobId": "sleep-1",
+                    "type": "bash"}}}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tool = thread.tool("toolu_A").expect("the command");
+        assert_eq!(tool.status, ToolCallStatus::Completed);
+        assert!(tool.background, "the command runs in the background");
+        assert!(thread.has_background_work());
+        assert!(
+            thread
+                .background_work_label()
+                .is_some_and(|label| label.contains("sleep 47"))
+        );
+    });
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        let tool = thread.tool("toolu_A").expect("the command");
+        assert_eq!(tool.status, ToolCallStatus::Completed);
+        assert!(tool.background, "Stop ends only the answer");
+        assert!(thread.has_background_work());
+        assert!(
+            thread
+                .background_work_label()
+                .is_some_and(|label| label.contains("sleep 47")),
+            "the thread names the command that runs on"
+        );
+    });
+    thread.update(cx, |thread, cx| {
+        thread.send("say only the word fine".into(), cx)
+    });
+    cx.run_until_parked();
+    assert!(second_prompt.lock().is_some());
+    thread.read_with(cx, |thread, _| {
+        assert!(matches!(thread.status, ThreadStatus::Working { .. }));
+        assert!(thread.is_waiting_for_background());
+        assert!(
+            thread
+                .background_work_label()
+                .is_some_and(|label| label.contains("sleep 47")),
+            "the answer waits for the command"
+        );
+    });
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_A",
+            "status": "in_progress",
+            "rawOutput": {
+                "content": [{"type": "text", "text": ""}],
+                "details": {"async": {"state": "running", "jobId": "sleep-1",
+                    "type": "bash"}}}}),
+    );
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_A",
+            "status": "completed",
+            "rawOutput": {
+                "content": [{"type": "text",
+                    "text": "(no output, exit code 0)\n\n[took 47.05s]"}],
+                "details": {"timeoutSeconds": 60, "wallTimeMs": 47046.6}}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tool = thread.tool("toolu_A").expect("the command");
+        assert!(!tool.background);
+        assert!(!thread.has_background_work());
+    });
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "user_message_chunk",
+            "content": {"type": "text",
+                "text": "Background job sleep-1 finished after 47.0s: sleep 47"}}),
+    );
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text",
+                "text": "The `sleep 47` job finished with exit code 0 after 47.05s."}}),
+    );
+    cx.run_until_parked();
+    let id = second_prompt.lock().take().expect("the second prompt");
+    launcher
+        .agent()
+        .respond(&id, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(!thread.has_background_work());
+        assert!(!thread.is_waiting_for_background());
+    });
+}
+
+#[gpui::test]
+async fn stopping_omp_background_work_sends_jobs_kill_all(cx: &mut TestAppContext) {
+    let prompt_id = Arc::new(Mutex::new(None::<Value>));
+    let launcher = omp_agent({
+        let prompt_id = prompt_id.clone();
+        move |message, agent| {
+            let session = session_id();
+            match method(message) {
+                Some("session/prompt") => {
+                    let text = message["params"]["prompt"][0]["text"]
+                        .as_str()
+                        .unwrap_or_default();
+                    if text == "run sleep 47" {
+                        *prompt_id.lock() = Some(message["id"].clone());
+                        agent.update(
+                            &session,
+                            json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_A",
+                                "name": "bash", "title": "$ sleep 47", "kind": "execute",
+                                "status": "in_progress",
+                                "rawInput": {"command": "sleep 47"}}),
+                        );
+                    } else if text == "/jobs kill all" {
+                        agent.update(
+                            &session,
+                            json!({"sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": "Cancelled 1 background job."}}),
+                        );
+                        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+                    }
+                }
+                Some("session/cancel") => {
+                    if let Some(id) = prompt_id.lock().take() {
+                        agent.respond(&id, json!({"stopReason": "cancelled"}));
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("run sleep 47".into(), cx));
+    cx.run_until_parked();
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_A",
+            "status": "completed",
+            "rawOutput": {"details": {"async": {"state": "running", "jobId": "sleep-1",
+                "type": "bash"}}}}),
+    );
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(thread.has_background_work());
+        assert!(thread.can_stop_background_work());
+    });
+    thread.update(cx, |thread, cx| thread.stop_background_work(cx));
+    cx.run_until_parked();
+    assert_eq!(prompt_texts(&launcher), ["run sleep 47", "/jobs kill all"]);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(!thread.has_background_work());
+        let tool = thread.tool("toolu_A").expect("the command");
+        assert_eq!(tool.status, ToolCallStatus::Failed);
+        assert_eq!(tool.failure, Some(ToolFailure::Cancelled));
+        assert!(!thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Assistant { text, .. } if text.contains("Cancelled")
         )));
     });
 }

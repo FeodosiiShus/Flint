@@ -629,6 +629,77 @@ async fn a_reopened_claude_conversation_shows_only_what_the_user_typed(cx: &mut 
 }
 
 #[gpui::test]
+async fn a_reopened_claude_conversation_keeps_the_pictures_the_user_sent(cx: &mut TestAppContext) {
+    let launcher = listing_agent(|message, agent| {
+        let session = message["params"]["sessionId"].as_str().unwrap();
+        for chunk in [
+            json!({"sessionUpdate": "user_message_chunk", "messageId": "m1",
+                "content": {"type": "text", "text": "Which colour is this image? One word."}}),
+            json!({"sessionUpdate": "user_message_chunk", "messageId": "m1",
+                "content": {"type": "image", "mimeType": "image/png",
+                    "data": "iVBORw0KGgo="}}),
+        ] {
+            agent.update(session, chunk);
+        }
+        agent.respond(&message["id"], json!({}));
+    });
+    let thread = start(Harness::ClaudeCode, &launcher, None, cx);
+    cx.run_until_parked();
+    let session = PastSession {
+        id: "old-1".into(),
+        cwd: PathBuf::from("/code/app"),
+        title: None,
+        updated_at: None,
+    };
+    thread.update(cx, |thread, cx| thread.resume_session(session, cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            root_entries(thread),
+            ["user: Which colour is this image? One word."]
+        );
+        let images = thread
+            .entries
+            .user_images(0)
+            .expect("the picture came along");
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].format, ImageFormat::Png);
+        assert_eq!(
+            images[0].bytes,
+            [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+        );
+    });
+}
+
+#[gpui::test]
+async fn a_reopened_picture_without_text_is_a_message(cx: &mut TestAppContext) {
+    let launcher = listing_agent(|message, agent| {
+        let session = message["params"]["sessionId"].as_str().unwrap();
+        agent.update(
+            session,
+            json!({"sessionUpdate": "user_message_chunk", "messageId": "m1",
+                "content": {"type": "image", "mimeType": "image/png",
+                    "data": "iVBORw0KGgo="}}),
+        );
+        agent.respond(&message["id"], json!({}));
+    });
+    let thread = start(Harness::ClaudeCode, &launcher, None, cx);
+    cx.run_until_parked();
+    let session = PastSession {
+        id: "old-1".into(),
+        cwd: PathBuf::from("/code/app"),
+        title: None,
+        updated_at: None,
+    };
+    thread.update(cx, |thread, cx| thread.resume_session(session, cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(root_entries(thread), ["user: "]);
+        assert_eq!(thread.entries.user_images(0).map(<[_]>::len), Some(1));
+    });
+}
+
+#[gpui::test]
 async fn a_reopened_subagent_has_no_duration(cx: &mut TestAppContext) {
     let launcher = listing_agent(|message, agent| {
         let session = message["params"]["sessionId"].as_str().unwrap();
@@ -2006,6 +2077,208 @@ async fn legacy_modes_use_session_set_mode_before_the_prompt(cx: &mut TestAppCon
     );
     thread.read_with(cx, |thread, _| {
         assert_eq!(mode_value(thread).as_deref(), Some("agent-full-access"));
+    });
+}
+
+fn an_agent_that_keeps_its_prompts_open(
+    adapter: Adapter,
+) -> (Arc<FakeLauncher>, Arc<Mutex<Option<Value>>>) {
+    let prompt_id = Arc::new(Mutex::new(None));
+    let stored = prompt_id.clone();
+    let launcher = replaying_agent(adapter, Vec::new(), move |message, _| {
+        if method(message) == Some("session/prompt") {
+            *stored.lock() = Some(message["id"].clone());
+            return true;
+        }
+        false
+    });
+    (launcher, prompt_id)
+}
+
+#[gpui::test]
+async fn a_claude_background_command_keeps_running_until_its_exit_arrives(cx: &mut TestAppContext) {
+    let (launcher, prompt_id) = an_agent_that_keeps_its_prompts_open(adapter(CLAUDE_SESSION));
+    let thread = start(Harness::ClaudeCode, &launcher, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("run it".into(), cx));
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1",
+            "rawInput": {"command": "echo start; sleep 15; echo woke",
+                "run_in_background": true}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tool = thread.tool("toolu_1").expect("the command");
+        assert!(tool.background);
+        assert_eq!(tool.output, None);
+        assert!(thread.has_background_work());
+        assert!(!thread.can_stop_background_work());
+    });
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1",
+            "_meta": {"terminal_output_delta": {"terminal_id": "toolu_1", "data":
+                "Command running in background with ID: b9x. Output is being written to: \
+                 /private/tmp/tasks/b9x.output. You will be notified when it completes. \
+                 To check interim output, use Read on that file path."}}}),
+    );
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1",
+            "status": "completed", "_meta": {"claudeCode": {"toolName": "Bash"}}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tool = thread.tool("toolu_1").expect("the command");
+        assert_eq!(tool.status, ToolCallStatus::Completed);
+        assert!(tool.background);
+        assert_eq!(
+            tool.output, None,
+            "the notice with the output's path is not the command's output"
+        );
+    });
+    let id = prompt_id.lock().take().expect("the prompt");
+    agent.respond(&id, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(thread.has_background_work());
+        assert!(thread.tool("toolu_1").expect("the command").background);
+    });
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1",
+            "_meta": {"terminal_output": {"terminal_id": "toolu_1",
+                "data": "start\nwoke\n\n[exited with code 0]\n"}}}),
+    );
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1",
+            "_meta": {"terminal_exit": {"terminal_id": "toolu_1", "exit_code": null,
+                "signal": null}}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tool = thread.tool("toolu_1").expect("the command");
+        assert_eq!(tool.status, ToolCallStatus::Completed);
+        assert_eq!(
+            tool.output.as_deref(),
+            Some("start\nwoke\n\n[exited with code 0]\n")
+        );
+        assert!(!tool.background);
+        assert!(!thread.has_background_work());
+    });
+}
+
+#[gpui::test]
+async fn a_claude_background_command_that_fails_shows_failed(cx: &mut TestAppContext) {
+    for output in [
+        "start\nwoke\n\n[exited with code 3]\n",
+        "start\n\n[killed]\n",
+    ] {
+        let (launcher, prompt_id) = an_agent_that_keeps_its_prompts_open(adapter(CLAUDE_SESSION));
+        let thread = start(Harness::ClaudeCode, &launcher, None, cx);
+        cx.run_until_parked();
+        thread.update(cx, |thread, cx| thread.send("run it".into(), cx));
+        cx.run_until_parked();
+        let agent = launcher.agent();
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1",
+                "rawInput": {"command": "false", "run_in_background": true}}),
+        );
+        let id = prompt_id.lock().take().expect("the prompt");
+        agent.respond(&id, json!({"stopReason": "end_turn"}));
+        cx.run_until_parked();
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1",
+                "_meta": {"terminal_output": {"terminal_id": "toolu_1", "data": output}}}),
+        );
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1",
+                "_meta": {"terminal_exit": {"terminal_id": "toolu_1", "exit_code": null,
+                    "signal": null}}}),
+        );
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            let tool = thread.tool("toolu_1").expect("the command");
+            assert_eq!(tool.status, ToolCallStatus::Failed, "{output:?}");
+            assert_eq!(tool.failure, None, "{output:?}");
+            assert_eq!(tool.output.as_deref(), Some(output));
+            assert!(!tool.background);
+            assert!(!thread.has_background_work());
+        });
+    }
+}
+
+#[gpui::test]
+async fn a_codex_command_still_open_at_the_end_of_a_turn_runs_in_the_background(
+    cx: &mut TestAppContext,
+) {
+    let (launcher, prompt_id) = an_agent_that_keeps_its_prompts_open(adapter(CODEX_SESSION));
+    let thread = start(Harness::Codex, &launcher, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("sleep 60".into(), cx));
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "exec-1", "title": "sleep 60",
+            "kind": "execute", "status": "in_progress", "rawInput": {"command": "sleep 60"}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tool = thread.tool("exec-1").expect("the command");
+        assert!(!tool.background, "it runs in the turn");
+        assert_eq!(tool.status, ToolCallStatus::InProgress);
+    });
+    let id = prompt_id.lock().take().expect("the prompt");
+    agent.respond(&id, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        let tool = thread.tool("exec-1").expect("the command");
+        assert!(tool.background);
+        assert_eq!(tool.status, ToolCallStatus::InProgress);
+        assert!(thread.has_background_work());
+        assert!(!thread.can_stop_background_work());
+    });
+    thread.update(cx, |thread, cx| thread.send("next".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/prompt").len(), 2);
+    let id = prompt_id.lock().take().expect("the second prompt");
+    agent.respond(&id, json!({"stopReason": "cancelled"}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        let tool = thread.tool("exec-1").expect("the command");
+        assert_eq!(tool.status, ToolCallStatus::InProgress);
+        assert!(tool.background);
+    });
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "exec-1",
+            "_meta": {"terminal_output_delta": {"data": "woke\n", "terminal_id": "exec-1"}}}),
+    );
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "exec-1",
+            "name": "exec_command", "status": "completed",
+            "_meta": {"terminal_exit": {"exit_code": 0, "signal": null,
+                "terminal_id": "exec-1"}}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tool = thread.tool("exec-1").expect("the command");
+        assert_eq!(tool.status, ToolCallStatus::Completed);
+        assert_eq!(tool.output.as_deref(), Some("woke\n"));
+        assert!(!tool.background);
+        assert!(!thread.has_background_work());
     });
 }
 
