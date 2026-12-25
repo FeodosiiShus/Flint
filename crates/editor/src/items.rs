@@ -714,6 +714,9 @@ impl Item for Editor {
                     .into_owned()
                     .into(),
             )
+        } else if let Some(file) = self.unopened_file(cx) {
+            let path = file.abs_path.compact();
+            Some(format!("{} (could not be opened)", path.to_string_lossy()).into())
         } else {
             let title = multi_buffer.title(cx);
             (!title.is_empty()).then(|| title.to_string().into())
@@ -725,11 +728,14 @@ impl Item for Editor {
             path.to_string().into()
         } else {
             // Use the same logic as the displayed title for consistency
-            self.buffer.read(cx).title(cx).to_string().into()
+            self.title(cx).to_string().into()
         }
     }
 
     fn suggested_filename(&self, cx: &App) -> SharedString {
+        if let Some(file) = self.unopened_file(cx) {
+            return file.name().into_owned().into();
+        }
         let multi_buffer = self.buffer.read(cx);
         let title = multi_buffer.title(cx);
         if let Some(buffer) = multi_buffer.as_singleton() {
@@ -746,6 +752,10 @@ impl Item for Editor {
         }
 
         title.to_string().into()
+    }
+
+    fn suggested_folder(&self, cx: &App) -> Option<PathBuf> {
+        Some(self.unopened_file(cx)?.abs_path.parent()?.to_path_buf())
     }
 
     fn tab_icon(&self, _: &Window, cx: &App) -> Option<Icon> {
@@ -1372,6 +1382,7 @@ impl SerializableItem for Editor {
                 });
 
                 window.spawn(cx, async move |cx| {
+                    let mut unopened_file = None;
                     let buffer = match opened_buffer {
                         Some(opened_buffer) => opened_buffer
                             .await
@@ -1404,10 +1415,16 @@ impl SerializableItem for Editor {
                             log::error!("Showing unsaved edits without their file: {error:#}");
                             let buffer =
                                 create_untitled_buffer(&project, contents, language, cx).await?;
+                            let file = UnopenedFile {
+                                abs_path,
+                                mtime,
+                                saved_digest,
+                            };
+                            unopened_file = Some(file.clone());
                             workspace
                                 .update(cx, |workspace, cx| {
                                     workspace
-                                        .show_error(UnsavedEditsWithoutFile { abs_path, error }, cx)
+                                        .show_error(UnsavedEditsWithoutFile { file, error }, cx)
                                 })
                                 .log_err();
                             buffer
@@ -1418,6 +1435,7 @@ impl SerializableItem for Editor {
                     cx.update(|window, cx| {
                         cx.new(|cx| {
                             let mut editor = Editor::for_buffer(buffer, Some(project), window, cx);
+                            editor.unopened_file = unopened_file;
                             editor.read_metadata_from_db(item_id, workspace_id, window, cx);
                             editor
                         })
@@ -1491,8 +1509,20 @@ impl SerializableItem for Editor {
         });
 
         let is_dirty = buffer.read(cx).is_dirty();
-        let mtime = buffer.read(cx).saved_mtime();
-        let saved_digest = buffer.read(cx).saved_digest();
+        // Stored with the path, the edits return to their file once it can be opened again.
+        let UnopenedFile {
+            abs_path,
+            mtime,
+            saved_digest,
+        } = self
+            .unopened_file(cx)
+            .cloned()
+            .unwrap_or_else(|| UnopenedFile {
+                abs_path: abs_path.unwrap_or_default(),
+                mtime: buffer.read(cx).saved_mtime(),
+                saved_digest: buffer.read(cx).saved_digest(),
+            });
+        let abs_path = (!abs_path.as_os_str().is_empty()).then_some(abs_path);
         let content_language_detection_enabled =
             buffer.read(cx).content_language_detection_enabled();
 
@@ -1630,6 +1660,13 @@ fn clip_ranges<'a>(
 impl EventEmitter<SearchEvent> for Editor {}
 
 impl Editor {
+    /// The file whose unsaved edits are shown here without it, until they are saved to a file.
+    pub(crate) fn unopened_file(&self, cx: &App) -> Option<&UnopenedFile> {
+        let file = self.unopened_file.as_ref()?;
+        let buffer = self.buffer().read(cx).as_singleton()?;
+        buffer.read(cx).file().is_none().then_some(file)
+    }
+
     /// The tab shows the file's local changes against HEAD, like IntelliJ's editor tabs, even
     /// when the gutter diffs against the default branch: committed files must not look changed.
     pub(crate) fn tab_git_status_color(&self, selected: bool, cx: &App) -> Option<Color> {
@@ -2366,26 +2403,39 @@ fn path_for_file<'a>(
     }
 }
 
-struct UnsavedEditsWithoutFile {
+/// The file of unsaved edits that are shown without it, because it couldn't be opened.
+#[derive(Clone)]
+pub(crate) struct UnopenedFile {
     abs_path: PathBuf,
+    mtime: Option<MTime>,
+    saved_digest: Option<ContentDigest>,
+}
+
+impl UnopenedFile {
+    pub(crate) fn name(&self) -> Cow<'_, str> {
+        self.abs_path
+            .file_name()
+            .unwrap_or(self.abs_path.as_os_str())
+            .to_string_lossy()
+    }
+}
+
+struct UnsavedEditsWithoutFile {
+    file: UnopenedFile,
     error: anyhow::Error,
 }
 
 impl WorkspaceError for UnsavedEditsWithoutFile {
     fn primary_message(&self) -> SharedString {
-        let file_name = self
-            .abs_path
-            .file_name()
-            .unwrap_or(self.abs_path.as_os_str());
-        format!("Could not open {}", file_name.to_string_lossy()).into()
+        format!("Could not open {}", self.file.name()).into()
     }
 
     fn secondary_message(&self) -> Option<SharedString> {
         Some(
             format!(
-                "{}: {}\nYour unsaved edits are in an untitled file. Save it under another name to \
-                 keep them.",
-                self.abs_path.display(),
+                "{}: {}\nYour unsaved edits are in a tab without a file. Save it to choose where \
+                 they go.",
+                self.file.abs_path.display(),
                 self.error.root_cause()
             )
             .into(),
@@ -2456,7 +2506,7 @@ fn restore_serialized_buffer_contents(
     cx: &mut Context<Buffer>,
 ) {
     // Another editor of the same file restored it already, or the file has the text by now.
-    if buffer.text() == contents {
+    if buffer.len() == contents.len() && buffer.text() == contents {
         return;
     }
     let (is_same_file, conflicts) = match buffer.file().map(|file| file.disk_state()) {

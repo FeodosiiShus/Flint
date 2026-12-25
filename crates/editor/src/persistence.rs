@@ -60,7 +60,9 @@ impl Bind for SerializedEditor {
                 statement.bind::<Option<i32>>(&None, start_index)?
             }
         };
-        let saved_digest = self.saved_digest.map(|digest| digest.to_string());
+        let saved_digest = self
+            .saved_digest
+            .and_then(|digest| Some(format!("{}/{digest}", digest_key(self.mtime)?)));
         statement.bind(&saved_digest, start_index)
     }
 }
@@ -92,10 +94,20 @@ impl Column for SerializedEditor {
             contents,
             language,
             mtime,
-            saved_digest: saved_digest.and_then(|digest| digest.parse().log_err()),
+            saved_digest: saved_digest.and_then(|stored| {
+                let (key, digest) = stored.split_once('/')?;
+                (digest_key(mtime)?.as_str() == key).then(|| digest.parse().log_err())?
+            }),
         };
         Ok((editor, start_index))
     }
+}
+
+/// Stored in front of a digest to tell which save it belongs to. A version of Flint from before
+/// digests writes the other columns of a row and leaves the digest of an earlier save in place.
+fn digest_key(mtime: Option<MTime>) -> Option<String> {
+    let (seconds, nanos) = mtime?.to_seconds_and_nanos_for_persistence()?;
+    Some(format!("{seconds}.{nanos}"))
 }
 
 pub struct EditorDb(db::sqlez::thread_safe_connection::ThreadSafeConnection);
@@ -600,6 +612,35 @@ mod tests {
         assert_eq!(
             editor_db.get_serialized_editor(7, workspace_id).unwrap(),
             Some(new_row)
+        );
+
+        // Going back to the version from before digests: it opens the database and saves another
+        // edit of a newer file.
+        editor_db
+            .write(|connection| {
+                connection.migrate(
+                    EditorDb::NAME,
+                    &EditorDb::MIGRATIONS[..MIGRATIONS_BEFORE_DIGESTS],
+                    &mut |_, _, _| false,
+                )?;
+                connection.exec(
+                    "INSERT INTO editors(item_id, workspace_id, contents, mtime_seconds, mtime_nanos)
+                     VALUES (7, 1, 'edited later', 200, 42)
+                     ON CONFLICT DO UPDATE SET
+                        contents = 'edited later', mtime_seconds = 200, mtime_nanos = 42",
+                )?()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            editor_db.get_serialized_editor(7, workspace_id).unwrap(),
+            Some(SerializedEditor {
+                contents: Some("edited later".to_string()),
+                mtime: Some(MTime::from_seconds_and_nanos(200, 42)),
+                saved_digest: None,
+                ..Default::default()
+            }),
+            "the digest of the older file must not be taken for the one of the newer file"
         );
     }
 

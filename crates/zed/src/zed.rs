@@ -7451,8 +7451,51 @@ mod tests {
             1,
             "the user learns why the text is no longer in its file"
         );
+        let window = workspace_windows(cx)[0];
+        let item = window
+            .read_with(cx, |multi_workspace, cx| {
+                multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .active_item(cx)
+                    .unwrap()
+            })
+            .unwrap();
+        cx.read(|cx| {
+            assert_eq!(item.tab_content_text(0, cx), "a.txt (unsaved edits)");
+            assert_eq!(item.suggested_filename(cx), "a.txt");
+        });
+        cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
+        cx.run_until_parked();
+        cx.simulate_new_path_selection(|folder| {
+            assert_eq!(folder, Path::new(path!("/root")));
+            None
+        });
+        cx.run_until_parked();
+        drop(item);
+
         quit_and_start_again(&app_state, cx).await;
         check_that_unsaved_text_survives_restarts(&app_state, cx).await;
+
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/a.txt"), b"old".to_vec())
+            .await;
+        restore_last_session(&app_state, cx).await;
+        assert_eq!(unsaved_texts(cx), ["edited old"]);
+        workspace_windows(cx)[0]
+            .read_with(cx, |multi_workspace, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                let item = workspace.active_item(cx).unwrap();
+                assert_eq!(
+                    item.tab_content_text(0, cx),
+                    "a.txt",
+                    "the edits are back in their file once it opens again"
+                );
+                assert!(!item.has_conflict(cx));
+            })
+            .unwrap();
     }
 
     #[gpui::test]
