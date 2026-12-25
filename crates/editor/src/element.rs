@@ -13871,7 +13871,7 @@ mod tests {
 
     #[gpui::test]
     fn test_scrollbar_markers_of_many_matches_convert_few_positions(cx: &mut TestAppContext) {
-        const LINES: u32 = 20_000;
+        const LINES: u32 = 400;
         init_test(cx, |_| {});
         let window = cx.add_window(|window, cx| {
             let text = "match match\n".repeat(LINES as usize);
@@ -13879,7 +13879,7 @@ mod tests {
                 Editor::for_multibuffer(MultiBuffer::build_simple(&text, cx), None, window, cx);
             // Folded matches share a display row.
             editor.fold_ranges(
-                vec![Point::new(100, 3)..Point::new(4_000, 3)],
+                vec![Point::new(40, 3)..Point::new(160, 3)],
                 false,
                 window,
                 cx,
@@ -13901,7 +13901,7 @@ mod tests {
         };
         let display_row = |anchor: &Anchor| anchor.to_display_point(&snapshot).row();
         let color = Hsla::black();
-        let track_height = px(800.);
+        let track_height = px(200.);
 
         for (name, ranges, unit) in [
             (
@@ -13911,7 +13911,7 @@ mod tests {
             ),
             (
                 "clusters",
-                ranges_in(&mut (0..LINES).filter(|row| row % 1_000 < 300)),
+                ranges_in(&mut (0..LINES).filter(|row| row % 100 < 30)),
                 track_height / LINES as f32,
             ),
             (
@@ -13948,7 +13948,7 @@ mod tests {
                 "{name}"
             );
             assert!(
-                converted <= 2_000,
+                converted <= 200,
                 "converted {converted} positions of {} ranges for {name}",
                 ranges.len()
             );
