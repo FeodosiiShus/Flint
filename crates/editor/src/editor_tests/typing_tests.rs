@@ -72,14 +72,15 @@ async fn test_late_completions_stay_hidden_after_the_cursor_leaves(cx: &mut Test
     cx.assert_editor_state("one\npr\ntwˇo\n");
 
     let respond = respond_after(&mut cx);
-    cx.set_state("one\nˇ\ntwo\n");
+    // The range of the answer covers other text once the word is deleted.
+    cx.set_state("one\nˇ rest\ntwo\n");
     cx.simulate_input("pr");
     cx.dispatch_action(Backspace);
     cx.dispatch_action(Backspace);
     respond.send(()).unwrap();
     cx.run_until_parked();
     cx.dispatch_action(ConfirmCompletion::default());
-    cx.assert_editor_state("one\nˇ\ntwo\n");
+    cx.assert_editor_state("one\nˇ rest\ntwo\n");
 
     // The same late answer is still offered to a cursor that waited for it.
     let respond = respond_after(&mut cx);
