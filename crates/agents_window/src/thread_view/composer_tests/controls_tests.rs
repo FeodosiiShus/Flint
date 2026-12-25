@@ -1631,6 +1631,25 @@ async fn a_long_message_is_folded_until_it_is_opened(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+async fn a_message_sent_twice_is_opened_on_its_own(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let long = "a line of the log\n".repeat(80);
+    push_entries(&view, cx, vec![user(&long), user(&long)]);
+    draw(cx);
+    let folded = assert_bounds(cx, "timeline-row-content-0").size.height;
+    click_at(cx, "show-more-1");
+    draw(cx);
+    assert_eq!(
+        assert_bounds(cx, "timeline-row-content-0").size.height,
+        folded
+    );
+    assert_bounds(cx, "show-more-0");
+    let opened = assert_bounds(cx, "timeline-row-content-1").size.height;
+    assert!(opened > px(1200.), "{opened:?}");
+}
+
 /// `2/3` as the find bar says it: the match the user is at, and how many there are.
 fn find_count(cx: &mut VisualTestContext) -> Option<String> {
     draw(cx);
@@ -1886,6 +1905,29 @@ async fn find_follows_what_the_agent_writes(cx: &mut TestAppContext) {
         Some("1/3"),
         "the match the user is at stays the active one"
     );
+}
+
+#[gpui::test]
+async fn an_open_find_bar_draws_nothing_while_nothing_changes(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    push_entries(&view, cx, vec![user("one word and another word")]);
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("word");
+    assert_eq!(find_count(cx).as_deref(), Some("1/2"));
+    let let_time_pass = |cx: &mut VisualTestContext| {
+        for _ in 0..20 {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+        }
+    };
+    let renders =
+        |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.timeline.read(cx).renders);
+    let_time_pass(cx);
+    let before = renders(cx);
+    let_time_pass(cx);
+    assert_eq!(renders(cx), before);
+    assert_eq!(find_count(cx).as_deref(), Some("1/2"));
 }
 
 // Tool calls, notices and failures
@@ -3355,8 +3397,8 @@ async fn a_command_chosen_inside_its_word_replaces_the_whole_word(cx: &mut TestA
     assert_eq!(composer_text(&view, cx), "/review-changes the tests");
 
     clear(&view, cx);
-    cx.simulate_input("/re the tests");
-    cx.simulate_keystrokes("cmd-left right right");
+    cx.simulate_input("/rev the tests");
+    cx.simulate_keystrokes("cmd-left right right right");
     assert_eq!(suggested(&view, cx), ["/review-changes"]);
     cx.simulate_keystrokes("tab");
     assert_eq!(composer_text(&view, cx), "/review-changes the tests");
@@ -3641,6 +3683,23 @@ async fn a_changed_recalled_prompt_keeps_the_unsent_draft_reachable(cx: &mut Tes
     cx.run_until_parked();
     assert_eq!(composer_text(&view, cx), "my draft");
     assert_eq!(sent_messages(&view, cx), ["first", "first!", "first"]);
+}
+
+#[gpui::test]
+async fn down_from_a_changed_prompt_does_not_lose_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = file_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first", "second"]);
+    cx.simulate_input("my draft");
+    cx.simulate_keystrokes("up up");
+    cx.simulate_input("!");
+    assert_eq!(
+        shown_after(&view, &["down", "down", "down", "down"], cx),
+        ["second", "my draft", "first!", "my draft"]
+    );
+    let saved = view.read_with(cx, |view, cx| view.composer_area.read(cx).draft(cx).text);
+    assert_eq!(saved, "my draft\n\nfirst!");
 }
 
 #[gpui::test]
@@ -4221,6 +4280,50 @@ async fn alt_digits_answer_the_question_whose_answer_is_typed(cx: &mut TestAppCo
     assert_eq!(
         answers_to(&launcher, "ask-1"),
         [json!({"action": "accept", "content": {"db": "sqlite"}})]
+    );
+}
+
+#[gpui::test]
+async fn a_digit_in_a_text_picks_no_option(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (launcher, _view, cx) = open_asking(database_form(), &app_state, cx);
+    click_at(cx, "elicitation-other-0");
+    cx.simulate_input("Postgres ");
+    cx.simulate_keystrokes("2 enter");
+    cx.run_until_parked();
+    assert_eq!(
+        answers_to(&launcher, "ask-1"),
+        [json!({"action": "accept", "content": {"db__other": "Postgres 2"}})]
+    );
+
+    let request = form(json!({
+        "database": {"type": "string", "title": "Database", "enum": ["pg", "sqlite"]},
+        "replicas": {"type": "string", "title": "Replicas"},
+    }));
+    let (launcher, _view, cx) = open_asking(request, &app_state, cx);
+    click_at(cx, "elicitation-text-1");
+    cx.simulate_keystrokes("2");
+    click_at(cx, "elicitation-option-0-0");
+    click_at(cx, "elicitation-submit");
+    assert_eq!(
+        answers_to(&launcher, "ask-1"),
+        [json!({"action": "accept", "content": {"database": "pg", "replicas": "2"}})],
+        "the digit belongs to the question whose field has the keyboard"
+    );
+
+    let request = form(json!({"value": {"type": "string", "enum": ["Approve", "Refine"]}}));
+    let (launcher, _view, cx) = open_asking(request, &app_state, cx);
+    cx.simulate_keystrokes("cmd-f 2");
+    cx.run_until_parked();
+    assert!(
+        answers_to(&launcher, "ask-1").is_empty(),
+        "a digit is searched for"
+    );
+    cx.simulate_keystrokes("escape 2");
+    cx.run_until_parked();
+    assert_eq!(
+        answers_to(&launcher, "ask-1"),
+        [json!({"action": "accept", "content": {"value": "Refine"}})]
     );
 }
 
@@ -5095,6 +5198,12 @@ async fn a_command_of_kiros_panel_gives_the_message_back(cx: &mut TestAppContext
     click_at(cx, "kiro-context-add");
     assert_eq!(composer_text(&view, cx), "/context add ");
     assert_eq!(pictures(&view, cx), 0, "a command takes no pictures");
+    let saved = area.read_with(cx, |area, cx| area.draft(cx));
+    assert_eq!(
+        (saved.text.as_str(), saved.images.len()),
+        ("fix the build [Image #1]", 1),
+        "the message is what is kept when Flint quits now"
+    );
     cx.simulate_input("src");
     click_at(cx, "kiro-context-compact-with");
     assert_eq!(composer_text(&view, cx), "/compact ");
@@ -6049,10 +6158,21 @@ async fn hiding_the_review_panel_gives_the_keyboard_back_to_the_composer(cx: &mu
 async fn hiding_the_review_panel_leaves_the_focus_outside_of_it_alone(cx: &mut TestAppContext) {
     let (view, cx) = open_review(1600., cx).await;
     focus_transcript(cx);
+    let transcript_is_focused = |cx: &mut VisualTestContext| {
+        view.update_in(cx, |view, window, _| {
+            view.transcript_focus.is_focused(window)
+        })
+    };
+    assert!(transcript_is_focused(cx));
     cx.simulate_keystrokes("cmd-shift-r");
     settle_motion(cx);
+    assert!(transcript_is_focused(cx));
     cx.simulate_input("typed");
-    assert_eq!(composer_text(&view, cx), "");
+    assert_eq!(
+        composer_text(&view, cx),
+        "typed",
+        "what is typed in the transcript goes to the message"
+    );
 }
 
 #[gpui::test]

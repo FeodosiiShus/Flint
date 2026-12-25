@@ -600,14 +600,11 @@ impl ComposerArea {
                     .ok();
             })
         };
-        let open_in_flint: PathMenuAction = {
-            let composer_area = composer_area.clone();
-            Rc::new(move |path, _window, cx| {
-                composer_area
-                    .update(cx, |_, cx| cx.emit(ComposerEvent::OpenInFlint(path)))
-                    .ok();
-            })
-        };
+        let open_in_flint: PathMenuAction = Rc::new(move |path, _window, cx| {
+            composer_area
+                .update(cx, |_, cx| cx.emit(ComposerEvent::OpenInFlint(path)))
+                .ok();
+        });
         let reveal: Rc<dyn Fn(PathBuf, bool, &mut Window, &mut App)> =
             Rc::new(move |path, is_directory, window, cx| {
                 let missing = if is_directory {

@@ -11,7 +11,7 @@ use markdown::{
 };
 use menu::Cancel;
 use regex::Regex;
-use ui::{IconButton, IconName, IconSize, Tooltip, prelude::*};
+use ui::{CloseButton, CloseButtonSize, IconButton, IconName, IconSize, Tooltip, prelude::*};
 
 use super::{
     named,
@@ -422,9 +422,7 @@ impl Render for FindBar {
             ))
             .child(named(
                 "thread-find-close",
-                IconButton::new("thread-find-close", IconName::Close)
-                    .icon_size(IconSize::Small)
-                    .icon_color(Color::Muted)
+                CloseButton::new("thread-find-close", CloseButtonSize::Inline)
                     .aria_label("Close Find")
                     .tooltip(Tooltip::text("Close"))
                     .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
