@@ -134,6 +134,7 @@ pub struct Buffer {
     reload_task: Option<Task<Result<()>>>,
     language: Option<Arc<Language>>,
     content_language_detection_enabled: bool,
+    is_language_chosen_by_user: bool,
     autoindent_requests: Vec<Arc<AutoindentRequest>>,
     wait_for_autoindent_txs: Vec<oneshot::Sender<()>>,
     pending_autoindent: Option<Task<()>>,
@@ -1263,6 +1264,7 @@ impl Buffer {
             pending_autoindent: Default::default(),
             language: None,
             content_language_detection_enabled: false,
+            is_language_chosen_by_user: false,
             remote_selections: Default::default(),
             diagnostics: Default::default(),
             diagnostics_timestamp: Lamport::MIN,
@@ -1639,6 +1641,15 @@ impl Buffer {
 
     pub fn content_language_detection_enabled(&self) -> bool {
         self.content_language_detection_enabled
+    }
+
+    /// Records that the user chose the language, so that new content of the file doesn't change it.
+    pub fn set_language_chosen_by_user(&mut self, is_chosen: bool) {
+        self.is_language_chosen_by_user = is_chosen;
+    }
+
+    pub fn is_language_chosen_by_user(&self) -> bool {
+        self.is_language_chosen_by_user
     }
 
     /// Assign a language to the buffer.
