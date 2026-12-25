@@ -1639,7 +1639,7 @@ async fn a_model_claude_code_switches_to_by_itself_is_not_remembered(cx: &mut Te
             _ => false,
         }
     });
-    let mut window = open(app_state, launcher.clone(), cx);
+    let mut window = open(app_state, launcher, cx);
     let id = add_session(
         &window.view,
         Harness::ClaudeCode,
