@@ -36,6 +36,7 @@ use crate::{
 pub struct Search {
     buffer_store: Entity<BufferStore>,
     worktree_store: Entity<WorktreeStore>,
+    /// The most files to report.
     limit: usize,
     kind: SearchKind,
 }
@@ -141,6 +142,9 @@ impl Search {
     /// Prepares a project search run. The resulting [`SearchResultsHandle`] has to be used to specify whether you're interested in matching buffers
     /// or full search results.
     pub fn into_handle(mut self, query: SearchQuery, cx: &mut App) -> SearchResultsHandle {
+        let max_files = self.limit;
+        // One more candidate tells whether the limit left out files.
+        self.limit = self.limit.saturating_add(1);
         let mut open_buffers = HashSet::default();
         let mut unnamed_buffers = Vec::new();
         let mut entryless_file_buffers = Vec::new();
@@ -194,6 +198,7 @@ impl Search {
                 let (find_all_matches_tx, find_all_matches_rx) =
                     bounded(MAX_CONCURRENT_BUFFER_OPENS);
                 let query = Arc::new(query);
+                let result_query = query.clone();
                 let (candidate_searcher, tasks) = match self.kind {
                     SearchKind::OpenBuffersOnly => {
                         let open_buffers = cx.update(|cx| self.all_loaded_buffers(&query, cx));
@@ -307,8 +312,13 @@ impl Search {
                 };
                 let ensure_matches_are_reported_in_order = if should_find_all_matches {
                     Some(
-                        Self::ensure_matched_ranges_are_reported_in_order(sorted_matches_rx, tx)
-                            .boxed_local(),
+                        Self::ensure_matched_ranges_are_reported_in_order(
+                            result_query,
+                            max_files,
+                            sorted_matches_rx,
+                            tx,
+                        )
+                        .boxed_local(),
                     )
                 } else {
                     drop(tx);
@@ -526,6 +536,8 @@ impl Search {
     }
 
     async fn ensure_matched_ranges_are_reported_in_order(
+        query: Arc<SearchQuery>,
+        max_files: usize,
         rx: Receiver<oneshot::Receiver<(Entity<Buffer>, Vec<Range<language::Anchor>>)>>,
         tx: Sender<SearchResult>,
     ) {
@@ -538,16 +550,17 @@ impl Search {
                     continue;
                 };
 
-                if matched_buffers > Search::MAX_SEARCH_RESULT_FILES
-                    || matches > Search::MAX_SEARCH_RESULT_RANGES
-                {
+                if matched_buffers >= max_files || matches > Search::MAX_SEARCH_RESULT_RANGES {
                     _ = tx.send(SearchResult::LimitReached).await;
-                    break;
+                    return anyhow::Ok(());
                 }
                 matched_buffers += 1;
                 matches += ranges.len();
 
                 _ = tx.send(SearchResult::Buffer { buffer, ranges }).await?;
+            }
+            if query.gave_up() {
+                _ = tx.send(SearchResult::LimitReached).await;
             }
             anyhow::Ok(())
         })

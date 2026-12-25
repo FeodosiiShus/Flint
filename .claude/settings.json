@@ -1,4 +1,9 @@
 {
+  "permissions": {
+    "allow": [
+      "Bash(script/ci-watch merge:*)"
+    ]
+  },
   "hooks": {
     "PreToolUse": [
       {

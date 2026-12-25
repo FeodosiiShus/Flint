@@ -406,6 +406,31 @@ async fn cmd_backtick_goes_through_every_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn cmd_backtick_between_editors_leaves_the_agents_on_screen(cx: &mut TestAppContext) {
+    let Setup { app_state, editor } = setup(cx).await;
+    let lib_editor = open_editor(&app_state, "/code/lib", frame(500., 300., 1200., 700.), cx).await;
+    let last_editor = open_editor(
+        &app_state,
+        "/code/elsewhere",
+        frame(90., 80., 1000., 600.),
+        cx,
+    )
+    .await;
+    press(last_editor, "cmd-i", cx);
+    let agents: AnyWindowHandle = agents_window(cx).into();
+    editor
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("the editor is open");
+    cx.run_until_parked();
+    assert!(cx.is_window_on_screen(agents));
+
+    press(editor, "cmd-`", cx);
+    assert_eq!(active_window(cx), Some(lib_editor));
+    assert!(cx.is_window_on_screen(agents));
+    assert!(!cx.is_window_on_screen(last_editor));
+}
+
+#[gpui::test]
 async fn cmd_backtick_leaves_minimized_editors_in_the_dock(cx: &mut TestAppContext) {
     let Setup { app_state, editor } = setup(cx).await;
     let editor_frame = cx.window_bounds(editor);

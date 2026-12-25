@@ -3331,14 +3331,14 @@ impl Project {
             project_search::Search::open_buffers_only(
                 self.buffer_store.clone(),
                 self.worktree_store.clone(),
-                project_search::Search::MAX_SEARCH_RESULT_FILES + 1,
+                project_search::Search::MAX_SEARCH_RESULT_FILES,
             )
         } else {
             project_search::Search::local(
                 self.fs.clone(),
                 self.buffer_store.clone(),
                 self.worktree_store.clone(),
-                project_search::Search::MAX_SEARCH_RESULT_FILES + 1,
+                project_search::Search::MAX_SEARCH_RESULT_FILES,
                 cx,
             )
         };

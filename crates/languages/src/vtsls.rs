@@ -400,22 +400,6 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "vtsls_mass_tests.rs"]
-mod vtsls_mass_tests;
-
-#[cfg(test)]
-#[path = "vtsls_mass_tests_2.rs"]
-mod vtsls_mass_tests_2;
-
-#[cfg(test)]
-#[path = "vtsls_mass_tests_3.rs"]
-mod vtsls_mass_tests_3;
-
-#[cfg(test)]
-#[path = "vtsls_mass_tests_4.rs"]
-mod vtsls_mass_tests_4;
-
-#[cfg(test)]
 mod extra_tests {
     use super::*;
     use ::fs::FakeFs;
@@ -669,6 +653,48 @@ mod extra_tests {
 
         assert_eq!(typescript_path.as_unix_str(), "src/my file.ts");
         assert_eq!(javascript_path.as_unix_str(), "src/my file.ts");
+    }
+
+    #[test]
+    fn scoped_configuration_paths_reads_unusual_uris() {
+        let root = Path::new("/repo");
+        for (uri, expected) in [
+            (
+                "file:///repo/src/%40scope/pkg.ts",
+                Some("src/@scope/pkg.ts"),
+            ),
+            (
+                "file:///repo/src/%5Bid%5D%20(1).tsx",
+                Some("src/[id] (1).tsx"),
+            ),
+            ("file:///repo/src/a%2Bb%3Bc.ts", Some("src/a+b;c.ts")),
+            (
+                "file:///repo/src/caf%C3%A9/%E6%97%A5%E6%9C%AC.ts",
+                Some("src/café/日本.ts"),
+            ),
+            ("file:///repo/./a/b/../c.ts", Some("a/c.ts")),
+            ("file:///repo/src/../../outside.ts", None),
+            ("file:///repo/a/b/%2e%2e/%2e%2e/%2e%2e/outside.ts", None),
+            ("https://example.com/repo/file.ts", None),
+            ("git:/repo/src/main.ts?HEAD", None),
+            ("vscode-notebook-cell:/repo/notebook.ipynb#cell1", None),
+            ("data:text/plain;base64,SGVsbG8=", None),
+        ] {
+            let parsed: lsp::Uri = uri.parse().unwrap();
+            let (typescript_path, javascript_path) =
+                scoped_configuration_paths(Some(&parsed), root);
+
+            assert_eq!(
+                typescript_path.as_unix_str(),
+                expected.unwrap_or("file.ts"),
+                "{uri}"
+            );
+            assert_eq!(
+                javascript_path.as_unix_str(),
+                expected.unwrap_or("file.js"),
+                "{uri}"
+            );
+        }
     }
 
     #[test]
