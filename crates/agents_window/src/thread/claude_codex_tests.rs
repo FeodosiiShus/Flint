@@ -122,6 +122,46 @@ fn replaying_agent(
     }))
 }
 
+#[gpui::test]
+async fn codexs_thoughts_stay_apart(cx: &mut TestAppContext) {
+    let session = adapter(CODEX_SESSION).new_session["sessionId"].clone();
+    let thought = |item: &str, text: &str| {
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session,
+            "update": {"sessionUpdate": "agent_thought_chunk", "messageId": item,
+                "content": {"type": "text", "text": text}}}})
+    };
+    // Live, a heading of the same item follows a blank line; a replay leaves that out.
+    let frames = vec![
+        thought("rs_1", "**Identifying ambiguity**"),
+        thought("rs_1", "\n\n"),
+        thought("rs_1", "**Confirming the missing plan**"),
+        thought("rs_1", "**Reading the notes**"),
+        thought("rs_2", "Planning "),
+        thought("rs_2", "verification"),
+        thought("rs_3", "Done"),
+    ];
+    let launcher = replaying_agent(adapter(CODEX_SESSION), vec![frames], |_, _| false);
+    let thread = start(Harness::Codex, &launcher, Some("go"), cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let thoughts = thread
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::Thought { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            thoughts,
+            [
+                "**Identifying ambiguity**\n\n**Confirming the missing plan**\n\n\
+              **Reading the notes**\n\nPlanning verification\n\nDone"
+            ]
+        );
+    });
+}
+
 fn start(
     harness: Harness,
     launcher: &Arc<FakeLauncher>,

@@ -481,6 +481,152 @@ async fn a_failed_turn_closes_its_tools(cx: &mut TestAppContext) {
     });
 }
 
+/// Claude Code's adapter once its CLI has died: it answers a prompt of a
+/// session it no longer has with "Resource not found".
+fn lose_session(message: &Value, agent: &FakeAgentHandle) {
+    agent.send(json!({"jsonrpc": "2.0", "id": message["id"],
+        "error": {"code": -32002, "message": "Resource not found",
+            "data": {"sessionId": "session-1"}}}));
+}
+
+fn methods(launcher: &FakeLauncher) -> Vec<String> {
+    launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter_map(|message| match method(message)? {
+            "session/set_config_option" => Some(format!(
+                "{}={}",
+                message["params"]["configId"].as_str().unwrap_or_default(),
+                message["params"]["value"].as_str().unwrap_or_default()
+            )),
+            name @ ("session/load" | "session/prompt") => Some(name.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn a_session_the_agent_lost_is_loaded_again_and_the_message_sent_once_more(
+    cx: &mut TestAppContext,
+) {
+    let prompted = Mutex::new(0);
+    let launcher = agent(move |message, agent| {
+        if method(message) != Some("session/prompt") {
+            return false;
+        }
+        let mut prompted = prompted.lock();
+        *prompted += 1;
+        match *prompted {
+            1 => {
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "done"}}),
+                );
+                agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+                true
+            }
+            2 => {
+                lose_session(message, agent);
+                true
+            }
+            _ => false,
+        }
+    });
+    let thread = start(&launcher, cx);
+    thread.update(cx, |thread, cx| {
+        thread.set_option("mode", "bypassPermissions".into(), cx)
+    });
+    cx.run_until_parked();
+    send(&thread, "one", cx);
+    send(&thread, "two", cx);
+
+    let methods = methods(&launcher);
+    let loaded = methods
+        .iter()
+        .position(|name| name == "session/load")
+        .expect("the session is loaded again");
+    assert_eq!(
+        &methods[loaded..],
+        ["session/load", "mode=bypassPermissions", "session/prompt"]
+    );
+    let two = ("session-1".to_string(), "two".to_string());
+    assert_eq!(prompts(&launcher).last(), Some(&two));
+    thread.read_with(cx, |thread, _| {
+        assert!(
+            matches!(thread.status, ThreadStatus::Working { .. }),
+            "{:?}",
+            thread.status
+        );
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, .. } if text.contains("sent your message once more")
+        )));
+        assert_eq!(
+            thread
+                .entries
+                .iter()
+                .filter(
+                    |entry| matches!(entry, ThreadEntry::User { text } if text.as_ref() == "two")
+                )
+                .count(),
+            1
+        );
+    });
+}
+
+#[gpui::test]
+async fn a_session_that_is_lost_again_fails_with_a_retry(cx: &mut TestAppContext) {
+    let launcher = agent(|message, agent| {
+        let prompts = method(message) == Some("session/prompt");
+        if prompts {
+            lose_session(message, agent);
+        }
+        prompts
+    });
+    let thread = start(&launcher, cx);
+    send(&thread, "one", cx);
+    assert_eq!(requests(&launcher, "session/load").len(), 1);
+    assert_eq!(requests(&launcher, "session/prompt").len(), 2);
+    thread.read_with(cx, |thread, _| {
+        assert!(
+            matches!(&thread.status, ThreadStatus::Failed(reason) if reason.contains("Resource not found")),
+            "{:?}",
+            thread.status
+        );
+    });
+}
+
+#[gpui::test]
+async fn a_lost_session_that_cannot_be_loaded_fails_with_a_retry(cx: &mut TestAppContext) {
+    let launcher = agent(|message, agent| match method(message) {
+        Some("session/prompt") => {
+            lose_session(message, agent);
+            true
+        }
+        Some("session/load") => {
+            agent.fail(&message["id"], "the file is gone");
+            true
+        }
+        _ => false,
+    });
+    let thread = start(&launcher, cx);
+    send(&thread, "one", cx);
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert!(
+            matches!(&thread.status, ThreadStatus::Failed(reason) if reason.contains("the file is gone")),
+            "{:?}",
+            thread.status
+        );
+        assert!(thread.entries.iter().any(
+            |entry| matches!(entry, ThreadEntry::User { text } if text.as_ref() == "one")
+        ));
+    });
+}
+
 #[gpui::test]
 async fn messages_typed_while_a_new_conversation_starts_reach_it_in_order(cx: &mut TestAppContext) {
     let held = Arc::new(Mutex::new(None));

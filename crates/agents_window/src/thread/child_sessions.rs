@@ -1040,6 +1040,30 @@ mod tests {
     }
 
     #[test]
+    fn thoughts_of_a_child_stay_apart() {
+        let mut children = with_child("c");
+        for (item, text) in [
+            ("rs_1", "**Identifying ambiguity**"),
+            ("rs_1", "**Confirming the plan**"),
+            ("rs_2", "Planning "),
+            ("rs_2", "verification"),
+        ] {
+            let chunk = json!({"sessionUpdate": "agent_thought_chunk", "messageId": item,
+                "content": {"type": "text", "text": text}});
+            assert!(children.apply("c", update(chunk), start()));
+        }
+        let entries = &children.get("c").unwrap().entries;
+        assert!(
+            matches!(
+                entries.as_slice(),
+                [ChildEntry::Thought(thought)] if thought
+                    == "**Identifying ambiguity**\n\n**Confirming the plan**\n\nPlanning verification"
+            ),
+            "{entries:?}"
+        );
+    }
+
+    #[test]
     fn updates_of_unknown_sessions_are_not_taken() {
         let mut children = ChildSessions::default();
         assert!(!children.apply("x", update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}})), start()));

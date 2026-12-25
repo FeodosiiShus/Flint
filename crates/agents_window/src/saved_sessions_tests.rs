@@ -3,7 +3,7 @@
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{Context, Modifiers, TestAppContext, VisualTestContext, px, size};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use workspace::AppState;
@@ -20,7 +20,9 @@ use crate::{
         shell::install_every_harness,
         window::{add_session, echo_agent, init},
     },
-    thread::{self, OptionCategory, SessionChange, ThreadEntry, ThreadEvent, ThreadStatus},
+    thread::{
+        self, AgentThread, OptionCategory, SessionChange, ThreadEntry, ThreadEvent, ThreadStatus,
+    },
     thread_store::{self, ThreadId, ThreadMetadata},
 };
 
@@ -1589,6 +1591,117 @@ async fn a_session_that_gets_work_while_another_agent_loads_it_keeps_its_agent(
         "the agent that asked stays in its own conversation: {sessions:?}"
     );
     assert_eq!(stored_count(&window), 2);
+}
+
+#[gpui::test]
+async fn a_model_claude_code_switches_to_by_itself_is_not_remembered(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let (_, new_session) = recorded(Harness::ClaudeCode);
+    let options = Mutex::new(new_session["configOptions"].clone());
+    let set = move |id: &str, value: &Value| {
+        let mut options = options.lock();
+        if let Some(option) = options
+            .as_array_mut()
+            .and_then(|options| options.iter_mut().find(|option| option["id"] == id))
+        {
+            option["currentValue"] = value.clone();
+        }
+        options.clone()
+    };
+    let launcher = agent(Harness::ClaudeCode, move |message, agent| {
+        let id = &message["id"];
+        let session_id = message["params"]["sessionId"].as_str().unwrap_or_default();
+        match method(message) {
+            Some("session/set_config_option") => {
+                let config = message["params"]["configId"].as_str().unwrap_or_default();
+                let value = &message["params"]["value"];
+                let mut options = set(config, value);
+                // Claude Code plans with Sonnet, whatever model it was given.
+                if config == "mode" && value == "plan" {
+                    options = set("model", &json!("sonnet"));
+                }
+                agent.respond(id, json!({"configOptions": options}));
+                true
+            }
+            Some("session/prompt") => {
+                let text = message["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default();
+                let model = text.strip_prefix("/model ").unwrap_or("sonnet");
+                agent.update(
+                    session_id,
+                    json!({"sessionUpdate": "config_option_update",
+                        "configOptions": set("model", &json!(model))}),
+                );
+                agent.respond(id, json!({"stopReason": "end_turn"}));
+                true
+            }
+            _ => false,
+        }
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.cx.run_until_parked();
+    let thread = window.view.read_with(&window.cx, |this, _| {
+        this.active_session()
+            .expect("the session is shown")
+            .thread
+            .clone()
+    });
+    let act = |window: &mut TestWindow,
+               act: &dyn Fn(&mut AgentThread, &mut Context<AgentThread>)| {
+        thread.update(&mut window.cx, |thread, cx| act(thread, cx));
+        window.cx.run_until_parked();
+    };
+    // What the footer shows, what new sessions start with, and what this one is restored with.
+    let models = |window: &mut TestWindow| {
+        let shown = thread.read_with(&window.cx, |thread, _| {
+            let option = thread.option(OptionCategory::Model).expect("a model");
+            option.current.to_string()
+        });
+        let remembered = window.stored(&crate::model_key(Harness::ClaudeCode));
+        let restored = stored(window, id).and_then(|stored| {
+            stored
+                .choices
+                .iter()
+                .find(|choice| choice.option.as_ref() == "model")
+                .map(|choice| choice.value.to_string())
+        });
+        (shown, remembered, restored)
+    };
+    let all = |shown: &str, chosen: &str| {
+        (
+            shown.to_string(),
+            Some(chosen.to_string()),
+            Some(chosen.to_string()),
+        )
+    };
+
+    act(&mut window, &|thread, cx| {
+        thread.set_option("model", "haiku".into(), cx)
+    });
+    assert_eq!(models(&mut window), all("haiku", "haiku"));
+
+    act(&mut window, &|thread, cx| thread.send("go on".into(), cx));
+    assert_eq!(models(&mut window), all("sonnet", "haiku"));
+
+    act(&mut window, &|thread, cx| {
+        thread.set_option("model", "haiku".into(), cx)
+    });
+    act(&mut window, &|thread, cx| {
+        thread.set_option("mode", "plan".into(), cx)
+    });
+    assert_eq!(models(&mut window), all("sonnet", "haiku"));
+
+    act(&mut window, &|thread, cx| {
+        thread.send("/model opus".into(), cx)
+    });
+    assert_eq!(models(&mut window), all("opus", "opus"));
 }
 
 #[gpui::test]
