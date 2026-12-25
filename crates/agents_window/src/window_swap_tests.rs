@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use settings::KeymapFileLoadResult;
 use workspace::{AppState, CloseWindow, MultiWorkspace, NewFile, NewWindow, Workspace};
 
+mod opening_tests;
+
 use super::*;
 use crate::{
     acp::tests::{FakeAgentHandle, FakeLauncher, method},
@@ -1138,4 +1140,108 @@ async fn where_windows_cannot_swap_the_shortcut_still_switches(cx: &mut TestAppC
             VisualTestContext::from_window(window, cx).update(|window, _| window.visibility());
         assert_eq!(visibility, WindowVisibility::Visible, "neither is hidden");
     }
+}
+
+fn chosen_folder(cx: &mut TestAppContext) -> Option<PathBuf> {
+    agents_window(cx)
+        .read_with(cx, |this, _| this.selected_folder.clone())
+        .expect("the agents window is open")
+}
+
+#[gpui::test]
+async fn the_project_of_the_editor_is_filled_in_however_the_agents_open(cx: &mut TestAppContext) {
+    let Setup { app_state, editor } = setup(cx).await;
+    // As from the menu, when nothing in the editor has the focus.
+    cx.update(|cx| crate::open_agents_window(Vec::new(), Some(editor), cx));
+    cx.run_until_parked();
+    assert_eq!(chosen_folder(cx), Some(PathBuf::from("/code/app")));
+
+    let lib_editor = open_editor(&app_state, "/code/lib", frame(500., 300., 1200., 700.), cx).await;
+    cx.update(|cx| crate::open_agents_window(Vec::new(), Some(lib_editor), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        chosen_folder(cx),
+        Some(PathBuf::from("/code/lib")),
+        "of several editors, the one the user came from counts"
+    );
+
+    agents_window(cx)
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the agents window is open");
+    cx.run_until_parked();
+    cx.update(|cx| crate::open_agents_window(Vec::new(), None, cx));
+    cx.run_until_parked();
+    assert!(chosen_folder(cx).is_some(), "without an active editor");
+}
+
+#[gpui::test]
+async fn an_editor_without_a_folder_leaves_the_last_one_chosen(cx: &mut TestAppContext) {
+    let Setup { app_state, editor } = setup(cx).await;
+    press(editor, "cmd-i", cx);
+    start_session(agents_window(cx), "/code/app", "quick fix", cx);
+    agents_window(cx)
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the agents window is open");
+    editor
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the editor is open");
+    cx.run_until_parked();
+    thread_store::tests::restart(cx);
+
+    let file_editor = open_editor(
+        &app_state,
+        "/code/lib/lib.rs",
+        frame(500., 300., 1200., 700.),
+        cx,
+    )
+    .await;
+    press(file_editor, "cmd-i", cx);
+    assert_eq!(
+        chosen_folder(cx),
+        Some(PathBuf::from("/code/app")),
+        "a file is no folder for an agent"
+    );
+}
+
+#[gpui::test]
+async fn the_agents_come_up_with_what_the_user_left(cx: &mut TestAppContext) {
+    let Setup { editor, .. } = setup(cx).await;
+    press(editor, "cmd-i", cx);
+    let agents = agents_window(cx);
+    start_session(agents, "/code/app", "quick fix", cx);
+    let session = agents
+        .read_with(cx, |this, _| this.active_session)
+        .expect("the agents window is open");
+    assert!(session.is_some());
+    cx.executor().advance_clock(STATE_SAVE_DELAY);
+    cx.run_until_parked();
+    agents
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the agents window is open");
+    cx.run_until_parked();
+    crate::thread_store::tests::flush(cx);
+    cx.update(crate::thread_store::ThreadStore::restart);
+
+    let keystroke = gpui::Keystroke::parse("cmd-i").expect("a keystroke");
+    cx.dispatch_keystroke(editor, keystroke);
+    let agents = agents_window(cx);
+    let deadline = cx.executor().now() + CONTENT_HOLD;
+    while !cx.is_window_on_screen(agents.into()) {
+        assert!(
+            cx.is_window_on_screen(editor),
+            "one of them is always there"
+        );
+        if !cx.executor().tick() {
+            assert!(
+                cx.executor().now() <= deadline,
+                "the window is not kept waiting"
+            );
+            cx.executor().advance_clock(CONTENT_HOLD / 10);
+        }
+    }
+    let shown = agents
+        .read_with(cx, |this, _| this.active_session)
+        .expect("the agents window is open");
+    assert_eq!(shown, session, "it never shows the start page first");
+    cx.run_until_parked();
 }

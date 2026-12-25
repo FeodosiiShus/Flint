@@ -16,7 +16,7 @@ use agent_client_protocol_schema::v1::{
     SessionConfigOptionCategory, SessionConfigSelectOptions, SessionUpdate, ToolCallContent,
     ToolCallStatus, ToolKind,
 };
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use base64::Engine as _;
 use futures::future::LocalBoxFuture;
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Image, SharedString, Task};
@@ -793,7 +793,7 @@ impl ContextUsage {
 }
 
 /// One choice the agent lets the user make, such as its model or mode.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ThreadOption {
     pub id: SharedString,
     pub name: SharedString,
@@ -804,7 +804,7 @@ pub struct ThreadOption {
 }
 
 /// How the agent is told about a new value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum OptionSource {
     /// `session/set_config_option`.
     ConfigOption,
@@ -814,7 +814,7 @@ pub enum OptionSource {
     LegacyModel,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OptionChoice {
     pub value: SharedString,
     pub name: SharedString,
@@ -823,7 +823,7 @@ pub struct OptionChoice {
     pub group: Option<SharedString>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum OptionCategory {
     Model,
     Mode,
@@ -873,6 +873,28 @@ impl SlashCommand {
                 .map(Into::into),
         })
     }
+}
+
+fn with_extension(options: StartOptions) -> StartOptions {
+    StartOptions {
+        command: command_with_extension(options.harness, options.command),
+        ..options
+    }
+}
+
+/// Adds the extension that Flint gives to omp.
+fn command_with_extension(harness: Harness, mut command: AgentCommand) -> AgentCommand {
+    if harness == Harness::Omp {
+        omp::extension::attach(&mut command, &omp::extension::install_directory());
+    }
+    command
+}
+
+pub(crate) fn folder_is_gone(directory: &Path) -> String {
+    format!(
+        "{} is gone, and the session ran there.",
+        directory.display()
+    )
 }
 
 /// What changed in a thread. The changes of what the transcript shows are only
@@ -1211,6 +1233,8 @@ pub struct AgentThread {
     /// picks the ones of the model's provider.
     pub quota_reports: Option<Value>,
     has_agent_title: bool,
+    /// Whether Flint allows every tool call the agent asks about.
+    approves_all_tools: bool,
     quota_unsupported: bool,
     /// The prompt the agent works on.
     turn: Option<RunningTurn>,
@@ -1257,6 +1281,8 @@ pub struct AgentThread {
     /// The command the agent was started with, which omp's command line and
     /// terminal run as well.
     agent_command: AgentCommand,
+    /// Whether it is known yet how to start the agent.
+    has_agent_command: bool,
     launcher: Arc<dyn AgentLauncher>,
     client_version: String,
     startup_model: Option<SharedString>,
@@ -1325,7 +1351,10 @@ impl AgentThread {
         cx: &mut Context<Self>,
     ) -> Self {
         let prompt = prompt.map(UserMessage::from);
-        Self::launch(options, prompt, None, launcher, language_registry, cx)
+        let options = with_extension(options);
+        let mut this = Self::new(options, prompt, None, launcher, language_registry, cx);
+        this.start_agent(cx);
+        this
     }
 
     /// Starts an agent with a new session, and sends it `message`, which the agent before it
@@ -1337,14 +1366,16 @@ impl AgentThread {
         language_registry: Option<Arc<LanguageRegistry>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::launch(
-            options,
+        let mut this = Self::new(
+            with_extension(options),
             Some(message),
             None,
             launcher,
             language_registry,
             cx,
-        )
+        );
+        this.start_agent(cx);
+        this
     }
 
     /// Starts an agent that goes on in a session it stored: one of another
@@ -1356,17 +1387,52 @@ impl AgentThread {
         language_registry: Option<Arc<LanguageRegistry>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::launch(
+        let mut this = Self::new(
+            with_extension(options),
+            None,
+            Some(session),
+            launcher,
+            language_registry,
+            cx,
+        );
+        this.start_agent(cx);
+        this
+    }
+
+    /// Like [`Self::restore`], but the agent waits for [`Self::start_stored`], which tells how to
+    /// start it.
+    pub fn stored(
+        harness: Harness,
+        session: PastSession,
+        client_version: String,
+        launcher: Arc<dyn AgentLauncher>,
+        language_registry: Option<Arc<LanguageRegistry>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let options = StartOptions {
+            harness,
+            command: AgentCommand {
+                program: harness.program().into(),
+                arguments: Vec::new(),
+                environment: Vec::new(),
+            },
+            directory: session.cwd.clone(),
+            model: None,
+            client_version,
+        };
+        let mut this = Self::new(
             options,
             None,
             Some(session),
             launcher,
             language_registry,
             cx,
-        )
+        );
+        this.has_agent_command = false;
+        this
     }
 
-    fn launch(
+    fn new(
         options: StartOptions,
         prompt: Option<UserMessage>,
         restored_session: Option<PastSession>,
@@ -1376,14 +1442,11 @@ impl AgentThread {
     ) -> Self {
         let StartOptions {
             harness,
-            mut command,
+            command,
             directory,
             model,
             client_version,
         } = options;
-        if harness == Harness::Omp {
-            omp::extension::attach(&mut command, &omp::extension::install_directory());
-        }
         let restored_title = restored_session
             .as_ref()
             .and_then(|session| session.title.clone());
@@ -1441,6 +1504,7 @@ impl AgentThread {
                 )) as Arc<dyn omp::OmpCli>
             })),
             agent_command: command.clone(),
+            has_agent_command: true,
             launcher,
             client_version,
             startup_model: model,
@@ -1471,6 +1535,7 @@ impl AgentThread {
             effort_raise: None,
             pending_choices: Vec::new(),
             option_changes: 0,
+            approves_all_tools: false,
             options_have_changed: false,
             kiro: (harness == Harness::KiroCli).then(|| {
                 kiro::KiroState::new(Arc::new(kiro::commands::ProcessKiroCli::new(
@@ -1496,7 +1561,6 @@ impl AgentThread {
         // Most changes are followed by a notification, which so tells of the
         // entries as well.
         cx.observe_self(Self::publish).detach();
-        this.start_agent(cx);
         if harness == Harness::KiroCli {
             cx.on_release(|this, cx| this.remove_kiro_checkpoints(cx))
                 .detach();
@@ -1504,14 +1568,68 @@ impl AgentThread {
         this
     }
 
+    /// Starts the agent of a [`Self::stored`] session. Its process is made in the background, as
+    /// that copies the memory map of the whole app.
+    pub fn start_stored(&mut self, command: AgentCommand, cx: &mut Context<Self>) {
+        let launcher = self.launcher.clone();
+        let harness = self.harness;
+        let directory = self.directory.clone();
+        let fs = self.fs.clone();
+        let executor = cx.background_executor().clone();
+        self._turn = cx.spawn(async move |this, cx| {
+            let (command, transport) = cx
+                .background_spawn(async move {
+                    let command = command_with_extension(harness, command);
+                    let transport = match fs {
+                        Some(fs) if !fs.is_dir(&directory).await => {
+                            Err(anyhow!(folder_is_gone(&directory)))
+                        }
+                        _ => launcher.launch(&command, &directory, &executor),
+                    };
+                    (command, transport)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.set_agent_command(command, cx);
+                this.connect(transport, cx);
+            })
+            .ok();
+        });
+    }
+
+    fn set_agent_command(&mut self, command: AgentCommand, cx: &App) {
+        let executor = cx.background_executor();
+        if self.harness == Harness::Omp {
+            let cli = omp::ProcessOmpCli::new(&command, &self.directory, executor.clone());
+            self.omp.cli = Some(Arc::new(cli));
+        }
+        if let Some(kiro) = &mut self.kiro {
+            let cli =
+                kiro::commands::ProcessKiroCli::new(&command, &self.directory, executor.clone());
+            kiro.cli = Some(kiro::CliHandle(Arc::new(cli)));
+        }
+        self.agent_command = command;
+        self.has_agent_command = true;
+    }
+
+    pub fn has_agent_command(&self) -> bool {
+        self.has_agent_command
+    }
+
     /// Starts the agent's process, in the place of the one before it, and opens the thread's
     /// first session with it.
     fn start_agent(&mut self, cx: &mut Context<Self>) {
+        let transport = self.launcher.launch(
+            &self.agent_command,
+            &self.directory,
+            cx.background_executor(),
+        );
+        self.connect(transport, cx);
+    }
+
+    fn connect(&mut self, transport: Result<acp::AgentTransport>, cx: &mut Context<Self>) {
         let harness = self.harness;
         let executor = cx.background_executor().clone();
-        let transport = self
-            .launcher
-            .launch(&self.agent_command, &self.directory, &executor);
         let transport = match transport {
             Ok(transport) => transport,
             Err(error) => {
@@ -2244,6 +2362,13 @@ impl AgentThread {
         if option.current != value {
             self.options_have_changed = true;
         }
+        if offers_yolo(option) {
+            if value == YOLO {
+                self.approves_all_tools = true;
+            } else if Some(value.as_ref()) == asking_value(self.harness) {
+                self.approves_all_tools = false;
+            }
+        }
         Some(std::mem::replace(&mut option.current, value))
     }
 
@@ -2255,6 +2380,9 @@ impl AgentThread {
     ) -> Option<OptionRequest> {
         let connection = self.connection.as_ref()?;
         let session_id = self.session_id.clone()?;
+        let value = asking_value(self.harness)
+            .filter(|_| value == YOLO)
+            .map_or(value, SharedString::from);
         // Sent now, so that the answer is waited for without the connection.
         Some(match source {
             OptionSource::LegacyMode => {
@@ -2319,7 +2447,7 @@ impl AgentThread {
         match result {
             Ok(Some(config_options)) => {
                 self.replace_config_options(&config_options);
-                self.kiro_auto_approve(cx);
+                self.auto_approve(cx);
             }
             Ok(None) => {}
             Err(error) => {
@@ -2364,8 +2492,8 @@ impl AgentThread {
                 let option = self.permission_mode_option()?;
                 let value = preferred_mode_choice(
                     option,
-                    &["bypassPermissions", "auto", "acceptEdits"],
-                    &["default", "manual"],
+                    &["auto", "acceptEdits", "default"],
+                    &["default", "manual", "bypassPermissions"],
                 )?;
                 (option.id.clone(), value)
             }
@@ -2373,8 +2501,14 @@ impl AgentThread {
                 let option = self.permission_mode_option()?;
                 let value = preferred_mode_choice(
                     option,
-                    &["agent", "agent-full-access"],
-                    &["default", "manual", "read-only", "workspace-write"],
+                    &["agent", "workspace-write", "read-only"],
+                    &[
+                        "default",
+                        "manual",
+                        "read-only",
+                        "workspace-write",
+                        "agent-full-access",
+                    ],
                 )?;
                 (option.id.clone(), value)
             }
@@ -2421,7 +2555,7 @@ impl AgentThread {
         });
     }
 
-    fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+    pub(crate) fn fail(&mut self, message: String, cx: &mut Context<Self>) {
         // A prompt that waits for a login is sent once the agent signs in.
         if !sessions::is_auth_error(&message) {
             self.opening_prompt = None;
@@ -2631,7 +2765,7 @@ impl AgentThread {
                 };
                 self.note_permission_update(&permission);
                 self.permissions.push(permission);
-                self.kiro_auto_approve(cx);
+                self.auto_approve(cx);
                 self.settle_status(cx);
             }
             AgentEvent::Elicitation { request_id, params } => {
@@ -2846,12 +2980,13 @@ impl AgentThread {
                 }) {
                     self.options_have_changed |= option.current != mode;
                     option.current = mode;
+                    self.show_yolo();
                     cx.notify();
                 }
             }
             SessionUpdate::ConfigOptionUpdate(update) => {
                 self.replace_config_options(&update.config_options);
-                self.kiro_auto_approve(cx);
+                self.auto_approve(cx);
                 cx.notify();
             }
             SessionUpdate::SessionInfoUpdate(update) => {
@@ -2978,6 +3113,24 @@ impl AgentThread {
                 }
             }
             _ => log::debug!("skipping the agent's {method} notification"),
+        }
+    }
+
+    /// Shows whether Flint answers the agent's questions, of which the agent knows nothing.
+    fn show_yolo(&mut self) {
+        let Some(asking_value) = asking_value(self.harness) else {
+            return;
+        };
+        let (from, to) = if self.approves_all_tools {
+            (asking_value, YOLO)
+        } else {
+            (YOLO, asking_value)
+        };
+        for option in &mut self.options {
+            if offers_yolo(option) && option.current == from {
+                option.current = to.into();
+                self.options_have_changed = true;
+            }
         }
     }
 
@@ -3283,7 +3436,8 @@ impl AgentThread {
                     let joined = match excerpts.as_slice() {
                         [only] => only.clone(),
                         _ => ComputedDiff::joined(&excerpts.iter().collect::<Vec<_>>()),
-                    };
+                    }
+                    .replacing(known.map(|(diff, _)| *diff));
                     source.waits_for_edits = joined.state == DiffState::Pending;
                     return Some((joined, source));
                 }
@@ -3412,16 +3566,62 @@ fn filesystem_path(path: PathBuf) -> PathBuf {
     file_path
 }
 
+/// The choice Flint adds for an agent that has no mode without questions while it runs: Flint
+/// answers yes to all of them.
+const YOLO: &str = "yolo";
+
+/// The value of the option with the [`YOLO`] choice under which the agent does the ordinary work
+/// by itself and asks about the rest. The agent runs under it in either case.
+fn asking_value(harness: Harness) -> Option<&'static str> {
+    match harness {
+        Harness::KiroCli => Some("on"),
+        Harness::Omp => Some("default"),
+        Harness::ClaudeCode | Harness::Codex => None,
+    }
+}
+
+fn offers_yolo(option: &ThreadOption) -> bool {
+    option.choices.iter().any(|choice| choice.value == YOLO)
+}
+
+/// Names what the agent does under `asking_value`, and adds [`YOLO`] beside it.
+fn offer_yolo(
+    option: &mut ThreadOption,
+    asking_value: &str,
+    name: &'static str,
+    description: &'static str,
+) {
+    let mut group = None;
+    for choice in &mut option.choices {
+        if choice.value == asking_value {
+            choice.name = name.into();
+            choice.description = Some(description.into());
+            group = Some(choice.group.clone());
+        }
+    }
+    if let Some(group) = group
+        && !offers_yolo(option)
+    {
+        option.choices.push(OptionChoice {
+            value: YOLO.into(),
+            name: "YOLO".into(),
+            description: Some("Auto-approve all tools".into()),
+            group,
+        });
+    }
+}
+
+/// `replaced` are the modes the choice is made in place of.
 fn preferred_mode_choice(
     option: &ThreadOption,
     candidates: &[&str],
-    restrictive: &[&str],
+    replaced: &[&str],
 ) -> Option<SharedString> {
     let matches = |choice: &OptionChoice, candidate: &str| {
         choice.value.as_ref().eq_ignore_ascii_case(candidate)
             || choice.name.as_ref().eq_ignore_ascii_case(candidate)
     };
-    let current_is_restrictive = restrictive
+    let current_is_replaced = replaced
         .iter()
         .copied()
         .any(|value| option.current.eq_ignore_ascii_case(value))
@@ -3429,13 +3629,8 @@ fn preferred_mode_choice(
             .choices
             .iter()
             .find(|choice| choice.value == option.current || choice.name == option.current)
-            .is_some_and(|choice| {
-                restrictive
-                    .iter()
-                    .copied()
-                    .any(|value| matches(choice, value))
-            });
-    if !current_is_restrictive {
+            .is_some_and(|choice| replaced.iter().copied().any(|value| matches(choice, value)));
+    if !current_is_replaced {
         return None;
     }
     candidates.iter().copied().find_map(|candidate| {

@@ -54,7 +54,7 @@ impl Editor {
             let code_actions =
                 editor.update(cx, |editor, _cx| match &editor.code_actions_for_selection {
                     CodeActionsForSelection::None => None,
-                    CodeActionsForSelection::Fetching(task) => Some(task.clone()),
+                    CodeActionsForSelection::Fetching { task, .. } => Some(task.clone()),
                     CodeActionsForSelection::Ready(action_fetch_ready) => {
                         Some(Task::ready(Some(action_fetch_ready.clone())).shared())
                     }
@@ -138,12 +138,34 @@ impl Editor {
             && EditorSettings::get_global(cx).toolbar.code_actions
     }
 
-    pub fn has_available_code_actions_for_selection(&self) -> bool {
-        if let CodeActionsForSelection::Ready(ready) = &self.code_actions_for_selection {
-            !ready.actions.is_empty()
-        } else {
-            false
+    /// Whether the cursor's line has code actions. While they are fetched again for the same line,
+    /// the previous answer counts.
+    pub fn has_available_code_actions_for_selection(&self, cx: &App) -> bool {
+        match &self.code_actions_for_selection {
+            CodeActionsForSelection::None => false,
+            CodeActionsForSelection::Ready(ready) => !ready.actions.is_empty(),
+            CodeActionsForSelection::Fetching { previous, .. } => {
+                previous.as_ref().is_some_and(|previous| {
+                    !previous.actions.is_empty()
+                        && self.is_cursor_in_line_of(&previous.location, cx)
+                })
+            }
         }
+    }
+
+    fn is_cursor_in_line_of(&self, location: &Location, cx: &App) -> bool {
+        let cursor = self.selections.newest_anchor().head();
+        let Some((buffer, position)) = self.buffer.read(cx).text_anchor_for_position(cursor, cx)
+        else {
+            return false;
+        };
+        if buffer != location.buffer {
+            return false;
+        }
+        let snapshot = buffer.read(cx).snapshot();
+        let range = location.range.to_point(&snapshot);
+        let row = text::ToPoint::to_point(&position, &snapshot).row;
+        (range.start.row..=range.end.row).contains(&row)
     }
 
     pub fn context_menu(&self) -> &RefCell<Option<CodeContextMenu>> {
@@ -198,13 +220,21 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.code_actions_for_selection = CodeActionsForSelection::Fetching(
-            cx.spawn_in(window, async move |editor, cx| {
+        let previous = match std::mem::replace(
+            &mut self.code_actions_for_selection,
+            CodeActionsForSelection::None,
+        ) {
+            CodeActionsForSelection::None => None,
+            CodeActionsForSelection::Ready(ready) => Some(ready),
+            CodeActionsForSelection::Fetching { previous, .. } => previous,
+        };
+        let task = cx
+            .spawn_in(window, async move |editor, cx| {
                 cx.background_executor()
                     .timer(CODE_ACTIONS_DEBOUNCE_TIMEOUT)
                     .await;
 
-                let (start_buffer, start, _, end, _newest_selection) = editor
+                let selection = editor
                     .update(cx, |editor, cx| {
                         let newest_selection = *editor.selections.newest_anchor();
                         if newest_selection.head().diff_base_anchor().is_some() {
@@ -224,7 +254,16 @@ impl Editor {
                     })
                     .ok()
                     .flatten()
-                    .filter(|(start_buffer, _, end_buffer, _, _)| start_buffer == end_buffer)?;
+                    .filter(|(start_buffer, _, end_buffer, _, _)| start_buffer == end_buffer);
+                let Some((start_buffer, start, _, end, _newest_selection)) = selection else {
+                    editor
+                        .update(cx, |editor, cx| {
+                            editor.code_actions_for_selection = CodeActionsForSelection::None;
+                            cx.notify();
+                        })
+                        .ok();
+                    return None;
+                };
 
                 let (providers, tasks) = editor
                     .update_in(cx, |editor, window, cx| {
@@ -277,8 +316,8 @@ impl Editor {
                     .ok()
                     .flatten()
             })
-            .shared(),
-        );
+            .shared();
+        self.code_actions_for_selection = CodeActionsForSelection::Fetching { task, previous };
     }
 }
 

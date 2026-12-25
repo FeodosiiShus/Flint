@@ -23,11 +23,13 @@ use util::ResultExt as _;
 
 use super::{
     AgentThread, OptionCategory, OptionSource, SessionChange, SlashCommand, ThreadEntry,
-    ThreadEvent, ThreadOption, ThreadStatus, UNTITLED,
+    ThreadEvent, ThreadOption, ThreadStatus, UNTITLED, YOLO,
     activity::{Loading, LoadingEnd, PreviousSession},
+    asking_value,
+    kiro::commands::APPROVE_FOR_ME,
     legacy_models,
     message_queue::MessageQueue,
-    thread_options,
+    offers_yolo, thread_options,
 };
 use crate::{
     acp::{AcpConnection, RESOURCE_NOT_FOUND, RpcError},
@@ -36,6 +38,11 @@ use crate::{
 
 /// How many pages of `session/list` the picker reads at most.
 const MAX_LIST_PAGES: usize = 10;
+/// What a stored session says of [`YOLO`] beside the agent's own options.
+const APPROVALS: &str = "flint_approvals";
+const ASKS: &str = "ask";
+const REVIEWED: &str = "review";
+const INVALID_PARAMS: i64 = -32602;
 const KIRO_RENAME_METHOD: &str = "_kiro/session/rename";
 /// How long setting a session's options may hold up its first prompt.
 const SET_UP_TIME: Duration = Duration::from_secs(20);
@@ -47,6 +54,7 @@ pub(super) struct OpenedSession {
     modes: Option<schema::SessionModeState>,
     /// The whole answer: Kiro's legacy `models` are not part of the typed one.
     raw: Value,
+    granted_presets: &'static [&'static str],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,17 +76,78 @@ struct KeptChoice {
     value: SharedString,
 }
 
+/// Permissions of Kiro to ask for, the first list it takes. They are for the session alone. A
+/// version that does not know a preset refuses the session.
+type PresetChoices = &'static [&'static [&'static str]];
+
+/// `approve-for-me` has a model decide what no rule settles. Kiro has it turned off in ACP
+/// sessions so far (kirodotdev/Kiro#12757), so the other two let it do the ordinary work, and it
+/// asks about the rest.
+const KIRO_PRESETS: PresetChoices = &[
+    &[APPROVE_FOR_ME, "edit-workspace", "read-only-shell"],
+    &["edit-workspace", "read-only-shell"],
+];
+/// For a session in which `approve-for-me` took effect before.
+const KIRO_REVIEWED_PRESETS: PresetChoices =
+    &[&[APPROVE_FOR_ME], &["edit-workspace", "read-only-shell"]];
+
+/// Asks for a session with the first of `presets` that the agent takes, or else without any, and
+/// says which it took.
+fn request_session(
+    connection: &Rc<AcpConnection>,
+    method: &'static str,
+    params: serde_json::Result<Value>,
+    presets: PresetChoices,
+) -> impl Future<Output = Result<(Value, &'static [&'static str])>> + use<> {
+    let mut attempts = presets.iter().copied().chain([&[][..]]);
+    let send = move |connection: &AcpConnection, params: &Value, presets: &[&str]| {
+        let mut params = params.clone();
+        if !presets.is_empty() {
+            params["_meta"]["kiro"]["policyPreset"] = json!(presets);
+        }
+        connection.request::<_, Value>(method, params).boxed_local()
+    };
+    // Sent now, so that the answer is waited for without the connection.
+    let first = params.map(|params| {
+        let presets = attempts.next().unwrap_or_default();
+        (send(connection, &params, presets), params, presets)
+    });
+    let connection = Rc::downgrade(connection);
+    async move {
+        let (mut response, params, mut presets) = first?;
+        loop {
+            let error = match response.await {
+                Ok(answer) => return Ok((answer, presets)),
+                Err(error) => error,
+            };
+            let is_refused = error
+                .downcast_ref::<RpcError>()
+                .is_some_and(|error| error.code == INVALID_PARAMS);
+            let (Some(next), Some(connection)) =
+                (attempts.next().filter(|_| is_refused), connection.upgrade())
+            else {
+                return Err(error);
+            };
+            presets = next;
+            response = send(&connection, &params, presets);
+        }
+    }
+}
+
 fn request_new_session(
-    connection: &AcpConnection,
+    connection: &Rc<AcpConnection>,
     directory: &Path,
     meta: Option<schema::Meta>,
+    presets: PresetChoices,
 ) -> impl Future<Output = Result<OpenedSession>> + use<> {
-    let response = connection.request::<_, Value>(
+    let response = request_session(
+        connection,
         AGENT_METHOD_NAMES.session_new,
-        schema::NewSessionRequest::new(directory).meta(meta),
+        serde_json::to_value(schema::NewSessionRequest::new(directory).meta(meta)),
+        presets,
     );
     async move {
-        let raw = response.await?;
+        let (raw, granted_presets) = response.await?;
         let session: schema::NewSessionResponse =
             serde_json::from_value(raw.clone()).context("reading the session/new response")?;
         Ok(OpenedSession {
@@ -86,6 +155,7 @@ fn request_new_session(
             config_options: session.config_options,
             modes: session.modes,
             raw,
+            granted_presets,
         })
     }
 }
@@ -93,28 +163,32 @@ fn request_new_session(
 /// `session/load`, which replays the session, or else `session/resume`. An agent that offers
 /// neither, as Kiro without a login, gets the first.
 fn request_stored_session(
-    connection: &AcpConnection,
+    connection: &Rc<AcpConnection>,
     features: &AgentFeatures,
     session: &PastSession,
+    presets: PresetChoices,
 ) -> impl Future<Output = Result<OpenedSession>> + use<> {
     let id = schema::SessionId::new(session.id.to_string());
-    let response = if features.load || !features.resume {
-        connection
-            .request::<_, Value>(
-                AGENT_METHOD_NAMES.session_load,
-                schema::LoadSessionRequest::new(id.clone(), session.cwd.clone()),
-            )
-            .left_future()
+    let (method, params) = if features.load || !features.resume {
+        (
+            AGENT_METHOD_NAMES.session_load,
+            serde_json::to_value(schema::LoadSessionRequest::new(
+                id.clone(),
+                session.cwd.clone(),
+            )),
+        )
     } else {
-        connection
-            .request::<_, Value>(
-                AGENT_METHOD_NAMES.session_resume,
-                schema::ResumeSessionRequest::new(id.clone(), session.cwd.clone()),
-            )
-            .right_future()
+        (
+            AGENT_METHOD_NAMES.session_resume,
+            serde_json::to_value(schema::ResumeSessionRequest::new(
+                id.clone(),
+                session.cwd.clone(),
+            )),
+        )
     };
+    let response = request_session(connection, method, params, presets);
     async move {
-        let raw = response.await?;
+        let (raw, granted_presets) = response.await?;
         let config_options = raw
             .get("configOptions")
             .cloned()
@@ -132,6 +206,7 @@ fn request_stored_session(
             config_options,
             modes,
             raw,
+            granted_presets,
         })
     }
 }
@@ -504,7 +579,12 @@ impl AgentThread {
             return;
         };
         let session_id = schema::SessionId::new(session.id.to_string());
-        let request = request_stored_session(connection, &self.features, &session);
+        let request = request_stored_session(
+            connection,
+            &self.features,
+            &session,
+            self.permission_presets(),
+        );
         let kept = self.choices_to_keep(SessionOrigin::Stored);
         let is_same = self.session_id.as_ref() == Some(&session_id);
         // The queue goes along to a copy of the conversation, which a fork
@@ -552,8 +632,12 @@ impl AgentThread {
             return;
         };
         // Kiro starts the new session with the agent, model and effort the old one ran.
-        let request =
-            request_new_session(connection, &self.directory, self.kiro_new_session_meta());
+        let request = request_new_session(
+            connection,
+            &self.directory,
+            self.kiro_new_session_meta(),
+            self.permission_presets(),
+        );
         let kept = self.choices_to_keep(SessionOrigin::New);
         let previous = Box::new(self.leave_session(false, SessionChange::Switched));
         self.session_is_new = true;
@@ -648,6 +732,7 @@ impl AgentThread {
     fn adopt_session(&mut self, opened: OpenedSession) {
         self.session_id = Some(opened.id);
         self.pending_choices.clear();
+        self.note_kiro_permissions(opened.granted_presets, &opened.raw);
         self.adopt_options(
             opened.config_options.as_deref(),
             opened.modes.as_ref(),
@@ -659,11 +744,17 @@ impl AgentThread {
     /// restores, or a new one.
     pub(super) fn request_first_session(
         &mut self,
-        connection: &AcpConnection,
+        connection: &Rc<AcpConnection>,
         cx: &mut Context<Self>,
     ) -> LocalBoxFuture<'static, Result<OpenedSession>> {
+        let presets = self.permission_presets();
         let Some(session) = self.restored_session.clone() else {
-            return Box::pin(request_new_session(connection, &self.directory, None));
+            return Box::pin(request_new_session(
+                connection,
+                &self.directory,
+                None,
+                presets,
+            ));
         };
         if !self.may_open_stored_sessions() {
             return Box::pin(futures::future::ready(Err(anyhow!(
@@ -674,7 +765,21 @@ impl AgentThread {
         // answers.
         self.session_id = Some(schema::SessionId::new(session.id.to_string()));
         cx.notify();
-        Box::pin(request_stored_session(connection, &self.features, &session))
+        Box::pin(request_stored_session(
+            connection,
+            &self.features,
+            &session,
+            presets,
+        ))
+    }
+
+    fn permission_presets(&self) -> PresetChoices {
+        match &self.kiro {
+            Some(_) if self.approves_all_tools => &[],
+            Some(kiro) if kiro.approves_for_me => KIRO_REVIEWED_PRESETS,
+            Some(_) => KIRO_PRESETS,
+            None => &[],
+        }
     }
 
     /// Whether the agent can go on in a session it stored. One nobody signed in to says it can do
@@ -751,7 +856,7 @@ impl AgentThread {
                 || choice.option_id == super::kiro::AUTOPILOT_OPTION
         });
         let is_restored = is_first && self.restored_session.is_some();
-        let sets_approval = !is_restored && (is_first || !kept.is_empty() && !keeps_approval);
+        let sets_approval = !is_restored && !keeps_approval && (is_first || !kept.is_empty());
         let startup_model = self.startup_model.clone().filter(|_| is_first);
         let session_id = self.session_id.clone();
         let offers = |option_id: &str| self.options.iter().any(|option| option.id == option_id);
@@ -939,16 +1044,62 @@ impl AgentThread {
     }
 
     pub fn chosen_options(&self) -> Vec<ChosenOption> {
+        self.chosen(|_| true)
+    }
+
+    /// How the session asks for approval, for one that takes its place.
+    pub fn chosen_approval(&self) -> Vec<ChosenOption> {
+        self.chosen(|choice| {
+            choice.category == OptionCategory::Mode
+                || choice.option_id == super::kiro::AUTOPILOT_OPTION
+        })
+    }
+
+    fn chosen(&self, is_wanted: impl Fn(&KeptChoice) -> bool) -> Vec<ChosenOption> {
+        let approvals = self.options.iter().any(offers_yolo).then(|| ChosenOption {
+            option: APPROVALS.into(),
+            value: match &self.kiro {
+                _ if self.approves_all_tools => YOLO,
+                Some(kiro) if kiro.approves_for_me => REVIEWED,
+                Some(_) | None => ASKS,
+            }
+            .into(),
+        });
         self.choices_to_keep(SessionOrigin::Stored)
             .into_iter()
+            .filter(is_wanted)
             .map(|choice| ChosenOption {
                 option: choice.option_id,
                 value: choice.value,
             })
+            .chain(approvals)
             .collect()
     }
 
-    pub fn restore_options(&mut self, options: Vec<ChosenOption>) {
+    pub fn restore_options(&mut self, mut options: Vec<ChosenOption>) {
+        let approvals = options
+            .iter()
+            .position(|chosen| chosen.option == APPROVALS)
+            .map(|index| options.remove(index));
+        if let Some(kiro) = self.kiro.as_mut() {
+            kiro.approves_for_me = approvals
+                .as_ref()
+                .is_some_and(|approvals| approvals.value == REVIEWED);
+        }
+        if let Some(asking_value) = asking_value(self.harness) {
+            self.approves_all_tools = match approvals {
+                Some(approvals) => approvals.value == YOLO,
+                // Flint answered every question of the sessions it stored before it kept this.
+                None => self.restored_session.is_some(),
+            };
+            if self.approves_all_tools {
+                for chosen in &mut options {
+                    if chosen.value == asking_value {
+                        chosen.value = YOLO.into();
+                    }
+                }
+            }
+        }
         self.options_to_restore = options;
     }
 
@@ -963,7 +1114,9 @@ impl AgentThread {
             .iter()
             .filter(|option| match self.harness {
                 Harness::ClaudeCode | Harness::Codex => true,
-                Harness::Omp => origin == SessionOrigin::New,
+                Harness::Omp => {
+                    origin == SessionOrigin::New || option.category == OptionCategory::Mode
+                }
                 Harness::KiroCli => option.id == super::kiro::AUTOPILOT_OPTION,
             })
             .map(|option| KeptChoice {
@@ -989,7 +1142,10 @@ impl AgentThread {
             .choices
             .iter()
             .any(|offered| offered.value == choice.value);
-        if !is_offered {
+        let runs_unoffered_model = self.harness == Harness::Omp
+            && choice.category == OptionCategory::Model
+            && !super::omp::is_offered_model(&choice.value);
+        if !is_offered && !runs_unoffered_model {
             return None;
         }
         self.change_option(

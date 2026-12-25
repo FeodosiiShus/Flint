@@ -621,10 +621,7 @@ pub(crate) mod window {
                 None,
                 cx,
             );
-            thread.update(cx, |thread, cx| {
-                assert!(thread.kiro().expect("kiro state").trust_all_tools);
-                thread.set_trust_all_tools(false, cx);
-            });
+            assert!(!thread.read(cx).approves_all_tools());
             this.add_session(
                 NewAgentSession {
                     harness: Harness::KiroCli,
@@ -1312,7 +1309,9 @@ pub(crate) mod window {
         );
         restarted_cx.run_until_parked();
         restarted.read_with(&restarted_cx, |this, _| {
-            assert!(!this.model_catalogs.contains_key(&Harness::KiroCli));
+            let models = this.model_catalogs.get(&Harness::KiroCli);
+            assert!(models.is_some(), "the list is kept too");
+            assert_eq!(this.start_model_label(Harness::KiroCli, models), "Sonnet");
             assert_eq!(this.start_model_label(Harness::KiroCli, None), "Sonnet");
         });
     }
