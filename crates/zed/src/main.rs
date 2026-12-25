@@ -989,6 +989,7 @@ pub(crate) async fn restore_or_create_workspace(
     cx: &mut AsyncApp,
 ) -> Result<()> {
     if let Some(multi_workspaces) = restorable_workspaces(cx, &app_state).await {
+        let restoring = zed::RestoringProjects::start(&multi_workspaces, cx);
         let mut error_count = 0;
         for multi_workspace in multi_workspaces {
             let result = restore_multiworkspace(multi_workspace, app_state.clone(), cx)
@@ -1000,6 +1001,7 @@ pub(crate) async fn restore_or_create_workspace(
                 error_count += 1;
             }
         }
+        drop(restoring);
 
         if error_count > 0 {
             let message = if error_count == 1 {

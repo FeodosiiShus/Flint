@@ -14,6 +14,7 @@ use git_ui::multi_diff_view::MultiDiffView;
 use git_ui_core::file_diff_view::FileDiffView;
 use gpui::{App, AsyncApp, Global, TaskExt, WindowHandle};
 use settings::Settings;
+use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -29,6 +30,7 @@ use workspace::{AppState, MultiWorkspace, OpenOptions, OpenResult, SerializedWor
 #[derive(Default, Debug)]
 pub struct OpenRequest {
     pub kind: Option<OpenRequestKind>,
+    pub unsupported_urls: Vec<String>,
     pub open_paths: Vec<String>,
     pub diff_paths: Vec<[String; 2]>,
     pub diff_all: bool,
@@ -148,6 +150,7 @@ impl OpenRequest {
                 this.parse_git_commit_url(commit_path)?
             } else {
                 log::error!("unhandled url: {}", url);
+                this.unsupported_urls.push(url);
             }
         }
 
@@ -291,6 +294,60 @@ fn connect_to_cli(
     Ok((async_request_rx, Box::new(response_tx)))
 }
 
+/// The projects that a launch brings back one after the other. Until the last one is open, a
+/// request for one of them has to wait: it would be opened a second time, or a file of it in the
+/// wrong project.
+pub struct RestoringProjects {
+    paths: Vec<PathBuf>,
+    finished: future::Shared<oneshot::Receiver<()>>,
+}
+
+impl Global for RestoringProjects {}
+
+impl RestoringProjects {
+    /// The projects count as restored when the returned sender is dropped.
+    pub fn start(
+        multi_workspaces: &[workspace::SerializedMultiWorkspace],
+        cx: &mut AsyncApp,
+    ) -> oneshot::Sender<()> {
+        let (sender, receiver) = oneshot::channel();
+        let paths = multi_workspaces
+            .iter()
+            .flat_map(|multi_workspace| {
+                iter::once(&multi_workspace.active_workspace)
+                    .chain(&multi_workspace.other_workspaces)
+            })
+            .flat_map(|workspace| workspace.paths.paths().iter().cloned())
+            .collect();
+        cx.update(|cx| {
+            cx.set_global(Self {
+                paths,
+                finished: receiver.shared(),
+            })
+        });
+        sender
+    }
+
+    async fn wait_for(paths: impl IntoIterator<Item = impl AsRef<Path>>, cx: &mut AsyncApp) {
+        let finished = cx.update(|cx| {
+            let restoring = cx.try_global::<Self>()?;
+            paths
+                .into_iter()
+                .any(|path| {
+                    restoring
+                        .paths
+                        .iter()
+                        .any(|project| path.as_ref().starts_with(project))
+                })
+                .then(|| restoring.finished.clone())
+        });
+        if let Some(finished) = finished {
+            // Always an error, because the sender only gets dropped.
+            finished.await.ok();
+        }
+    }
+}
+
 pub async fn open_paths_with_positions(
     path_positions: &[PathWithPosition],
     diff_paths: &[[String; 2]],
@@ -306,6 +363,7 @@ pub async fn open_paths_with_positions(
         .iter()
         .map(|path_with_position| path_with_position.path.clone())
         .collect::<Vec<_>>();
+    RestoringProjects::wait_for(&paths, cx).await;
 
     let OpenResult {
         window: multi_workspace,
@@ -446,7 +504,7 @@ pub async fn handle_cli_connection(
         match request {
             CliRequest::Open {
                 urls,
-                paths,
+                mut paths,
                 diff_paths,
                 diff_all,
                 wait,
@@ -455,31 +513,52 @@ pub async fn handle_cli_connection(
                 user_data_dir: _,
                 cwd,
             } => {
+                let mut has_unsupported_urls = false;
                 if !urls.is_empty() {
-                    cx.update(|cx| {
-                        match OpenRequest::parse(RawOpenRequest {
-                            urls,
-                            diff_paths,
-                            diff_all,
-                            open_behavior: Some(open_behavior),
-                        }) {
-                            Ok(open_request) => {
-                                cx.activate(true);
-                                handle_open_request(open_request, app_state.clone(), cx);
-                                responses.send(CliResponse::Exit { status: 0 }).log_err();
-                            }
-                            Err(e) => {
-                                responses
-                                    .send(CliResponse::Stderr {
-                                        message: format!("{e}"),
-                                    })
-                                    .log_err();
-                                responses.send(CliResponse::Exit { status: 1 }).log_err();
-                            }
-                        };
-                    });
-                    return;
+                    let mut request = match OpenRequest::parse(RawOpenRequest {
+                        urls,
+                        diff_paths: Vec::new(),
+                        diff_all,
+                        open_behavior: Some(open_behavior),
+                    }) {
+                        Ok(request) => request,
+                        Err(error) => {
+                            responses
+                                .send(CliResponse::Stderr {
+                                    message: format!("{error}"),
+                                })
+                                .log_err();
+                            responses.send(CliResponse::Exit { status: 1 }).log_err();
+                            return;
+                        }
+                    };
+                    for url in &request.unsupported_urls {
+                        has_unsupported_urls = true;
+                        responses
+                            .send(CliResponse::Stderr {
+                                message: format!("Flint can't open {url}"),
+                            })
+                            .log_err();
+                    }
+
+                    // Files are opened like the ones given as paths, so that `--wait`, the
+                    // environment and errors work for them too.
+                    if request.kind.is_none() {
+                        paths.append(&mut request.open_paths);
+                    } else {
+                        cx.update(|cx| {
+                            cx.activate(true);
+                            handle_open_request(request, app_state.clone(), cx);
+                        });
+                    }
+                    if paths.is_empty() && diff_paths.is_empty() {
+                        let status = if has_unsupported_urls { 1 } else { 0 };
+                        responses.send(CliResponse::Exit { status }).log_err();
+                        return;
+                    }
                 }
+
+                RestoringProjects::wait_for(&paths, cx).await;
 
                 if open_behavior == cli::OpenBehavior::Default {
                     match resolve_open_behavior(
@@ -521,7 +600,11 @@ pub async fn handle_cli_connection(
                 )
                 .await;
 
-                let status = if open_workspace_result.is_err() { 1 } else { 0 };
+                let status = if open_workspace_result.is_err() || has_unsupported_urls {
+                    1
+                } else {
+                    0
+                };
                 responses.send(CliResponse::Exit { status }).log_err();
             }
             CliRequest::SetOpenBehavior { .. } => {
@@ -701,6 +784,10 @@ async fn open_workspaces(
         && diff_paths.is_empty()
         && !matches!(open_behavior, cli::OpenBehavior::AlwaysNew)
     {
+        // When this starts Flint, the launch has already restored the windows.
+        if workspace::activate_any_workspace_window(cx).is_some() {
+            return Ok(());
+        }
         return restore_or_create_workspace(app_state, cx).await;
     }
 
