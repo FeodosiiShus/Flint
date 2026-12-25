@@ -1248,6 +1248,8 @@ pub struct AgentThread {
     /// answered.
     pub agent_quota: Option<AgentQuota>,
     agent_quota_told_at: Option<Instant>,
+    /// The same by the clock, to show it.
+    pub agent_quota_time: Option<chrono::DateTime<chrono::Utc>>,
     /// The plan of the account, as the agent reports it.
     pub agent_plan: Option<SharedString>,
     has_agent_title: bool,
@@ -1482,6 +1484,7 @@ impl AgentThread {
             quota_reports: None,
             agent_quota: None,
             agent_quota_told_at: None,
+            agent_quota_time: None,
             agent_plan: None,
             has_agent_title,
             quota_unsupported: false,
@@ -2307,6 +2310,7 @@ impl AgentThread {
 
     fn take_agent_quota(&mut self, pools: Vec<schema::QuotaPool>, cx: &mut Context<Self>) {
         self.agent_quota_told_at = Some(cx.background_executor().now());
+        self.agent_quota_time = Some(chrono::Utc::now());
         self.set_agent_quota(
             AgentQuota {
                 pools,

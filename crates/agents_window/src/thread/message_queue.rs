@@ -250,6 +250,13 @@ impl AgentThread {
     /// Takes the messages along to a thread that replaces this one, which
     /// gets them with [`Self::inherit_queue`].
     pub fn take_queue(&mut self, cx: &mut Context<Self>) -> MessageQueue {
+        // A message that waits for a sign-in goes along, unless it is one of
+        // the unanswered ones, which are sent again anyway.
+        if let Some(message) = self.opening_prompt.take()
+            && self.unanswered_messages().is_empty()
+        {
+            self.queue.push_front(message);
+        }
         let queue = self.queue.take();
         self.publish(cx);
         queue
@@ -269,6 +276,19 @@ impl AgentThread {
         self.queue.pause();
         self.publish(cx);
         cx.notify();
+    }
+
+    /// The message that waits for the user to sign in, or for the agent that
+    /// starts again after that.
+    pub fn message_awaiting_sign_in(&self) -> Option<&UserMessage> {
+        let restarts = self.harness == crate::harness::Harness::Omp
+            && self.status == super::ThreadStatus::Starting;
+        if !self.needs_sign_in() && !restarts {
+            return None;
+        }
+        self.opening_prompt
+            .as_ref()
+            .or_else(|| self.queue.iter().next().map(|queued| &queued.message))
     }
 
     pub fn unanswered_messages(&self) -> Vec<UserMessage> {

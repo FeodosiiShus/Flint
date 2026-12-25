@@ -906,6 +906,23 @@ fn duration_seconds(duration: &str) -> Option<i64> {
     amount.parse::<i64>().ok()?.checked_mul(seconds)
 }
 
+/// Says from when old numbers are, on the clock of `now`.
+pub fn stale_text<Zone: chrono::TimeZone>(
+    told_at: Option<DateTime<Utc>>,
+    now: DateTime<Zone>,
+) -> String
+where
+    Zone::Offset: std::fmt::Display,
+{
+    match told_at.map(|told_at| told_at.with_timezone(&now.timezone())) {
+        Some(told_at) if told_at.date_naive() == now.date_naive() => {
+            format!("Not up to date, from {}", told_at.format("%H:%M"))
+        }
+        Some(told_at) => format!("Not up to date, from {}", told_at.format("%b %-d, %H:%M")),
+        None => "Not up to date".to_string(),
+    }
+}
+
 /// Says that a limit is used up and when it resets, on the clock of `now`.
 /// Only without a reset time are the agent's own words needed to know more.
 pub fn limit_reached_text<Zone: chrono::TimeZone>(

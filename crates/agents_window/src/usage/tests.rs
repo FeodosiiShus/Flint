@@ -2699,3 +2699,17 @@ async fn sign_ins_are_left_alone_until_an_agent_does_not_tell_its_limits(cx: &mu
     cx.run_until_parked();
     assert_eq!(commands.calls.lock().len(), 1);
 }
+
+#[test]
+fn old_limits_say_from_when_they_are() {
+    let zone = chrono::FixedOffset::east_opt(3 * 3600).unwrap();
+    let now = at("2026-12-25T12:00:00Z").unwrap().with_timezone(&zone);
+    assert_eq!(
+        stale_text(at("2026-12-25T11:05:00Z"), now),
+        "Not up to date, from 14:05"
+    );
+    assert_eq!(
+        stale_text(at("2026-12-24T11:05:00Z"), now),
+        "Not up to date, from Dec 24, 14:05"
+    );
+}

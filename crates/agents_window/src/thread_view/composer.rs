@@ -1080,7 +1080,7 @@ impl ComposerArea {
                     FooterRank::Quota,
                     "footer-usage-stale",
                     None,
-                    "Not up to date".into(),
+                    usage::stale_text(thread.agent_quota_time, chrono::Local::now()).into(),
                     Color::Muted,
                 );
             }

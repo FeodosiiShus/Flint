@@ -20,7 +20,7 @@ Flint finds these programs on the `PATH` of your login shell:
 
 Agents use the login of their own CLI. If you aren't signed in, the session shows a sign-in card.
 
-If omp has no account yet, the card appears after your first message. "Set up omp in terminal" opens a terminal and copies the command: paste it, sign in to a provider in omp, then choose "I've signed in". Flint starts omp again and sends your message.
+If omp has no account yet, the card appears after your first message. "Set up omp in terminal" opens a terminal and copies the command: paste it, sign in to a provider in omp, then choose "I've signed in". Flint starts omp again and sends your message. If you close Flint before that, the text of the message is back in the message field next time; images are not kept.
 
 If Flint says that Claude Code or Codex was not found although it is installed, check that `npx` or the adapter is on your `PATH` too.
 
@@ -71,7 +71,7 @@ When an agent asks, its question appears as a card in the conversation, and the 
 
 ## Usage limits
 
-The line under the message field shows how much of your subscription is used and when each limit resets. Current versions of the Claude Code and Codex adapters report this themselves. If they have no numbers yet, it says "No usage data", and "Not up to date" means that the numbers are more than a few minutes old.
+The line under the message field shows how much of your subscription is used and when each limit resets. Current versions of the Claude Code and Codex adapters report this themselves. If they have no numbers yet, it says "No usage data", and "Not up to date, from 14:05" means that they are more than a few minutes old and when they came.
 
 With an older adapter, Flint reads the numbers with the agent's own login. For Claude Code, macOS may then ask you to allow access to the Keychain. To avoid that, update the adapter with the command from [What to install](#what-to-install).
 

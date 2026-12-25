@@ -2834,3 +2834,122 @@ async fn a_kiro_session_stored_with_autopilot_alone_goes_on_in_yolo(cx: &mut Tes
     };
     an_older_session_goes_on_in_yolo(Harness::KiroCli, "autopilot", vec![autopilot], cx).await;
 }
+
+/// An omp whose account is gone after the first turn, as long as `signed_out` says so.
+fn omp_losing_its_account(signed_out: Arc<Mutex<bool>>) -> Arc<FakeLauncher> {
+    agent(Harness::Omp, move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => {
+                let mut answer = recorded(Harness::Omp).0;
+                answer["authMethods"] = json!([{"type": "terminal", "id": "terminal",
+                    "name": "Set up omp in terminal", "args": ["--acp-terminal-auth"]}]);
+                agent.respond(id, answer);
+                true
+            }
+            Some("session/prompt") if *signed_out.lock() => {
+                agent.send(json!({"jsonrpc": "2.0", "id": id, "error": {
+                    "code": -32603, "message": "Internal error", "data": {
+                        "details": "No API key found for anthropic.\n\nUse /login, set an API key \
+                            environment variable, or create /home/dev/.omp/agent/agent.db"}}}));
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
+fn prompted_texts(launcher: &FakeLauncher) -> Vec<String> {
+    requests(launcher, "session/prompt")
+        .iter()
+        .filter_map(|message| {
+            message["params"]["prompt"][0]["text"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+fn signs_in(window: &TestWindow) -> bool {
+    let thread = thread_of(window);
+    thread.read_with(&window.cx, |thread, _| thread.needs_sign_in())
+}
+
+fn thread_of(window: &TestWindow) -> gpui::Entity<thread::AgentThread> {
+    window.view.read_with(&window.cx, |this, _| {
+        this.active_session().unwrap().thread.clone()
+    })
+}
+
+#[gpui::test]
+async fn a_message_that_waits_for_a_sign_in_outlives_retry(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let signed_out = Arc::new(Mutex::new(false));
+    let launcher = omp_losing_its_account(signed_out.clone());
+    let mut window = open(app_state, launcher.clone(), cx);
+    add_session(&window.view, Harness::Omp, "first", &mut window.cx);
+    *signed_out.lock() = true;
+    let image = Arc::new(gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        b"pixels".to_vec(),
+    ));
+    let thread = thread_of(&window);
+    thread.update(&mut window.cx, |thread, cx| {
+        thread.attach_images(vec![image]);
+        thread.send("second".into(), cx);
+    });
+    window.draw();
+    assert!(signs_in(&window));
+
+    // Still signed out: the message comes back to the same card.
+    window.click("sign-in-done");
+    window.draw();
+    assert!(signs_in(&window));
+
+    *signed_out.lock() = false;
+    window.click("retry-session");
+    window.draw();
+    assert_eq!(status(&window), Some(ThreadStatus::Idle));
+    let prompts = requests(&launcher, "session/prompt");
+    let last = prompts.last().unwrap();
+    assert_eq!(last["params"]["prompt"][0]["text"], json!("second"));
+    assert_eq!(last["params"]["prompt"][1]["type"], json!("image"));
+}
+
+#[gpui::test]
+async fn a_message_that_waits_for_a_sign_in_is_kept_as_a_draft(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let signed_out = Arc::new(Mutex::new(false));
+    let launcher = omp_losing_its_account(signed_out.clone());
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(&window.view, Harness::Omp, "first", &mut window.cx);
+    *signed_out.lock() = true;
+    let thread = thread_of(&window);
+    thread.update(&mut window.cx, |thread, cx| {
+        thread.send("second".into(), cx)
+    });
+    window.draw();
+    assert!(signs_in(&window));
+    window.type_text("and third");
+    window.cx.executor().advance_clock(STATE_SAVE_DELAY);
+    window.draw();
+    assert_eq!(
+        stored(&window, id).and_then(|stored| stored.draft),
+        Some("second\n\nand third".to_string())
+    );
+
+    *signed_out.lock() = false;
+    window.click("sign-in-done");
+    window.cx.executor().advance_clock(STATE_SAVE_DELAY);
+    window.draw();
+    assert_eq!(prompted_texts(&launcher).last().unwrap(), "second");
+    assert_eq!(composer_text(&window), "and third");
+    window.type_text("!");
+    window.cx.executor().advance_clock(STATE_SAVE_DELAY);
+    window.draw();
+    assert_eq!(
+        stored(&window, id).and_then(|stored| stored.draft),
+        Some("and third!".to_string()),
+        "a message that was sent is no draft"
+    );
+}
