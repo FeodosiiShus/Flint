@@ -1114,6 +1114,31 @@ mod tests {
         });
     }
 
+    fn create_host(cx: &mut TestAppContext) -> Arc<WasmHost> {
+        let fs = FakeFs::new(cx.executor());
+        cx.update(|cx| {
+            WasmHost::new(
+                fs,
+                FakeHttpClient::with_200_response(),
+                NodeRuntime::unavailable(),
+                Arc::new(ExtensionHostProxy::default()),
+                PathBuf::from("/work"),
+                cx,
+            )
+        })
+    }
+
+    #[gpui::test]
+    fn test_idle_host_does_not_wake_up(cx: &mut TestAppContext) {
+        init_test(cx);
+        let _host = create_host(cx);
+        cx.run_until_parked();
+        assert!(
+            !cx.dispatcher.advance_clock_to_next_timer(),
+            "no timer runs while no extension does"
+        );
+    }
+
     #[gpui::test]
     async fn test_writeable_path_rejects_escape_attempts(cx: &mut TestAppContext) {
         init_test(cx);
