@@ -20,33 +20,10 @@ jobs:
       max-parallel: 3
       matrix:
         include:
-          - name: fakes
-            run: |
-              git show origin/main:crates/fs/src/fs.rs | python3 -c '
-              import sys
-              text = sys.stdin.read()
-              link = "            .unwrap();\n        state.emit_event([(path, Some(PathEventKind::Created))]);\n\n        Ok(())"
-              moved = "                    unreachable!()\n                }\n            })\n            .unwrap();"
-              assert text.count(link) == 1 and text.count(moved) == 1
-              text = text.replace(link, link.replace(".unwrap()", "?", 1)).replace(moved, moved.replace("\n            .unwrap()", "?", 1))
-              open("crates/fs/src/fs.rs", "w").write(text)'
-              git checkout origin/main -- crates/fs/src/fake_git_repo.rs
-              cargo nextest run --locked --profile ci -p fs --tests \
-                -E 'test(contract) | test(copying_a_file_onto_itself) | test(copy_recursive_keeps) | test(copy_recursive_replaces)' > before.log 2>&1 || true
-              grep -aE -A3 "[0-9]+ differences$|panicked|^error|  (PASS|FAIL) " before.log | sed "s/^/BEFORE /" || true
-              git checkout "$GITHUB_SHA" -- crates/fs
-              script/weak-tests search --in-place --minutes 25
           - name: reading
             run: |
-              cp script/experiment/reading.py "$RUNNER_TEMP/reading.py"
-              for revision in origin/main "$GITHUB_SHA"; do
-                git checkout --quiet "$revision"
-                python3 "$RUNNER_TEMP/reading.py" "${revision:0:11}"
-              done
-          - name: git
-            run: script/weak-tests git --in-place --minutes 30
-          - name: agents_window
-            run: script/weak-tests agents_window --in-place --minutes 40
+              python3 script/experiment/reading.py after
+              script/weak-tests search --in-place
     steps:
       - uses: actions/checkout@v7
         with:
