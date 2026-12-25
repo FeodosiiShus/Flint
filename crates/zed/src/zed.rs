@@ -1,7 +1,8 @@
 mod app_menus;
 #[cfg(test)]
 mod design_tests;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod mac_only_instance;
 mod migrate;
 #[cfg(target_os = "macos")]
