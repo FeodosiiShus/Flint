@@ -210,17 +210,16 @@ async fn a_session_deleted_after_it_was_read_does_not_come_back(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn the_window_never_draws_the_start_page_before_the_last_session(cx: &mut TestAppContext) {
+async fn the_first_frame_has_the_conversation_and_the_list_of_sessions(cx: &mut TestAppContext) {
     let left = app_with_left_session(cx).await;
     cx.update(opening::prepare);
     cx.run_until_parked();
 
     press_and_stop(left.editor, cx);
     let mut agents = VisualTestContext::from_window(agents_window(cx).into(), cx);
-    assert!(
-        agents.debug_bounds("start-agent-session").is_none(),
-        "not even while it was hidden"
-    );
+    for part in ["timeline-row-0", "thread-composer"] {
+        assert!(agents.debug_bounds(part).is_some(), "{part} is there");
+    }
     let row = crate::saved_sessions_tests::row(left.session);
     assert!(
         agents.debug_bounds(row.leak()).is_some(),
