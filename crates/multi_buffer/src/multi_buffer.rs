@@ -5663,10 +5663,6 @@ impl MultiBufferSnapshot {
                 VISITED_BOUNDARIES.with(|count| count.set(count.get() + 1));
                 cursor.next_excerpt_forwards();
                 if !bounds.contains(&next_range.start.key) {
-                    // Every later excerpt starts after the range too, and there can be thousands.
-                    if next_range.start.key >= start_offset {
-                        return None;
-                    }
                     prev_excerpt = Some(next_excerpt);
                     continue;
                 }

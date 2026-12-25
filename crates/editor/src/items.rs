@@ -2042,13 +2042,13 @@ impl SearchableItem for Editor {
 
         let buffer = self.buffer().read(cx).snapshot(cx);
         let new_idx = match direction {
-            Direction::Next => {
-                let next = matches.partition_point(|m| m.start.cmp(&cursor, &buffer).is_le());
-                if next < matches.len() { next } else { 0 }
-            }
+            Direction::Next => matches
+                .iter()
+                .position(|m| m.start.cmp(&cursor, &buffer).is_gt())
+                .unwrap_or(0),
             Direction::Prev => matches
-                .partition_point(|m| m.end.cmp(&cursor, &buffer).is_lt())
-                .checked_sub(1)
+                .iter()
+                .rposition(|m| m.end.cmp(&cursor, &buffer).is_lt())
                 .unwrap_or(matches.len() - 1),
         } as isize;
 
