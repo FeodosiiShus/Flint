@@ -23,6 +23,7 @@ pub(crate) fn line_counts(added: usize, removed: usize) -> AnyElement {
         .into_any_element()
 }
 
+#[cfg(test)]
 pub(crate) fn total_counts(diffs: &[ComputedDiff]) -> (usize, usize) {
     diffs.iter().fold((0, 0), |(added, removed), diff| {
         (added + diff.added, removed + diff.removed)
