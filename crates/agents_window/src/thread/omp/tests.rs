@@ -757,7 +757,10 @@ async fn a_setting_omp_refuses_is_shown_and_read_again(cx: &mut TestAppContext) 
         .iter()
         .filter(|call| call.get(1).map(String::as_str) == Some("get"))
         .count();
-    assert_eq!(gets, 6, "the settings were read twice");
+    assert_eq!(
+        gets, 7,
+        "all three settings were read twice, and the changed one before it was written"
+    );
 }
 
 #[gpui::test]

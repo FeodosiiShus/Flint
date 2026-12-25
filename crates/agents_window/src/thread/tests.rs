@@ -1289,7 +1289,7 @@ fn command_names(thread: &AgentThread) -> Vec<String> {
 #[gpui::test]
 async fn flint_offers_to_show_notices(cx: &mut TestAppContext) {
     let launcher = agent(|_, _| {});
-    start(&launcher, None, None, cx);
+    let _thread = start(&launcher, None, None, cx);
     cx.run_until_parked();
     let initialize = requests(&launcher, "initialize");
     let capabilities = &initialize[0]["params"]["clientCapabilities"];
