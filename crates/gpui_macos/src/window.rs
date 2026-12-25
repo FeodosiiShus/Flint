@@ -781,6 +781,8 @@ struct MacWindowState {
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
     activate_callback: Option<Box<dyn FnMut(bool)>>,
+    /// Whether GPUI was told that the window is active before AppKit made it key.
+    is_announced_active: bool,
     visibility_callback: Option<Box<dyn FnMut(WindowVisibility)>>,
     // `None` until a callback is registered, so notifications during
     // construction are not queued for delivery to a callback registered later.
@@ -1390,6 +1392,7 @@ impl MacWindow {
                 request_frame_callback: None,
                 event_callback: None,
                 activate_callback: None,
+                is_announced_active: false,
                 visibility_callback: None,
                 last_visibility: None,
                 resize_callback: None,
@@ -2117,6 +2120,10 @@ fn bring_to_front(window_state: &Arc<Mutex<MacWindowState>>, animation: WindowAn
         if is_miniaturized == YES {
             native_window.deminiaturize_(nil);
         }
+        let is_app_active: BOOL = msg_send![app, isActive];
+        if is_app_active == YES && is_out_of_sight(window_state) {
+            announce_active(window_state);
+        }
         draw_hidden_window(window_state);
         with_window_animation(native_window, animation, || {
             native_window.makeKeyAndOrderFront_(nil);
@@ -2127,12 +2134,42 @@ fn bring_to_front(window_state: &Arc<Mutex<MacWindowState>>, animation: WindowAn
                 let _: () = msg_send![native_window, orderFrontRegardless];
             }
         });
+        if native_window.isKeyWindow() == NO {
+            withdraw_announcement(window_state);
+        }
         let is_on_active_space: BOOL = msg_send![native_window, isOnActiveSpace];
         if is_on_active_space == NO {
             log::info!("activated a window that is on another Space");
         }
     }
     resume_frames(window_state);
+}
+
+/// Tells GPUI that a window which is about to appear and become key is active, so that the frame
+/// it appears with is not one of an inactive window.
+fn announce_active(window_state: &Arc<Mutex<MacWindowState>>) {
+    {
+        let mut lock = window_state.lock();
+        if unsafe { lock.native_window.isKeyWindow() == YES } {
+            return;
+        }
+        lock.is_announced_active = true;
+    }
+    report_active(window_state, true);
+}
+
+fn withdraw_announcement(window_state: &Arc<Mutex<MacWindowState>>) {
+    if mem::take(&mut window_state.lock().is_announced_active) {
+        report_active(window_state, false);
+    }
+}
+
+fn report_active(window_state: &Arc<Mutex<MacWindowState>>, is_active: bool) {
+    let callback = window_state.lock().activate_callback.take();
+    if let Some(mut callback) = callback {
+        callback(is_active);
+        window_state.lock().activate_callback = Some(callback);
+    }
 }
 
 /// AppKit does not report a new occlusion state for a window that is hidden and shown again
@@ -2157,14 +2194,18 @@ fn show_behind(window_state: &Arc<Mutex<MacWindowState>>, front_window: id) {
     resume_frames(window_state);
 }
 
-/// Draws the current content of a window that is about to appear, which would otherwise show an
-/// old frame, or none, until its first display link tick.
-fn draw_hidden_window(window_state: &Arc<Mutex<MacWindowState>>) {
+fn is_out_of_sight(window_state: &Arc<Mutex<MacWindowState>>) -> bool {
     let (native_window, is_concealed) = {
         let lock = window_state.lock();
         (lock.native_window, lock.is_concealed)
     };
-    if unsafe { native_window.isVisible() == YES } && !is_concealed {
+    is_concealed || unsafe { native_window.isVisible() == NO }
+}
+
+/// Draws the current content of a window that is about to appear, which would otherwise show an
+/// old frame, or none, until its first display link tick.
+fn draw_hidden_window(window_state: &Arc<Mutex<MacWindowState>>) {
+    if !is_out_of_sight(window_state) {
         return;
     }
     present_in_transaction(
@@ -4213,16 +4254,16 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) 
 
     executor
         .spawn(async move {
-            let mut lock = window_state.as_ref().lock();
-            if is_active {
-                lock.move_traffic_light();
-            }
-
-            if let Some(mut callback) = lock.activate_callback.take() {
-                drop(lock);
-                callback(is_active);
-                window_state.lock().activate_callback = Some(callback);
+            let was_announced = {
+                let mut lock = window_state.lock();
+                if is_active {
+                    lock.move_traffic_light();
+                }
+                mem::take(&mut lock.is_announced_active)
             };
+            if !(is_active && was_announced) {
+                report_active(&window_state, is_active);
+            }
         })
         .detach();
 }

@@ -34,7 +34,7 @@ mod macos {
     use objc::{class, msg_send, sel, sel_impl};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::{
-        cell::Cell,
+        cell::{Cell, RefCell},
         env,
         process::{self, Command, ExitCode},
         rc::Rc,
@@ -73,6 +73,10 @@ mod macos {
         Test {
             name: "windows_switch_in_one_place",
             run: |cx| windows_switch_in_one_place(cx).boxed_local(),
+        },
+        Test {
+            name: "a_window_appears_as_an_active_one",
+            run: |cx| a_window_appears_as_an_active_one(cx).boxed_local(),
         },
         Test {
             name: "switching_quickly_ends_with_one_window",
@@ -267,10 +271,18 @@ mod macos {
         true
     }
 
+    thread_local! {
+        /// The windows in the order they were drawn, and whether they were active then.
+        static DRAWN: RefCell<Vec<(AnyWindowHandle, bool)>> = RefCell::default();
+    }
+
     struct Contents;
 
     impl Render for Contents {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            DRAWN.with_borrow_mut(|drawn| {
+                drawn.push((Window::window_handle(window), window.is_window_active()));
+            });
             div().size_full().bg(gpui::white())
         }
     }
@@ -686,6 +698,51 @@ mod macos {
         editor
             .assert_replaces(&agents, frame, has_key_status, cx)
             .await
+    }
+
+    async fn a_window_appears_as_an_active_one(cx: &mut AsyncApp) -> Result<()> {
+        let Pair {
+            editor,
+            agents,
+            frame,
+            has_key_status,
+        } = open_pair(WindowOptions::default(), cx).await?;
+        if !has_key_status {
+            println!("SKIPPED, because this session gives no window the keyboard");
+            return Ok(());
+        }
+        for (shown, hidden) in [(&agents, &editor), (&editor, &agents), (&agents, &editor)] {
+            DRAWN.with_borrow_mut(Vec::clear);
+            shown.take_place_of(hidden, cx)?;
+            shown
+                .assert_replaces(hidden, frame, has_key_status, cx)
+                .await?;
+            let drawn = DRAWN.with_borrow(|drawn| {
+                drawn
+                    .iter()
+                    .filter(|(window, _)| *window == shown.handle)
+                    .map(|(_, is_active)| *is_active)
+                    .collect::<Vec<_>>()
+            });
+            ensure!(
+                drawn.first() == Some(&true) && !drawn.contains(&false),
+                "{} should look active in every frame: {drawn:?}",
+                shown.name
+            );
+            let (is_shown_active, is_hidden_active) = (
+                shown
+                    .handle
+                    .update(cx, |_, window, _| window.is_window_active())?,
+                hidden
+                    .handle
+                    .update(cx, |_, window, _| window.is_window_active())?,
+            );
+            ensure!(
+                is_shown_active && !is_hidden_active,
+                "only the shown window is active in the end"
+            );
+        }
+        Ok(())
     }
 
     async fn switching_quickly_ends_with_one_window(cx: &mut AsyncApp) -> Result<()> {
