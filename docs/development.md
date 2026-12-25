@@ -143,10 +143,10 @@ It is a report, not a requirement. A survivor doesn't fail the pull request, and
 The report is in the summary of the run, under "Mutants report":
 
 - Each row has the place, the change that survived, the result, and the kind of check that is missing. Add a test that fails with that change.
-- "Missed by all tests" is certain. "Not noticed by the closest tests" is a hint: one of the others might notice the change, but there was no time to run them.
+- "Missed by every test of" a crate is certain for that crate. "Not noticed by the closest tests" is a hint: another test might notice the change, but there was no time to run them all.
 - Some survivors make no real difference, for example in code that only draws or logs. Ignore those.
 - "Also used in …" means that crates which use the function, and might test it, were too expensive to run.
-- The list at the end says what was not tested. The run takes about 15 minutes, on up to four machines, or two while other pull requests are being checked, so a large change only gets a sample. Small crates go first.
+- The list at the end says what was not tested. The run takes about 15 minutes, on up to four machines, or two while other pull requests are being checked, so a large change only gets a sample. Small crates go first. The tests of `zed` alone take about five minutes, so only a few changes to it are tried.
 - "Mutants tried" in the list of checks says how many changes were tried and how many survived. It is grey and says "not checked" when none was tried.
 
 After another push, results of crates that are still the same are kept and the time goes to changes that were not tried yet.
