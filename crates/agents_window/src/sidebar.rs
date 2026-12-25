@@ -759,6 +759,14 @@ impl AgentsSidebar {
     }
 
     fn start_renaming(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .renaming
+            .as_ref()
+            .is_some_and(|renaming| renaming.id == id)
+        {
+            return;
+        }
+        self.finish_renaming(true, window, cx);
         let Some(title) = self.summary(id).map(|session| session.title.clone()) else {
             return;
         };
