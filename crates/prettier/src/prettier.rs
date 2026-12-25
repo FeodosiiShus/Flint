@@ -52,6 +52,16 @@ pub const FORMAT_SUFFIX: &str = "\nformatted by test prettier";
 pub const RANGE_FORMAT_SUFFIX: &str = "\nrange formatted by test prettier";
 
 impl Prettier {
+    /// A Prettier that is already running and talks through `server`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_server(server: Arc<LanguageServer>, prettier_dir: PathBuf) -> Self {
+        Self::Real(RealPrettier {
+            server,
+            default: prettier_dir == default_prettier_dir().as_path(),
+            prettier_dir,
+        })
+    }
+
     pub const CONFIG_FILE_NAMES: &'static [&'static str] = &[
         ".prettierrc",
         ".prettierrc.json",

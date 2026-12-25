@@ -160,11 +160,15 @@ fn watch_project_markers(project: Entity<Project>, cx: &mut Context<Workspace>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_compression::futures::bufread::GzipEncoder;
     use extension::ExtensionHostProxy;
     use extension_host::RELOAD_DEBOUNCE_DURATION;
-    use gpui::{BorrowAppContext as _, TestAppContext, VisualTestContext};
+    use futures::{AsyncReadExt as _, io::BufReader};
+    use gpui::{BorrowAppContext as _, Modifiers, TestAppContext, VisualTestContext};
+    use http_client::Response;
     use serde_json::json;
     use settings::SettingsStore;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use util::path;
     use workspace::AppState;
 
@@ -390,6 +394,112 @@ mod tests {
         cx.run_until_parked();
 
         assert_eq!(requested_marker_extensions(cx), vec!["java"]);
+    }
+
+    #[gpui::test]
+    async fn a_failed_download_is_shown_and_can_be_tried_again(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let requests = Arc::new(AtomicUsize::new(0));
+        let is_online = Arc::new(AtomicBool::new(false));
+        let archive = java_extension_archive().await;
+        app_state.client.http_client().as_fake().replace_handler({
+            let requests = requests.clone();
+            let is_online = is_online.clone();
+            move |_, request| {
+                let is_java = request.uri().path().contains("/extensions/java/");
+                requests.fetch_add(usize::from(is_java), Ordering::SeqCst);
+                let response = if is_online.load(Ordering::SeqCst) {
+                    Ok(Response::new(archive.clone().into()))
+                } else {
+                    Err(anyhow::anyhow!("no network"))
+                };
+                async move { response }
+            }
+        });
+        let cx = open_workspace_with_tree(
+            &app_state,
+            json!({ "pom.xml": "<project />", "A.java": "", "B.java": "", "notes.txt": "" }),
+            cx,
+        )
+        .await;
+        let workspace = cx
+            .update(|window, _| window.root::<Workspace>())
+            .flatten()
+            .expect("the window shows the workspace");
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert_eq!(notification_count(&workspace, cx), 1);
+
+        let try_again = cx.debug_bounds("BALLOON_ACTION_0").expect("a button");
+        cx.simulate_click(try_again.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        assert_eq!(notification_count(&workspace, cx), 1);
+
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/pom.xml"), b"<project></project>".to_vec())
+            .await;
+        cx.run_until_parked();
+        open_file(&workspace, path!("/root/notes.txt"), cx).await;
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            2,
+            "other changes don't repeat the download"
+        );
+
+        open_file(&workspace, path!("/root/A.java"), cx).await;
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
+
+        is_online.store(true, Ordering::SeqCst);
+        open_file(&workspace, path!("/root/B.java"), cx).await;
+        cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
+        cx.run_until_parked();
+        assert_eq!(requests.load(Ordering::SeqCst), 4);
+        assert!(cx.read(|cx| {
+            ExtensionStore::global(cx)
+                .read(cx)
+                .installed_extensions()
+                .contains_key("java")
+        }));
+        assert_eq!(notification_count(&workspace, cx), 0);
+    }
+
+    async fn open_file(workspace: &Entity<Workspace>, path: &str, cx: &mut VisualTestContext) {
+        workspace
+            .update(cx, |workspace, cx| {
+                workspace
+                    .project()
+                    .update(cx, |project, cx| project.open_local_buffer(path, cx))
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn notification_count(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
+        workspace.read_with(cx, |workspace, _| workspace.notification_ids().len())
+    }
+
+    async fn java_extension_archive() -> Vec<u8> {
+        let manifest = b"id = \"java\"\nname = \"Java\"\nversion = \"1.0.0\"\nschema_version = 1\n";
+        let mut tar = Vec::<u8>::new();
+        let mut builder = async_tar::Builder::new(&mut tar);
+        let mut header = async_tar::Header::new_gnu();
+        header.set_size(manifest.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "extension.toml", manifest.as_slice())
+            .await
+            .unwrap();
+        builder.into_inner().await.unwrap();
+        let mut archive = Vec::new();
+        GzipEncoder::new(BufReader::new(tar.as_slice()))
+            .read_to_end(&mut archive)
+            .await
+            .unwrap();
+        archive
     }
 
     fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {

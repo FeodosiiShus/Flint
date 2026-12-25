@@ -792,3 +792,58 @@ async fn test_install_latest_extension_downloads_it_from_the_registry_and_loads_
         "the staged copy is moved into place"
     );
 }
+
+#[gpui::test]
+async fn test_snippets_follow_their_extension(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (registry, proxy) = cx.update(|cx| {
+        snippet_provider::init(cx);
+        (
+            snippet_provider::SnippetRegistry::global(cx),
+            ExtensionHostProxy::default_global(cx),
+        )
+    });
+    let fs = FakeFs::new(cx.executor());
+    for (id, body) in [("ext-a", "old"), ("ext-b", "other")] {
+        fs.insert_tree(
+            format!("/extensions/installed/{id}"),
+            json!({
+                "extension.toml": format!(
+                    "id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\nschema_version = 1\nsnippets = \"ruby.json\"\n"
+                ),
+                "ruby.json": json!({ "Snippet": { "body": body } }).to_string(),
+            }),
+        )
+        .await;
+    }
+    let offered = || {
+        let mut bodies = registry
+            .get_snippets(&Some("ruby".into()))
+            .iter()
+            .map(|snippet| snippet.body.clone())
+            .collect::<Vec<_>>();
+        bodies.sort();
+        bodies
+    };
+
+    let store = create_extension_store_with(fs.clone(), proxy, cx);
+    assert_eq!(offered(), ["old", "other"]);
+
+    fs.insert_file(
+        "/extensions/installed/ext-a/ruby.json",
+        json!({ "Snippet": { "body": "new" } })
+            .to_string()
+            .into_bytes(),
+    )
+    .await;
+    cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION * 2);
+    cx.run_until_parked();
+    assert_eq!(offered(), ["new", "other"], "after an update");
+
+    let uninstall = store.update(cx, |store, cx| {
+        store.uninstall_extension("ext-a".into(), cx)
+    });
+    cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION * 2);
+    uninstall.await.unwrap();
+    assert_eq!(offered(), ["other"], "after uninstalling");
+}

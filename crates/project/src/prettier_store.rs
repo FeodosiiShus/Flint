@@ -965,3 +965,246 @@ async fn should_write_prettier_server_file(fs: &dyn Fs) -> bool {
     };
     prettier_server_file_contents != prettier::PRETTIER_SERVER_JS
 }
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use super::*;
+    use crate::{
+        Project,
+        lsp_store::{FormatTrigger, LspFormatTarget},
+    };
+    use fs::FakeFs;
+    use gpui::TestAppContext;
+    use language::{Language, LanguageConfig, LanguageMatcher};
+    use lsp::{FakeLanguageServer, LanguageServerBinary};
+    use serde_json::json;
+    use settings::SettingsStore;
+
+    enum FakeFormat {}
+
+    impl lsp::request::Request for FakeFormat {
+        type Params = serde_json::Value;
+        type Result = serde_json::Value;
+        const METHOD: &'static str = "prettier/format";
+    }
+
+    struct FormattingProject {
+        project: Entity<Project>,
+        buffer: Entity<Buffer>,
+        prettier_process: Option<FakeLanguageServer>,
+        prettier_store: Entity<PrettierStore>,
+        prettier_dir: PathBuf,
+        // The formatter looks for `node_modules` on the real disk.
+        _directory: tempfile::TempDir,
+    }
+
+    impl FormattingProject {
+        /// Opens `file.ts` of a project whose own Prettier is already running.
+        async fn new(cx: &mut TestAppContext) -> Self {
+            cx.update(|cx| {
+                let mut settings_store = SettingsStore::test(cx);
+                settings_store.update_user_settings(cx, |settings| {
+                    settings
+                        .project
+                        .all_languages
+                        .defaults
+                        .prettier
+                        .get_or_insert_default()
+                        .allowed = Some(true);
+                });
+                cx.set_global(settings_store);
+                release_channel::init(semver::Version::new(0, 0, 0), cx);
+            });
+
+            let directory = tempfile::tempdir().unwrap();
+            let prettier_dir = directory.path().to_path_buf();
+            std::fs::create_dir_all(prettier_dir.join("node_modules/prettier")).unwrap();
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(
+                &prettier_dir,
+                json!({
+                    "package.json": "{}",
+                    "node_modules": { "prettier": { "index.js": "" } },
+                    "file.ts": "text\n",
+                }),
+            )
+            .await;
+
+            let project = Project::test(fs, [prettier_dir.as_path()], cx).await;
+            project.read_with(cx, |project, _| {
+                project.languages().add(Arc::new(Language::new(
+                    LanguageConfig {
+                        name: "TypeScript".into(),
+                        matcher: Arc::new(LanguageMatcher {
+                            path_suffixes: vec!["ts".to_string()],
+                            ..LanguageMatcher::default()
+                        }),
+                        ..LanguageConfig::default()
+                    },
+                    None,
+                )))
+            });
+            let buffer = project
+                .update(cx, |project, cx| {
+                    project.open_local_buffer(prettier_dir.join("file.ts"), cx)
+                })
+                .await
+                .unwrap();
+            cx.run_until_parked();
+            assert!(
+                buffer.read_with(cx, |buffer, _| buffer.language().is_some()),
+                "a file without a language is not formatted"
+            );
+            let prettier_store = project.read_with(cx, |project, cx| {
+                project.lsp_store().read(cx).prettier_store().unwrap()
+            });
+
+            let (server, prettier_process) = FakeLanguageServer::new(
+                LanguageServerId(1000),
+                LanguageServerBinary {
+                    path: "node".into(),
+                    arguments: Vec::new(),
+                    env: None,
+                },
+                "prettier".into(),
+                lsp::ServerCapabilities::default(),
+                &mut cx.to_async(),
+            );
+            let prettier = Arc::new(Prettier::from_server(
+                Arc::new(server),
+                prettier_dir.clone(),
+            ));
+            prettier_store.update(cx, |prettier_store, _| {
+                prettier_store.prettier_instances.insert(
+                    prettier_dir.clone(),
+                    PrettierInstance {
+                        attempt: 0,
+                        prettier: Some(Task::ready(Ok(prettier)).shared()),
+                    },
+                );
+            });
+
+            Self {
+                project,
+                buffer,
+                prettier_process: Some(prettier_process),
+                prettier_store,
+                prettier_dir,
+                _directory: directory,
+            }
+        }
+
+        fn exit_prettier(&mut self, cx: &mut TestAppContext) {
+            drop(self.prettier_process.take());
+            // The fake closes its output once its own shutdown is over.
+            cx.executor().advance_clock(Duration::from_secs(10));
+            cx.run_until_parked();
+        }
+
+        fn format(&self, cx: &mut TestAppContext) -> Task<anyhow::Result<()>> {
+            let buffer = self.buffer.clone();
+            let format = self.project.update(cx, |project, cx| {
+                project.format(
+                    HashSet::from_iter([buffer]),
+                    LspFormatTarget::Buffers,
+                    false,
+                    FormatTrigger::Manual,
+                    cx,
+                )
+            });
+            cx.foreground_executor()
+                .spawn(async move { format.await.map(drop) })
+        }
+
+        fn text(&self, cx: &mut TestAppContext) -> String {
+            self.buffer.read_with(cx, |buffer, _| buffer.text())
+        }
+    }
+
+    #[gpui::test]
+    async fn test_formatting_restarts_prettier_that_exited(cx: &mut TestAppContext) {
+        let mut test = FormattingProject::new(cx).await;
+        test.exit_prettier(cx);
+
+        test.format(cx).await.unwrap();
+        assert_eq!(
+            test.text(cx),
+            format!("text\n{}", prettier::FORMAT_SUFFIX),
+            "a new prettier formats the file"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_formatting_restarts_prettier_that_exits_during_the_request(
+        cx: &mut TestAppContext,
+    ) {
+        let mut test = FormattingProject::new(cx).await;
+        let is_formatting = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        test.prettier_process
+            .as_ref()
+            .unwrap()
+            .set_request_handler::<FakeFormat, _, _>({
+                let is_formatting = is_formatting.clone();
+                move |_, _| {
+                    is_formatting.store(true, std::sync::atomic::Ordering::SeqCst);
+                    futures::future::pending()
+                }
+            });
+
+        let format = test.format(cx);
+        cx.run_until_parked();
+        assert!(is_formatting.load(std::sync::atomic::Ordering::SeqCst));
+        test.exit_prettier(cx);
+
+        format.await.unwrap();
+        assert_eq!(
+            test.text(cx),
+            format!("text\n{}", prettier::FORMAT_SUFFIX),
+            "a new prettier formats the file"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_prettier_keeps_running_after_a_file_it_cannot_format(cx: &mut TestAppContext) {
+        let test = FormattingProject::new(cx).await;
+        let process = test.prettier_process.as_ref().unwrap();
+        process.set_request_handler::<FakeFormat, _, _>(|_, _| async {
+            anyhow::bail!("SyntaxError: ';' expected")
+        });
+        test.format(cx).await.ok();
+        assert_eq!(test.text(cx), "text\n");
+
+        process.set_request_handler::<FakeFormat, _, _>(|_, _| async {
+            Ok(json!({ "text": "formatted\n" }))
+        });
+        test.format(cx).await.unwrap();
+        assert_eq!(
+            test.text(cx),
+            "formatted\n",
+            "the same prettier process formats the fixed file"
+        );
+        assert!(test.prettier_store.read_with(cx, |prettier_store, _| {
+            prettier_store
+                .prettier_instances
+                .contains_key(&test.prettier_dir)
+        }));
+    }
+
+    #[gpui::test]
+    async fn test_installed_prettier_stays_usable_when_the_update_fails(cx: &mut TestAppContext) {
+        let plugins = || HashSet::from_iter([Arc::from("@prettier/plugin-php")]);
+        let fs = FakeFs::new(cx.executor());
+        install_prettier_packages(fs.as_ref(), plugins(), NodeRuntime::unavailable())
+            .await
+            .expect_err("nothing is installed yet");
+
+        fs.insert_tree(
+            default_prettier_dir(),
+            json!({ "node_modules": { "prettier": { "package.json": "{}" } } }),
+        )
+        .await;
+        install_prettier_packages(fs.as_ref(), plugins(), NodeRuntime::unavailable())
+            .await
+            .expect("prettier from an earlier start still formats files");
+    }
+}
