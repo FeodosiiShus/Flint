@@ -3729,6 +3729,8 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
 
+        let allow_hot_exit_serialization =
+            allow_hot_exit_serialization && db::AppDatabase::outlives_the_app(cx);
         let project = self.project.clone();
         cx.spawn_in(window, async move |workspace, cx| {
             let dirty_items = if save_intent == SaveIntent::Close && !dirty_items.is_empty() {
@@ -8560,6 +8562,26 @@ fn notify_if_database_failed(window: WindowHandle<MultiWorkspace>, cx: &mut Asyn
         .update(cx, |multi_workspace, _, cx| {
             let workspace = multi_workspace.workspace().clone();
             workspace.update(cx, |workspace, cx| {
+                if let Some(backup_path) = db::take_damaged_database_backup() {
+                    struct DamagedDatabaseNotification;
+
+                    workspace.show_notification(
+                        NotificationId::unique::<DamagedDatabaseNotification>(),
+                        cx,
+                        |cx| {
+                            cx.new(|cx| {
+                                MessageNotification::new(
+                                    format!(
+                                        "The file with open tabs and unsaved files was damaged. \
+                                         Flint started a new one and kept the old one in {}.",
+                                        backup_path.display()
+                                    ),
+                                    cx,
+                                )
+                            })
+                        },
+                    );
+                }
                 if (*db::ALL_FILE_DB_FAILED).load(std::sync::atomic::Ordering::Acquire) {
                     struct DatabaseFailedNotification;
 
