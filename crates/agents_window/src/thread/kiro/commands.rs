@@ -104,6 +104,19 @@ impl ProcessKiroCli {
         }
     }
 
+    pub fn run_within(
+        &self,
+        arguments: &[String],
+        limit: Duration,
+    ) -> BoxFuture<'static, Result<CliOutput>> {
+        let mut command = util::command::new_command(&self.program);
+        command
+            .args(arguments)
+            .envs(self.environment.iter().cloned())
+            .current_dir(&self.directory);
+        self.output_of(command, limit)
+    }
+
     /// Runs `command` to its end, and ends it when that takes too long or no
     /// one waits for it any more.
     fn output_of(
@@ -138,12 +151,7 @@ impl ProcessKiroCli {
 
 impl KiroCli for ProcessKiroCli {
     fn run(&self, arguments: Vec<String>) -> BoxFuture<'static, Result<CliOutput>> {
-        let mut command = util::command::new_command(&self.program);
-        command
-            .args(&arguments)
-            .envs(self.environment.iter().cloned())
-            .current_dir(&self.directory);
-        self.output_of(command, CLI_TIMEOUT)
+        self.run_within(&arguments, CLI_TIMEOUT)
     }
 
     fn read_file(&self, path: PathBuf) -> BoxFuture<'static, Result<String>> {

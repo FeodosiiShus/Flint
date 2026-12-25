@@ -32,6 +32,8 @@ Flint keeps the list of models of each agent, so it shows at once. It updates th
 
 For omp, Flint offers the models of Anthropic, OpenAI and OpenCode Go. OpenAI (ChatGPT) are the models of a ChatGPT subscription. An old session with a model of another provider goes on with it.
 
+Kiro CLI loads its models from its service, so its list can take some seconds, also in a session that has just started. If the models don't come, or Kiro doesn't offer the one you chose, the session says so. `kiro-cli chat --list-models` in a terminal shows what Kiro itself gets.
+
 The sidebar lists your sessions, grouped by folder. They are still there after a restart: click one and the end of its conversation shows at once, while its agent loads the rest. A message you send meanwhile goes out when the agent is ready. Double-click a session or press `F2` to rename it.
 
 `⌘N` starts the next session with the folder and the agent of the one you were in, or with the project you just came from in the editor. If that folder was deleted, you get the one used before it. Choose others on the page if you want them.

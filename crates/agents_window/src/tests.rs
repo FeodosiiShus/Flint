@@ -1601,6 +1601,94 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    async fn the_start_page_lists_the_models_kiro_sends_after_its_session(cx: &mut TestAppContext) {
+        use crate::thread::kiro::fixtures;
+
+        let frame = |text: &str| -> Value { serde_json::from_str(text).unwrap() };
+        let app_state = init(cx);
+        let launcher = Arc::new(FakeLauncher::new(
+            move |message: &Value, agent: &FakeAgentHandle| {
+                let id = &message["id"];
+                match method(message) {
+                    Some("initialize") => agent.respond(id, frame(fixtures::INITIALIZE)),
+                    Some("session/new") => {
+                        agent.respond(id, frame(fixtures::SESSION_NEW));
+                        agent.send(frame(fixtures::MODELS_LOADING));
+                    }
+                    Some("session/set_config_option") => {
+                        let options = &frame(fixtures::MODELS_LOADING)["params"]["update"];
+                        agent.respond(id, json!({"configOptions": options["configOptions"]}));
+                    }
+                    Some("session/delete") => agent.respond(id, json!({})),
+                    Some("session/prompt") => {
+                        agent.respond(id, json!({"stopReason": "end_turn"}));
+                    }
+                    _ => {}
+                }
+            },
+        ));
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update(&mut cx, |this, cx| {
+            this.installed = vec![(Harness::KiroCli, Some(kiro_command()))];
+            this.select_harness(Harness::KiroCli, cx);
+        });
+        cx.run_until_parked();
+
+        open_start_model_picker(&view, &mut cx);
+        assert!(
+            cx.debug_bounds("model-picker-loading").is_some(),
+            "the list says that the models are loading"
+        );
+        launcher.agent().send(frame(fixtures::MODELS_LOADED));
+        cx.run_until_parked();
+        // The list that replaces the loading one takes the focus with one of the next frames.
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+            cx.run_until_parked();
+        }
+        for model in ["auto", "claude-sonnet-4.5", "claude-haiku-4.5"] {
+            let row: &'static str = format!("model-choice-{model}").leak();
+            assert!(cx.debug_bounds(row).is_some(), "{model} is listed");
+        }
+
+        cx.simulate_input("haiku");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            let catalog = this.model_catalogs.get(&Harness::KiroCli);
+            assert_eq!(
+                this.start_model_label(Harness::KiroCli, catalog),
+                "Claude Haiku 4.5"
+            );
+        });
+        view.update_in(&mut cx, |this, window, cx| {
+            this.prompt_editor
+                .update(cx, |editor, cx| editor.set_text("hello", window, cx));
+            this.start_session(&StartSession, window, cx);
+        });
+        cx.run_until_parked();
+        let agent = launcher.agent();
+        assert_eq!(chosen_models(&agent), ["model=claude-haiku-4.5"]);
+        let methods = agent.received_methods();
+        let position = |method: &str| methods.iter().position(|received| received == method);
+        assert!(
+            position("session/set_config_option") < position("session/prompt"),
+            "the message goes to the chosen model: {methods:?}"
+        );
+    }
+
+    #[gpui::test]
     async fn models_that_arrive_in_the_open_picker_do_not_cost_the_prompt_its_keyboard(
         cx: &mut TestAppContext,
     ) {

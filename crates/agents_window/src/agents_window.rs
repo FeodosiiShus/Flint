@@ -788,6 +788,7 @@ pub struct AgentsWindow {
 /// How the last tries to list the models of an agent went.
 struct FailedModelProbe {
     error: SharedString,
+    needs_sign_in: bool,
     failed_at: std::time::Instant,
     failures: u32,
 }
@@ -1842,11 +1843,12 @@ impl AgentsWindow {
 
     /// What the list of models says of the last try to fetch it, if that failed.
     fn models_problem(&self, harness: Harness) -> Option<SharedString> {
-        let error = &self.failed_model_probes.get(&harness)?.error;
+        let failed = self.failed_model_probes.get(&harness)?;
+        let error = &failed.error;
         let has_models = self.model_catalogs.contains_key(&harness);
         let name = harness.name();
         Some(
-            match (thread::sessions::is_auth_error(error), has_models) {
+            match (failed.needs_sign_in, has_models) {
                 (true, false) => format!("Start a session to sign in to {name}"),
                 (true, true) => format!("Not updated: start a session to sign in to {name}"),
                 (false, false) => format!("Could not load the models: {error}"),
@@ -1924,6 +1926,9 @@ impl AgentsWindow {
                         this.failed_model_probes.insert(
                             harness,
                             FailedModelProbe {
+                                needs_sign_in: error
+                                    .downcast_ref::<thread::SignInRequired>()
+                                    .is_some(),
                                 error: format!("{error:#}").into(),
                                 failed_at: cx.background_executor().now(),
                                 failures: failures.saturating_add(1),

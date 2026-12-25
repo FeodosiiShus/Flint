@@ -22,8 +22,8 @@ use serde_json::{Value, json};
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, OptionCategory, SessionChange, SlashCommand, ThreadEntry, ThreadEvent,
-    ThreadOption, ThreadStatus, UNTITLED, YOLO,
+    AgentThread, OptionCategory, OptionSource, SessionChange, SlashCommand, ThreadEntry,
+    ThreadEvent, ThreadOption, ThreadStatus, UNTITLED, YOLO,
     activity::{Loading, LoadingEnd, PreviousSession},
     asking_value,
     kiro::commands::APPROVE_FOR_ME,
@@ -864,8 +864,20 @@ impl AgentThread {
         let lacks_kept = options_to_come && kept.iter().any(|choice| !offers(&choice.option_id));
         let lacks_approval =
             options_to_come && sets_approval && !offers(super::kiro::AUTOPILOT_OPTION);
-        let holds_for_options =
-            is_first && options_to_come && (startup_model.is_some() || lacks_kept);
+        let holds_for_options = is_first && options_to_come && lacks_kept;
+        // Kiro takes a model before it has loaded the list, and says nothing
+        // when it turns out not to have it.
+        let (early_model, startup_model) = if options_to_come {
+            (startup_model, None)
+        } else {
+            (None, startup_model)
+        };
+        if options_to_come {
+            self.wait_for_kiro_models(early_model.clone(), cx);
+        }
+        let early_change = early_model.and_then(|model| {
+            self.option_request(OptionSource::ConfigOption, "model".into(), model)
+        });
         let arrival =
             (holds_for_options || lacks_kept || lacks_approval).then(|| Self::options_arrival(cx));
         let approval_option = arrival
@@ -880,6 +892,24 @@ impl AgentThread {
             let set_up = cx.spawn(async move |cx| {
                 let mut done = Some(done);
                 let is_late = arrival.is_some();
+                if let Some(change) = early_change {
+                    let result = change.await;
+                    set_up_this
+                        .update(cx, |this, cx| {
+                            if this.session_id != session_id {
+                                return;
+                            }
+                            match result {
+                                Ok(Some(options)) => this.replace_config_options(&options),
+                                Ok(None) => {}
+                                Err(error) => {
+                                    this.push_notice(format!("choosing the model: {error:#}"), true)
+                                }
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                }
                 if let Some((arrival, _observation)) = arrival {
                     if !holds_for_options
                         && let Some(done) = done.take()
@@ -967,6 +997,38 @@ impl AgentThread {
 
     fn options_are_to_come(&self) -> bool {
         self.kiro.is_some() && self.option(OptionCategory::Model).is_none()
+    }
+
+    /// Says so when Kiro's models do not come, or when `chosen` is not one of
+    /// them: Kiro keeps both to itself.
+    fn wait_for_kiro_models(&mut self, chosen: Option<SharedString>, cx: &mut Context<Self>) {
+        let session_id = self.session_id.clone();
+        let (arrival, observation) = Self::options_arrival(cx);
+        let timeout = cx.background_executor().timer(super::kiro::MODELS_TIME);
+        self._kiro_models_wait = cx.spawn(async move |this, cx| {
+            let _observation = observation;
+            futures::future::select(arrival, timeout).await;
+            this.update(cx, |this, cx| {
+                if this.session_id != session_id {
+                    return;
+                }
+                let notice = match (this.option(OptionCategory::Model), chosen) {
+                    (None, _) => super::kiro::MODELS_NOT_LOADED.to_string(),
+                    (Some(option), Some(chosen))
+                        if !option
+                            .choices
+                            .iter()
+                            .any(|choice| choice.value == chosen || choice.name == chosen) =>
+                    {
+                        format!("Kiro CLI does not offer the model {chosen}. Choose another one.")
+                    }
+                    (Some(_), _) => return,
+                };
+                this.push_notice(notice, true);
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
     fn options_arrival(cx: &mut Context<Self>) -> (oneshot::Receiver<()>, Subscription) {
