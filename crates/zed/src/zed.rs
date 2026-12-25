@@ -7501,6 +7501,71 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_text_that_its_encoding_cannot_hold_survives_a_restart(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        disable_autosave(cx);
+        let path = Path::new(path!("/root/a.txt"));
+        // "这是一个测试" in GBK, with an invalid byte and mixed line endings.
+        let line = b"\xD5\xE2\xCA\xC7\xD2\xBB\xB8\xF6\xB2\xE2\xCA\xD4";
+        let mut bytes = Vec::new();
+        for index in 0..20 {
+            bytes.extend_from_slice(line);
+            bytes.extend_from_slice(match index {
+                10 => b"\xFF\n",
+                _ => b"\r\n",
+            });
+        }
+        let fake_fs = app_state.fs.as_fake();
+        fake_fs.insert_tree(path!("/root"), json!({})).await;
+        fake_fs.insert_file(path, bytes.clone()).await;
+        let window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        let open_file = window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    workspace.open_abs_path(path.to_path_buf(), OpenOptions::default(), window, cx)
+                })
+            })
+            .unwrap();
+        let editor = open_file.await.unwrap().downcast::<Editor>().unwrap();
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert("😀", window, cx));
+            })
+            .unwrap();
+        let edited_text = editor.read_with(cx, |editor, cx| editor.text(cx));
+        assert!(edited_text.starts_with("😀这是一个测试\n"));
+        drop(editor);
+
+        cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
+        cx.run_until_parked();
+        assert_eq!(app_state.fs.load_bytes(path).await.unwrap(), bytes);
+        assert_eq!(unsaved_texts(cx), [edited_text.as_str()]);
+
+        quit_and_start_again(&app_state, cx).await;
+        restore_last_session(&app_state, cx).await;
+        assert_eq!(unsaved_texts(cx), [edited_text.as_str()]);
+
+        let window = workspace_windows(cx)[0];
+        window
+            .update(cx, |multi_workspace, _, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                let editor = workspace.active_item_as::<Editor>(cx).unwrap();
+                let buffer = editor.read(cx).buffer().read(cx).as_singleton().unwrap();
+                buffer.update(cx, |buffer, cx| {
+                    buffer.edit([(0.."😀".len(), "x")], None, cx)
+                });
+            })
+            .unwrap();
+        cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
+        cx.run_until_parked();
+        assert_eq!(
+            app_state.fs.load_bytes(path).await.unwrap(),
+            [b"x".as_slice(), &bytes].concat()
+        );
+        assert!(unsaved_texts(cx).is_empty());
+    }
+
+    #[gpui::test]
     async fn test_unsaved_text_survives_a_folder_in_place_of_its_file(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         quit_with_an_edited_file(&app_state, cx).await;

@@ -7719,18 +7719,31 @@ async fn encode_keeping_unedited_bytes(
     if ContentDigest::of_bytes(&saved_bytes) != saved.digest {
         return Ok(None);
     }
-    let edits = saved
-        .snapshot
-        .edits_since::<usize>(&saved.version)
-        .map(|edit| TextEdit {
-            old: edit.old,
-            new: edit.new,
-        })
-        .collect::<Vec<_>>();
+    let saved_text = saved_text.to_string();
+    let text = text.to_string();
+    let mut edits = Vec::new();
+    for edit in saved.snapshot.edits_since::<usize>(&saved.version) {
+        // Restoring unsaved edits after a restart, for example, replaces the whole text at once.
+        let mut new_end = edit.new.start;
+        let mut old_end = edit.old.start;
+        for (old, new_text) in language::text_diff(
+            saved_text.get(edit.old.clone()).unwrap_or_default(),
+            text.get(edit.new.clone()).unwrap_or_default(),
+        ) {
+            let old = edit.old.start + old.start..edit.old.start + old.end;
+            let new_start = new_end + (old.start - old_end);
+            old_end = old.end;
+            new_end = new_start + new_text.len();
+            edits.push(TextEdit {
+                old,
+                new: new_start..new_end,
+            });
+        }
+    }
     Ok(encode_edited_text(
         &saved_bytes,
-        &saved_text.to_string(),
-        &text.to_string(),
+        &saved_text,
+        &text,
         &edits,
         encoding,
         has_bom,
