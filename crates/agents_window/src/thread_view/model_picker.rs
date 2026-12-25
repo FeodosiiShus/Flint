@@ -10,7 +10,7 @@ use std::{
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{App, Context, DismissEvent, SharedString, Task, WeakEntity, Window};
 use picker::{Picker, PickerDelegate};
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, ListSubHeader, prelude::*};
+use ui::{HighlightedLabel, ListItem, ListItemSpacing, ListSubHeader, Tooltip, prelude::*};
 
 use crate::thread::{AgentThread, OptionChoice, ThreadOption};
 
@@ -54,6 +54,14 @@ pub(crate) struct ModelPickerDelegate {
     pub(crate) entries: Vec<ModelEntry>,
     selected_index: usize,
     loading: bool,
+    problem: Option<ModelsProblem>,
+}
+
+/// Why the list is missing or old, and what tries again.
+#[derive(Clone)]
+pub(crate) struct ModelsProblem {
+    pub(crate) text: SharedString,
+    pub(crate) on_retry: Rc<dyn Fn(&mut App)>,
 }
 
 impl ModelPickerDelegate {
@@ -76,6 +84,7 @@ impl ModelPickerDelegate {
             entries: Vec::new(),
             selected_index: 0,
             loading: false,
+            problem: None,
         };
         delegate.entries = grouped_entries(&delegate.choices);
         delegate.selected_index =
@@ -96,6 +105,11 @@ impl ModelPickerDelegate {
 
     pub(crate) fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
+        self
+    }
+
+    pub(crate) fn problem(mut self, problem: Option<ModelsProblem>) -> Self {
+        self.problem = problem;
         self
     }
 
@@ -363,6 +377,45 @@ impl PickerDelegate for ModelPickerDelegate {
 
     fn dismissed(&mut self, _window: &mut Window, cx: &mut Context<Picker<Self>>) {
         cx.emit(DismissEvent);
+    }
+
+    fn render_footer(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        let ModelsProblem { text, on_retry } = self.problem.clone().filter(|_| !self.loading)?;
+        Some(
+            h_flex()
+                .w_full()
+                .p_1p5()
+                .gap_2()
+                .border_t_1()
+                .border_color(cx.theme().colors().border_variant)
+                .child(
+                    div()
+                        .id("model-picker-problem")
+                        .debug_selector(|| "model-picker-problem".into())
+                        .flex_1()
+                        .min_w_0()
+                        .tooltip(Tooltip::text(text.clone()))
+                        .child(
+                            Label::new(text)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    div().debug_selector(|| "model-picker-retry".into()).child(
+                        Button::new("model-picker-retry", "Retry")
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::Small)
+                            .on_click(move |_, _, cx| on_retry(cx)),
+                    ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_match(

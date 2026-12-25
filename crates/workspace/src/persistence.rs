@@ -19,7 +19,7 @@ use db::{
     sqlez::{connection::Connection, domain::Domain},
     sqlez_macros::sql,
 };
-use gpui::{Axis, Bounds, Task, WindowBounds, WindowId, point, size};
+use gpui::{AsyncApp, Axis, Bounds, Task, WindowBounds, WindowId, point, size};
 use project::{
     ProjectGroupKey,
     bookmark_store::SerializedBookmark,
@@ -40,7 +40,7 @@ use util::{ResultExt, maybe, rel_path::RelPath};
 use uuid::Uuid;
 
 use crate::{
-    WorkspaceId,
+    AppState, WorkspaceId,
     path_list::{PathList, SerializedPathList},
 };
 
@@ -370,6 +370,61 @@ pub fn read_serialized_multi_workspaces(
             })
         })
         .collect()
+}
+
+/// Stores the workspaces that are about to be restored under the current session, so that the next
+/// launch restores the ones that this one didn't get to before it ended.
+pub async fn move_to_current_session(
+    multi_workspaces: &[model::SerializedMultiWorkspace],
+    app_state: &AppState,
+    cx: &mut AsyncApp,
+) {
+    let (session_id, db, kvp) = cx.update(|cx| {
+        (
+            app_state.session.read(cx).id().to_string(),
+            WorkspaceDb::global(cx),
+            KeyValueStore::global(cx),
+        )
+    });
+    for multi_workspace in multi_workspaces {
+        let window_id = unopened_window_id(multi_workspace);
+        let mut state = multi_workspace.state.clone();
+        state.active_workspace_id = Some(multi_workspace.active_workspace.workspace_id);
+        write_multi_workspace_state(&kvp, window_id, state).await;
+        for workspace in multi_workspace.workspaces() {
+            db.set_session_binding(
+                workspace.workspace_id,
+                Some(session_id.clone()),
+                Some(window_id.as_u64()),
+            )
+            .await
+            .log_err();
+        }
+    }
+}
+
+/// Removes what [`move_to_current_session`] stored for a window that is open now.
+pub(crate) async fn forget_unopened_window(
+    multi_workspace: &model::SerializedMultiWorkspace,
+    cx: &mut AsyncApp,
+) {
+    let kvp = cx.update(|cx| KeyValueStore::global(cx));
+    kvp.scoped("multi_workspace_state")
+        .delete(unopened_window_id(multi_workspace).as_u64().to_string())
+        .await
+        .log_err();
+}
+
+/// The IDs from here on belong to windows that aren't open yet.
+const FIRST_UNOPENED_WINDOW: u64 = 1 << 62;
+
+/// An ID for a window that isn't open yet. The one it had in the last session can't be used,
+/// because every launch counts its windows from the same number.
+fn unopened_window_id(multi_workspace: &model::SerializedMultiWorkspace) -> WindowId {
+    // The lowest bit of the upper half is always set in a window's ID.
+    const WINDOW_VERSION: u64 = 1 << 32;
+    let WorkspaceId(workspace_id) = multi_workspace.active_workspace.workspace_id;
+    WindowId::from(FIRST_UNOPENED_WINDOW | WINDOW_VERSION | workspace_id as u64)
 }
 
 const DEFAULT_DOCK_STATE_KEY: &str = "default_dock_state";
@@ -1082,12 +1137,20 @@ impl Domain for WorkspaceDb {
 db::static_connection!(WorkspaceDb, []);
 
 impl WorkspaceDb {
-    /// Returns a serialized workspace for the given worktree_roots. If the passed array
-    /// is empty, the most recent workspace is returned instead. If no workspace for the
-    /// passed roots is stored, returns none.
+    #[cfg(test)]
     pub(crate) fn workspace_for_roots<P: AsRef<Path>>(
         &self,
         worktree_roots: &[P],
+    ) -> Option<SerializedWorkspace> {
+        self.workspace_for_roots_except(worktree_roots, &HashSet::default())
+    }
+
+    /// Returns the last used workspace for the given worktree_roots that is not one of
+    /// `excluded_workspaces`. If there is none, or no roots are passed, returns none.
+    pub(crate) fn workspace_for_roots_except<P: AsRef<Path>>(
+        &self,
+        worktree_roots: &[P],
+        excluded_workspaces: &HashSet<WorkspaceId>,
     ) -> Option<SerializedWorkspace> {
         // paths are sorted before db interactions to ensure that the order of the paths
         // doesn't affect the workspace selection for existing workspaces
@@ -1099,97 +1162,22 @@ impl WorkspaceDb {
             return None;
         }
 
-        // Note that we re-assign the workspace_id here in case it's empty
-        // and we've grabbed the most recent workspace
-        let (
-            workspace_id,
-            paths,
-            paths_order,
-            identity_paths,
-            identity_paths_order,
-            window_bounds,
-            display,
-            centered_layout,
-            docks,
-            window_id,
-        ): (
-            WorkspaceId,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<SerializedWindowBounds>,
-            Option<Uuid>,
-            Option<bool>,
-            DockStructure,
-            Option<u64>,
-        ) = self
-            .select_row_bound(sql! {
-                SELECT
-                    workspace_id,
-                    paths,
-                    paths_order,
-                    identity_paths,
-                    identity_paths_order,
-                    window_state,
-                    window_x,
-                    window_y,
-                    window_width,
-                    window_height,
-                    display,
-                    centered_layout,
-                    left_dock_visible,
-                    left_dock_active_panel,
-                    left_dock_zoom,
-                    right_dock_visible,
-                    right_dock_active_panel,
-                    right_dock_zoom,
-                    bottom_dock_visible,
-                    bottom_dock_active_panel,
-                    bottom_dock_zoom,
-                    window_id
+        let workspace_ids = self
+            .select_bound::<String, WorkspaceId>(sql! {
+                SELECT workspace_id
                 FROM workspaces
                 WHERE
                     paths IS ? AND
                     remote_connection_id IS NULL
-                LIMIT 1
+                ORDER BY timestamp DESC, workspace_id DESC
             })
             .and_then(|mut prepared_statement| (prepared_statement)(root_paths.serialize().paths))
             .context("No workspaces found")
-            .warn_on_err()
-            .flatten()?;
-
-        let paths = PathList::deserialize(&SerializedPathList {
-            paths,
-            order: paths_order,
-        });
-        let identity_paths = identity_paths.map(|paths| {
-            PathList::deserialize(&SerializedPathList {
-                paths,
-                order: identity_paths_order.unwrap_or_default(),
-            })
-        });
-
-        Some(SerializedWorkspace {
-            id: workspace_id,
-            location: SerializedWorkspaceLocation::Local,
-            paths,
-            identity_paths,
-            center_group: self
-                .get_center_pane_group(workspace_id)
-                .context("Getting center group")
-                .log_err()?,
-            window_bounds,
-            centered_layout: centered_layout.unwrap_or(false),
-            display,
-            docks,
-            session_id: None,
-            bookmarks: self.bookmarks(workspace_id),
-            breakpoints: self.breakpoints(workspace_id),
-            window_id,
-            user_toolchains: self.user_toolchains(workspace_id),
-            recent_navigation_history: self.recent_navigation_history(workspace_id),
-        })
+            .warn_on_err()?;
+        let workspace_id = workspace_ids
+            .into_iter()
+            .find(|workspace_id| !excluded_workspaces.contains(workspace_id))?;
+        self.workspace_for_id(workspace_id)
     }
 
     /// Returns the workspace with the given ID, loading all associated data.
@@ -1532,6 +1520,8 @@ impl WorkspaceDb {
                 // Clear out old workspaces with the same paths.
                 // Skip this for empty workspaces - they are identified by workspace_id, not paths.
                 // Multiple empty workspaces with different content should coexist.
+                // So should the windows of one session that show the same project: deleting the
+                // workspace of another window deletes its unsaved files too.
                 if !paths.paths.is_empty() {
                     conn.exec_bound(sql!(
                         DELETE
@@ -1539,13 +1529,32 @@ impl WorkspaceDb {
                         WHERE
                             workspace_id != ?1 AND
                             paths IS ?2 AND
-                            remote_connection_id IS NULL
+                            remote_connection_id IS NULL AND
+                            (session_id IS NULL OR session_id != ?3)
                     ))?((
                         workspace.id,
                         paths.paths.clone(),
+                        workspace.session_id.clone(),
                     ))
                     .context("clearing out old locations")?;
                 }
+
+                // The first saved workspace of a restored window takes along the ones that the window
+                // is still going to open.
+                conn.exec_bound(sql!(
+                    UPDATE workspaces
+                    SET window_id = ?1
+                    WHERE
+                        session_id = ?2 AND
+                        window_id >= ?3 AND
+                        window_id = (SELECT window_id FROM workspaces WHERE workspace_id = ?4)
+                ))?((
+                    workspace.window_id,
+                    workspace.session_id.clone(),
+                    FIRST_UNOPENED_WINDOW,
+                    workspace.id,
+                ))
+                .context("moving the workspaces of a restored window")?;
 
                 // Upsert
                 let query = sql!(
@@ -2132,6 +2141,15 @@ impl WorkspaceDb {
             UPDATE workspaces
             SET session_id = ?2, window_id = ?3
             WHERE workspace_id = ?1
+        }
+    }
+
+    query! {
+        // Leaves a workspace that is already in the session in its window.
+        pub(crate) async fn move_to_session(workspace_id: WorkspaceId, session_id: Option<String>, window_id: Option<u64>) -> Result<()> {
+            UPDATE workspaces
+            SET session_id = ?2, window_id = ?3
+            WHERE workspace_id = ?1 AND session_id IS NOT ?2
         }
     }
 
@@ -5493,12 +5511,14 @@ mod tests {
         let app_state =
             multi_workspace.read_with(cx, |mw, cx| mw.workspace().read(cx).app_state().clone());
 
+        // The window of the last session is gone when the next launch restores it.
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+
         let serialized_mw = multi_workspaces.into_iter().next().unwrap();
         let restored_handle: gpui::WindowHandle<MultiWorkspace> = cx
-            .update(|_, cx| {
-                cx.spawn(async move |mut cx| {
-                    crate::restore_multiworkspace(serialized_mw, app_state, &mut cx).await
-                })
+            .spawn(async move |mut cx| {
+                crate::restore_multiworkspace(serialized_mw, app_state, &mut cx).await
             })
             .await
             .expect("restore_multiworkspace should succeed");

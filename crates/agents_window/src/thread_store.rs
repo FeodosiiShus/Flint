@@ -35,7 +35,7 @@ use util::ResultExt as _;
 use crate::{
     harness::Harness,
     thread::{
-        UNTITLED,
+        ThreadOption, UNTITLED,
         sessions::ChosenOption,
         transcript_tail::{TAIL_FORMAT, TranscriptTail},
     },
@@ -108,6 +108,20 @@ pub(crate) struct WindowState {
     /// The task written for the next session.
     pub draft: String,
     pub collapsed_projects: Vec<PathBuf>,
+}
+
+/// Raised when [`ThreadOption`] is stored in another way.
+const CATALOG_FORMAT: i64 = 1;
+
+/// The models a harness offered last, so that the start page has them at once.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ModelCatalog {
+    pub models: ThreadOption,
+    /// Tells the installed program from the ones before it.
+    pub agent_version: String,
+    /// Where the agent ran, since a project can have settings of its own for it.
+    pub directory: PathBuf,
+    pub fetched_at: DateTime<Utc>,
 }
 
 impl ThreadMetadata {
@@ -257,6 +271,16 @@ impl Domain for ThreadDatabase {
                 tail BLOB NOT NULL
             ) STRICT;
         ),
+        sql!(
+            CREATE TABLE agents_window_models(
+                harness TEXT PRIMARY KEY,
+                format INTEGER NOT NULL,
+                agent_version TEXT NOT NULL,
+                directory BLOB NOT NULL,
+                fetched_at TEXT NOT NULL,
+                models TEXT NOT NULL
+            ) STRICT;
+        ),
     ];
 }
 
@@ -288,6 +312,37 @@ impl ThreadDatabase {
             .context("reading how the window was left")
     }
 
+    /// One that cannot be read is fetched from the agent again.
+    fn model_catalogs(&self) -> Result<HashMap<Harness, ModelCatalog>> {
+        let stored = self.select_bound::<i64, (String, String, PathBuf, String, String)>(
+            "SELECT harness, agent_version, directory, fetched_at, models \
+             FROM agents_window_models \
+             WHERE format = ?",
+        )?(CATALOG_FORMAT)?;
+        Ok(stored
+            .into_iter()
+            .filter_map(|(program, agent_version, directory, fetched_at, models)| {
+                let read = || {
+                    let harness = Harness::from_program(&program).context("no such harness")?;
+                    let fetched_at = DateTime::parse_from_rfc3339(&fetched_at)?.to_utc();
+                    let models = serde_json::from_str(&models)?;
+                    anyhow::Ok((
+                        harness,
+                        ModelCatalog {
+                            models,
+                            agent_version,
+                            directory,
+                            fetched_at,
+                        },
+                    ))
+                };
+                read()
+                    .with_context(|| format!("reading the stored models of {program:?}"))
+                    .log_err()
+            })
+            .collect())
+    }
+
     fn transcript(&self, id: ThreadId) -> Result<Option<TranscriptTail>> {
         self.select_row_bound::<(ThreadId, i64), Vec<u8>>(
             "SELECT tail FROM agents_window_transcripts WHERE thread_id = ? AND format = ?",
@@ -305,6 +360,9 @@ impl ThreadDatabase {
                     DbOperation::Delete(id) => delete(connection, id),
                     DbOperation::SaveTranscript(id, tail) => save_transcript(connection, id, &tail),
                     DbOperation::SaveWindow(state) => save_window_state(connection, &state),
+                    DbOperation::SaveModels(harness, catalog) => {
+                        save_models(connection, harness, &catalog)
+                    }
                 }
                 .log_err();
             }
@@ -367,6 +425,22 @@ fn save_window_state(connection: &Connection, state: &WindowState) -> Result<()>
     statement.exec()
 }
 
+fn save_models(connection: &Connection, harness: Harness, catalog: &ModelCatalog) -> Result<()> {
+    let mut statement = Statement::prepare(
+        connection,
+        "INSERT OR REPLACE INTO agents_window_models\
+            (harness, format, agent_version, directory, fetched_at, models) \
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )?;
+    let next = statement.bind(&harness.program(), 1)?;
+    let next = statement.bind(&CATALOG_FORMAT, next)?;
+    let next = statement.bind(&catalog.agent_version, next)?;
+    let next = statement.bind(&catalog.directory, next)?;
+    let next = statement.bind(&catalog.fetched_at.to_rfc3339(), next)?;
+    statement.bind(&serde_json::to_string(&catalog.models)?, next)?;
+    statement.exec()
+}
+
 /// Keeps the end of a conversation for as long as its session is listed.
 fn save_transcript(connection: &Connection, id: ThreadId, tail: &TranscriptTail) -> Result<()> {
     let mut statement = Statement::prepare(
@@ -398,6 +472,7 @@ enum DbOperation {
     Delete(ThreadId),
     SaveTranscript(ThreadId, TranscriptTail),
     SaveWindow(WindowState),
+    SaveModels(Harness, Box<ModelCatalog>),
 }
 
 /// What an operation writes. Rows come first, as the transcripts follow them.
@@ -406,6 +481,7 @@ enum Written {
     Row(ThreadId),
     Transcript(ThreadId),
     Window,
+    Models(Harness),
 }
 
 impl DbOperation {
@@ -415,6 +491,7 @@ impl DbOperation {
             DbOperation::Delete(id) => Written::Row(*id),
             DbOperation::SaveTranscript(id, _) => Written::Transcript(*id),
             DbOperation::SaveWindow(_) => Written::Window,
+            DbOperation::SaveModels(harness, _) => Written::Models(*harness),
         }
     }
 }
@@ -445,6 +522,7 @@ pub(crate) struct ThreadStore {
     deleted_while_loading: Option<HashSet<ThreadId>>,
     /// `None` until it is read, and when the window was never opened.
     window_state: Option<WindowState>,
+    model_catalogs: HashMap<Harness, ModelCatalog>,
     database: ThreadDatabase,
     operations: mpsc::UnboundedSender<Queued>,
     _write: Task<()>,
@@ -496,22 +574,38 @@ impl ThreadStore {
         let load = cx.spawn({
             let database = database.clone();
             async move |this, cx| {
-                let (stored, window_state) = cx
-                    .background_spawn(async move { (database.list(), database.window_state()) })
+                let (stored, window_state, model_catalogs) = cx
+                    .background_spawn(async move {
+                        (
+                            database.list(),
+                            database.window_state(),
+                            database.model_catalogs(),
+                        )
+                    })
                     .await;
                 let stored = stored
                     .context("reading the stored sessions")
                     .log_err()
                     .unwrap_or_default();
                 let window_state = window_state.log_err().flatten();
-                this.update(cx, |this, cx| this.merge_stored(stored, window_state, cx))
-                    .ok();
+                let model_catalogs = model_catalogs
+                    .context("reading the stored models")
+                    .log_err()
+                    .unwrap_or_default();
+                this.update(cx, |this, cx| {
+                    for (harness, catalog) in model_catalogs {
+                        this.model_catalogs.entry(harness).or_insert(catalog);
+                    }
+                    this.merge_stored(stored, window_state, cx)
+                })
+                .ok();
             }
         });
         Self {
             threads: HashMap::new(),
             deleted_while_loading: Some(HashSet::new()),
             window_state: None,
+            model_catalogs: HashMap::new(),
             database,
             operations,
             _write: write,
@@ -552,6 +646,15 @@ impl ThreadStore {
             self.window_state = Some(state.clone());
             self.write(DbOperation::SaveWindow(state));
         }
+    }
+
+    pub(crate) fn model_catalog(&self, harness: Harness) -> Option<&ModelCatalog> {
+        self.model_catalogs.get(&harness)
+    }
+
+    pub(crate) fn save_model_catalog(&mut self, harness: Harness, catalog: ModelCatalog) {
+        self.model_catalogs.insert(harness, catalog.clone());
+        self.write(DbOperation::SaveModels(harness, Box::new(catalog)));
     }
 
     pub(crate) fn save_transcript(&self, id: ThreadId, tail: TranscriptTail) {

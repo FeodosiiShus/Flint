@@ -1120,21 +1120,31 @@ async fn merge_tool_resolve_all_keeps_hand_edited_content_of_files_without_a_bas
         cx,
     )
     .await;
-    replace_working_file(&mut harness, path!("/project/added.txt"), "mine\n").await;
+    replace_working_file(&mut harness, path!("/project/added.txt"), "by hand\n").await;
     replace_working_file(&mut harness, path!("/project/both.txt"), "ours\n").await;
     let mut open = show_dialog(harness).await;
 
     open.dialog.resolve_all_simple_conflicts();
+    assert_eq!(
+        shown_confirmation(&open),
+        confirmation(
+            "Overwrite Your Edits?",
+            "\u{2018}added.txt\u{2019} looks edited by hand. Resolving its conflicts automatically will discard these edits.",
+            "Discard Edits and Resolve",
+            "Keep My Edits",
+        )
+    );
+    open.dialog.dispatch(menu::Cancel);
 
     assert_eq!(
         read_file(&open.harness.fs, path!("/project/added.txt")),
-        "mine\n"
+        "by hand\n"
     );
     assert_eq!(
         read_file(&open.harness.fs, path!("/project/both.txt")),
         "ours\n"
     );
-    assert_eq!(open.dialog.unresolved_files(), vec!["both.txt".to_string()]);
+    assert_eq!(open.dialog.unresolved_files(), ["added.txt", "both.txt"]);
 }
 
 #[gpui::test]

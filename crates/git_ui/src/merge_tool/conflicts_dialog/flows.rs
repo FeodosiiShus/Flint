@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, atomic::AtomicBool};
 
 use anyhow::Result;
@@ -12,6 +12,7 @@ use project::{Project, git_store::Repository};
 use util::ResultExt as _;
 
 use super::ConflictsDialog;
+use super::hand_edits::{comparable_text, current_text, hand_edited_text};
 use super::messages;
 use super::model_loading::{
     ModelContext, PreparedModel, Unsupported, open_working_tree_buffer, prepare_model,
@@ -25,7 +26,7 @@ use crate::merge_tool::dialog_window::{CloseDecision, DialogOwner, close_dialog_
 use crate::merge_tool::merge_model::{MergeConflictModel, MergeModelError};
 use crate::merge_tool::merge_window::{MergeRequest, MergeResult, open_merge_window};
 
-const BYTE_ORDER_MARK: char = '\u{feff}';
+pub(super) const BYTE_ORDER_MARK: char = '\u{feff}';
 
 #[derive(Clone)]
 pub(crate) struct FileText {
@@ -135,6 +136,13 @@ fn replace_buffer_content(
     (replaced, changed || buffer.is_dirty())
 }
 
+#[derive(Default)]
+struct ResolveAllOutcome {
+    cancelled: bool,
+    /// Files left alone because resolving them would discard this text.
+    hand_edits: BTreeMap<RepoPath, String>,
+}
+
 impl ConflictsDialog {
     fn model_context(&self) -> ModelContext {
         ModelContext {
@@ -218,6 +226,7 @@ impl ConflictsDialog {
                 .chosen_side()
                 .and_then(|side| model.line_ending_of(side)),
         };
+        let written = comparable_text(&content.text);
         let write = write_file_text(
             self.project.clone(),
             self.repository.clone(),
@@ -229,6 +238,7 @@ impl ConflictsDialog {
         cx.spawn(async move |this, cx| {
             let replaced = write.await?;
             this.update(cx, |dialog, _| {
+                dialog.written_texts.insert(file.clone(), written);
                 dialog.original_contents.entry(file).or_insert(replaced);
             })
         })
@@ -243,6 +253,7 @@ impl ConflictsDialog {
         for file in files {
             let restore = this.update(cx, |dialog, cx| {
                 let content = dialog.original_contents.remove(file)?;
+                dialog.written_texts.remove(file);
                 Some(write_file_text(
                     dialog.project.clone(),
                     dialog.repository.clone(),
@@ -562,8 +573,29 @@ impl ConflictsDialog {
         );
         let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
-            let cancelled =
-                Self::run_resolve_all(&this, window_handle, files, &cancellation, cx).await;
+            let mut files = files;
+            let mut discardable_edits = BTreeMap::new();
+            let cancelled = loop {
+                let outcome = Self::run_resolve_all(
+                    &this,
+                    window_handle,
+                    files,
+                    &discardable_edits,
+                    &cancellation,
+                    cx,
+                )
+                .await;
+                if outcome.cancelled || outcome.hand_edits.is_empty() {
+                    break outcome.cancelled;
+                }
+                files = outcome.hand_edits.keys().cloned().collect();
+                if !Self::discarding_hand_edits_confirmed(&this, &files, cx).await {
+                    break false;
+                }
+                // Only the text the user was asked about may go. A file edited since is asked about
+                // again.
+                discardable_edits = outcome.hand_edits;
+            };
             Self::in_window(&this, window_handle, cx, move |dialog, _window, cx| {
                 dialog.finish_resolve_all(resolved_before, cancelled, cx);
             })
@@ -602,13 +634,16 @@ impl ConflictsDialog {
         this: &WeakEntity<Self>,
         window_handle: AnyWindowHandle,
         files: Vec<RepoPath>,
+        discardable_edits: &BTreeMap<RepoPath, String>,
         cancellation: &Arc<AtomicBool>,
         cx: &mut AsyncApp,
-    ) -> bool {
+    ) -> ResolveAllOutcome {
+        let mut outcome = ResolveAllOutcome::default();
         let total = files.len();
         for (index, file) in files.into_iter().enumerate() {
             if cancellation.load(std::sync::atomic::Ordering::Relaxed) {
-                return true;
+                outcome.cancelled = true;
+                return outcome;
             }
             if this
                 .read_with(cx, |dialog, _| dialog.mode_conflicts.contains(&file))
@@ -642,7 +677,7 @@ impl ConflictsDialog {
                 )
             });
             let Ok(task) = task else {
-                return false;
+                return outcome;
             };
             let prepared = match task.await {
                 Ok(prepared) => prepared,
@@ -654,12 +689,36 @@ impl ConflictsDialog {
                         messages::ERROR_TITLE,
                         messages::error_loading_revisions(&format!("{error:#}")),
                     );
-                    return false;
+                    return ResolveAllOutcome::default();
                 }
             };
             let PreparedModel::Model(model) = prepared else {
                 continue;
             };
+            // Resolving touches the result only if it leaves nothing open; until then the edits are safe.
+            let will_be_written = model.read_with(cx, |model, _| {
+                let resolvable = model.auto_resolvable_changes();
+                !resolvable.is_empty() && resolvable == model.unresolved_changes()
+            });
+            if will_be_written {
+                match Self::hand_edits_since_written(this, &file, cx).await {
+                    Ok(Some(text)) if discardable_edits.get(&file) != Some(&text) => {
+                        outcome.hand_edits.insert(file, text);
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        Self::report_error(
+                            this,
+                            window_handle,
+                            cx,
+                            messages::ERROR_TITLE,
+                            messages::error_loading_revisions(&format!("{error:#}")),
+                        );
+                        return ResolveAllOutcome::default();
+                    }
+                }
+            }
             let resolved = model.update(cx, |model, cx| {
                 model.resolve_all_changes_automatically(cx) && model.is_fully_resolved()
             });
@@ -677,7 +736,7 @@ impl ConflictsDialog {
                         messages::ERROR_TITLE,
                         messages::error_saving_merged_data(&format!("{error:#}")),
                     );
-                    return false;
+                    return ResolveAllOutcome::default();
                 }
             }
             Self::in_window(this, window_handle, cx, |dialog, window, cx| {
@@ -688,7 +747,49 @@ impl ConflictsDialog {
             })
             .log_err();
         }
-        false
+        outcome
+    }
+
+    async fn discarding_hand_edits_confirmed(
+        this: &WeakEntity<Self>,
+        files: &[RepoPath],
+        cx: &mut AsyncApp,
+    ) -> bool {
+        let names: Vec<&str> = files.iter().map(|file| file.as_unix_str()).collect();
+        let answer = this.update(cx, |dialog, cx| {
+            dialog.ask_confirmation(
+                messages::HAND_EDITS_TITLE,
+                messages::hand_edits_message(&names),
+                messages::HAND_EDITS_YES,
+                messages::HAND_EDITS_NO,
+                cx,
+            )
+        });
+        match answer {
+            Ok(answer) => answer.await.unwrap_or(false),
+            Err(_) => false,
+        }
+    }
+
+    /// The current text of the file if somebody other than git and this dialog wrote it.
+    async fn hand_edits_since_written(
+        this: &WeakEntity<Self>,
+        file: &RepoPath,
+        cx: &mut AsyncApp,
+    ) -> Result<Option<String>> {
+        let (project, repository, written) = this.read_with(cx, |dialog, _| {
+            (
+                dialog.project.clone(),
+                dialog.repository.clone(),
+                dialog.written_texts.get(file).cloned(),
+            )
+        })?;
+        match written {
+            Some(written) => Ok(current_text(&project, &repository, file, cx)
+                .await?
+                .filter(|text| *text != written)),
+            None => hand_edited_text(&project, &repository, file, cx).await,
+        }
     }
 
     pub(super) fn revert_selected_resolution(
@@ -1110,23 +1211,15 @@ impl ConflictsDialog {
         let mut failures = Vec::new();
         let mut saved = Vec::new();
         for (file, summary) in resolved {
-            let write = this.update(cx, |dialog, dialog_cx| {
-                dialog.write_result_task(&file, dialog_cx)
-            });
-            let outcome = match write {
-                Ok(write) => write.await,
-                Err(error) => Err(error),
-            };
-            match outcome {
-                Ok(()) => saved.push((file, summary)),
+            match Self::save_resolution(this, &file, &summary, cx).await {
+                Ok(resolution) => saved.push((file, resolution)),
                 Err(error) => {
                     log::error!("could not save the resolved file {file:?}: {error:#}");
                     failures.push(format!("{}: {error:#}", file.as_unix_str()));
                 }
             }
         }
-        for (file, summary) in saved {
-            let resolution = resolution_for_chosen_side(summary.chosen_side);
+        for (file, resolution) in saved {
             let task = this.update(cx, |dialog, dialog_cx| {
                 dialog.stage_task(&file, resolution, dialog_cx)
             });
@@ -1148,6 +1241,37 @@ impl ConflictsDialog {
             }
         }
         failures
+    }
+
+    /// Writes the result, unless the file was edited after the dialog wrote it: then the edit is
+    /// the resolution.
+    async fn save_resolution(
+        this: &WeakEntity<Self>,
+        file: &RepoPath,
+        summary: &ModelSummary,
+        cx: &mut AsyncApp,
+    ) -> Result<Resolution> {
+        let was_written =
+            this.read_with(cx, |dialog, _| dialog.written_texts.contains_key(file))?;
+        if was_written
+            && Self::hand_edits_since_written(this, file, cx)
+                .await?
+                .is_some()
+        {
+            let (project, repository) = this.read_with(cx, |dialog, _| {
+                (dialog.project.clone(), dialog.repository.clone())
+            })?;
+            let buffer = open_working_tree_buffer(&project, &repository, file, cx).await?;
+            if buffer.read_with(cx, |buffer, _| buffer.is_dirty()) {
+                project
+                    .update(cx, |project, cx| project.save_buffer(buffer, cx))
+                    .await?;
+            }
+            return Ok(Resolution::Merged);
+        }
+        this.update(cx, |dialog, cx| dialog.write_result_task(file, cx))?
+            .await?;
+        Ok(resolution_for_chosen_side(summary.chosen_side))
     }
 }
 

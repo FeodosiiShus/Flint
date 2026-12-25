@@ -10,6 +10,7 @@ use gpui::{
     Action, AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualTestContext,
     WindowHandle,
 };
+use language::Buffer;
 use merge_diff::Side;
 use project::{Project, git_store::Repository};
 use serde_json::json;
@@ -1111,6 +1112,197 @@ async fn resolve_all_merges_word_level_conflicts_and_leaves_the_rest_to_the_user
     assert_resolved(&root, "auto.txt", "one\nFOO bar BAZ\nthree\n").await;
     assert_eq!(disk(&root, "manual.txt"), conflicted);
     assert_eq!(unmerged(&root).await, ["manual.txt", "tool"]);
+}
+
+const BY_HAND: &str = "edited by hand\n";
+const EDITED_FILES: [&str; 3] = ["auto.txt", "both.txt", "main.txt"];
+
+enum HandEdit {
+    SavedBeforeTheDialogOpened,
+    SavedWhileTheDialogIsOpen,
+    UnsavedInTheEditor,
+}
+
+/// Conflicts that "Resolve All Simple Conflicts" resolves: changed on both sides, added on both
+/// sides, and added on one side by a rename.
+async fn simple_conflicts(directory: &Path) {
+    let simple = |path| {
+        changed(
+            path,
+            "one\nfoo bar baz\nthree\n",
+            "one\nFOO bar baz\nthree\n",
+            "one\nfoo bar BAZ\nthree\n",
+        )
+    };
+    merge_conflicts(
+        directory,
+        &[
+            simple("auto.txt"),
+            simple("untouched.txt"),
+            versions("both.txt", None, Some("foo bar\n"), Some("foo  bar\n")),
+            versions("old.txt", Some(RENAMED_CONTENT), None, None),
+            versions("main.txt", None, Some(RENAMED_CONTENT), None),
+            versions("feature.txt", None, None, Some(RENAMED_CONTENT)),
+        ],
+    )
+    .await;
+}
+
+/// A file added on both sides is resolved automatically only while it has conflict markers, so its
+/// edit leaves them in place.
+fn edited_by_hand(root: &Path, path: &str) -> String {
+    match path {
+        "both.txt" => disk(root, path) + BY_HAND,
+        _ => BY_HAND.to_string(),
+    }
+}
+
+async fn edit_in_editor(scenario: &mut Scenario, path: &str, text: &str) -> Entity<Buffer> {
+    let absolute_path = scenario.root.join(path);
+    let buffer = scenario
+        .project
+        .update(&mut scenario.cx, |project, cx| {
+            project.open_local_buffer(absolute_path, cx)
+        })
+        .await
+        .expect("the file opens");
+    buffer.update(&mut scenario.cx, |buffer, cx| {
+        let length = buffer.len();
+        buffer.edit([(0..length, text)], None, cx);
+    });
+    buffer
+}
+
+async fn click_resolve_all(scenario: &mut Scenario, dialog: &mut OpenConflictsDialog) {
+    dialog.click_resolve_all();
+    wait_for_resolve_all(scenario, dialog).await;
+}
+
+async fn wait_for_resolve_all(scenario: &mut Scenario, dialog: &OpenConflictsDialog) {
+    scenario
+        .wait_until("a question or the end of resolve all", |_| {
+            dialog.question().is_some() || dialog.auto_resolve_status().is_some()
+        })
+        .await;
+}
+
+async fn resolve_all_asks_about_hand_edits(edit: HandEdit, cx: &mut TestAppContext) {
+    let (directory, root) = new_directory(cx);
+    simple_conflicts(&root).await;
+    let edits = EDITED_FILES.map(|path| (path, edited_by_hand(&root, path)));
+    if matches!(edit, HandEdit::SavedBeforeTheDialogOpened) {
+        for (path, text) in &edits {
+            write(&root, path, text);
+        }
+    }
+    let mut scenario = Scenario::open(cx, directory, root.clone()).await;
+    let mut dialog = scenario.show_dialog().await;
+    let dialog_window = AnyWindowHandle::from(dialog.window);
+    let mut buffers = Vec::new();
+    for (path, text) in &edits {
+        match edit {
+            HandEdit::SavedBeforeTheDialogOpened => {}
+            HandEdit::SavedWhileTheDialogIsOpen => write(&root, path, text),
+            HandEdit::UnsavedInTheEditor => {
+                buffers.push((edit_in_editor(&mut scenario, path, text).await, text))
+            }
+        }
+    }
+
+    click_resolve_all(&mut scenario, &mut dialog).await;
+    let question = dialog
+        .question()
+        .expect("the edits are not discarded without a question");
+    for path in EDITED_FILES {
+        assert!(question.contains(path), "{path} is not in: {question}");
+    }
+    assert!(!question.contains("untouched.txt"), "{question}");
+    assert!(!question.contains("feature.txt"), "{question}");
+
+    scenario.dispatch_in(dialog_window, menu::Cancel);
+    wait_for_resolve_all(&mut scenario, &dialog).await;
+    assert_eq!(dialog.unresolved_files(), EDITED_FILES);
+    assert_eq!(disk(&root, "untouched.txt"), "one\nFOO bar BAZ\nthree\n");
+    if buffers.is_empty() {
+        for (path, text) in &edits {
+            assert_eq!(disk(&root, path), *text, "{path}");
+        }
+    }
+    for (buffer, text) in &buffers {
+        buffer.read_with(&scenario.cx, |buffer, _| {
+            assert_eq!(buffer.text(), **text);
+            assert!(buffer.is_dirty());
+        });
+    }
+
+    click_resolve_all(&mut scenario, &mut dialog).await;
+    assert!(dialog.question().is_some());
+    scenario.dispatch_in(dialog_window, menu::Confirm);
+    wait_for_resolve_all(&mut scenario, &dialog).await;
+    assert!(dialog.unresolved_files().is_empty());
+    assert_eq!(disk(&root, "auto.txt"), "one\nFOO bar BAZ\nthree\n");
+    assert_eq!(disk(&root, "main.txt"), RENAMED_CONTENT);
+}
+
+#[gpui::test]
+async fn resolve_all_asks_before_it_discards_edits_saved_earlier(cx: &mut TestAppContext) {
+    resolve_all_asks_about_hand_edits(HandEdit::SavedBeforeTheDialogOpened, cx).await;
+}
+
+#[gpui::test]
+async fn resolve_all_asks_before_it_discards_edits_saved_meanwhile(cx: &mut TestAppContext) {
+    resolve_all_asks_about_hand_edits(HandEdit::SavedWhileTheDialogIsOpen, cx).await;
+}
+
+#[gpui::test]
+async fn resolve_all_asks_before_it_discards_unsaved_edits(cx: &mut TestAppContext) {
+    resolve_all_asks_about_hand_edits(HandEdit::UnsavedInTheEditor, cx).await;
+}
+
+#[gpui::test]
+async fn an_edit_made_while_resolve_all_asks_is_asked_about_again(cx: &mut TestAppContext) {
+    let (directory, root) = new_directory(cx);
+    simple_conflicts(&root).await;
+    write(&root, "auto.txt", BY_HAND);
+    let mut scenario = Scenario::open(cx, directory, root.clone()).await;
+    let mut dialog = scenario.show_dialog().await;
+    let dialog_window = AnyWindowHandle::from(dialog.window);
+
+    click_resolve_all(&mut scenario, &mut dialog).await;
+    assert!(dialog.question().is_some(), "the first edit is asked about");
+    write(&root, "auto.txt", "edited once more\n");
+    scenario.dispatch_in(dialog_window, menu::Confirm);
+    wait_for_resolve_all(&mut scenario, &dialog).await;
+
+    assert!(
+        dialog.question().is_some(),
+        "the second edit is asked about"
+    );
+    scenario.dispatch_in(dialog_window, menu::Cancel);
+    wait_for_resolve_all(&mut scenario, &dialog).await;
+    assert_eq!(disk(&root, "auto.txt"), "edited once more\n");
+    assert_eq!(dialog.unresolved_files(), ["auto.txt"]);
+}
+
+#[gpui::test]
+async fn edits_made_after_resolving_are_kept_and_staged_by_closing(cx: &mut TestAppContext) {
+    let (directory, root) = new_directory(cx);
+    simple_conflicts(&root).await;
+    let mut scenario = Scenario::open(cx, directory, root.clone()).await;
+    let mut dialog = scenario.show_dialog().await;
+
+    click_resolve_all(&mut scenario, &mut dialog).await;
+    assert_eq!(dialog.question(), None);
+    assert!(dialog.unresolved_files().is_empty());
+    write(&root, "auto.txt", BY_HAND);
+    let buffer = edit_in_editor(&mut scenario, "main.txt", BY_HAND).await;
+    scenario.close(&mut dialog).await;
+    scenario.wait_until_nothing_is_unmerged().await;
+
+    assert_resolved(&root, "auto.txt", BY_HAND).await;
+    assert_resolved(&root, "main.txt", BY_HAND).await;
+    assert!(!buffer.read_with(&scenario.cx, |buffer, _| buffer.is_dirty()));
+    assert_resolved(&root, "untouched.txt", "one\nFOO bar BAZ\nthree\n").await;
 }
 
 #[gpui::test]

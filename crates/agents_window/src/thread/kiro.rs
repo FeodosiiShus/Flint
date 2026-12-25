@@ -484,7 +484,7 @@ impl Consent {
 }
 
 /// Everything Kiro's V3 server tells its client beyond the protocol.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct KiroState {
     /// Whether `session/fork` takes the message to fork at.
     pub can_rewind: bool,
@@ -504,9 +504,10 @@ pub struct KiroState {
     /// What Kiro listed last, or why it could not. `None` until it answers.
     pub knowledge: Option<Result<Vec<KnowledgeEntry>, SharedString>>,
     pub prompts: Vec<SlashCommand>,
-    /// `/tools trust-all`, while Autopilot is on: every tool call is allowed
-    /// once without asking.
-    pub trust_all_tools: bool,
+    /// Whether a model of Kiro's decides what no permission rule settles. Kiro takes the preset
+    /// where it has that turned off, too, and says so in its stores.
+    pub approves_for_me: bool,
+    granted_presets: &'static [&'static str],
     pub subtask_tools: HashMap<SharedString, SharedString>,
     pub external_urls: Vec<ExternalUrl>,
     /// Kiro's id of each user message, by the transcript entry that shows
@@ -539,50 +540,6 @@ pub struct KiroState {
     keep_checkpoints: bool,
     /// Files a command asked the view to open in the editor.
     pub requested_files: Vec<std::path::PathBuf>,
-}
-
-impl Default for KiroState {
-    fn default() -> Self {
-        Self {
-            can_rewind: false,
-            extension_methods: None,
-            mcp_servers: Vec::new(),
-            tool_tags: Vec::new(),
-            steering: Vec::new(),
-            hooks: Vec::new(),
-            powers: Vec::new(),
-            sandbox: None,
-            enterprise: false,
-            breakdown: None,
-            context_rules: Vec::new(),
-            session_credits: Vec::new(),
-            last_turn_credits: Vec::new(),
-            knowledge: None,
-            prompts: Vec::new(),
-            trust_all_tools: true,
-            subtask_tools: HashMap::new(),
-            external_urls: Vec::new(),
-            message_ids: Vec::new(),
-            queued_steering: Vec::new(),
-            steering_messages: Vec::new(),
-            visible_tail: String::new(),
-            permission_presets: Vec::new(),
-            turn_error_shown: false,
-            turn_usage: None,
-            requested_tab: None,
-            compacting: false,
-            cli: None,
-            follow_up: None,
-            merge: None,
-            user_timestamps: Vec::new(),
-            jobs: Vec::new(),
-            checkpoints_on_start: false,
-            checkpoints: None,
-            previous_checkpoints: None,
-            keep_checkpoints: false,
-            requested_files: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -1847,12 +1804,10 @@ impl AgentThread {
         }
     }
 
-    /// Answers a permission request on its own while `/tools trust-all` and
-    /// Autopilot are on, the way Kiro's terminal does: with the one-time
-    /// allow option.
-    pub(super) fn kiro_auto_approve(&mut self, cx: &mut Context<Self>) {
-        if !self.kiro.as_ref().is_some_and(|kiro| kiro.trust_all_tools) || self.kiro_autopilot_off()
-        {
+    /// Answers permission requests on its own in YOLO, the way `/tools trust-all` does in Kiro's
+    /// terminal while Autopilot is on: with the one-time allow option.
+    pub(super) fn auto_approve(&mut self, cx: &mut Context<Self>) {
+        if !self.approves_all_tools || self.kiro_autopilot_off() {
             return;
         }
         let approvals: Vec<(Value, schema::PermissionOptionId)> = self
@@ -2000,7 +1955,7 @@ impl AgentThread {
         if self.kiro.is_none() {
             return;
         }
-        self.set_kiro_auto_approval(trust, cx);
+        self.set_auto_approval(trust, cx);
         self.push_notice(
             if !trust {
                 "Tools ask for approval again."
@@ -2014,15 +1969,15 @@ impl AgentThread {
         cx.notify();
     }
 
-    pub(super) fn set_kiro_auto_approval(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        match self.kiro.as_mut() {
-            Some(kiro) => kiro.trust_all_tools = enabled,
-            None => return,
-        }
-        if enabled {
-            self.kiro_auto_approve(cx);
-        }
+    pub(super) fn set_auto_approval(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.approves_all_tools = enabled;
+        self.show_yolo();
+        self.auto_approve(cx);
         cx.notify();
+    }
+
+    pub fn approves_all_tools(&self) -> bool {
+        self.approves_all_tools
     }
 
     fn ensure_kiro_subagent(
@@ -3093,8 +3048,62 @@ impl AgentThread {
             decorate_options(&mut self.options, raw);
             drop_unloaded_models(&mut self.options, raw);
         }
+        self.name_kiro_approvals();
         if self.harness == crate::harness::Harness::Omp {
             super::omp::decorate_options(&mut self.options);
+        }
+        self.show_yolo();
+    }
+
+    /// Names what Autopilot does in this session, which depends on the permissions Kiro gave it.
+    fn name_kiro_approvals(&mut self) {
+        let Some(kiro) = &self.kiro else {
+            return;
+        };
+        let (name, description) = if kiro.approves_for_me {
+            (
+                "Approve for me",
+                "Kiro allows what it finds safe and asks when it isn't sure",
+            )
+        } else if !kiro.granted_presets.is_empty() {
+            (
+                "Ask before commands",
+                "Read and edit files in the folder, ask before running commands",
+            )
+        } else {
+            (
+                "Ask for approval",
+                "Ask about everything your permission rules don't allow",
+            )
+        };
+        for option in &mut self.options {
+            if option.id == AUTOPILOT_OPTION {
+                super::offer_yolo(option, "on", name, description);
+            }
+        }
+    }
+
+    /// Takes what the answer that opened a session says of its permissions. `granted` are the
+    /// presets Kiro took for the session.
+    pub(super) fn note_kiro_permissions(
+        &mut self,
+        granted: &'static [&'static str],
+        session: &Value,
+    ) {
+        if let Some(kiro) = self.kiro.as_mut() {
+            kiro.granted_presets = granted;
+            kiro.approves_for_me = session
+                .pointer("/_meta/kiro/presetStores")
+                .and_then(Value::as_array)
+                .is_some_and(|stores| stores.iter().any(commands::has_approve_for_me));
+        }
+    }
+
+    pub(super) fn set_approves_for_me(&mut self, approves: bool) {
+        if let Some(kiro) = self.kiro.as_mut() {
+            kiro.approves_for_me = approves;
+            self.name_kiro_approvals();
+            self.options_have_changed = true;
         }
     }
 

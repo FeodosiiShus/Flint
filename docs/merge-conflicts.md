@@ -14,12 +14,12 @@ During a rebase, "Yours" is still your own commit, although Git itself swaps the
 
 - **Resolve Manually**, or a double-click, opens the Merge Revisions window.
 - **Accept** in the Yours or Theirs column takes that whole side for one file. For several files, select them and use the right-click menu.
-- **Resolve All Simple Conflicts** (the wand) resolves whatever needs no decision, in every file.
+- **Resolve All Simple Conflicts** (the wand) resolves whatever needs no decision, in every file. If you already edited one of these files yourself, Flint asks before it discards your edits.
 - **Revert Conflict Resolution** in the right-click menu brings the conflict back.
 
 Files that aren't text can only be accepted from one side.
 
-Accepting a side writes the file at once. The files are staged when the dialog closes.
+Accepting a side writes the file at once. The files are staged when the dialog closes. If you edit a resolved file before that, your version is kept and staged.
 
 ## Close the dialog
 

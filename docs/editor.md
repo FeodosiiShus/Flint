@@ -29,6 +29,16 @@ Change `milliseconds` for a shorter or longer pause. `autosave` can also be:
 
 Formatting follows `format_on_save`. The idle save is separate and takes 1 to 300 seconds.
 
+## Quitting and restarting
+
+Flint reopens the windows, projects and tabs you had open, and keeps unsaved edits and untitled files without asking. It asks only about files it couldn't show you again:
+
+- untitled files in a window without a project, if you close just that window or set `restore_on_startup` to something other than `"last_session"`
+- unsaved files in a window whose project is also open in another window, if you close just that window
+- all unsaved files, if Flint can't open the file it stores them in
+
+If that file is damaged, Flint starts a new one and tells you where it put the old one.
+
 ## Find usages
 
 Show Usages lists the places a symbol is used, in a popup next to it. It needs a [language server](languages.md).
