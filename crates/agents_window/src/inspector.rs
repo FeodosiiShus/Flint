@@ -200,9 +200,9 @@ pub struct Inspector {
     /// What the results leave out, if they don't have every matching file.
     filter_note: Option<SharedString>,
     filter_searching: bool,
-    filter_walk: Task<()>,
-    /// How many of the shown entries the panel has seen.
-    reported_entries: usize,
+    filter_walk: Option<Task<()>>,
+    /// Files changed while the walk was running.
+    filter_is_outdated: bool,
     /// The line of the tree that the keyboard is on.
     selected_row: Option<PathBuf>,
     /// The changed files that are not on disk any more.
@@ -263,7 +263,6 @@ impl Inspector {
                 }
             }),
         ];
-        let reported_entries = thread.read(cx).shown_entries().len();
         let mut this = Self {
             directory: directory.clone(),
             thread,
@@ -283,8 +282,8 @@ impl Inspector {
             filter_results: Vec::new(),
             filter_note: None,
             filter_searching: false,
-            filter_walk: Task::ready(()),
-            reported_entries,
+            filter_walk: None,
+            filter_is_outdated: false,
             selected_row: None,
             deleted_files: HashSet::default(),
             deleted_files_check: Task::ready(()),
@@ -503,28 +502,14 @@ impl Inspector {
     ) {
         let entries = thread.read(cx).shown_entries();
         let may_have_changed_files = match event {
-            ThreadEvent::NewEntry => {
-                let entry = entries.get(self.reported_entries);
-                self.reported_entries = (self.reported_entries + 1).min(entries.len());
-                entry.is_some_and(ThreadEntry::may_have_run_a_command)
-            }
-            ThreadEvent::EntryUpdated(row) => entries
+            ThreadEvent::NewEntry(row) | ThreadEvent::EntryUpdated(row) => entries
                 .get(*row)
                 .is_some_and(ThreadEntry::may_have_run_a_command),
-            ThreadEvent::EntriesRemoved(rows) => {
-                if rows.end <= self.reported_entries {
-                    self.reported_entries -= rows.len();
-                } else if rows.start < self.reported_entries {
-                    self.reported_entries = rows.start;
-                }
-                false
-            }
-            ThreadEvent::EntriesReset | ThreadEvent::SessionChanged { .. } => {
-                self.reported_entries = entries.len();
-                true
-            }
-            ThreadEvent::TurnFinished => true,
-            ThreadEvent::QueueChanged
+            ThreadEvent::EntriesReset
+            | ThreadEvent::SessionChanged { .. }
+            | ThreadEvent::TurnFinished => true,
+            ThreadEvent::EntriesRemoved(_)
+            | ThreadEvent::QueueChanged
             | ThreadEvent::OptionsChanged
             | ThreadEvent::MessageSent
             | ThreadEvent::StatusChanged
@@ -729,6 +714,7 @@ impl Inspector {
                 }
             }
         }
+        let has_other_files = !written_files.is_empty() || changes.len() < self.changes.len();
         self.changes = changes;
         self.sync_changes();
         self.check_deleted_files(cx);
@@ -753,7 +739,9 @@ impl Inspector {
                 }
             }
         }
-        self.rerun_filter(cx);
+        if has_other_files {
+            self.rerun_filter(cx);
+        }
         cx.notify();
     }
 
@@ -912,7 +900,7 @@ impl Inspector {
             self.filter_note = None;
             self.selected_row = None;
             self.filter_searching = false;
-            self.filter_walk = Task::ready(());
+            self.filter_walk = None;
             cx.notify();
             return;
         }
@@ -921,22 +909,28 @@ impl Inspector {
         cx.notify();
     }
 
+    /// Lets the running walk end first: files can change faster than a large folder is walked.
     fn rerun_filter(&mut self, cx: &mut Context<Self>) {
-        let query = self.filter_query.trim().to_lowercase();
-        if query.is_empty() {
+        if self.filter_walk.is_some() {
+            self.filter_is_outdated = true;
             return;
         }
-        self.search_filter(query, true, cx);
+        let query = self.filter_query.trim().to_lowercase();
+        if !query.is_empty() {
+            self.search_filter(query, true, cx);
+        }
     }
 
     fn search_filter(&mut self, query: String, keep_selection: bool, cx: &mut Context<Self>) {
         let fs = self.fs.clone();
         let root = self.directory.clone();
         let search = cx.background_spawn(async move { find_files(fs, root, query).await });
+        self.filter_is_outdated = false;
         // Replacing the task drops the walk of the previous query.
-        self.filter_walk = cx.spawn(async move |this, cx| {
+        self.filter_walk = Some(cx.spawn(async move |this, cx| {
             let found = search.await;
             this.update(cx, |this, cx| {
+                this.filter_walk = None;
                 let selected = keep_selection
                     .then(|| this.selected_row.as_deref())
                     .flatten()
@@ -957,10 +951,13 @@ impl Inspector {
                 this.filter_note = found.note;
                 this.filter_searching = false;
                 this.tree_rows = None;
+                if this.filter_is_outdated {
+                    this.rerun_filter(cx);
+                }
                 cx.notify();
             })
             .log_err();
-        });
+        }));
     }
 
     fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {

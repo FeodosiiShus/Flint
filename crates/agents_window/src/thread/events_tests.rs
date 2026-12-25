@@ -68,7 +68,7 @@ impl Listener {
             .filter(|event| {
                 matches!(
                     event,
-                    ThreadEvent::NewEntry
+                    ThreadEvent::NewEntry(_)
                         | ThreadEvent::EntryUpdated(_)
                         | ThreadEvent::EntriesRemoved(_)
                         | ThreadEvent::EntriesReset
@@ -197,11 +197,11 @@ async fn each_entry_is_told_of_on_its_own(cx: &mut TestAppContext) {
     let thread = start(&launcher, cx);
     let listener = Listener::new(&thread, cx);
     send(&thread, "hello", cx);
-    assert_eq!(listener.take_entry_events(), [ThreadEvent::NewEntry]);
+    assert_eq!(listener.take_entry_events(), [ThreadEvent::NewEntry(0)]);
 
     let notifications = listener.notifications.get();
     say(&launcher, "on it", cx);
-    assert_eq!(listener.take_entry_events(), [ThreadEvent::NewEntry]);
+    assert_eq!(listener.take_entry_events(), [ThreadEvent::NewEntry(1)]);
     say(&launcher, " now", cx);
     assert_eq!(listener.take_entry_events(), [ThreadEvent::EntryUpdated(1)]);
     assert_eq!(
@@ -216,7 +216,7 @@ async fn each_entry_is_told_of_on_its_own(cx: &mut TestAppContext) {
             "kind": "execute", "status": "in_progress"}),
         cx,
     );
-    assert_eq!(listener.take_entry_events(), [ThreadEvent::NewEntry]);
+    assert_eq!(listener.take_entry_events(), [ThreadEvent::NewEntry(2)]);
     say(&launcher, "done", cx);
     listener.take();
     update(
@@ -671,7 +671,7 @@ async fn a_message_the_turn_refuses_goes_back_to_the_queue(cx: &mut TestAppConte
     launcher.agent().update("session-1", chunk("still"));
     cx.run_until_parked();
     let events = listener.take_entry_events();
-    assert_eq!(events.first(), Some(&ThreadEvent::NewEntry));
+    assert_eq!(events.first(), Some(&ThreadEvent::NewEntry(2)));
     assert!(
         events.contains(&ThreadEvent::EntriesRemoved(2..3)),
         "{events:?}"
@@ -1161,7 +1161,7 @@ async fn a_long_session_is_replayed_in_batches(cx: &mut TestAppContext) {
     let events = listener.take();
     let added = events
         .iter()
-        .filter(|event| **event == ThreadEvent::NewEntry)
+        .filter(|event| matches!(event, ThreadEvent::NewEntry(_)))
         .count();
     assert_eq!(added, REPLAYED);
     let opened = events
@@ -1169,7 +1169,9 @@ async fn a_long_session_is_replayed_in_batches(cx: &mut TestAppContext) {
         .position(|event| matches!(event, ThreadEvent::SessionChanged { .. }))
         .expect("the session was opened");
     assert!(
-        !events[opened..].contains(&ThreadEvent::NewEntry),
+        !events[opened..]
+            .iter()
+            .any(|event| matches!(event, ThreadEvent::NewEntry(_))),
         "the session counts as open only once all of it is there"
     );
 }

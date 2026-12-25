@@ -2027,11 +2027,19 @@ async fn a_filtered_tree_keeps_its_rows_until_the_new_search_is_done(cx: &mut Te
         rows_are_old(cx),
         "the old rows stay until the new search has its files"
     );
+    fs.insert_file(path("Docs/later_still.rs"), Vec::new())
+        .await;
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.read_disk_again(window, cx)
+    });
+    cx.run_until_parked();
+    assert!(rows_are_old(cx), "the running search is not started over");
 
     send.send(()).ok();
     cx.run_until_parked();
     draw(cx);
     assert_bounds(cx, "inspector-tree-later.rs");
+    assert_bounds(cx, "inspector-tree-later_still.rs");
 }
 
 async fn window_with_a_reviewed_file(

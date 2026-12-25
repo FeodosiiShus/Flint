@@ -241,7 +241,7 @@ impl Timeline {
     /// thousands, and streams many chunks a second into the last one.
     fn follow_thread(&mut self, event: &ThreadEvent, cx: &mut Context<Self>) {
         match event {
-            ThreadEvent::NewEntry => {
+            ThreadEvent::NewEntry(_) => {
                 let row = self.keys.len();
                 self.list.splice(row..row, 1);
                 self.push_key(cx);

@@ -531,7 +531,7 @@ impl ComposerArea {
     /// shows, and a few times a second for the numbers that follow the transcript.
     fn follow_thread(&mut self, event: &ThreadEvent, cx: &mut Context<Self>) {
         match event {
-            ThreadEvent::NewEntry
+            ThreadEvent::NewEntry(_)
             | ThreadEvent::EntryUpdated(_)
             | ThreadEvent::EntriesRemoved(_)
             | ThreadEvent::EntriesReset => {

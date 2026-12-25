@@ -414,7 +414,7 @@ impl Transcript {
         let updated = std::mem::take(&mut self.updated)
             .into_iter()
             .map(ThreadEvent::EntryUpdated);
-        let added = (known..self.entries.len()).map(|_| ThreadEvent::NewEntry);
+        let added = (known..self.entries.len()).map(ThreadEvent::NewEntry);
         removed.chain(updated).chain(added).collect()
     }
 }
@@ -500,7 +500,7 @@ mod tests {
         assert!(transcript.take_events().is_empty());
         transcript.extend([notice("a"), notice("b")]);
         transcript.last_mut().unwrap();
-        assert_eq!(described(&mut transcript), ["NewEntry", "NewEntry"]);
+        assert_eq!(described(&mut transcript), ["NewEntry(0)", "NewEntry(1)"]);
         transcript.last_mut().unwrap();
         transcript.last_mut().unwrap();
         assert_eq!(described(&mut transcript), ["EntryUpdated(1)"]);
@@ -517,7 +517,7 @@ mod tests {
         transcript.push(notice("d"));
         assert_eq!(
             described(&mut transcript),
-            ["EntriesRemoved(1..2)", "EntryUpdated(1)", "NewEntry"]
+            ["EntriesRemoved(1..2)", "EntryUpdated(1)", "NewEntry(2)"]
         );
     }
 
@@ -547,6 +547,6 @@ mod tests {
         transcript.push(notice("c"));
         assert_eq!(described(&mut transcript), ["EntriesReset"]);
         transcript.push(notice("d"));
-        assert_eq!(described(&mut transcript), ["NewEntry"]);
+        assert_eq!(described(&mut transcript), ["NewEntry(1)"]);
     }
 }

@@ -1174,10 +1174,10 @@ pub(crate) fn folder_is_gone(directory: &Path) -> String {
 /// told here; `cx.notify` tells of everything else, such as the status.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ThreadEvent {
-    /// An entry was added at the end of [`AgentThread::entries`]; told once for
-    /// each. All changes of one batch are made by then, so a listener counts
-    /// the entries it was told of instead of asking for their number.
-    NewEntry,
+    /// The entry at this index was added at the end of [`AgentThread::entries`];
+    /// told once for each. All changes of one batch are made by then, so more
+    /// entries can follow it already.
+    NewEntry(usize),
     /// The entry at this index changed, or what the thread shows with it: its
     /// tool's permission, its subagent. An answer's markdown tells itself when
     /// it shows more of the entry's text.

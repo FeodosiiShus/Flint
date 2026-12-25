@@ -5114,13 +5114,12 @@ impl AgentsWindow {
                         this.spawn_session(id, prompt.clone(), title.clone(), window, cx);
                         return;
                     }
-                    ThreadEvent::NewEntry | ThreadEvent::EntryUpdated(_) => {
+                    ThreadEvent::NewEntry(row) | ThreadEvent::EntryUpdated(row) => {
                         let entries = thread.read(cx).shown_entries();
-                        let entry = match event {
-                            ThreadEvent::EntryUpdated(row) => entries.get(*row),
-                            _ => entries.last(),
-                        };
-                        if entry.is_some_and(thread::ThreadEntry::may_have_run_a_command) {
+                        if entries
+                            .get(*row)
+                            .is_some_and(thread::ThreadEntry::may_have_run_a_command)
+                        {
                             this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                         }
                         return;
