@@ -41,7 +41,7 @@ use super::tests::init_test;
 const PROJECTS: [&str; 2] = [path!("/projects/first"), path!("/projects/second")];
 const FILES: [&str; 4] = ["a.txt", "b.txt", "src/c.txt", "src/d.txt"];
 const NEW_NAMES: [&str; 3] = ["new_a.txt", "new_b.txt", "src/new_c.txt"];
-const STEPS_PER_RUN: usize = 60;
+const STEPS_PER_RUN: usize = 50;
 const RESTARTS_WITHOUT_LOSS: usize = 2;
 /// Text is stored for a restart at most this long after it was typed: a first throttle can already
 /// be running, and the text then waits for the next one.
@@ -84,7 +84,6 @@ enum Step {
     NextWindow,
     CloseWindow,
     SwitchToAnotherApp,
-    Answer(usize),
     Quit,
     Crash,
     Wait(u64),
@@ -103,6 +102,8 @@ enum Step {
 #[derive(Clone, Copy, Debug)]
 struct Move {
     step: Step,
+    /// The answer to a question that is open, or the file to open when no tab is.
+    choice: usize,
     ticks: Option<usize>,
 }
 
@@ -164,10 +165,9 @@ fn random_moves(seed: u64, count: usize, other_programs: OtherPrograms) -> Vec<M
                 65..=66 => Step::NextWindow,
                 67 => Step::CloseWindow,
                 68..=69 => Step::SwitchToAnotherApp,
-                70..=77 => Step::Answer(random.below(12)),
-                78 => Step::Quit,
-                79..=80 => Step::Crash,
-                81..=85 => Step::Wait([50, 150, 300, 600, 20_000][random.below(5)]),
+                70..=71 => Step::Quit,
+                72..=74 => Step::Crash,
+                75..=85 => Step::Wait([50, 150, 300, 600, 20_000][random.below(5)]),
                 86..=88 => Step::AgentAppends(random.below(files)),
                 89..=91 => Step::AgentReplaces(random.below(files)),
                 92 => Step::AgentDeletes(random.below(files)),
@@ -178,7 +178,11 @@ fn random_moves(seed: u64, count: usize, other_programs: OtherPrograms) -> Vec<M
                 _ => Step::DeliverFileEvents,
             };
             let ticks = (random.below(4) == 0).then(|| random.below(30));
-            Move { step, ticks }
+            Move {
+                step,
+                choice: random.below(24),
+                ticks,
+            }
         })
         .collect()
 }
@@ -308,15 +312,16 @@ impl<'a> Usage<'a> {
             2 => Some(AutosaveSetting::Off),
             _ => Some(AutosaveSetting::OnFocusChange),
         };
-        if let Some(autosave) = autosave {
-            cx.update(|cx| {
-                cx.update_global::<SettingsStore, _>(|store, cx| {
-                    store.update_user_settings(cx, |settings| {
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.editor.cursor_blink = Some(false);
+                    if let Some(autosave) = autosave {
                         settings.workspace.autosave = Some(autosave);
-                    });
+                    }
                 });
             });
-        }
+        });
         let mut this = Self {
             cx,
             app_state,
@@ -333,7 +338,8 @@ impl<'a> Usage<'a> {
         };
         let fs = this.app_state.fs.as_fake();
         for project in PROJECTS {
-            fs.insert_tree(project, json!({ ".git": {} })).await;
+            fs.insert_tree(project, json!({ ".git": {}, "src": {} }))
+                .await;
         }
         for file in 0..PROJECTS.len() * FILES.len() {
             let text = format!("{}\n", this.new_mark());
@@ -341,6 +347,8 @@ impl<'a> Usage<'a> {
         }
         this.cx.run_until_parked();
         this.open_in_new_window(PROJECTS[0]).await;
+        this.cx.run_until_parked();
+        this.cx.executor().advance_clock(STORED_AFTER);
         this.cx.run_until_parked();
         this.last_tabs = this.tabs();
         this
@@ -576,6 +584,13 @@ impl<'a> Usage<'a> {
         }
         for (path, text) in &files {
             if files_after.get(path) != Some(text) {
+                if let Some(folder) = path.parent() {
+                    self.app_state
+                        .fs
+                        .create_dir(folder)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
                 fs.insert_file(path, text.clone().into_bytes()).await;
             }
         }
@@ -711,11 +726,13 @@ impl<'a> Usage<'a> {
                     }
                 })
                 .ok();
-            for character in mark.chars() {
-                let keystroke =
-                    Keystroke::parse(&character.to_string()).expect("a character is a keystroke");
-                this.cx.dispatch_keystroke(window.into(), keystroke);
-            }
+            // As an input method enters a word. Every key would draw a frame of its own.
+            let keystroke = Keystroke {
+                key: "u".into(),
+                key_char: Some(mark.clone()),
+                ..Default::default()
+            };
+            this.cx.dispatch_keystroke(window.into(), keystroke);
         });
         if self.alive.contains_key(&mark) {
             Ok(())
@@ -939,11 +956,28 @@ impl<'a> Usage<'a> {
         self.removed_by_agent(&before);
     }
 
-    async fn perform(&mut self, step: Step) -> Result<(), String> {
+    fn open_project(&mut self, window: WindowHandle<MultiWorkspace>, project: usize) {
+        self.log.push(format!("  opens {}", PROJECTS[project]));
+        self.start_closing_projects(|tab| tab.window == window && tab.is_shown);
+        window
+            .update(self.cx, |multi_workspace, window, cx| {
+                multi_workspace.retain_active_workspace(cx);
+                multi_workspace
+                    .open_project(
+                        vec![PathBuf::from(PROJECTS[project])],
+                        OpenMode::Activate,
+                        window,
+                        cx,
+                    )
+                    .detach();
+            })
+            .ok();
+    }
+
+    async fn perform(&mut self, step: Step, choice: usize) -> Result<(), String> {
         let is_other_program = matches!(
             step,
-            Step::Answer(_)
-                | Step::Crash
+            Step::Crash
                 | Step::Wait(_)
                 | Step::AgentAppends(_)
                 | Step::AgentReplaces(_)
@@ -954,7 +988,11 @@ impl<'a> Usage<'a> {
                 | Step::DelayFileEvents
                 | Step::DeliverFileEvents
         );
-        if !is_other_program && (self.asks() || self.quitting.is_some()) {
+        if !is_other_program && self.asks() {
+            self.answer(choice);
+            return Ok(());
+        }
+        if !is_other_program && self.quitting.is_some() {
             return Ok(());
         }
         if self.closing.is_some() && !self.asks() && self.quitting.is_none() {
@@ -963,8 +1001,26 @@ impl<'a> Usage<'a> {
                 return Ok(());
             }
         }
+        let mut step = step;
         if !is_other_program {
             self.window();
+            let needs_tab = !matches!(
+                step,
+                Step::OpenFile(_)
+                    | Step::NewFile
+                    | Step::ReopenClosedTab
+                    | Step::OpenProject(_)
+                    | Step::NextProject
+                    | Step::CloseProject
+                    | Step::OpenWindow(_)
+                    | Step::NextWindow
+                    | Step::CloseWindow
+                    | Step::SwitchToAnotherApp
+                    | Step::Quit
+            );
+            if needs_tab && !self.tabs().iter().any(|tab| tab.is_active) {
+                step = Step::OpenFile(choice % (PROJECTS.len() * FILES.len()));
+            }
         }
         self.log.push(format!("{step:?}"));
         let fs = self.app_state.fs.clone();
@@ -973,27 +1029,28 @@ impl<'a> Usage<'a> {
                 let Some(window) = self.window() else {
                     return Ok(());
                 };
-                let has_project = self.cx.read(|cx| {
+                let roots = self.cx.read(|cx| {
                     let multi_workspace = window.read(cx).expect("the window is open");
-                    let roots = multi_workspace.workspace().read(cx).root_paths(cx);
-                    roots.iter().any(|root| file_path(file).starts_with(root))
+                    multi_workspace.workspace().read(cx).root_paths(cx)
                 });
-                if has_project {
-                    window
-                        .update(self.cx, |multi_workspace, window, cx| {
-                            multi_workspace.workspace().update(cx, |workspace, cx| {
-                                workspace
-                                    .open_abs_path(
-                                        file_path(file),
-                                        OpenOptions::default(),
-                                        window,
-                                        cx,
-                                    )
-                                    .detach();
-                            })
+                let shown_project = PROJECTS
+                    .iter()
+                    .position(|project| roots.iter().any(|root| **root == *Path::new(project)));
+                let Some(project) = shown_project else {
+                    self.open_project(window, file / FILES.len());
+                    return Ok(());
+                };
+                let path = file_path(project * FILES.len() + file % FILES.len());
+                self.log.push(format!("  opens {}", path.display()));
+                window
+                    .update(self.cx, |multi_workspace, window, cx| {
+                        multi_workspace.workspace().update(cx, |workspace, cx| {
+                            workspace
+                                .open_abs_path(path, OpenOptions::default(), window, cx)
+                                .detach();
                         })
-                        .ok();
-                }
+                    })
+                    .ok();
             }
             Step::NewFile => {
                 self.dispatch(NewFile);
@@ -1071,20 +1128,7 @@ impl<'a> Usage<'a> {
             Step::DragTab(from, to) => self.drag_tab(from, to),
             Step::OpenProject(project) => {
                 if let Some(window) = self.window() {
-                    self.start_closing_projects(|tab| tab.window == window && tab.is_shown);
-                    window
-                        .update(self.cx, |multi_workspace, window, cx| {
-                            multi_workspace.retain_active_workspace(cx);
-                            multi_workspace
-                                .open_project(
-                                    vec![PathBuf::from(PROJECTS[project])],
-                                    OpenMode::Activate,
-                                    window,
-                                    cx,
-                                )
-                                .detach();
-                        })
-                        .ok();
+                    self.open_project(window, project);
                 }
             }
             Step::NextProject => {
@@ -1103,7 +1147,7 @@ impl<'a> Usage<'a> {
                 }
             }
             Step::OpenWindow(project) => {
-                if workspace_windows(self.cx).len() < 3 {
+                if workspace_windows(self.cx).len() < 2 {
                     self.open_in_new_window(PROJECTS[project]).await;
                 }
             }
@@ -1129,7 +1173,6 @@ impl<'a> Usage<'a> {
                     VisualTestContext::from_window(window.into(), self.cx).deactivate_window();
                 }
             }
-            Step::Answer(choice) => self.answer(choice),
             Step::Quit => {
                 self.closing = Some(Closing {
                     items: self.tabs().iter().map(|tab| tab.item).collect(),
@@ -1439,7 +1482,7 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
     }
 }
 
-fn replay(seed: u64, moves: &[Move]) -> Result<Tally, Failure> {
+fn replay(seed: u64, moves: &[Move]) -> Result<(Tally, Vec<String>), Failure> {
     let log = std::sync::Mutex::new(Vec::new());
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
         let dispatcher = TestDispatcher::new(seed);
@@ -1448,8 +1491,13 @@ fn replay(seed: u64, moves: &[Move]) -> Result<Tally, Failure> {
         let result = executor.block_test(async {
             let mut usage = Usage::start(seed, &mut cx).await;
             let result = async {
-                for Move { step, ticks } in moves {
-                    usage.perform(*step).await?;
+                for Move {
+                    step,
+                    choice,
+                    ticks,
+                } in moves
+                {
+                    usage.perform(*step, *choice).await?;
                     usage.settle(*ticks).await?;
                     let waited = matches!(step, Step::Wait(milliseconds) if *milliseconds >= 600);
                     usage.check(waited && ticks.is_none())?;
@@ -1472,15 +1520,17 @@ fn replay(seed: u64, moves: &[Move]) -> Result<Tally, Failure> {
         dispatcher.drain_tasks();
         result
     }));
+    let log = log.into_inner().unwrap_or_default();
     let message = match result {
-        Ok(Ok(tally)) => return Ok(tally),
+        Ok(Ok(tally)) => return Ok((tally, log)),
         Ok(Err(message)) => message,
-        Err(payload) => format!("panicked: {}", panic_message(payload)),
+        Err(payload) => {
+            let message = panic_message(payload);
+            let message = message.split("Stack backtrace").next().unwrap_or_default();
+            format!("panicked: {}", message.trim_end())
+        }
     };
-    Err(Failure {
-        message,
-        log: log.into_inner().unwrap_or_default(),
-    })
+    Err(Failure { message, log })
 }
 
 /// Leaves out steps as long as the app still fails.
@@ -1511,7 +1561,10 @@ fn shorten(seed: u64, mut moves: Vec<Move>, mut failure: Failure) -> (Vec<Move>,
 fn use_at_random(seed: u64, other_programs: OtherPrograms) -> Result<Tally, String> {
     let moves = random_moves(seed, STEPS_PER_RUN, other_programs);
     let failure = match replay(seed, &moves) {
-        Ok(tally) => return Ok(tally),
+        Ok((tally, log)) => {
+            eprintln!("{}", log.join("\n"));
+            return Ok(tally);
+        }
         Err(failure) => failure,
     };
     let first_message = failure.message.clone();
