@@ -180,6 +180,18 @@ fn environment_for_project(
     environment
 }
 
+/// Takes what only concerns a running Git command out of this process too, because a Flint that it
+/// starts inherits the environment and gives it to everything it runs.
+fn forget_running_git_command() {
+    let inherited: HashMap<String, String> = std::env::vars().collect();
+    let kept = environment_for_project(inherited.clone());
+    for variable in inherited.keys().filter(|name| !kept.contains_key(*name)) {
+        // SAFETY: `run` calls this before it starts any thread, so nothing else accesses the
+        // environment.
+        unsafe { std::env::remove_var(variable) };
+    }
+}
+
 /// Parses a path containing a position (e.g. `path:line:column`)
 /// and returns its canonicalized string representation.
 ///
@@ -643,6 +655,8 @@ fn run() -> Result<()> {
         askpass::main(socket);
         return Ok(());
     }
+
+    forget_running_git_command();
 
     // Set custom data directory before any path operations
     let user_data_dir = args.user_data_dir.clone();
