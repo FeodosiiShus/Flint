@@ -878,11 +878,11 @@ impl BufferDiffSnapshot {
             }
         };
 
-        let mut unstaged_hunk_cursor = unstaged_diff.hunks.cursor::<DiffHunkSummary>(buffer);
-        unstaged_hunk_cursor.next();
-
-        let mut prev_unstaged_hunk_buffer_end = 0;
-        let mut prev_unstaged_hunk_base_text_end = 0;
+        // These patches also map the text between the hunks, and they account for edits made since
+        // the diffs were computed.
+        let whole_buffer = Point::zero()..=buffer.max_point();
+        let index_patch = unstaged_diff.patch_for_buffer_range(whole_buffer.clone(), buffer);
+        let head_patch = self.patch_for_buffer_range(whole_buffer, buffer);
         let mut edits = Vec::<(Range<usize>, Arc<str>)>::new();
         let mut pending = Vec::<PendingHunk>::new();
 
@@ -898,97 +898,59 @@ impl BufferDiffSnapshot {
             .peekable();
 
         while let Some(hunk) = hunks_iter.next() {
-            let buffer_range = hunk.buffer_range.clone();
-            let diff_base_byte_range = hunk.diff_base_byte_range.clone();
-            pending.push(PendingHunk::new(
-                buffer_range.clone(),
-                diff_base_byte_range.clone(),
-                version.clone(),
-                sense,
-            ));
-
-            // Advance unstaged_hunk_cursor to skip unstaged hunks before current hunk
-            let skipped_unstaged = unstaged_hunk_cursor.slice(&buffer_range.start, Bias::Left);
-
-            if let Some(unstaged_hunk) = skipped_unstaged.last() {
-                prev_unstaged_hunk_base_text_end = unstaged_hunk.diff_base_byte_range.end;
-                prev_unstaged_hunk_buffer_end = unstaged_hunk.buffer_range.end.to_offset(buffer);
-            }
-
-            // Find where this hunk is in the index if it doesn't overlap
-            let mut buffer_offset_range = buffer_range.to_offset(buffer);
-            let start_overshoot = buffer_offset_range.start - prev_unstaged_hunk_buffer_end;
-            let mut index_start = prev_unstaged_hunk_base_text_end + start_overshoot;
-
-            loop {
-                // Merge this hunk with any overlapping unstaged hunks.
-                if let Some(unstaged_hunk) = unstaged_hunk_cursor.item() {
-                    let unstaged_hunk_offset_range = unstaged_hunk.buffer_range.to_offset(buffer);
-                    if unstaged_hunk_offset_range.start <= buffer_offset_range.end {
-                        prev_unstaged_hunk_base_text_end = unstaged_hunk.diff_base_byte_range.end;
-                        prev_unstaged_hunk_buffer_end = unstaged_hunk_offset_range.end;
-
-                        index_start = index_start.min(unstaged_hunk.diff_base_byte_range.start);
-                        buffer_offset_range.start = buffer_offset_range
-                            .start
-                            .min(unstaged_hunk_offset_range.start);
-                        buffer_offset_range.end =
-                            buffer_offset_range.end.max(unstaged_hunk_offset_range.end);
-
-                        unstaged_hunk_cursor.next();
-                        continue;
-                    }
-                }
-
-                // If any unstaged hunks were merged, then subsequent acted-on hunks
-                // may now overlap this hunk. Merge them.
-                if let Some(next_hunk) = hunks_iter.peek() {
-                    let next_hunk_offset_range = next_hunk.buffer_range.to_offset(buffer);
-                    if next_hunk_offset_range.start <= buffer_offset_range.end {
-                        buffer_offset_range.end =
-                            buffer_offset_range.end.max(next_hunk_offset_range.end);
-                        let merged_hunk = hunks_iter.next().expect("peeked hunk exists");
-                        pending.push(PendingHunk::new(
-                            merged_hunk.buffer_range.clone(),
-                            merged_hunk.diff_base_byte_range.clone(),
-                            version.clone(),
-                            sense,
-                        ));
-                        continue;
-                    }
-                }
-
-                break;
-            }
-
-            let end_overshoot = buffer_offset_range
-                .end
-                .saturating_sub(prev_unstaged_hunk_buffer_end);
-            let index_end = prev_unstaged_hunk_base_text_end + end_overshoot;
-
-            // Clamp to the index text bounds. The overshoot mapping assumes that
-            // text between unstaged hunks is identical in the buffer and index.
-            // When the buffer has been edited since the diff was computed, anchor
-            // positions shift while diff_base_byte_range values don't, which can
-            // cause index_end to exceed index_text.len().
-            // See `test_stage_all_with_stale_buffer` which would hit an assert
-            // without these min calls
-            let index_end = index_end.min(index_text.len());
-            let index_start = index_start.min(index_end);
-            let index_byte_range = index_start..index_end;
-
-            let replacement_text: Arc<str> = if stage {
-                log::debug!("staging hunk {:?}", buffer_offset_range);
-                Arc::from(
-                    buffer
-                        .text_for_range(buffer_offset_range)
-                        .collect::<String>(),
+            let pending_hunk = |hunk: &DiffHunk| {
+                PendingHunk::new(
+                    hunk.buffer_range.clone(),
+                    hunk.diff_base_byte_range.clone(),
+                    version.clone(),
+                    sense,
                 )
+            };
+            pending.push(pending_hunk(hunk));
+
+            // Only the text outside of the hunks has an exact counterpart in the index and in HEAD.
+            // Extend the replaced region until it begins and ends there. When unstaging, that
+            // includes the hunks against HEAD: the region is replaced with the text of HEAD, which
+            // has to cover all of it.
+            let mut region = hunk.buffer_range.to_point(buffer);
+            loop {
+                let previous_region = region.clone();
+                for patch in iter::once(&index_patch).chain((!stage).then_some(&head_patch)) {
+                    region.start = region
+                        .start
+                        .min(patch.edit_for_old_position(region.start).old.start);
+                    region.end = region
+                        .end
+                        .max(patch.edit_for_old_position(region.end).old.end);
+                }
+                while let Some(next_hunk) = hunks_iter
+                    .next_if(|hunk| hunk.buffer_range.start.to_point(buffer) <= region.end)
+                {
+                    region.end = region.end.max(next_hunk.buffer_range.end.to_point(buffer));
+                    pending.push(pending_hunk(next_hunk));
+                }
+                if region == previous_region {
+                    break;
+                }
+            }
+
+            let base_range = |patch: &Patch<Point>, base_text: &Rope| {
+                let start = patch.edit_for_old_position(region.start).new.start;
+                let end = patch.edit_for_old_position(region.end).new.end;
+                let end = base_text.point_to_offset(end.min(base_text.max_point()));
+                base_text
+                    .point_to_offset(start.min(base_text.max_point()))
+                    .min(end)..end
+            };
+            let index_byte_range = base_range(&index_patch, &index_text);
+            let replacement_text: Arc<str> = if stage {
+                log::debug!("staging region {region:?}");
+                Arc::from(buffer.text_for_range(region.clone()).collect::<String>())
             } else {
-                log::debug!("unstaging hunk {:?}", buffer_offset_range);
+                log::debug!("unstaging region {region:?}");
                 Arc::from(
                     head_text
-                        .chunks_in_range(diff_base_byte_range)
+                        .chunks_in_range(base_range(&head_patch, &head_text))
                         .collect::<String>(),
                 )
             };
