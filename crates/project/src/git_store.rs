@@ -136,7 +136,7 @@ pub const MAX_CONCURRENT_OBJECT_READS: usize = 16;
 /// Above this, a status update looks at the whole repository. Git compares every path it is given
 /// with every tracked file, so for thousands of paths that takes seconds instead of milliseconds,
 /// and with too many of them the command doesn't start at all.
-const MAX_PATHS_IN_STATUS_UPDATE: usize = usize::MAX;
+const MAX_PATHS_IN_STATUS_UPDATE: usize = 50;
 
 #[derive(Clone, Debug)]
 pub struct ParkedRepository {
