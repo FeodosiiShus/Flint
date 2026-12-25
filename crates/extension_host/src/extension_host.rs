@@ -789,6 +789,16 @@ impl ExtensionStore {
         .detach_and_log_err(cx)
     }
 
+    fn snippet_paths(&self, manifest: &ExtensionManifest) -> Vec<PathBuf> {
+        let extension_dir = self.installed_dir.join(manifest.id.as_ref());
+        manifest
+            .snippets
+            .iter()
+            .flat_map(|snippets| snippets.paths())
+            .map(|snippets_path| extension_dir.join(snippets_path))
+            .collect()
+    }
+
     /// Updates the set of installed extensions.
     ///
     /// First, this unloads any themes, languages, or grammars that are
@@ -910,12 +920,14 @@ impl ExtensionStore {
             }
         }
         let mut grammars_to_remove = Vec::new();
+        let mut snippets_to_remove = Vec::new();
         let mut server_removal_tasks = Vec::with_capacity(extensions_to_unload.len());
         for extension_id in &extensions_to_unload {
             let Some(extension) = old_index.extensions.get(extension_id) else {
                 continue;
             };
             grammars_to_remove.extend(extension.manifest.grammars.keys().cloned());
+            snippets_to_remove.extend(self.snippet_paths(&extension.manifest));
             for (language_server_name, config) in &extension.manifest.language_servers {
                 for language in config.languages() {
                     server_removal_tasks.push(self.proxy.remove_language_server(
@@ -938,6 +950,7 @@ impl ExtensionStore {
             .retain(|(extension, _)| !extensions_to_unload.contains(&extension.id));
         self.proxy.remove_user_themes(themes_to_remove);
         self.proxy.remove_icon_themes(icon_themes_to_remove);
+        self.proxy.remove_snippets(&snippets_to_remove);
         self.proxy
             .remove_languages(&languages_to_remove, &grammars_to_remove);
 
@@ -990,13 +1003,7 @@ impl ExtensionStore {
                     (path, icons_root_path)
                 },
             ));
-            snippets_to_add.extend(extension.manifest.snippets.iter().flat_map(|snippets| {
-                snippets.paths().map(|snippets_path| {
-                    let mut path = self.installed_dir.clone();
-                    path.extend([Path::new(extension_id.as_ref()), snippets_path.as_path()]);
-                    path
-                })
-            }));
+            snippets_to_add.extend(self.snippet_paths(&extension.manifest));
         }
 
         for (name, entry) in &languages_to_readd {
