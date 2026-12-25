@@ -34681,18 +34681,18 @@ async fn test_restore_hunk_after_staging_older_version(cx: &mut TestAppContext) 
 async fn test_restore_hunk_keeps_other_lines_in_index(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
-    let head_text = indoc! {"
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text(indoc! {"
         one
         two
         three
-    "};
-    let mut cx = EditorTestContext::new(cx).await;
-    cx.set_head_text(head_text);
-    cx.set_index_text(indoc! {"
+    "});
+    let index_text = indoc! {"
         one
         TWO
         three
-    "});
+    "};
+    cx.set_index_text(index_text);
     cx.set_state(indoc! {"
         ˇONE
         two
@@ -34708,7 +34708,7 @@ async fn test_restore_hunk_keeps_other_lines_in_index(cx: &mut TestAppContext) {
         two
         three
     "});
-    cx.assert_index_text(Some(head_text));
+    cx.assert_index_text(Some(index_text));
 }
 
 #[gpui::test]
