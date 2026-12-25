@@ -14384,7 +14384,7 @@ mod tests {
     ) -> (Entity<Project>, Entity<Repository>) {
         init_test(cx);
         cx.executor().allow_parking();
-        std::fs::create_dir(directory.join("folder")).unwrap();
+        std::fs::create_dir_all(directory.join("folder")).unwrap();
         std::fs::write(directory.join("folder/b.txt"), "b\n").unwrap();
         std::fs::write(directory.join("a.txt"), "before\n").unwrap();
         run_git(directory, &["init", "-q"]);
@@ -14428,6 +14428,137 @@ mod tests {
                 .map(|entry| entry.repo_path)
                 .collect()
         })
+    }
+
+    /// Runs git through a script that adds a line with the arguments of each process to the
+    /// returned file.
+    #[cfg(unix)]
+    fn repository_logging_processes(
+        directory: &Path,
+        cx: &TestAppContext,
+    ) -> (git::repository::RealGitRepository, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let log = directory.join(".git/processes");
+        let script = directory.join(".git/counting-git");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let backend = git::repository::RealGitRepository::new(
+            &directory.join(".git"),
+            None,
+            Some(script),
+            cx.executor(),
+        )
+        .unwrap();
+        (backend, log)
+    }
+
+    #[cfg(unix)]
+    fn log_processes(
+        repository: &Entity<Repository>,
+        directory: &Path,
+        cx: &mut TestAppContext,
+    ) -> PathBuf {
+        let (backend, log) = repository_logging_processes(directory, cx);
+        let state = LocalRepositoryState {
+            fs: fs::RealFs::new(None, cx.executor()),
+            backend: Arc::new(backend),
+            environment: Arc::default(),
+        };
+        repository.update(cx, |repository, cx| {
+            let state = Task::ready(Ok(state)).shared();
+            let (job_sender, worker) = Repository::spawn_local_git_worker(state, cx);
+            repository.job_sender = job_sender;
+            repository._worker_task = worker;
+        });
+        log
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_git_is_not_given_long_lists_of_changed_paths(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (_project, repository) = open_repository_with_unwatched_file(&root, cx).await;
+        let log = log_processes(&repository, &root, cx);
+        std::fs::write(root.join("a.txt"), "changed\n").unwrap();
+        let mut most_paths = async |path_count: usize| {
+            let mut paths = (1..path_count)
+                .map(|index| repo_path(&format!("changed-{index}.txt")))
+                .collect::<Vec<_>>();
+            paths.push(repo_path("a.txt"));
+            std::fs::write(&log, "").unwrap();
+            update_statuses(&repository, paths, cx).await;
+            assert_eq!(listed_paths(&repository, cx), [repo_path("a.txt")]);
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .map(|arguments| arguments.matches("changed-").count())
+                .max()
+        };
+
+        assert_eq!(most_paths(5).await, Some(4));
+        for path_count in [100, 1_000] {
+            let most_paths = most_paths(path_count).await;
+            assert!(
+                most_paths.is_some_and(|count| count <= MAX_PATHS_IN_STATUS_UPDATE && count < 100),
+                "git was given {most_paths:?} of {path_count} paths"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_open_files_reload_their_diff_bases_together(cx: &mut TestAppContext) {
+        const FILE_COUNT: usize = 10;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("folder")).unwrap();
+        for index in 0..FILE_COUNT {
+            std::fs::write(root.join(format!("folder/{index}.txt")), "text\n").unwrap();
+        }
+        let (project, repository) = open_repository_with_unwatched_file(&root, cx).await;
+        let mut open_diffs = Vec::new();
+        for index in 0..FILE_COUNT {
+            let buffer = project
+                .update(cx, |project, cx| {
+                    project.open_local_buffer(root.join(format!("folder/{index}.txt")), cx)
+                })
+                .await
+                .unwrap();
+            let diff = project
+                .update(cx, |project, cx| {
+                    project.open_uncommitted_diff(buffer.clone(), cx)
+                })
+                .await
+                .unwrap();
+            open_diffs.push((buffer, diff));
+        }
+        let log = log_processes(&repository, &root, cx);
+
+        repository
+            .update(cx, |repository, cx| {
+                repository.reload_buffer_diff_bases(cx);
+                repository.barrier()
+            })
+            .await
+            .unwrap();
+
+        let processes = std::fs::read_to_string(&log).unwrap();
+        let read_count = processes
+            .lines()
+            .filter(|arguments| arguments.contains(" cat-file "))
+            .count();
+        assert_eq!(read_count, 2, "{processes}");
+        drop(open_diffs);
     }
 
     #[gpui::test]
@@ -14500,9 +14631,6 @@ mod tests {
     #[cfg(unix)]
     #[gpui::test]
     async fn test_revisions_of_many_files_are_loaded_together(cx: &mut TestAppContext) {
-        use git::repository::RealGitRepository;
-        use std::os::unix::fs::PermissionsExt as _;
-
         cx.executor().allow_parking();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path();
@@ -14512,19 +14640,7 @@ mod tests {
         }
         run_git(path, &["add", "-A"]);
         run_git(path, &["commit", "-q", "-m", "base"]);
-        let log = path.join(".git/processes");
-        let script = path.join(".git/counting-git");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n",
-                log.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let backend =
-            RealGitRepository::new(&path.join(".git"), None, Some(script), cx.executor()).unwrap();
+        let (backend, log) = repository_logging_processes(path, cx);
         let mut revisions = (0..20)
             .map(|index| vec![format!(":{index}.txt"), format!("HEAD:{index}.txt")])
             .collect::<Vec<_>>();
