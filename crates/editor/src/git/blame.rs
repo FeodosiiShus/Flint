@@ -18,7 +18,7 @@ use markdown::Markdown;
 use multi_buffer::{MultiBuffer, RowInfo};
 use project::{
     Project, ProjectItem as _,
-    git_store::{GitStoreEvent, Repository},
+    git_store::{GitStoreEvent, Repository, RepositoryEvent},
 };
 use smallvec::SmallVec;
 use std::{sync::Arc, time::Duration};
@@ -278,12 +278,29 @@ impl GitBlame {
         let git_store = project.read(cx).git_store().clone();
         let git_store_subscription =
             cx.subscribe(&git_store, move |this, _, event, cx| match event {
-                GitStoreEvent::RepositoryUpdated(_, _, _)
+                // The branch list carries the tags, which the blame shows.
+                GitStoreEvent::RepositoryUpdated(
+                    _,
+                    RepositoryEvent::HeadChanged | RepositoryEvent::BranchListChanged,
+                    _,
+                )
                 | GitStoreEvent::RepositoryAdded
                 | GitStoreEvent::RepositoryRemoved(_) => {
                     log::debug!("Status of git repositories updated. Regenerating blame data...",);
                     this.generate(cx);
                 }
+                // These come with every change of another file and every part of a log that is
+                // being read. Each blame reads the whole history of the file and cancels the one
+                // before it, so while an agent works none would ever finish.
+                GitStoreEvent::RepositoryUpdated(
+                    _,
+                    RepositoryEvent::StatusesChanged
+                    | RepositoryEvent::StashEntriesChanged
+                    | RepositoryEvent::GitWorktreeListChanged
+                    | RepositoryEvent::PendingOpsChanged { .. }
+                    | RepositoryEvent::GraphEvent(..),
+                    _,
+                ) => {}
                 _ => {}
             });
 
@@ -863,7 +880,7 @@ mod tests {
     use git::repository::repo_path;
     use gpui::Context;
     use language::{Capability, Point, Rope};
-    use project::FakeFs;
+    use project::{FakeFs, Fs as _};
     use rand::prelude::*;
     use serde_json::json;
     use settings::SettingsStore;
@@ -1465,6 +1482,193 @@ mod tests {
                 cx,
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_blame_is_not_read_again_when_other_files_change(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/my-repo"),
+            json!({
+                ".git": {},
+                "file.txt": "Line 1\nLine 2\n",
+                "other.txt": "other\n",
+            }),
+        )
+        .await;
+        let git_directory = Path::new(path!("/my-repo/.git"));
+        let committed = [
+            ("file.txt", "Line 1\nLine 2\n".to_string()),
+            ("other.txt", "other\n".to_string()),
+        ];
+        fs.set_head_and_index_for_repo(git_directory, &committed);
+        let set_blame = |sha| {
+            fs.set_blame_for_repo(
+                git_directory,
+                vec![(
+                    repo_path("file.txt"),
+                    Blame {
+                        entries: vec![blame_entry(sha, 0..2)],
+                        ..Default::default()
+                    },
+                )],
+            );
+        };
+        set_blame("1b1b1b");
+
+        let project = Project::test(fs.clone(), [path!("/my-repo").as_ref()], cx).await;
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(path!("/my-repo/file.txt"), cx)
+            })
+            .await
+            .unwrap();
+        let buffer_id = buffer.read_with(cx, |buffer, _| buffer.remote_id());
+        let multi_buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
+        let git_blame =
+            cx.new(|cx| GitBlame::new(multi_buffer.clone(), project.clone(), false, true, cx));
+        cx.executor().run_until_parked();
+
+        let blame_count = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _subscription = cx.update({
+            let blame_count = blame_count.clone();
+            |cx| {
+                cx.observe(&git_blame, move |_, _| {
+                    blame_count.set(blame_count.get() + 1)
+                })
+            }
+        });
+        let repository = project.read_with(cx, |project, cx| {
+            project
+                .active_repository(cx)
+                .expect("the project has a repository")
+        });
+
+        for contents in ["agent", "agent agent", "agent agent agent"] {
+            fs.save(
+                Path::new(path!("/my-repo/other.txt")),
+                &Rope::from(contents),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+            fs.set_index_for_repo(
+                git_directory,
+                &[committed[0].clone(), ("other.txt", contents.to_string())],
+            );
+            cx.executor().run_until_parked();
+        }
+        repository.read_with(cx, |repository, _| {
+            assert!(
+                repository
+                    .status_for_path(&repo_path("other.txt"))
+                    .is_some()
+            );
+        });
+        assert_eq!(blame_count.get(), 0);
+
+        set_blame("2c2c2c");
+        fs.set_head_for_repo(git_directory, &committed, "2c2c2c");
+        cx.executor().run_until_parked();
+        git_blame.update(cx, |blame, cx| {
+            assert_blame_rows(
+                blame,
+                buffer_id,
+                0..1,
+                vec![Some(blame_entry("2c2c2c", 0..2))],
+                cx,
+            );
+        });
+    }
+
+    #[gpui::test]
+    #[allow(clippy::disallowed_methods)]
+    async fn test_blame_follows_commits_made_outside(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        cx.executor().allow_parking();
+
+        let directory = util::test::TempTree::new(json!({}));
+        let root = directory.path().canonicalize().unwrap();
+        let git = |arguments: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(&root)
+                .args(["-c", "user.name=test", "-c", "user.email=test@zed.dev"])
+                .args(arguments)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {arguments:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("file.txt"), "one\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+
+        let fs = fs::RealFs::new(None, cx.executor());
+        let project = Project::test(fs, [root.as_path()], cx).await;
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(root.join("file.txt"), cx)
+            })
+            .await
+            .unwrap();
+        let buffer_id = buffer.read_with(cx, |buffer, _| buffer.remote_id());
+        let multi_buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
+        let git_blame =
+            cx.new(|cx| GitBlame::new(multi_buffer.clone(), project.clone(), false, true, cx));
+
+        let steps: [(&str, &[&[&str]]); 5] = [
+            ("open", &[]),
+            ("amend", &[&["commit", "-q", "--amend", "-m", "amended"]]),
+            (
+                "commit",
+                &[
+                    &["rm", "-q", "--cached", "file.txt"],
+                    &["commit", "-q", "-m", "remove"],
+                    &["add", "file.txt"],
+                    &["commit", "-q", "-m", "add again"],
+                ],
+            ),
+            ("checkout", &[&["checkout", "-q", "-b", "other", "HEAD~2"]]),
+            ("reset", &[&["reset", "-q", "--hard", "main"]]),
+        ];
+        for (step, commands) in steps {
+            for command in commands {
+                git(command);
+            }
+            let expected = git(&["log", "-1", "--format=%H", "--", "file.txt"]);
+            let mut shown = None;
+            for _ in 0..200 {
+                cx.executor().run_until_parked();
+                shown = git_blame.update(cx, |blame, cx| {
+                    let row = RowInfo {
+                        buffer_row: Some(0),
+                        buffer_id: Some(buffer_id),
+                        ..Default::default()
+                    };
+                    blame
+                        .blame_for_rows(&[row], cx)
+                        .next()
+                        .flatten()
+                        .map(|(_, entry)| entry.sha.to_string())
+                });
+                if shown.as_ref() == Some(&expected) {
+                    break;
+                }
+                cx.executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+            }
+            assert_eq!(shown, Some(expected), "after {step}");
+        }
     }
 
     #[gpui::test(iterations = 100)]

@@ -1,6 +1,7 @@
 pub(crate) mod actions;
 mod commit_details;
 mod flows;
+mod hand_edits;
 mod interaction;
 mod menus;
 pub(crate) mod messages;
@@ -61,6 +62,7 @@ const CONTROLS_GAP: f32 = 16.;
 const TABLE_VERTICAL_PADDING: f32 = 6.;
 const ALL_RESOLVED_ICON_GAP: f32 = 4.;
 const ALL_RESOLVED_ICON_DEBUG_SELECTOR: &str = "conflicts-all-resolved-icon";
+pub(crate) const RESOLVE_ALL_DEBUG_SELECTOR: &str = "conflicts-resolve-all";
 const ALL_RESOLVED_TEXT_DEBUG_SELECTOR: &str = "conflicts-all-resolved-text";
 
 enum Description {
@@ -76,6 +78,8 @@ pub(crate) struct ConflictsDialog {
     repository: Entity<Repository>,
     holder: Entity<MergeConflictIterativeDataHolder>,
     original_contents: BTreeMap<RepoPath, FileText>,
+    /// What the dialog itself last wrote; a file with another text was edited since.
+    written_texts: BTreeMap<RepoPath, String>,
     mode_conflicts: HashSet<RepoPath>,
     state: DialogState,
     texts: DialogTexts,
@@ -261,6 +265,7 @@ impl ConflictsDialog {
             repository,
             holder,
             original_contents: BTreeMap::new(),
+            written_texts: BTreeMap::new(),
             mode_conflicts,
             state,
             texts,
@@ -372,13 +377,16 @@ impl ConflictsDialog {
         } else {
             button.icon(IconName::DiffMagicResolve)
         };
-        button
+        let button = button
             .when_some(tooltip, |button, text| button.tooltip(Tooltip::text(text)))
             .when(enabled, |button| {
                 button.on_click(cx.listener(|this, _, window, cx| {
                     this.resolve_all_simple_conflicts(window, cx);
                 }))
-            })
+            });
+        div()
+            .debug_selector(|| RESOLVE_ALL_DEBUG_SELECTOR.into())
+            .child(button)
             .into_any_element()
     }
 

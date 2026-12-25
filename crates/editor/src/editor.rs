@@ -61,6 +61,8 @@ mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
+mod flicker_tests;
+#[cfg(test)]
 mod gutter_unit_tests;
 #[cfg(test)]
 mod inlay_unit_tests;
@@ -822,7 +824,12 @@ struct GutterHoverButton {
 
 enum CodeActionsForSelection {
     None,
-    Fetching(Shared<Task<Option<ActionFetchReady>>>),
+    Fetching {
+        task: Shared<Task<Option<ActionFetchReady>>>,
+        /// The answer for the previous cursor position. It only decides whether the icon stays:
+        /// a click on it waits for the new answer.
+        previous: Option<ActionFetchReady>,
+    },
     Ready(ActionFetchReady),
 }
 
@@ -1084,6 +1091,8 @@ pub struct Editor {
     applicable_language_settings: HashMap<Option<LanguageName>, Arc<LanguageSettings>>,
     accent_data: Option<AccentData>,
     bracket_fetched_tree_sitter_chunks: HashMap<Range<text::Anchor>, HashSet<Range<BufferRow>>>,
+    /// The displayed bracket colors are replaced as a whole once the new ones are computed.
+    bracket_colors_outdated: bool,
     semantic_token_state: SemanticTokenState,
     pub(crate) refresh_matching_bracket_highlights_task: Task<()>,
     refresh_document_symbols_task: Shared<Task<()>>,
@@ -2409,6 +2418,7 @@ impl Editor {
             semantic_token_state: SemanticTokenState::new(cx, full_mode),
             accent_data: None,
             bracket_fetched_tree_sitter_chunks: HashMap::default(),
+            bracket_colors_outdated: false,
             number_deleted_lines: false,
             refresh_matching_bracket_highlights_task: Task::ready(()),
             refresh_document_symbols_task: Task::ready(()).shared(),
@@ -9718,6 +9728,13 @@ impl Editor {
                 self.refresh_matching_bracket_highlights(&snapshot, cx);
                 self.refresh_outline_symbols_at_cursor(cx);
                 self.refresh_sticky_headers(&snapshot, cx);
+
+                self.update_letters_typed_at_semantic_tokens(
+                    edited_buffer
+                        .as_ref()
+                        .map(|buffer| buffer.read(cx).remote_id()),
+                    cx,
+                );
 
                 if let Some(buffer) = edited_buffer {
                     if buffer.read(cx).file().is_none() {

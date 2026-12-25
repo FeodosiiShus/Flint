@@ -1231,6 +1231,7 @@ impl InlaySnapshot {
             language_aware,
             highlights.text_highlights,
             highlights.semantic_token_highlights,
+            highlights.semantic_token_typed_letters,
             &self.buffer,
         );
 
@@ -2475,6 +2476,7 @@ mod tests {
             text_highlights: None,
             inlay_highlights: Some(&inlay_highlights),
             semantic_token_highlights: None,
+            semantic_token_typed_letters: None,
             styles: crate::display_map::HighlightStyles::default(),
         };
 
@@ -2594,6 +2596,7 @@ mod tests {
                 text_highlights: None,
                 inlay_highlights: Some(&inlay_highlights),
                 semantic_token_highlights: None,
+                semantic_token_typed_letters: None,
                 styles: crate::display_map::HighlightStyles::default(),
             };
 
