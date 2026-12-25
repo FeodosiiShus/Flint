@@ -35,6 +35,16 @@ impl ImageView {
             _subscription: subscription,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn displayed_image(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        let image = self.image.read(cx).image.clone();
+        image.get_render_image(window, cx)
+    }
 }
 
 impl EventEmitter<MediaViewerEvent> for ImageView {}

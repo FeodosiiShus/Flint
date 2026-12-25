@@ -78,6 +78,62 @@ fn test_compute_metadata_from_bytes() {
 }
 
 #[gpui::test]
+fn image_metadata_is_read_without_decoding_the_pixels() {
+    let picture = image::DynamicImage::from(image::RgbImage::from_fn(640, 480, |x, y| {
+        image::Rgb([x as u8, y as u8, (x * y) as u8])
+    }));
+    let encode = |format| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut bytes, format).unwrap();
+        bytes.into_inner()
+    };
+
+    for format in [
+        image::ImageFormat::Png,
+        image::ImageFormat::Jpeg,
+        image::ImageFormat::Gif,
+        image::ImageFormat::WebP,
+        image::ImageFormat::Bmp,
+        image::ImageFormat::Tiff,
+        image::ImageFormat::Tga,
+    ] {
+        let bytes = encode(format);
+        let decoded = image::load_from_memory_with_format(&bytes, format).unwrap();
+        let metadata = ImageItem::compute_metadata_from_bytes(&bytes).unwrap();
+        assert_eq!((metadata.width, metadata.height), (640, 480), "{format:?}");
+        assert_eq!(
+            metadata.colors.unwrap().bits_per_pixel() as u16,
+            decoded.color().bits_per_pixel(),
+            "{format:?}"
+        );
+    }
+
+    let mut cut_off = encode(image::ImageFormat::Png);
+    cut_off.truncate(cut_off.len() / 2);
+    assert!(image::load_from_memory(&cut_off).is_err());
+    let metadata = ImageItem::compute_metadata_from_bytes(&cut_off).unwrap();
+    assert_eq!((metadata.width, metadata.height), (640, 480));
+}
+
+#[gpui::test]
+fn an_image_too_large_to_decode_is_refused() {
+    // The header of a bitmap of 30,000 by 30,000 pixels without its 2.7 GB of pixels.
+    let mut header = b"BM\0\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0".to_vec();
+    header.extend(30_000_i32.to_le_bytes());
+    header.extend(30_000_i32.to_le_bytes());
+    header.extend([1, 0, 24, 0]);
+    header.extend([0; 24]);
+    let error = ImageItem::compute_metadata_from_bytes(&header).unwrap_err();
+    assert!(
+        matches!(
+            error.downcast_ref::<image::ImageError>(),
+            Some(image::ImageError::Limits(_))
+        ),
+        "{error}"
+    );
+}
+
+#[gpui::test]
 async fn test_opens_formats_without_gpui_support(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.executor());
