@@ -5614,16 +5614,7 @@ impl LspStore {
     }
 
     fn on_buffer_reloaded(&mut self, buffer: Entity<Buffer>, cx: &mut Context<Self>) {
-        let modeline_changed = self.parse_modeline(&buffer, cx);
-        let (has_language, is_chosen_by_user) = buffer.read_with(cx, |buffer, _| {
-            (
-                buffer
-                    .language()
-                    .is_some_and(|language| *language != *language::PLAIN_TEXT),
-                buffer.is_language_chosen_by_user(),
-            )
-        });
-        if !is_chosen_by_user && (modeline_changed || !has_language) {
+        if self.parse_modeline(&buffer, cx) {
             self.detect_language_for_buffer(&buffer, cx);
         }
 
@@ -5823,8 +5814,7 @@ impl LspStore {
                         for handle in this.buffer_store.read(cx).buffers() {
                             let buffer = handle.read(cx);
                             if buffer.language().is_none()
-                                || (buffer.language() == Some(&*language::PLAIN_TEXT)
-                                    && !buffer.is_language_chosen_by_user())
+                                || buffer.language() == Some(&*language::PLAIN_TEXT)
                                 || (buffer.file().is_some()
                                     && buffer.content_language_detection_enabled())
                             {
@@ -5962,17 +5952,14 @@ impl LspStore {
                 .available_language_for_modeline_name(mode_name)
                 .map(|language| language.id())
         } else {
-            None
+            self.languages.language_for_file(file, Some(content), cx)
         };
-        let available_language = available_language
-            .or_else(|| self.languages.language_for_file(file, Some(content), cx));
         if let Some(language_id) = available_language {
             if let Some(Ok(Ok(new_language))) =
                 self.languages.load_language(language_id).now_or_never()
             {
                 buffer_handle.update(cx, |buffer, _| {
                     buffer.set_content_language_detection_enabled(false);
-                    buffer.set_language_chosen_by_user(false);
                 });
                 self.set_language_for_buffer(buffer_handle, new_language, cx);
             }
