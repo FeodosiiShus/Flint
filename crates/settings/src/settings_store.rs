@@ -1907,7 +1907,21 @@ mod tests {
         .unwrap()
         .unwrap();
 
-        assert_eq!(folder_indicator(cx), Some(crate::FolderIndicator::Both));
+        let default = cx.update(|cx| {
+            cx.global::<SettingsStore>()
+                .raw_default_settings()
+                .project_panel
+                .as_ref()
+                .unwrap()
+                .folder_indicator
+        });
+        assert!(default.is_some());
+        assert_ne!(
+            default,
+            Some(crate::FolderIndicator::Chevron),
+            "the file has to differ from the default for the reset to show"
+        );
+        assert_eq!(folder_indicator(cx), default);
         assert_eq!(
             fs.load(paths::settings_file()).await.unwrap(),
             "{\n  // Kept\n  \"project_panel\": {\n    \"dock\": \"left\"\n  }\n}\n"
