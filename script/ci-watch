@@ -43,7 +43,9 @@ MAXIMUM_EXCERPT_LINES = 120
 FAILED_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
 LOG_TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?")
 FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
-ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+# Colors, window titles and links, cursor movements, and what is left of a cut sequence.
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b")
+ALLOW_ESCAPES = "--allow-escape-sequences"
 PASSED_TEST = re.compile(r"^\s*PASS \[")
 ERROR_LINE = re.compile(r"^\s*error(\[|:)|^\s*FAIL \[|^Diff in |\bFAILED\b|panicked at|^##\[error\]")
 
@@ -166,6 +168,11 @@ def say(message):
 
 def github(*arguments):
     completed = subprocess.run(["gh", "api", *arguments], capture_output=True, text=True, check=False)
+    # A gh that knows this option holds back a log with colors without it. An older one rejects it.
+    if completed.returncode != 0 and ALLOW_ESCAPES in completed.stderr:
+        completed = subprocess.run(
+            ["gh", "api", ALLOW_ESCAPES, *arguments], capture_output=True, text=True, check=False
+        )
     if completed.returncode != 0:
         raise RuntimeError(completed.stderr.strip() or completed.stdout.strip())
     return completed.stdout

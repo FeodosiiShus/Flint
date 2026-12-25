@@ -548,6 +548,11 @@ struct CheckoutRead {
 }
 
 impl AgentSession {
+    /// What the user wrote in the session that no agent took.
+    fn unsent(&self, cx: &App) -> ComposerDraft {
+        self.view.read(cx).composer_area.read(cx).unsent(cx)
+    }
+
     /// Whether stopping the agent would lose work or input, so that no other one takes over
     /// its conversation.
     fn keeps_its_agent(&self, cx: &App) -> bool {
@@ -1361,22 +1366,16 @@ impl AgentsWindow {
         if !self.state_restored {
             return;
         }
-        let drafts = self
-            .sessions
-            .iter()
-            .map(|session| {
-                let composer_area = session.view.read(cx).composer_area.read(cx);
-                let draft = composer_area.draft(cx).text;
-                // Closed in the middle of a sign-in, the message would be gone.
-                let waiting = session.thread.read(cx).message_awaiting_sign_in();
-                let draft = match waiting {
-                    Some(message) if draft.trim().is_empty() => message.text.to_string(),
-                    Some(message) => format!("{}\n\n{draft}", message.text),
-                    None => draft,
-                };
-                (session.id, draft)
-            })
-            .collect::<Vec<_>>();
+        let mut drafts = Vec::new();
+        let mut start_page_draft = ComposerDraft::from(self.prompt_editor.read(cx).text(cx));
+        for session in self.sessions.iter().rev() {
+            if self.store.read(cx).entry(session.id).is_some() {
+                drafts.push((session.id, session.unsent(cx).text));
+            } else {
+                // The session is gone with the window, but not what the user wrote there.
+                start_page_draft.append(session.unsent(cx));
+            }
+        }
         let mut collapsed_projects = self
             .sidebar
             .read(cx)
@@ -1391,7 +1390,7 @@ impl AgentsWindow {
                 let state = self.store.read(cx).window_state()?;
                 state.folder.clone()
             }),
-            draft: self.prompt_editor.read(cx).text(cx),
+            draft: start_page_draft.text,
             collapsed_projects,
         };
         self.store.update(cx, |store, cx| {
@@ -3611,11 +3610,17 @@ impl AgentsWindow {
     /// Stops the session's agent and moves the session to the history, after asking when a turn
     /// would be lost.
     fn archive_session(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        let detail = if self.store.read(cx).entry(id).is_some() {
+            "The agent is still working. Closing the session stops it. The history keeps the \
+             session."
+        } else {
+            "The agent is still starting. Closing the session stops it. What you wrote goes back \
+             to the start page."
+        };
         self.confirm_stopping(
             id,
             "Stop",
-            "The agent is still working. Closing the session stops it. The history keeps the \
-             session.",
+            detail,
             "Stop Agent",
             move |this, window, cx| {
                 this.remove_session(id, window, cx);
@@ -4012,24 +4017,23 @@ impl AgentsWindow {
         session.history = stored
             .as_ref()
             .map_or_else(SessionHistory::new, SessionHistory::from);
-        let writes_there = !session
-            .view
-            .read(cx)
-            .composer_area
-            .read(cx)
-            .draft(cx)
-            .text
-            .trim()
-            .is_empty();
-        if session.thread.read(cx).has_conversation() {
+        let typed = session.view.read(cx).composer_area.read(cx).draft(cx);
+        let thread = session.thread.clone();
+        let mut left = ComposerDraft::default();
+        for message in thread.update(cx, |thread, _| thread.take_left_messages()) {
+            left.append(message.into());
+        }
+        if thread.read(cx).has_conversation() {
             self.save_session(next_id, cx);
         }
-        if writes_there {
-            // What the user is writing goes along to the session that is shown now.
-            self.store
-                .update(cx, |store, cx| store.set_draft(id, String::new(), cx));
-        } else if let Some(draft) = stored.and_then(|stored| stored.draft) {
-            self.restore_session_draft(next_id, draft.into(), window, cx);
+        // What the user is writing goes along to the session that is shown now, and what waited to
+        // be sent stays with the one it was written for.
+        self.store
+            .update(cx, |store, cx| store.set_draft(id, left.text, cx));
+        if let Some(draft) = stored.and_then(|stored| stored.draft) {
+            let mut draft = ComposerDraft::from(draft);
+            draft.append(typed);
+            self.restore_session_draft(next_id, draft, window, cx);
         }
         self.schedule_state_save(cx);
         self.sync_sidebar(cx);
@@ -4151,7 +4155,20 @@ impl AgentsWindow {
     ) -> Option<AgentSession> {
         self.save_state(cx);
         self.save_transcript(id, cx);
-        let next = self.session_after_removal(id, cx);
+        // Nothing is stored of a session that never opened or that nobody wrote to.
+        let returned = self
+            .session(id)
+            .filter(|_| self.store.read(cx).entry(id).is_none())
+            .map(|session| session.unsent(cx))
+            .filter(|unsent| !unsent.is_empty());
+        let next = match returned {
+            // The user sees where the text went.
+            Some(unsent) => {
+                self.add_to_prompt(unsent, window, cx);
+                None
+            }
+            None => self.session_after_removal(id, cx),
+        };
         let session = self.stop_agent(id, cx);
         self.recent_sessions.retain(|recent| *recent != id);
         if let Some(open) = &mut self.session_switcher
@@ -4169,6 +4186,18 @@ impl AgentsWindow {
         self.sync_sidebar(cx);
         cx.notify();
         session
+    }
+
+    /// Puts a text and its images below the task on the start page.
+    fn add_to_prompt(&mut self, text: ComposerDraft, window: &mut Window, cx: &mut Context<Self>) {
+        let images = std::mem::take(&mut self.prompt_images);
+        let mut draft = ComposerDraft::new(self.prompt_editor.read(cx).text(cx), images);
+        draft.append(text);
+        self.prompt_images = draft.images;
+        self.prompt_editor.update(cx, |editor, cx| {
+            editor.set_text(draft.text, window, cx);
+            editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+        });
     }
 
     /// The session shown once `id` is gone: the nearest one of its project, below it before
@@ -4628,11 +4657,14 @@ impl AgentsWindow {
                         }
                         return;
                     }
-                    ThreadEvent::EntriesRemoved(_)
-                    | ThreadEvent::EntriesReset
-                    | ThreadEvent::QueueChanged => return,
+                    ThreadEvent::EntriesRemoved(_) | ThreadEvent::EntriesReset => return,
+                    ThreadEvent::QueueChanged => {
+                        this.schedule_state_save(cx);
+                        return;
+                    }
                     ThreadEvent::MessageSent => {
                         this.touch_session(id, true, cx);
+                        this.schedule_state_save(cx);
                         return;
                     }
                     ThreadEvent::SessionChanged { session_id, change } => {
@@ -4956,12 +4988,17 @@ impl AgentsWindow {
             Unanswered::SendAgain => thread.unanswered_messages(),
             Unanswered::Leave => Vec::new(),
         };
+        // In a conversation with answers the user decides whether the message is sent again, as the
+        // agent may have worked on it already.
         let message = match unanswered.as_slice() {
-            [message] => Some(message.clone()),
+            [message] if !thread.has_answers() => Some(message.clone()),
             _ => None,
         };
-        let multiple = unanswered.len() > 1;
-        let mut unanswered = if multiple { unanswered } else { Vec::new() };
+        let mut waiting = if message.is_none() {
+            unanswered
+        } else {
+            Vec::new()
+        };
         let model = session.model.clone();
         let effort = thread.lasting_effort();
         let shown = TranscriptTail::of(thread.shown_entries());
@@ -4981,7 +5018,11 @@ impl AgentsWindow {
             let stored = self.store.read(cx).entry(id)?;
             Some(PastSession::from(stored))
         });
-        let draft = session.view.read(cx).composer_area.read(cx).draft(cx);
+        let composer_area = session.view.read(cx).composer_area.clone();
+        let draft = composer_area.read(cx).draft(cx);
+        composer_area.update(cx, |composer_area, cx| {
+            composer_area.suspend_queued_edit(cx)
+        });
         let queue = session
             .thread
             .clone()
@@ -4990,8 +5031,8 @@ impl AgentsWindow {
             .thread
             .clone()
             .update(cx, |thread, cx| thread.take_schedule(cx));
-        if multiple {
-            unanswered.extend(queue.iter().map(|queued| queued.message.clone()));
+        if !waiting.is_empty() {
+            waiting.extend(queue.iter().map(|queued| queued.message.clone()));
         }
         let options = StartOptions {
             harness,
@@ -5018,12 +5059,8 @@ impl AgentsWindow {
             }
             (None, None) => self.start_thread(options, None, cx),
         };
-        if multiple {
-            if !unanswered.is_empty() {
-                thread.update(cx, |thread, cx| {
-                    thread.restore_paused_messages(unanswered, cx)
-                });
-            }
+        if !waiting.is_empty() {
+            thread.update(cx, |thread, cx| thread.restore_paused_messages(waiting, cx));
         } else if !queue.is_empty() {
             thread.update(cx, |thread, cx| thread.inherit_queue(queue, cx));
         }
