@@ -218,6 +218,7 @@ pub enum PendingSense {
 
 #[derive(Debug, Clone)]
 pub struct DiffHunkSummary {
+    is_empty: bool,
     buffer_range: Range<Anchor>,
     diff_base_byte_range: Range<usize>,
     added_rows: u32,
@@ -229,6 +230,7 @@ impl sum_tree::Item for InternalDiffHunk {
 
     fn summary(&self, _buffer: &text::BufferSnapshot) -> Self::Summary {
         DiffHunkSummary {
+            is_empty: false,
             buffer_range: self.buffer_range.clone(),
             diff_base_byte_range: self.diff_base_byte_range.clone(),
             added_rows: self.added_rows,
@@ -242,6 +244,7 @@ impl sum_tree::Item for PendingHunk {
 
     fn summary(&self, _cx: &text::BufferSnapshot) -> Self::Summary {
         DiffHunkSummary {
+            is_empty: false,
             buffer_range: self.buffer_range.clone(),
             diff_base_byte_range: self.diff_base_byte_range.clone(),
             added_rows: 0,
@@ -255,6 +258,7 @@ impl sum_tree::Summary for DiffHunkSummary {
 
     fn zero(buffer: &text::BufferSnapshot) -> Self {
         DiffHunkSummary {
+            is_empty: true,
             buffer_range: Anchor::min_min_range_for_buffer(buffer.remote_id()),
             diff_base_byte_range: 0..0,
             added_rows: 0,
@@ -263,6 +267,16 @@ impl sum_tree::Summary for DiffHunkSummary {
     }
 
     fn add_summary(&mut self, other: &Self, buffer: Self::Context<'_>) {
+        if other.is_empty {
+            return;
+        }
+        // The start of the zero summary is the start of the buffer. If it were kept, every node of
+        // the tree would seem to begin there, and no search could skip the hunks after its range.
+        if self.is_empty {
+            *self = other.clone();
+            return;
+        }
+
         self.buffer_range.start = *self
             .buffer_range
             .start
