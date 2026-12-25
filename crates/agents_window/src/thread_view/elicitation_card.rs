@@ -666,6 +666,7 @@ impl ElicitationCard {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn pick(&mut self, field_index: usize, value: &str, cx: &mut Context<Self>) {
         self.pick_value(field_index, value, None, cx);
     }
@@ -1119,7 +1120,7 @@ impl ElicitationCard {
                         .style(ButtonStyle::Tinted(TintColor::Accent))
                         .size(ButtonSize::Medium)
                         .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
-                        .tooltip(Tooltip::text(url.clone()))
+                        .tooltip(Tooltip::text(url))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.open_url(&open_url);
                             this.respond(ElicitationResponse::Opened, cx);
