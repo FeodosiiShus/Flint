@@ -488,3 +488,30 @@ async fn test_new_path_prompt_keeps_entries_listed_after_an_existing_file(cx: &m
     candidates.sort();
     assert_eq!(candidates, vec!["lib", "lib.rs", "library.md"]);
 }
+
+#[gpui::test]
+async fn test_new_path_prompt_asks_before_replacing_another_spelling(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let fs = app_state.fs.as_fake();
+    fs.set_case_sensitive(false);
+    fs.insert_tree(path!("/root"), json!({ "README.md": "", "notes.md": "" }))
+        .await;
+
+    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let (picker, cx) = build_open_path_prompt(project, true, false, cx);
+
+    insert_query(path!("/root/readme.md"), &picker, cx).await;
+    picker.update_in(cx, |picker, window, cx| {
+        picker.delegate.confirm(false, window, cx)
+    });
+    let (message, _) = cx.pending_prompt().expect("it would replace README.md");
+    assert!(message.contains("already exists"), "{message}");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+
+    insert_query(path!("/root/new.md"), &picker, cx).await;
+    picker.update_in(cx, |picker, window, cx| {
+        picker.delegate.confirm(false, window, cx)
+    });
+    assert!(!cx.has_pending_prompt());
+}

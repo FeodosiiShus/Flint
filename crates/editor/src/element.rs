@@ -6675,7 +6675,7 @@ pub fn render_breadcrumb_text(
         if index == 0
             && first_segment_is_file_path
             && !workspace::TabBarSettings::get_global(cx).show
-            && active_item.is_dirty(cx)
+            && workspace::shows_as_unsaved(active_item, cx)
             && let Some(styled_element) = apply_dirty_filename_style(&segment, &text_style, cx)
         {
             return styled_element;

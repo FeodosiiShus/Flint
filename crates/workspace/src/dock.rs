@@ -318,6 +318,13 @@ where
     }
 }
 
+/// Whether the focus is in the panel, also when the panel was just opened. `contains_focused` only
+/// knows elements of the last frame, and a new panel would look inactive in its first one.
+pub(crate) fn panel_has_focus(panel: &dyn PanelHandle, window: &Window, cx: &App) -> bool {
+    panel.panel_focus_handle(cx).contains_focused(window, cx)
+        || panel.activation_focus_handle(cx).is_focused(window)
+}
+
 impl From<&dyn PanelHandle> for AnyView {
     fn from(val: &dyn PanelHandle) -> Self {
         val.to_any()
@@ -1551,7 +1558,8 @@ impl Render for Dock {
                     self.focus_handle.clone(),
                     self.toggle_action(),
                     header_settings.always_show_actions
-                        || self.focus_handle.contains_focused(window, cx),
+                        || self.focus_handle.contains_focused(window, cx)
+                        || panel_has_focus(entry.panel.as_ref(), window, cx),
                     header_content,
                     window,
                     cx,

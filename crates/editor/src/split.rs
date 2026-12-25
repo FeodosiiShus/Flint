@@ -1987,6 +1987,10 @@ impl Item for SplittableEditor {
         self.rhs_editor.read(cx).capability(cx)
     }
 
+    fn is_saving(&self, cx: &App) -> bool {
+        self.rhs_editor.read(cx).is_saving(cx)
+    }
+
     fn can_save(&self, cx: &App) -> bool {
         self.rhs_editor.read(cx).can_save(cx)
     }

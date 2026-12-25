@@ -3273,6 +3273,7 @@ dependencies = [
  "smallvec",
  "snippet",
  "sum_tree",
+ "tempfile",
  "text",
  "theme",
  "theme_settings",
@@ -6094,6 +6095,7 @@ dependencies = [
  "language",
  "log",
  "menu",
+ "migrator",
  "notifications",
  "paths",
  "project",
@@ -8073,6 +8075,7 @@ version = "0.1.0"
 dependencies = [
  "editor",
  "file_icons",
+ "fs",
  "futures",
  "fuzzy",
  "gpui",
@@ -15050,7 +15053,7 @@ dependencies = [
 
 [[package]]
 name = "zed"
-version = "1.30.0"
+version = "1.31.0"
 dependencies = [
  "agents_window",
  "anyhow",
