@@ -6,6 +6,7 @@ mod open_in_editor;
 mod open_timer;
 mod opening;
 mod session_switcher;
+mod shell_environment;
 mod sidebar;
 mod text_style;
 mod thread;
@@ -55,6 +56,7 @@ use workspace::{
     notifications::DetachAndPromptErr as _,
 };
 
+pub use shell_environment::wait_for_shell_environment;
 pub use zed_actions::agents_window::{
     NextWindow, OpenAgentsWindow, PreviousWindow, ToggleAgentsWindow, ToggleSessionSwitcher,
 };
@@ -839,6 +841,7 @@ pub struct AgentsWindow {
     starting: bool,
     should_move_window: bool,
     close_confirmed: bool,
+    is_quitting: bool,
     _refresh_checkouts: Task<()>,
     _detect_harnesses: Task<()>,
     _probe_models: Task<()>,
@@ -963,6 +966,7 @@ impl AgentsWindow {
                 this.show_pictures_of_code_window(window, cx)
             }),
             cx.on_app_quit(|this, cx| {
+                this.is_quitting = true;
                 this.save_state(cx);
                 this.save_running_transcripts(cx);
                 this.store.read(cx).flush()
@@ -972,7 +976,9 @@ impl AgentsWindow {
                 this.save_running_transcripts(cx);
                 this.clear_session_activity(cx);
                 workspace::release_background_images_of(this.window_handle.window_id(), cx);
-                cx.defer(opening::prepare);
+                if !this.is_quitting {
+                    cx.defer(opening::prepare);
+                }
             }),
         ];
         let weak_this = cx.weak_entity();
@@ -1049,6 +1055,7 @@ impl AgentsWindow {
             starting: false,
             should_move_window: false,
             close_confirmed: false,
+            is_quitting: false,
             _refresh_checkouts: Task::ready(()),
             _detect_harnesses: Task::ready(()),
             _probe_models: Task::ready(()),
@@ -1590,6 +1597,9 @@ impl AgentsWindow {
     /// Finds which harnesses are installed. Their subscription usage is not
     /// fetched here: only harnesses with a live session are watched.
     fn detect_harnesses(&mut self, cx: &mut Context<Self>) {
+        if shell_environment::is_pending(cx) {
+            return;
+        }
         let search_path = self.services.search_path.clone();
         let environment = self.services.usage_environment.clone();
         self._detect_harnesses = cx.spawn(async move |this, cx| {
@@ -1628,6 +1638,7 @@ impl AgentsWindow {
                     this.agent_versions = versions;
                     this.sign_ins_changed_at = sign_ins;
                     this.harnesses_detected = true;
+                    this.log_agents_found();
                     let previous_harness = this.selected_harness;
                     if !this.is_installed(this.selected_harness)
                         && let Some(harness) = this
@@ -2686,6 +2697,7 @@ impl AgentsWindow {
         let language_registry = self.app_state.languages.clone();
         let session = PastSession::from(&stored);
         let client_version = release_channel::AppVersion::global(cx).to_string();
+        let model = self.stored_model(&stored, cx);
         let thread = cx.new(|cx| {
             AgentThread::stored(
                 stored.harness,
@@ -2698,6 +2710,9 @@ impl AgentsWindow {
         });
         thread.update(cx, |thread, cx| {
             thread.restore_options(stored.choices.clone());
+            if let Some(model) = model {
+                thread.show_model_until_loaded(model);
+            }
             if let Some(tail) = tail {
                 thread.show_until_loaded(tail, cx);
             }
@@ -2871,6 +2886,19 @@ impl AgentsWindow {
                 store.set_draft(enter.id, format!("{draft}\n{}", enter.typed_after), cx);
             });
         }
+    }
+
+    /// The model `stored` ran, if it was chosen and its agent listed it the last time.
+    fn stored_model(&self, stored: &ThreadMetadata, cx: &App) -> Option<ThreadOption> {
+        let models = &self.store.read(cx).model_catalog(stored.harness)?.models;
+        let chosen = stored
+            .choices
+            .iter()
+            .find(|chosen| chosen.option == models.id)?;
+        lists_model(models, &chosen.value).then(|| ThreadOption {
+            current: chosen.value.clone(),
+            ..models.clone()
+        })
     }
 
     /// Starts the agent of a session that already shows the end of its conversation, or says there
@@ -4144,7 +4172,7 @@ impl AgentsWindow {
                         .as_ref()
                         .is_some_and(|status| *status != ThreadStatus::Starting)
                 {
-                    this.log_agent_ready();
+                    this.log_agent_ready(matches!(status, Some(ThreadStatus::Failed(_))));
                 }
                 if let Some(status) = &status {
                     cx.update_default_global::<AgentActivity, _>(|activity, _| match status {

@@ -1249,6 +1249,8 @@ pub struct AgentThread {
     /// The end of the stored conversation, which shows in the place of the entries until the
     /// agent has replayed them.
     stored_tail: Option<Rc<[ThreadEntry]>>,
+    /// The model the stored session ran, to show until the agent tells its options.
+    stored_model: Option<ThreadOption>,
     pub plan: Vec<PlanItem>,
     pub options: Vec<ThreadOption>,
     /// The commands the agent offers, its own and those it lists through an
@@ -1475,6 +1477,7 @@ impl AgentThread {
             status: ThreadStatus::Starting,
             entries: Transcript::default(),
             stored_tail: None,
+            stored_model: None,
             plan: Vec::new(),
             options: Vec::new(),
             commands: Vec::new(),
@@ -1660,9 +1663,17 @@ impl AgentThread {
         }
         let program = self.agent_command.program.clone();
         let client_version = self.client_version.clone();
+        let started = Instant::now();
+        let is_npx = program.file_name().is_some_and(|name| name == "npx");
+        let through = if is_npx { "npx" } else { "its own program" };
         self._turn = cx.spawn(async move |this, cx| {
             let opened = async {
                 let initialize = connection.initialize(client_version, client_meta).await?;
+                log::info!(
+                    "{} answered {} ms after it was started through {through}",
+                    harness.name(),
+                    started.elapsed().as_millis()
+                );
                 acp::ensure_supported_protocol(&initialize)?;
                 // Kept even when the session fails: a missing login is
                 // answered with the sign-ins it lists.
@@ -1692,6 +1703,16 @@ impl AgentThread {
                 .await
             }
             .await;
+            log::info!(
+                "{} {} its session {} ms after it was started",
+                harness.name(),
+                if opened.is_ok() {
+                    "opened"
+                } else {
+                    "did not open"
+                },
+                started.elapsed().as_millis()
+            );
             Self::enter_first_session(this, opened, |error| format!("{error:#}"), cx).await;
         });
     }
@@ -2623,6 +2644,17 @@ impl AgentThread {
             let entries = tail.into_entries(self.language_registry.clone(), cx);
             self.stored_tail = Some(entries.into());
         }
+    }
+
+    pub(crate) fn show_model_until_loaded(&mut self, model: ThreadOption) {
+        self.stored_model = Some(model);
+    }
+
+    /// The model to show while the agent has not told its options yet.
+    pub(crate) fn stored_model(&self) -> Option<&ThreadOption> {
+        self.stored_model
+            .as_ref()
+            .filter(|_| self.options.is_empty() && self.status == ThreadStatus::Starting)
     }
 
     pub(crate) fn stored_tail(&self) -> Option<&Rc<[ThreadEntry]>> {

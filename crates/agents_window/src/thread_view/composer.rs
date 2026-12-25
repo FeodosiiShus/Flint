@@ -47,6 +47,7 @@ use super::{
 use crate::{
     COMPOSER_CONTROL_RADIUS, SendMessage, StopTurn, composer_card,
     harness::Harness,
+    shell_environment,
     text_style::{AgentText, text_field},
     thread::{
         AgentThread, OptionCategory, PendingPermission, PlanItem, ThreadEvent, ThreadOption,
@@ -674,6 +675,17 @@ impl ComposerArea {
 
     fn render_options(&self, cx: &App) -> Vec<AnyElement> {
         let thread = self.thread.read(cx);
+        if let Some(model) = thread.stored_model() {
+            // The agent has to run before another one can be chosen.
+            let label = model_button_label(&model.choices, &model.current).text();
+            return vec![
+                div()
+                    .min_w_0()
+                    .debug_selector(|| "stored-model".into())
+                    .child(option_trigger("stored-model", label).disabled(true))
+                    .into_any_element(),
+            ];
+        }
         let is_kiro = thread.harness == Harness::KiroCli;
         let mut options = thread
             .options
@@ -979,11 +991,24 @@ impl ComposerArea {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn footer_status(&self, cx: &App) -> Option<SharedString> {
+        self.footer_parts(cx)
+            .into_iter()
+            .find(|part| part.selector == "footer-status")
+            .map(|part| part.text)
+    }
+
     /// Reads like omp's status line: what runs and what is left of the
     /// subscription on the left, what the session holds and spent on the right.
     fn footer_parts(&self, cx: &App) -> Vec<FooterPart> {
         let thread = self.thread.read(cx);
         let status: SharedString = match &thread.status {
+            ThreadStatus::Starting
+                if !thread.has_agent_command() && shell_environment::is_slow(cx) =>
+            {
+                "Waiting for your shell to start…".into()
+            }
             ThreadStatus::Starting => format!("Starting {}…", thread.harness.name()).into(),
             ThreadStatus::Idle if thread.last_turn_failed() => "Last turn failed".into(),
             ThreadStatus::Idle => "Ready".into(),

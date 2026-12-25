@@ -2378,6 +2378,45 @@ async fn the_models_show_at_once_after_a_restart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_stored_session_names_its_model_before_its_agent_answers(cx: &mut TestAppContext) {
+    let harness = Harness::ClaudeCode;
+    let app_state = app(cx).await;
+    let mut window = open(
+        app_state,
+        agent_with_models(harness, &["default", "opus"]),
+        cx,
+    );
+    window.click("harness-pill-claude");
+    let id = add_session(&window.view, harness, "fix the build", &mut window.cx);
+    window.view.update(&mut window.cx, |this, cx| {
+        this.store.update(cx, |store, cx| {
+            let models = store
+                .model_catalog(harness)
+                .expect("the start page listed the models")
+                .models
+                .clone();
+            let mut stored = store.entry(id).cloned().expect("the session is stored");
+            stored.choices = vec![thread::sessions::ChosenOption {
+                option: models.id,
+                value: "opus".into(),
+            }];
+            store.save(stored, cx);
+        });
+    });
+
+    let mut window = restart(window, Arc::new(FakeLauncher::new(|_, _| {})));
+    window.click(&row(id));
+    assert_eq!(status(&window), Some(ThreadStatus::Starting));
+    assert!(window.bounds("stored-model").is_some());
+    let label = window.view.read_with(&window.cx, |this, cx| {
+        let session = this.active_session().expect("the session is shown");
+        let thread = session.thread.read(cx);
+        thread.stored_model().map(|model| model.current_name())
+    });
+    assert_eq!(label.as_deref(), Some("Model opus"));
+}
+
+#[gpui::test]
 async fn omp_offers_the_models_of_three_providers(cx: &mut TestAppContext) {
     const OFFERED: [&str; 4] = [
         "anthropic/claude",
