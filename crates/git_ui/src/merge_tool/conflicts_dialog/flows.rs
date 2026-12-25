@@ -13,7 +13,7 @@ use util::ResultExt as _;
 
 use super::ConflictsDialog;
 use super::hand_edits::{comparable_text, current_text, hand_edited_text};
-use super::messages;
+use super::messages::{self, Replacement};
 use super::model_loading::{
     ModelContext, PreparedModel, Unsupported, open_working_tree_buffer, prepare_model,
     read_working_tree_text,
@@ -458,6 +458,11 @@ impl ConflictsDialog {
         let mut binary_files = Vec::new();
         let mut non_iterative_files = Vec::new();
         let mut files_with_model = Vec::new();
+        let text_files: Vec<RepoPath> = prepared
+            .iter()
+            .filter(|(_, prepared)| matches!(prepared, PreparedModel::Model(_)))
+            .map(|(file, _)| file.clone())
+            .collect();
         for (file, prepared) in prepared {
             match prepared {
                 PreparedModel::Model(_) if mode_conflicts.contains(&file) => {
@@ -470,6 +475,28 @@ impl ConflictsDialog {
         }
         if !Self::overwrite_confirmed(this, &files_with_model, side_label, cx).await {
             return;
+        }
+        let confirmed = Self::confirm_discarding_hand_edits(
+            this,
+            &text_files,
+            BTreeMap::new(),
+            Replacement::Side(side_label.to_string()),
+            cx,
+        )
+        .await;
+        match confirmed {
+            Ok(Some(_)) => {}
+            Ok(None) => return,
+            Err(error) => {
+                Self::report_error(
+                    this,
+                    window_handle,
+                    cx,
+                    messages::ERROR_TITLE,
+                    messages::error_loading_revisions(&format!("{error:#}")),
+                );
+                return;
+            }
         }
         Self::accept_revision(this, window_handle, binary_files, side, cx).await;
         if !Self::accept_into_models(this, window_handle, &files_with_model, side, cx).await {
@@ -589,7 +616,14 @@ impl ConflictsDialog {
                     break outcome.cancelled;
                 }
                 files = outcome.hand_edits.keys().cloned().collect();
-                if !Self::discarding_hand_edits_confirmed(&this, &files, cx).await {
+                if !Self::discarding_hand_edits_confirmed(
+                    &this,
+                    &files,
+                    &Replacement::AutomaticResolution,
+                    cx,
+                )
+                .await
+                {
                     break false;
                 }
                 // Only the text the user was asked about may go. A file edited since is asked about
@@ -701,7 +735,7 @@ impl ConflictsDialog {
                 !resolvable.is_empty() && resolvable == model.unresolved_changes()
             });
             if will_be_written {
-                match Self::hand_edits_since_written(this, &file, cx).await {
+                match Self::hand_edits_since_written(this, &file, false, cx).await {
                     Ok(Some(text)) if discardable_edits.get(&file) != Some(&text) => {
                         outcome.hand_edits.insert(file, text);
                         continue;
@@ -750,17 +784,53 @@ impl ConflictsDialog {
         outcome
     }
 
+    /// Asks about hand-edited files among `files`, again and again while they change. Returns the
+    /// texts that may be overwritten, or `None` if the user keeps the edits.
+    async fn confirm_discarding_hand_edits(
+        this: &WeakEntity<Self>,
+        files: &[RepoPath],
+        mut discardable: BTreeMap<RepoPath, String>,
+        replacement: Replacement,
+        cx: &mut AsyncApp,
+    ) -> Result<Option<BTreeMap<RepoPath, String>>> {
+        loop {
+            let mut edits = BTreeMap::new();
+            for file in files {
+                if let Some(text) = Self::hand_edits_since_written(this, file, true, cx).await?
+                    && discardable.get(file) != Some(&text)
+                {
+                    edits.insert(file.clone(), text);
+                }
+            }
+            if edits.is_empty() {
+                return Ok(Some(discardable));
+            }
+            let edited_files: Vec<RepoPath> = edits.keys().cloned().collect();
+            if !Self::discarding_hand_edits_confirmed(this, &edited_files, &replacement, cx).await {
+                return Ok(None);
+            }
+            this.update(cx, |dialog, cx| {
+                dialog.show_progress(
+                    ProgressOverlay::indeterminate(messages::RESOLVING_CONFLICTS),
+                    cx,
+                );
+            })?;
+            discardable.extend(edits);
+        }
+    }
+
     async fn discarding_hand_edits_confirmed(
         this: &WeakEntity<Self>,
         files: &[RepoPath],
+        replacement: &Replacement,
         cx: &mut AsyncApp,
     ) -> bool {
         let names: Vec<&str> = files.iter().map(|file| file.as_unix_str()).collect();
         let answer = this.update(cx, |dialog, cx| {
             dialog.ask_confirmation(
                 messages::HAND_EDITS_TITLE,
-                messages::hand_edits_message(&names),
-                messages::HAND_EDITS_YES,
+                messages::hand_edits_message(&names, replacement),
+                messages::hand_edits_yes(replacement),
                 messages::HAND_EDITS_NO,
                 cx,
             )
@@ -775,6 +845,7 @@ impl ConflictsDialog {
     async fn hand_edits_since_written(
         this: &WeakEntity<Self>,
         file: &RepoPath,
+        picked_by_user: bool,
         cx: &mut AsyncApp,
     ) -> Result<Option<String>> {
         let (project, repository, written) = this.read_with(cx, |dialog, _| {
@@ -788,7 +859,7 @@ impl ConflictsDialog {
             Some(written) => Ok(current_text(&project, &repository, file, cx)
                 .await?
                 .filter(|text| *text != written)),
-            None => hand_edited_text(&project, &repository, file, cx).await,
+            None => hand_edited_text(&project, &repository, file, picked_by_user, cx).await,
         }
     }
 
@@ -875,10 +946,32 @@ impl ConflictsDialog {
         cx.spawn(async move |this, cx| {
             let prepared = task.await;
             let original_content = original_task.await;
+            let confirmed = match &prepared {
+                Ok(PreparedModel::Model(_)) => {
+                    Self::confirm_discarding_hand_edits(
+                        &this,
+                        std::slice::from_ref(&file),
+                        BTreeMap::new(),
+                        Replacement::MergeResult,
+                        cx,
+                    )
+                    .await
+                }
+                Ok(PreparedModel::Unsupported(_)) | Err(_) => Ok(Some(BTreeMap::new())),
+            };
+            let (prepared, discardable_edits) = match confirmed {
+                Ok(discardable_edits) => (prepared, discardable_edits),
+                Err(error) => (Err(error), Some(BTreeMap::new())),
+            };
             Self::in_window(&this, window_handle, cx, move |dialog, window, cx| {
                 dialog.hide_progress(cx);
+                let Some(discardable_edits) = discardable_edits else {
+                    dialog.show_merge_chain(remaining, window, cx);
+                    return;
+                };
                 match prepared {
                     Ok(PreparedModel::Model(model)) => {
+                        dialog.discardable_edits = discardable_edits;
                         dialog.open_merge_window_for(
                             file,
                             model,
@@ -984,6 +1077,72 @@ impl ConflictsDialog {
     }
 
     fn merge_window_finished(
+        &mut self,
+        file: RepoPath,
+        result: MergeResult,
+        remaining: VecDeque<RepoPath>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let discardable_edits = std::mem::take(&mut self.discardable_edits);
+        let content_modified = self
+            .holder
+            .read(cx)
+            .merge_conflict_model(&file)
+            .is_some_and(|model| model.read(cx).content_modified());
+        if result == MergeResult::Cancel && !content_modified {
+            self.apply_finished_merge(file, result, remaining, window, cx);
+            return;
+        }
+        self.show_progress(
+            ProgressOverlay::indeterminate(messages::RESOLVING_CONFLICTS),
+            cx,
+        );
+        let window_handle = self.window_handle;
+        cx.spawn(async move |this, cx| {
+            let confirmed = Self::confirm_discarding_hand_edits(
+                &this,
+                std::slice::from_ref(&file),
+                discardable_edits,
+                Replacement::MergeResult,
+                cx,
+            )
+            .await;
+            Self::in_window(&this, window_handle, cx, move |dialog, window, cx| {
+                match confirmed {
+                    Ok(Some(_)) => {
+                        dialog.apply_finished_merge(file, result, remaining, window, cx);
+                        return;
+                    }
+                    Ok(None) => {}
+                    Err(error) => dialog.show_error_prompt(
+                        messages::ERROR_TITLE,
+                        &messages::error_saving_merged_data(&format!("{error:#}")),
+                        window,
+                        cx,
+                    ),
+                }
+                // A result that was not written must not count as resolved: closing the dialog
+                // would write it after all.
+                let files = [file];
+                dialog
+                    .holder
+                    .update(cx, |holder, cx| holder.remove_files(&files, cx));
+                dialog.state.remove_model_summaries(&files);
+                dialog.state.reset_resolve_all_pressed();
+                dialog.hide_progress(cx);
+                if result == MergeResult::Cancel {
+                    dialog.update_model_from_files(window, cx);
+                } else {
+                    dialog.show_merge_chain(remaining, window, cx);
+                }
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    fn apply_finished_merge(
         &mut self,
         file: RepoPath,
         result: MergeResult,
@@ -1254,7 +1413,7 @@ impl ConflictsDialog {
         let was_written =
             this.read_with(cx, |dialog, _| dialog.written_texts.contains_key(file))?;
         if was_written
-            && Self::hand_edits_since_written(this, file, cx)
+            && Self::hand_edits_since_written(this, file, false, cx)
                 .await?
                 .is_some()
         {

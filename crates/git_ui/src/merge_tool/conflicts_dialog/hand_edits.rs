@@ -41,11 +41,14 @@ pub(super) async fn current_text(
     }))
 }
 
-/// The hand-edited text of the file, or `None` if it holds what git left there.
-pub(super) async fn hand_edited_text(
+/// The hand-edited text of the file, or `None` if it holds what git left there. If the user picks
+/// the new content, a file that equals one whole side doesn't count as edited: that text stays in
+/// git, and some files, such as those with the attribute `-merge`, are left like that by git.
+pub(crate) async fn hand_edited_text(
     project: &Entity<Project>,
     repository: &Entity<Repository>,
     repo_path: &RepoPath,
+    picked_by_user: bool,
     cx: &mut AsyncApp,
 ) -> Result<Option<String>> {
     let blobs = repository
@@ -57,8 +60,11 @@ pub(super) async fn hand_edited_text(
         |blob: Option<Vec<u8>>| blob.map(|bytes| comparable_text(&String::from_utf8_lossy(&bytes)));
     let (base, ours, theirs) = (decode(blobs.base), decode(blobs.ours), decode(blobs.theirs));
     let text = current_text(project, repository, repo_path, cx).await?;
-    Ok(text
-        .filter(|text| !is_left_by_git(text, base.as_deref(), ours.as_deref(), theirs.as_deref())))
+    Ok(text.filter(|text| {
+        let is_whole_side = Some(text) == ours.as_ref() || Some(text) == theirs.as_ref();
+        !(picked_by_user && is_whole_side)
+            && !is_left_by_git(text, base.as_deref(), ours.as_deref(), theirs.as_deref())
+    }))
 }
 
 /// Buffers keep the byte order mark and the line endings apart from the text.
