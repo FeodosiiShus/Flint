@@ -140,6 +140,7 @@ dependencies = [
  "git_ui_core",
  "gpui",
  "http_client",
+ "image",
  "language",
  "log",
  "markdown",

@@ -3071,11 +3071,6 @@ fn kiro_state_defaults_rewind_off() {
 }
 
 #[test]
-fn kiro_state_defaults_trust_on() {
-    assert!(KiroState::default().trust_all_tools);
-}
-
-#[test]
 fn kiro_state_defaults_optional_values() {
     let state = KiroState::default();
     assert!(state.breakdown.is_none());
@@ -3261,7 +3256,6 @@ fn reset_session_keeps_static_fields() {
         enterprise: true,
         ..KiroState::default()
     };
-    state.trust_all_tools = false;
     state.powers.push("figma".into());
     state.mcp_servers.push(McpServer {
         name: "git".into(),
@@ -3273,7 +3267,6 @@ fn reset_session_keeps_static_fields() {
     state.reset_session();
     assert!(state.can_rewind);
     assert!(state.enterprise);
-    assert!(!state.trust_all_tools);
     assert_eq!(state.powers, ["figma"]);
     assert_eq!(state.mcp_servers.len(), 1);
 }
