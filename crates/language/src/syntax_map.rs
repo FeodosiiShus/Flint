@@ -28,6 +28,8 @@ use tree_sitter::{
 };
 
 pub const MAX_BYTES_TO_QUERY: usize = 16 * 1024;
+/// The longest node whose delimiters are looked up to indent the lines next to them.
+pub(crate) const MAX_LONG_NODE_BYTES: usize = 512 * 1024;
 
 pub struct SyntaxMap {
     snapshot: SyntaxSnapshot,
@@ -1118,6 +1120,70 @@ impl SyntaxSnapshot {
     ) -> impl Iterator<Item = &'a Arc<Language>> {
         let mut cursor = self.layers.cursor::<()>(buffer);
         cursor.next();
+    /// Runs a query on the nodes that begin or end in `range` and are too long for a query limited
+    /// to [`MAX_BYTES_TO_QUERY`]. Matches that start at a child of such a node can be reported too.
+    ///
+    /// Matching a node takes time for each of its children, so nodes that merely surround `range`
+    /// and nodes longer than [`MAX_LONG_NODE_BYTES`] are left out.
+    pub(crate) fn for_each_long_node_match(
+        &self,
+        range: Range<usize>,
+        buffer: &BufferSnapshot,
+        query: fn(&Grammar) -> Option<&Query>,
+        mut callback: impl FnMut(&Arc<Language>, &Grammar, &[QueryCapture]),
+    ) {
+        if range.len() > MAX_BYTES_TO_QUERY {
+            return;
+        }
+        for layer in self.layers_for_range(range.clone(), buffer, true) {
+            let Some(grammar) = layer.language.grammar.as_ref() else {
+                continue;
+            };
+            let Some(query) = query(grammar) else {
+                continue;
+            };
+            let mut nodes = vec![layer.node()];
+            while let Some(node) = nodes.pop() {
+                if node.byte_range().len() <= MAX_BYTES_TO_QUERY {
+                    continue;
+                }
+                let mut cursor = node.walk();
+                if cursor.goto_first_child_for_byte(range.start).is_some() {
+                    loop {
+                        let child = cursor.node();
+                        if child.start_byte() >= range.end {
+                            break;
+                        }
+                        nodes.push(child);
+                        if !cursor.goto_next_sibling() {
+                            break;
+                        }
+                    }
+                }
+
+                let begins_in_range = node.child(0).is_some_and(|child| {
+                    child.end_byte() >= range.start && child.start_byte() <= range.end
+                });
+                let ends_in_range = node.end_byte() >= range.start && node.end_byte() <= range.end;
+                if node.byte_range().len() > MAX_LONG_NODE_BYTES
+                    || !(begins_in_range || ends_in_range)
+                {
+                    continue;
+                }
+                let mut query_cursor = QueryCursorHandle::new();
+                // Tree-sitter starts patterns whose root is a wildcard at the first child.
+                query_cursor.set_max_start_depth(Some(1));
+                query_cursor.set_byte_range(range.clone());
+                let mut matches = query_cursor.matches(query, node, TextProvider(buffer.as_rope()));
+                while let Some(mat) = matches.next() {
+                    if satisfies_custom_predicates(query, mat) {
+                        callback(layer.language, grammar, mat.captures());
+                    }
+                }
+            }
+        }
+    }
+
         iter::from_fn(move || {
             while let Some(layer) = cursor.item() {
                 let mut info = None;
@@ -2316,6 +2382,7 @@ impl fmt::Debug for LogIncludedRanges<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list()
             .entries(self.0.iter().map(|range| {
+        cursor.set_max_start_depth(None);
                 let start = range.start_point;
                 let end = range.end_point;
                 (start.row, start.column)..(end.row, end.column)

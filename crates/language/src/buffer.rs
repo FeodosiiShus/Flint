@@ -8,8 +8,8 @@ pub use crate::{
     diagnostic_set::DiagnosticSet, proto,
 };
 use crate::{
-    DebuggerTextObject, LanguageScope, ModelineSettings, Outline, OutlineConfig, PLAIN_TEXT,
-    TextObject, TreeSitterOptions,
+    DebuggerTextObject, IndentConfig, LanguageScope, ModelineSettings, Outline, OutlineConfig,
+    PLAIN_TEXT, TextObject, TreeSitterOptions,
     diagnostic_set::{DiagnosticEntry, DiagnosticEntryRef, DiagnosticGroup},
     language_settings::{AutoIndentMode, LanguageSettings},
     outline::OutlineItem,
@@ -3968,50 +3968,70 @@ impl BufferSnapshot {
         let mut indent_ranges = Vec::<Range<Point>>::new();
         let mut start_positions = Vec::<StartPosition>::new();
         let mut outdent_positions = Vec::<Point>::new();
-        while let Some(mat) = matches.peek() {
-            let mut start: Option<Point> = None;
-            let mut end: Option<Point> = None;
+        let mut collect_indents =
+            |language: &Arc<Language>,
+             config: &IndentConfig,
+             captures: &[tree_sitter::QueryCapture]| {
+                let mut start: Option<Point> = None;
+                let mut end: Option<Point> = None;
 
-            let config = indent_configs[mat.grammar_index];
-            for capture in mat.captures {
-                if capture.index == config.indent_capture_ix {
-                    start.get_or_insert(Point::from_ts_point(capture.node.start_position()));
-                    end.get_or_insert(Point::from_ts_point(capture.node.end_position()));
-                } else if Some(capture.index) == config.start_capture_ix {
-                    start = Some(Point::from_ts_point(capture.node.end_position()));
-                } else if Some(capture.index) == config.end_capture_ix {
-                    end = Some(Point::from_ts_point(capture.node.start_position()));
-                } else if Some(capture.index) == config.outdent_capture_ix {
-                    outdent_positions.push(Point::from_ts_point(capture.node.start_position()));
-                } else if let Some(suffix) = config.suffixed_start_captures.get(&capture.index) {
-                    start_positions.push(StartPosition {
-                        start: Point::from_ts_point(capture.node.start_position()),
-                        suffix: suffix.clone(),
-                        language: mat.language.clone(),
-                    });
-                }
-            }
-
-            matches.advance();
-            if let Some((start, end)) = start.zip(end) {
-                if start.row == end.row {
-                    continue;
-                }
-                let range = start..end;
-                match indent_ranges.binary_search_by_key(&range.start, |r| r.start) {
-                    Err(ix) => indent_ranges.insert(ix, range),
-                    Ok(ix) => {
-                        let prev_range = &mut indent_ranges[ix];
-                        prev_range.end = prev_range.end.max(range.end);
+                for capture in captures {
+                    if capture.index == config.indent_capture_ix {
+                        start.get_or_insert(Point::from_ts_point(capture.node.start_position()));
+                        end.get_or_insert(Point::from_ts_point(capture.node.end_position()));
+                    } else if Some(capture.index) == config.start_capture_ix {
+                        start = Some(Point::from_ts_point(capture.node.end_position()));
+                    } else if Some(capture.index) == config.end_capture_ix {
+                        end = Some(Point::from_ts_point(capture.node.start_position()));
+                    } else if Some(capture.index) == config.outdent_capture_ix {
+                        outdent_positions.push(Point::from_ts_point(capture.node.start_position()));
+                    } else if let Some(suffix) = config.suffixed_start_captures.get(&capture.index)
+                    {
+                        start_positions.push(StartPosition {
+                            start: Point::from_ts_point(capture.node.start_position()),
+                            suffix: suffix.clone(),
+                            language: language.clone(),
+                        });
                     }
                 }
-            }
+
+                if let Some((start, end)) = start.zip(end) {
+                    if start.row == end.row {
+                        return;
+                    }
+                    let range = start..end;
+                    match indent_ranges.binary_search_by_key(&range.start, |r| r.start) {
+                        Err(ix) => indent_ranges.insert(ix, range),
+                        Ok(ix) => {
+                            let prev_range = &mut indent_ranges[ix];
+                            prev_range.end = prev_range.end.max(range.end);
+                        }
+                    }
+                }
+            };
+        while let Some(mat) = matches.peek() {
+            collect_indents(
+                &mat.language,
+                indent_configs[mat.grammar_index],
+                mat.captures,
+            );
+            matches.advance();
         }
 
         let mut error_ranges = Vec::<Range<Point>>::new();
         let mut matches = self
             .syntax
             .matches(range, &self.text, |grammar| grammar.error_query.as_ref());
+        self.syntax.for_each_long_node_match(
+            range.clone(),
+            &self.text,
+            |grammar| Some(&grammar.indents_config.as_ref()?.query),
+            |language, grammar, captures| {
+                if let Some(config) = &grammar.indents_config {
+                    collect_indents(language, config, captures);
+                }
+            },
+        );
         while let Some(mat) = matches.peek() {
             let node = mat.captures[0].node;
             let start = Point::from_ts_point(node.start_position());
