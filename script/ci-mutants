@@ -875,7 +875,8 @@ def summary(
         )
     else:
         lines.append(
-            f"The changed lines were broken in {tested} small ways, one at a time. "
+            f"**{tested} of {len(plan.mutants)}** possible small changes to the changed lines were "
+            "tried, one at a time. "
             f"The tests close to them noticed {tested - counts['missed']}, and "
             f"**{counts['missed']}** survived."
         )

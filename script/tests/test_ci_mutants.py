@@ -329,6 +329,7 @@ class ResultTest(unittest.TestCase):
         text = self.report({"outcomes": {survived: "missed"}, "problems": ["it broke"]})
         self.assertIn("it broke", text)
         self.assertIn("**1** were planned but not reached", text)
+        self.assertIn("**1 of 2** possible small changes", text)
 
     def test_the_only_result_can_be_without_a_folder(self):
         result = {"outcomes": {self.mutants[0].name: "caught"}, "problems": []}
