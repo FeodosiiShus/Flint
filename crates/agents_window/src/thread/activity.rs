@@ -21,7 +21,7 @@ use super::{
     ToolCallStatus, TranscriptState, UNTITLED,
     claude::{self, ReplayedText, WorkSign},
     elicitation::{Elicitation, ElicitationResponse},
-    live_token_rate,
+    keywords, live_token_rate,
     message_queue::{MessageQueue, UserMessage},
     text_of,
     transcript::{MIN_GENERATING, MessageSpeed, Transcript},
@@ -559,10 +559,11 @@ impl AgentThread {
     }
 
     /// Whether `message` can join the running turn. Kiro takes only text then, and no agent
-    /// runs a command it gets that way.
+    /// runs a command or acts on a keyword that it gets that way.
     pub(super) fn turn_can_take(&self, message: &UserMessage) -> bool {
         self.turn_takes_messages()
             && !self.is_command(&message.text)
+            && !keywords::needs_own_turn(self.harness, &message.text)
             && (self.supports_steering || self.kiro.is_some() && message.images.is_empty())
     }
 
