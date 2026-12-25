@@ -251,6 +251,16 @@ impl TestWindow {
         })
     }
 
+    pub(crate) fn history_filter_is_focused(&mut self) -> bool {
+        let sidebar = self.sidebar();
+        self.cx.update(|window, cx| {
+            let history = &sidebar.read(cx).history;
+            history
+                .as_ref()
+                .is_some_and(|(history, _)| history.read(cx).filter_is_focused(window, cx))
+        })
+    }
+
     pub(crate) fn filter_is_focused(&mut self) -> bool {
         let sidebar = self.sidebar();
         self.cx.update(|window, cx| {
@@ -568,7 +578,7 @@ async fn renaming_from_the_composer_brings_the_row_into_the_list(cx: &mut TestAp
     assert!(window.expect_bounds(&row).contains(&editor.center()));
     window.press("escape");
 
-    window.press("cmd-f");
+    window.press("cmd-alt-;");
     window.type_text("nothing like it");
     assert_eq!(window.rows(), Vec::<String>::new());
     focus_composer(&mut window);
@@ -683,7 +693,7 @@ async fn renaming_from_the_composer_names_the_shown_session(cx: &mut TestAppCont
 async fn a_double_click_in_the_search_selects_a_word(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     window.add("/code/app", "one more");
-    window.press("cmd-f");
+    window.press("cmd-alt-;");
     window.type_text("one more");
     let text = window
         .sidebar()
@@ -1343,6 +1353,40 @@ async fn a_session_out_of_sight_draws_only_its_row(cx: &mut TestAppContext) {
         let_time_pass(&mut window, 1);
     }
     assert_eq!(render_counts(&window), before);
+}
+
+#[gpui::test]
+async fn a_session_out_of_sight_editing_files_draws_only_its_row(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    keep_caret_still(&mut window);
+    window.cx.update(|_, cx| cx.set_reduce_motion(true));
+    window.add("/code/app", "works");
+    window.add("/code/app", "is shown");
+    window.finish_turn(1);
+    let_time_pass(&mut window, 5);
+    let agent = window.launcher.agents.lock()[0].clone();
+    let shown = |window: &TestWindow| {
+        // What is around the conversation is laid out again with the sidebar, which has news.
+        let [_, _, timeline, composer, title] = render_counts(window);
+        (timeline, composer, title)
+    };
+    let before = shown(&window);
+    for index in 0..20 {
+        agent.update(
+            "s",
+            json!({"sessionUpdate": "tool_call",
+                "toolCallId": format!("edit-{index}"), "title": "Edit", "kind": "edit",
+                "status": "completed",
+                "content": [{"type": "diff", "path": "/code/app/a.rs",
+                    "oldText": "a\n", "newText": format!("b{index}\n")}]}),
+        );
+        window.cx.run_until_parked();
+    }
+    assert_eq!(
+        shown(&window),
+        before,
+        "an out-of-sight session's edits do not redraw the shown window"
+    );
 }
 
 #[gpui::test]

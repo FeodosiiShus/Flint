@@ -523,7 +523,7 @@ impl ChildSessions {
 
     /// Returns the sessions this changed.
     pub(super) fn cancel_open_tools(&mut self) -> Vec<SharedString> {
-        self.update_tools(ToolEntry::cancel_if_open)
+        self.update_tools(|tool| !tool.background && tool.cancel_if_open())
     }
 
     /// Ends the subagents of a turn the user stopped. Agents say so
@@ -560,7 +560,7 @@ impl ChildSessions {
     /// Ends what still runs when the agent stops: nothing will report it.
     /// Returns the sessions this changed.
     pub fn stop_all(&mut self) -> Vec<SharedString> {
-        let mut changed = self.cancel_open_tools();
+        let mut changed = self.update_tools(ToolEntry::cancel_if_open);
         for child in &mut self.sessions {
             if child.is_running() {
                 child.state = ChildState::Unknown;
@@ -596,7 +596,9 @@ fn set_or_receive(child: &mut ChildSession, text: String) {
 fn apply_tool_update(child: &mut ChildSession, update: &schema::ToolCallUpdate) {
     let id = update.tool_call_id.0.to_string();
     match child.tool_mut(&id) {
-        Some(tool) => update_tool(tool, update),
+        Some(tool) => {
+            update_tool(tool, update);
+        }
         None => {
             let mut tool = new_tool(update);
             update_tool(&mut tool, update);

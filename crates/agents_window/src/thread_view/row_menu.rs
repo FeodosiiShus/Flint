@@ -30,7 +30,7 @@ fn raw_output_text(raw: &Value) -> Option<String> {
     }
 }
 
-fn tool_text(tool: &ToolEntry, look: ToolLook) -> Option<String> {
+pub(super) fn tool_text(tool: &ToolEntry, look: ToolLook) -> Option<String> {
     let sections = tool_sections(look, tool);
     if sections.is_empty() {
         return None;
@@ -109,7 +109,7 @@ fn conversation_text(thread: &AgentThread) -> String {
     conversation
 }
 
-fn copy(text: String, cx: &mut App) {
+pub(super) fn copy(text: String, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
 }
 
@@ -124,12 +124,16 @@ impl Timeline {
         let entry = thread.shown_entries().get(row);
         let markdown = match entry {
             Some(ThreadEntry::Assistant { markdown, .. }) => Some(markdown.clone()),
+            Some(ThreadEntry::User { .. }) => self
+                .messages
+                .get(row)
+                .and_then(Option::as_ref)
+                .map(|message| message.markdown.clone()),
             Some(ThreadEntry::Thought { .. }) => self
                 .entry_key(row)
                 .and_then(|key| self.thoughts.get(&key).cloned()),
             Some(
-                ThreadEntry::User { .. }
-                | ThreadEntry::Tool(_)
+                ThreadEntry::Tool(_)
                 | ThreadEntry::Notice { .. }
                 | ThreadEntry::TurnEnd(_)
                 | ThreadEntry::Subagent(_),

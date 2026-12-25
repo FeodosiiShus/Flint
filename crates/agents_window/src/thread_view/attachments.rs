@@ -10,15 +10,14 @@ use editor::{Editor, MultiBufferOffset};
 use fs::Fs;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardEntry, ClipboardItem, Context, Div,
-    Entity, ExternalPaths, Focusable as _, Hsla, Image, ImageFormat, ObjectFit, PathPromptOptions,
-    StyledImage as _, Window, img,
+    Entity, ExternalPaths, Focusable as _, Hsla, Image, ImageFormat, PathPromptOptions, Window,
 };
 use theme::ActiveTheme as _;
 use ui::{CloseButton, CloseButtonSize, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{AppState, notifications::DetachAndPromptErr as _};
 
-use super::{composer::ComposerArea, named};
+use super::{composer::ComposerArea, named, pictures::Thumbnail};
 use crate::thread::mentions::mention_text;
 
 const THUMBNAIL_SIZE: Pixels = px(48.);
@@ -36,10 +35,25 @@ pub(crate) fn image_marker(number: usize) -> String {
 
 /// `text` without the markers of `images`, for where they do not go along.
 pub(crate) fn without_markers(text: &str, images: &[PastedImage]) -> String {
-    images.iter().fold(text.to_string(), |text, image| {
-        let marker = image_marker(image.number);
-        text.replace(&format!("{marker} "), "").replace(&marker, "")
-    })
+    without_marker_numbers(text, images.iter().map(|image| image.number))
+}
+
+/// `text` without the last marker of each of `numbers`, which is the one that was inserted.
+pub(crate) fn without_marker_numbers(
+    text: &str,
+    numbers: impl IntoIterator<Item = usize>,
+) -> String {
+    let mut text = text.to_string();
+    for number in numbers {
+        let marker = image_marker(number);
+        let Some(start) = text.rfind(&marker) else {
+            continue;
+        };
+        let end = start + marker.len();
+        let end = end + usize::from(text[end..].starts_with(' '));
+        text.replace_range(start..end, "");
+    }
+    text
 }
 
 pub(crate) enum Attachment {
@@ -350,18 +364,26 @@ pub(crate) fn attached_images_strip(
     (!thumbnails.is_empty()).then(|| h_flex().flex_wrap().gap_2().children(thumbnails))
 }
 
+pub(super) fn sent_images(row: usize, images: &[Arc<Image>]) -> Div {
+    h_flex()
+        .flex_wrap()
+        .gap_2()
+        .children(images.iter().enumerate().map(|(index, image)| {
+            let number = index + 1;
+            div()
+                .debug_selector(move || format!("sent-image-{row}-{number}"))
+                .flex_none()
+                .child(Thumbnail::new(image.clone(), THUMBNAIL_SIZE))
+        }))
+}
+
 fn thumbnail(pasted: &PastedImage, editor: Entity<Editor>, backdrop: Hsla) -> Div {
     let number = pasted.number;
     div()
         .debug_selector(move || format!("attached-image-{number}"))
         .relative()
         .flex_none()
-        .child(
-            img(pasted.image.clone())
-                .size(THUMBNAIL_SIZE)
-                .rounded_md()
-                .object_fit(ObjectFit::Cover),
-        )
+        .child(Thumbnail::new(pasted.image.clone(), THUMBNAIL_SIZE))
         .child(
             div()
                 .absolute()

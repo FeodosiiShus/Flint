@@ -34,7 +34,7 @@ After Flint starts, the agents wait until your login shell has run, for ten seco
 2. In a Git repository, choose where the agent works: in the folder itself, in an existing worktree, or in a new worktree. A new worktree keeps the agent's changes away from yours.
 3. Type a task, or leave it empty, and press `Enter`. `⇧Enter` starts a new line.
 
-Flint remembers the agent, and the model and the effort you chose for each agent. A model that Claude Code or Codex switches to by itself, such as to plan with, is shown while it runs but not remembered. The levels of effort depend on the model. The first time you choose a model, they can take a moment to load. A model without such levels has no effort button. If the model doesn't have the level you chose for another one, it uses its own.
+Flint remembers the agent, and the model and the effort you chose for each agent. A model that Claude Code or Codex switches to by itself, such as to plan with, is shown while it runs but not remembered. The model you choose, including with `/model` when it is the one already running, is remembered; if the agent refuses a model or a failed switch goes back to another session, the model you had chosen before stays. Choosing a model in a stopped session shows it at once and the next start uses it. The levels of effort depend on the model. The first time you choose a model, they can take a moment to load. A model without such levels has no effort button. If the model doesn't have the level you chose for another one, it uses its own.
 
 Flint keeps the list of models of each agent, so it shows at once. It fetches the lists of all installed agents the first time you open this page, so only the very first list takes as long as the agent needs to start. After that it updates the list of the chosen agent in the background, at most once an hour while you are on this page, and sooner if you open an older list, installed another version of the agent, or signed in to Codex or omp again. If you have the list open, you see the new models the next time you open it. If the agent doesn't answer, the old list stays, and Retry at the bottom of the list tries again.
 
@@ -49,6 +49,8 @@ The mark of a session shows that its agent works, waits for your answer or faile
 `⌘N` starts the next session with the folder and the agent of the one you were in, or with the project you just came from in the editor. If that folder was deleted, you get the one used before it. Choose others on the page if you want them. The + beside a folder in the sidebar starts a session in that folder, and asks you for another one if it was deleted.
 
 The Agents window opens the way you left it: with the same session or start page, collapsed folders and text you haven't sent. Messages that still waited to be sent are back in the message field of their session, and nothing is sent until you press `Enter`. Images are not kept. Only the session you see starts its agent; the others start when you open them.
+
+An idle session you are not looking at lets its agent stop after two minutes, and the active session of a hidden or covered window after half an hour, to free memory, and stays listed as it was. Its conversation, title, model and mode, draft and place in the conversation stay as you left them; its agent starts again and loads the session when you open it or send a message. A session in the visible window, or one that is working, waiting for your answer, has queued messages, runs background work or has a scheduled prompt, keeps its agent running.
 
 Closing a session stops its agent and moves the session to the history. Flint asks first only if the agent is working. Text and messages that weren't sent are in the message field when you open the session again. If the session never started, or you hadn't sent anything in it, there is nothing to keep in the history: what you wrote goes back to the start page.
 
@@ -97,7 +99,8 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 ## Write messages
 
 - `/` lists the agent's commands and `@` adds a file. Codex also has `$` for skills, omp has `^` for models. `/` also works in front of text you have already typed.
-- `↑` in the first line of the message field brings back your earlier prompts, without their pictures. `↓` in the last line goes the other way, and ends at the text you haven't sent.
+- `↑` in the first line of the message field brings back your earlier prompts, without their pictures. `↓` in the last line goes the other way, and ends at the text you haven't sent. You can change a prompt you brought back: `↓` still returns to that text. When you send the prompt, the text comes back to the message field.
+- The send button says Queue only when the message waits for the turn to end; commands Flint runs itself go out at once. A chosen `/` command replaces the whole first word.
 - The plus button attaches any files. You can also paste them, copied in Finder, or drop them on the message field. PNG, JPEG, GIF and WebP pictures go along as images and show above the text, where you can remove them. Any other file is mentioned with its path, and the agent reads it from there.
 - Paste a screenshot or a copied picture to attach it.
 - A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, move, remove or send a waiting message at once. Click the conversation and press `Tab` to reach the buttons that move it. While you edit a message, you can paste more pictures into it or remove those it has. An agent's command, such as `/compact`, always waits for the end of the turn, and so does a message with a keyword such as `ultrathink` or `orchestrate`, because the agent acts on keywords only at the start of a turn. If you stop the agent, waiting messages stay there until you send them, also when the agent is started again. A message you type after that goes out before them.
@@ -136,9 +139,11 @@ Above the message field you see what the session is busy with. Click a line to o
 - **Subagents**: the agents that the agent started, what each one does now and how long it has worked. Click one to read its whole conversation in the place of the main one, and Back or `Esc` to return. It stays there until your next message. If omp keeps its sessions in a folder of your own, you see only the last tools and the result.
 - The files that were changed, by the agent or by one of its subagents, and the messages that wait their turn. A file leaves this list, and the Changes tab, when it is committed. If the agent changes it again, you see only what is new since the commit. A file that is back to what it was leaves too.
 
-In a Git repository, the changed files include those that commands change, such as a formatter, a code generator, `mv` or `rm`. For Claude Code, Codex and Kiro CLI, Flint compares the folder of the session before and after each turn. So everything that changes there while the agent works is listed, also what you or another session change. Ignored files, files that aren't text and files over 2 MB are left out, and so is everything after the first 1,000 files. When you open the conversation again later, you see only what the agent changed with its edit tools.
+In a Git repository, the changed files include those that commands change, such as a formatter, a code generator, `mv` or `rm`. Empty files that a command deletes or creates count as changes too. For Claude Code, Codex and Kiro CLI, Flint compares the folder of the session before and after each turn. So everything that changes there while the agent works is listed, also what you or another session change. Ignored files, files that aren't text and files over 2 MB are left out, and so is everything after the first 1,000 files. When you open the conversation again later, you see only what the agent changed with its edit tools.
 
 In the conversation, each step is one line that says what the agent did, such as which files it read or what it searched for. Click it to see the whole command and its output. A command that Flint can't put into words is shown as it is. A step that you stopped or didn't allow says Stopped or Denied. Pictures that a step returned, such as screenshots, are there too. A click on the name of the file opens it at the line that the agent worked on. The title of the window names the session, its folder and the branch that is checked out there now.
+
+Work that goes on in the background is shown in its row and in a line above the message field, with a Stop button where the agent lets Flint stop it; a message you send meanwhile gets a new answer at once, and in omp the conversation says when that answer waits for the background work. Pictures you sent stay with their messages when you open the conversation again.
 
 Every answer says how fast it was written, in tokens per second. The time that tools take doesn't count. `~` stands for an estimate: agents tell the exact number of tokens only at the end of the turn, and Kiro CLI never does. Conversations that were loaded again don't show it.
 
@@ -146,12 +151,16 @@ A path in an answer, such as `src/main.rs:12`, is a link if the file exists: cli
 
 To copy the address of a link in an answer, right-click it and choose Copy Link.
 
+Text in your messages, commands and output can be selected and copied with the menu like an answer. Long messages start folded under Show more, and pictures you sent stay above their message.
+
+`⌘F` finds text in the conversation while you are in it: `Enter` or `⌘G` goes to the next match, `⇧Enter` or `⇧⌘G` to the previous one, and `Esc` closes the bar. Elsewhere `⌘F` still searches the sessions. What you type or paste after a click on the conversation goes to the message field.
+
 ### Review the changes
 
 `⇧⌘R` opens a panel with the changed files, whole diffs included, and the files of the session's folder. `A` stands for an added file, `M` for a changed one and `D` for a deleted one. Open files and folders are read again after each command of the agent, and when you come back to the window, the session or the panel.
 
-- To find a file, click the plus sign beside the tabs and type a part of its name or path. `↑` and `↓` choose a file, `Enter` opens it and `Esc` clears the field. The panel tells you when a search leaves files out: it shows the best 200 matches and stops after 20,000 files and folders.
-- Right-click a file or folder to reveal it in Finder or to copy its path. Files can also be opened there, in the panel or in Flint.
+- To find a file, click the plus sign beside the tabs and type a part of its name or path. `↑` and `↓` choose a file, `Enter` opens it and `Esc` clears the field. Clicking a row chooses it too, and an open search finds files that came or went when the folder is read again. The panel tells you when a search leaves files out: it shows the best 200 matches and stops after 20,000 files and folders.
+- Right-click a changed file, a row of the Files Changed list or a row of the tree to reveal it in Finder or to copy its path. Files can also be opened there, in the panel or in Flint.
 
 ## Keys
 

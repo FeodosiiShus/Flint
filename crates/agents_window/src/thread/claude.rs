@@ -305,6 +305,27 @@ impl AgentThread {
     }
 }
 
+const BACKGROUND_NOTICE: &str = "Command running in background with ID:";
+
+/// Whether `text` tells the model that its command runs on in the background.
+pub(super) fn background_notice(text: &str) -> bool {
+    text.trim_start().starts_with(BACKGROUND_NOTICE)
+}
+
+/// The closing line of a background command that says that it failed.
+pub(crate) fn exit_failure(text: &str) -> Option<&str> {
+    let line = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    if line == "[killed]" {
+        return Some(line);
+    }
+    let code = line.strip_prefix("[exited with code ")?.strip_suffix(']')?;
+    (code != "0").then_some(line)
+}
+
 /// How Claude Code begins what it tells the model about a tool the user turned down.
 const REFUSAL: &str = "The user doesn't want to proceed with this tool use.";
 

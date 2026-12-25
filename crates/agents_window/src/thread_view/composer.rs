@@ -91,6 +91,10 @@ pub(crate) enum ComposerEvent {
     Sent,
     /// The changes are to be reviewed, starting with the given file.
     ShowChanges(Option<PathBuf>),
+    /// The file is to be opened in the review panel.
+    OpenFile(PathBuf),
+    /// The file is to be opened in Flint.
+    OpenInFlint(PathBuf),
     /// The tool call with this id is to be scrolled to.
     ShowTool(SharedString),
     ToggleSubagent(EntryKey),
@@ -98,7 +102,7 @@ pub(crate) enum ComposerEvent {
 }
 
 /// What the user wrote in the composer and has not sent.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct ComposerDraft {
     pub(crate) text: String,
     pub(crate) images: Vec<PastedImage>,
@@ -261,6 +265,8 @@ pub(crate) struct ComposerArea {
     pub(super) queued_edit_images: Vec<PastedImage>,
     /// The earlier prompt that Up and Down brought into the composer.
     pub(super) recalled: Option<RecalledPrompt>,
+    /// Drafts older than the one in the composer, most recent first.
+    pub(super) below_drafts: Vec<ComposerDraft>,
     pub(crate) suggestions: Option<Suggestions>,
     pub(super) suggestion_scroll: UniformListScrollHandle,
     /// The session folder's files for `@`, built when first needed.
@@ -385,6 +391,7 @@ impl ComposerArea {
             queued_edit: None,
             queued_edit_images: Vec::new(),
             recalled: None,
+            below_drafts: Vec::new(),
             suggestions: None,
             suggestion_scroll: UniformListScrollHandle::new(),
             mention_index: None,
@@ -463,13 +470,30 @@ impl ComposerArea {
     }
 
     pub(crate) fn draft(&self, cx: &App) -> ComposerDraft {
-        if let Some(draft) = self.draft_behind_recalled_prompt(cx) {
+        if let Some(draft) = &self.prefill_draft {
             return draft.clone();
         }
-        ComposerDraft {
+        if let Some(draft) = self.draft_behind_recalled_prompt(cx) {
+            let mut draft = draft.clone();
+            if let Some(recalled) = &self.recalled {
+                for later in recalled.drafts.iter().skip(1) {
+                    draft.append(later.clone());
+                }
+            }
+            return draft;
+        }
+        let mut draft = ComposerDraft {
             text: self.composer.read(cx).text(cx),
             images: self.pasted_images.clone(),
+        };
+        let later = match &self.recalled {
+            Some(recalled) => recalled.drafts.iter().collect::<Vec<_>>(),
+            None => self.below_drafts.iter().collect(),
+        };
+        for later in later {
+            draft.append(later.clone());
         }
+        draft
     }
 
     /// Everything the user wrote here that no agent took, in the order it would go out.
@@ -497,6 +521,8 @@ impl ComposerArea {
         cx: &mut Context<Self>,
     ) {
         self.recalled = None;
+        self.prefill_draft = None;
+        self.below_drafts.clear();
         self.pasted_images = draft.images;
         self.composer.update(cx, |editor, cx| {
             editor.set_text(draft.text, window, cx);
@@ -509,7 +535,7 @@ impl ComposerArea {
     /// shows, and a few times a second for the numbers that follow the transcript.
     fn follow_thread(&mut self, event: &ThreadEvent, cx: &mut Context<Self>) {
         match event {
-            ThreadEvent::NewEntry
+            ThreadEvent::NewEntry(_)
             | ThreadEvent::EntryUpdated(_)
             | ThreadEvent::EntriesRemoved(_)
             | ThreadEvent::EntriesReset => {
@@ -599,6 +625,15 @@ impl ComposerArea {
         card.update(cx, |card, cx| card.choose_number(digit, window, cx))
     }
 
+    /// What is typed in the answer to a question, when the keyboard is there.
+    pub(super) fn focused_answer(&self, window: &Window, cx: &App) -> Option<String> {
+        self.elicitation_cards
+            .first()?
+            .read(cx)
+            .focused_answer(window, cx)
+            .map(|(_, text)| text)
+    }
+
     fn press_enter_on_card(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(card) = self.elicitation_cards.first().cloned() {
             card.update(cx, |card, cx| card.press_enter(window, cx));
@@ -674,16 +709,29 @@ impl ComposerArea {
         cx.emit(ComposerEvent::Sent);
     }
 
+    /// Empties the message field for what the user had not sent when an earlier prompt or a command
+    /// took its place.
     fn finish_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(draft) = self.prefill_draft.take() {
             self.restore_draft(draft, window, cx);
-        } else {
-            self.clear_composer(window, cx);
+            return;
+        }
+        let mut unsent = match self.recalled.take() {
+            Some(recalled) => recalled.drafts,
+            None => std::mem::take(&mut self.below_drafts),
+        };
+        unsent.retain(|draft| !draft.text.trim().is_empty());
+        self.clear_composer(window, cx);
+        if !unsent.is_empty() {
+            let draft = unsent.remove(0);
+            self.restore_draft(draft, window, cx);
+            self.below_drafts = unsent;
         }
     }
 
     pub(super) fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recalled = None;
+        self.below_drafts.clear();
         self.composer
             .update(cx, |editor, cx| editor.set_text("", window, cx));
         cx.notify();

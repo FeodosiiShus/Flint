@@ -11,7 +11,7 @@ use gpui::{
 };
 use markdown::Markdown;
 use theme::ActiveTheme as _;
-use ui::{GLASS_RADIUS_SMALL, Tooltip, prelude::*};
+use ui::{ContextMenu, GLASS_RADIUS_SMALL, Tooltip, prelude::*, right_click_menu};
 
 use super::{
     TIMELINE_WIDTH,
@@ -32,7 +32,7 @@ use crate::{
 };
 
 const TRANSCRIPT_POLL: Duration = Duration::from_secs(1);
-const TASK_ROW: usize = 0;
+pub(super) const TASK_ROW: usize = 0;
 const ROWS_BESIDE_ENTRIES: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,7 +346,7 @@ impl<'a> Subject<'a> {
                 let index = subagents.iter().position(|found| found.id == *subagent)?;
                 Some(Self::Task { subagents, index })
             }
-            EntryKey::Tool(_) | EntryKey::Thought { .. } => None,
+            EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::User { .. } => None,
         }
     }
 
@@ -399,16 +399,16 @@ impl<'a> Subject<'a> {
     }
 }
 
-struct OpenedText {
-    markdown: Entity<Markdown>,
+pub(super) struct OpenedText {
+    pub(super) markdown: Entity<Markdown>,
     _parsed: Subscription,
 }
 
 pub(super) struct OpenedSubagent {
-    key: EntryKey,
+    pub(super) key: EntryKey,
     pub(super) list: ListState,
-    entry_count: usize,
-    texts: HashMap<CardPart, OpenedText>,
+    pub(super) entry_count: usize,
+    pub(super) texts: HashMap<CardPart, OpenedText>,
     transcript: SubagentTranscript,
     read_error: Option<SharedString>,
     _read: Task<()>,
@@ -547,7 +547,10 @@ impl Timeline {
             };
             let file = match &key {
                 EntryKey::Subagent { subagent, .. } => thread.omp_transcript_file(subagent),
-                EntryKey::ChildSession(_) | EntryKey::Tool(_) | EntryKey::Thought { .. } => None,
+                EntryKey::ChildSession(_)
+                | EntryKey::Tool(_)
+                | EntryKey::Thought { .. }
+                | EntryKey::User { .. } => None,
             };
             (subject.state(thread).is_running(), file)
         };
@@ -691,6 +694,7 @@ impl Timeline {
                         if let Some(opened) = &this.opened {
                             opened.list.remeasure_items(0..opened.list.item_count());
                         }
+                        cx.emit(TimelineEvent::TextsChanged);
                         cx.notify();
                     });
                     opened.texts.insert(
@@ -716,6 +720,7 @@ impl Timeline {
         }
         opened.entry_count = entry_count;
         opened.list.remeasure_items(0..opened.list.item_count());
+        cx.emit(TimelineEvent::TextsChanged);
     }
 
     pub(super) fn render_opened_subagent(
@@ -933,20 +938,151 @@ impl Timeline {
                 .update(cx, |markdown, cx| markdown.parse_before_first_draw(cx));
         }
         let content = self.render_subagent_content(opened, row, window, cx);
+        let content = v_flex()
+            .mx_auto()
+            .w_full()
+            .min_w_0()
+            .max_w(px(TIMELINE_WIDTH))
+            .px_4()
+            .children(content);
+        let timeline = cx.weak_entity();
         div()
             .w_full()
             .min_w_0()
             .overflow_hidden()
             .child(
-                v_flex()
-                    .mx_auto()
-                    .w_full()
-                    .min_w_0()
-                    .max_w(px(TIMELINE_WIDTH))
-                    .px_4()
-                    .children(content),
+                right_click_menu(("subagent-row-menu", row))
+                    .trigger(move |_, _, _| content)
+                    .maybe_menu(move |window, cx| {
+                        timeline
+                            .update(cx, |this, cx| this.subagent_row_menu(row, window, cx))
+                            .ok()
+                    }),
             )
             .into_any_element()
+    }
+
+    fn subagent_row_menu(
+        &self,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ContextMenu> {
+        let (copy_label, text, selection, link, conversation) = {
+            let Some(opened) = self.opened.as_ref() else {
+                return ContextMenu::build(window, cx, |menu, _, _| menu);
+            };
+            let thread = self.thread.read(cx);
+            let subject = Subject::find(thread, &opened.key);
+            let entries = subject
+                .as_ref()
+                .map(|subject| subject.entries(&opened.transcript))
+                .unwrap_or_default();
+            let look = match &opened.key {
+                EntryKey::ChildSession(_) => match ToolLook::of(thread.harness) {
+                    ToolLook::Kiro => ToolLook::Kiro,
+                    ToolLook::Plain | ToolLook::Omp => ToolLook::Plain,
+                },
+                EntryKey::Subagent { .. } => ToolLook::Omp,
+                EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::User { .. } => {
+                    ToolLook::Plain
+                }
+            };
+            let mut copy_label = "Copy Message";
+            let mut text = None;
+            let mut markdown = None;
+            if row == TASK_ROW {
+                if let Some(subject) = subject.as_ref() {
+                    text = subject
+                        .task(&opened.transcript)
+                        .filter(|task| !task.trim().is_empty())
+                        .map(str::to_string);
+                }
+                markdown = opened
+                    .texts
+                    .get(&CardPart::Task)
+                    .map(|text| text.markdown.clone());
+            } else if let Some(place) = row.checked_sub(TASK_ROW + 1) {
+                if let Some(entry) = entries.get(place) {
+                    match entry {
+                        ChildEntry::Message(message) | ChildEntry::Received(message) => {
+                            if !message.trim().is_empty() {
+                                text = Some(message.clone());
+                            }
+                            if matches!(entry, ChildEntry::Message(_)) {
+                                markdown = opened
+                                    .texts
+                                    .get(&CardPart::Message(place))
+                                    .map(|text| text.markdown.clone());
+                            }
+                        }
+                        ChildEntry::Thought(message) => {
+                            if !message.trim().is_empty() {
+                                text = Some(message.clone());
+                            }
+                            markdown = opened
+                                .texts
+                                .get(&CardPart::Thought(place))
+                                .map(|text| text.markdown.clone());
+                        }
+                        ChildEntry::Tool(tool) => {
+                            copy_label = "Copy Output";
+                            text = super::row_menu::tool_text(tool, look);
+                        }
+                        ChildEntry::Child(_) => {}
+                    }
+                } else if place == entries.len() + 1 {
+                    if let Some(subject) = subject.as_ref() {
+                        text = subject
+                            .report(&opened.transcript)
+                            .filter(|report| !report.trim().is_empty())
+                            .map(str::to_string);
+                    }
+                    markdown = opened
+                        .texts
+                        .get(&CardPart::Reply)
+                        .map(|text| text.markdown.clone());
+                }
+            }
+            let selection = markdown
+                .as_ref()
+                .and_then(|markdown| markdown.read(cx).context_menu_selected_text().cloned());
+            let link = markdown
+                .as_ref()
+                .and_then(|markdown| markdown.read(cx).context_menu_link().cloned());
+            let conversation = subagent_conversation_text(subject.as_ref(), opened, entries);
+            (copy_label, text, selection, link, conversation)
+        };
+        let timeline = cx.weak_entity();
+        ContextMenu::build(window, cx, move |menu, _, _| {
+            let to_top = timeline.clone();
+            let to_end = timeline.clone();
+            menu.when_some(selection, |menu, selection| {
+                menu.entry("Copy Selection", None, move |_, cx| {
+                    super::row_menu::copy(selection.to_string(), cx)
+                })
+            })
+            .when_some(link, |menu, link| {
+                menu.entry("Copy Link", None, move |_, cx| {
+                    super::row_menu::copy(link.to_string(), cx)
+                })
+            })
+            .when_some(text, |menu, text| {
+                menu.entry(copy_label, None, move |_, cx| {
+                    super::row_menu::copy(text.clone(), cx)
+                })
+            })
+            .entry("Copy Conversation as Markdown", None, move |_, cx| {
+                super::row_menu::copy(conversation.clone(), cx)
+            })
+            .separator()
+            .entry("Scroll to Top", None, move |_, cx| {
+                to_top.update(cx, |this, cx| this.scroll_to_row(0, cx)).ok();
+            })
+            .entry("Scroll to Bottom", None, move |_, cx| {
+                to_end.update(cx, |this, cx| this.follow_end(cx)).ok();
+            })
+        })
     }
 
     fn render_subagent_content(
@@ -971,7 +1107,7 @@ impl Timeline {
                 SharedString::from(format!("{tool}/{subagent}")),
                 ToolLook::Omp,
             ),
-            EntryKey::Tool(_) | EntryKey::Thought { .. } => return None,
+            EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::User { .. } => return None,
         };
         let entries = subject.entries(&opened.transcript);
         let text_of = |part: CardPart, copy_id: Option<String>| {
@@ -1177,6 +1313,37 @@ impl Timeline {
     }
 }
 
+fn subagent_conversation_text(
+    subject: Option<&Subject<'_>>,
+    opened: &OpenedSubagent,
+    entries: &[ChildEntry],
+) -> String {
+    use std::fmt::Write as _;
+
+    let mut conversation = String::new();
+    if let Some(task) = subject.and_then(|subject| subject.task(&opened.transcript))
+        && !task.trim().is_empty()
+    {
+        write!(conversation, "## Task\n\n{}\n\n", task.trim()).ok();
+    }
+    for entry in entries {
+        let text = match entry {
+            ChildEntry::Message(text) | ChildEntry::Received(text) => text.trim(),
+            ChildEntry::Thought(_) | ChildEntry::Tool(_) | ChildEntry::Child(_) => continue,
+        };
+        if !text.is_empty() {
+            write!(conversation, "{text}\n\n").ok();
+        }
+    }
+    if let Some(report) = subject.and_then(|subject| subject.report(&opened.transcript))
+        && !report.trim().is_empty()
+    {
+        write!(conversation, "## Report\n\n{}\n\n", report.trim()).ok();
+    }
+    conversation.truncate(conversation.trim_end().len());
+    conversation
+}
+
 fn render_progress(id: &SharedString, subagent: &Subagent) -> Option<AnyElement> {
     let activity = subagent
         .activity
@@ -1267,6 +1434,7 @@ mod tests {
                         raw_input: None,
                         tool_name: None,
                         failure: None,
+                        background: false,
                         line: None,
                         images: Vec::new(),
                         readings: Default::default(),

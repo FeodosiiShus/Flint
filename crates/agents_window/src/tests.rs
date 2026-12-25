@@ -20,6 +20,7 @@ fn tool_steps_read_like_a_log_of_what_happened() {
         raw_input: None,
         tool_name: None,
         failure: None,
+        background: false,
         line: None,
         images: Vec::new(),
         readings: Default::default(),
@@ -686,6 +687,7 @@ pub(crate) mod window {
                     .map(<[_]>::len)
             });
             assert_eq!(shown_images, Some(1), "{harness:?}");
+            assert!(painted(&mut cx, "sent-image-0-1"), "{harness:?}");
 
             cx.dispatch_action(NewSession);
             cx.run_until_parked();
@@ -5686,17 +5688,57 @@ mod keyboard {
         );
     }
 
+    fn bounds_of(cx: &mut VisualTestContext, selector: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        cx.debug_bounds_with_prefix(selector)
+            .into_iter()
+            .find(|(painted, _)| painted == selector)
+            .map(|(_, bounds)| bounds)
+    }
+
     /// Clicks the control painted with the debug selector `selector`.
-    fn click(window: AnyWindowHandle, selector: &'static str, cx: &mut TestAppContext) {
+    fn click(window: AnyWindowHandle, selector: &str, cx: &mut TestAppContext) {
         let mut cx = VisualTestContext::from_window(window, cx);
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
         });
-        let bounds = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is painted"));
+        let bounds =
+            bounds_of(&mut cx, selector).unwrap_or_else(|| panic!("{selector} is painted"));
         cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn click_left(window: AnyWindowHandle, selector: &str, cx: &mut TestAppContext) {
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let bounds =
+            bounds_of(&mut cx, selector).unwrap_or_else(|| panic!("{selector} is painted"));
+        cx.simulate_click(
+            bounds.left_center() + gpui::point(gpui::px(12.), gpui::px(0.)),
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+    }
+
+    fn right_click(window: AnyWindowHandle, selector: &str, cx: &mut TestAppContext) {
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let position = bounds_of(&mut cx, selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+            .center();
+        cx.simulate_mouse_down(position, gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(position, gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
         cx.run_until_parked();
     }
 
@@ -5897,6 +5939,74 @@ mod keyboard {
             Some(PathBuf::from("/code/app/a.rs"))
         );
         assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    }
+
+    #[gpui::test]
+    async fn files_changed_rows_have_the_file_menu(cx: &mut TestAppContext) {
+        let Setup { code_window, .. } = setup(cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        VisualTestContext::from_window(agents.into(), cx)
+            .simulate_resize(gpui::size(gpui::px(1900.), gpui::px(900.)));
+        start_session_in(agents, "/code/app", Harness::KiroCli, cx);
+        click_left(agents.into(), "thread-edits-header", cx);
+        let reveal = ui::utils::reveal_in_file_manager_label(false);
+        right_click(agents.into(), "thread-edit-0", cx);
+        {
+            let mut visual = VisualTestContext::from_window(agents.into(), cx);
+            for entry in ["Open", "Open in Flint", "Copy Path", "Copy Relative Path"] {
+                assert!(
+                    bounds_of(&mut visual, &format!("MENU_ITEM-{entry}")).is_some(),
+                    "{entry}"
+                );
+            }
+            assert!(
+                bounds_of(&mut visual, &format!("MENU_ITEM-{reveal}")).is_some(),
+                "{reveal}"
+            );
+        }
+        click(agents.into(), "MENU_ITEM-Copy Path", cx);
+        let copied = VisualTestContext::from_window(agents.into(), cx)
+            .read_from_clipboard()
+            .and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("/code/app/a.rs"));
+
+        right_click(agents.into(), "thread-edit-0", cx);
+        click(agents.into(), "MENU_ITEM-Copy Relative Path", cx);
+        let copied = VisualTestContext::from_window(agents.into(), cx)
+            .read_from_clipboard()
+            .and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("a.rs"));
+
+        right_click(agents.into(), "thread-edit-0", cx);
+        click(agents.into(), &format!("MENU_ITEM-{reveal}"), cx);
+        cx.run_until_parked();
+        assert_eq!(cx.revealed_paths(), [PathBuf::from("/code/app/a.rs")]);
+
+        right_click(agents.into(), "thread-edit-0", cx);
+        click(agents.into(), "MENU_ITEM-Open", cx);
+        let active = read(agents, cx, |this, cx| {
+            let view = this
+                .active_session()
+                .expect("a session is active")
+                .view
+                .clone();
+            view.read(cx).review_panel().map(|inspector| {
+                inspector
+                    .read(cx)
+                    .active_file()
+                    .map(|path| path.to_path_buf())
+            })
+        });
+        assert_eq!(active, Some(Some(PathBuf::from("/code/app/a.rs"))));
+
+        right_click(agents.into(), "thread-edit-0", cx);
+        click(agents.into(), "MENU_ITEM-Open in Flint", cx);
+        assert_shown(code_window, cx);
+        assert_eq!(
+            open_file(code_window, cx),
+            Some(PathBuf::from("/code/app/a.rs"))
+        );
     }
 
     /// Answers the message that `path` is gone.
@@ -7090,6 +7200,39 @@ pub(crate) mod shell {
     }
 
     #[gpui::test]
+    async fn cmd_f_finds_in_a_session_and_filters_the_sessions_elsewhere(cx: &mut TestAppContext) {
+        let mut window = TestWindow::new(cx);
+        let session = window.add("/code/app", "one");
+        window.draw();
+
+        window.press("cmd-f");
+        assert!(!window.filter_is_focused(), "from the message field");
+        window.expect_bounds("thread-find");
+        window.press("cmd-alt-;");
+        assert!(window.filter_is_focused());
+        window.press("cmd-f");
+        assert!(window.filter_is_focused(), "from the search itself");
+        window.press("escape cmd-f");
+        assert!(window.filter_is_focused(), "from the list of sessions");
+
+        window.press("cmd-shift-h");
+        window.press("cmd-f");
+        assert!(window.history_filter_is_focused(), "from the history");
+        window.press("cmd-shift-h cmd-n");
+        assert_eq!(window.active(), None);
+        window.press("cmd-f");
+        assert!(window.filter_is_focused(), "from the start page");
+        assert_eq!(window.bounds("thread-find"), None);
+
+        window.click(&format!("agent-session-row-{session}"));
+        assert_eq!(window.active(), Some(session));
+        window.click("thread-timeline");
+        window.press("cmd-f");
+        assert!(!window.filter_is_focused(), "from the conversation");
+        window.expect_bounds("thread-find");
+    }
+
+    #[gpui::test]
     async fn the_window_keys_work_from_every_editor(cx: &mut TestAppContext) {
         let mut window = TestWindow::new(cx);
         let first = window.add("/code/app", "one");
@@ -7097,12 +7240,12 @@ pub(crate) mod shell {
 
         window.press("cmd-}");
         assert_eq!(window.active(), Some(first), "from a session's composer");
-        window.press("cmd-f");
+        window.press("cmd-alt-;");
         assert!(window.filter_is_focused());
         window.press("cmd-{");
         assert_eq!(window.active(), Some(second), "from the search");
 
-        window.press("cmd-f cmd-n");
+        window.press("cmd-alt-; cmd-n");
         assert_eq!(window.active(), None);
         window.press("cmd-f");
         assert!(window.filter_is_focused(), "from the start page's prompt");
@@ -7121,7 +7264,7 @@ pub(crate) mod shell {
             .expect("a session is shown");
         window.press("cmd-shift-r");
         assert!(session.read_with(&window.cx, |view, _| view.review_open));
-        window.press("cmd-f cmd-shift-r");
+        window.press("cmd-alt-; cmd-shift-r");
         assert!(!session.read_with(&window.cx, |view, _| view.review_open));
 
         window.press("cmd-.");
@@ -7410,6 +7553,7 @@ fn simple_tool() -> thread::ToolEntry {
         raw_input: None,
         tool_name: None,
         failure: None,
+        background: false,
         line: None,
         images: Vec::new(),
         readings: Default::default(),

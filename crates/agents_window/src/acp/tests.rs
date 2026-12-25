@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::*;
 use gpui::TestAppContext;
 
@@ -8,6 +10,7 @@ type Script = dyn Fn(&Value, &FakeAgentHandle) + Send + Sync;
 pub(crate) struct FakeAgentHandle {
     to_client: mpsc::UnboundedSender<String>,
     pub(crate) received: Arc<Mutex<Vec<Value>>>,
+    alive: Arc<AtomicBool>,
 }
 
 impl FakeAgentHandle {
@@ -49,6 +52,18 @@ impl FakeAgentHandle {
             .filter_map(|message| message.get("method").and_then(Value::as_str))
             .map(ToOwned::to_owned)
             .collect()
+    }
+
+    pub(crate) fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+}
+
+struct AliveGuard(Arc<AtomicBool>);
+
+impl Drop for AliveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -115,21 +130,22 @@ impl AgentLauncher for FakeLauncher {
             .push((command.clone(), directory.to_path_buf()));
         let (to_client, incoming) = mpsc::unbounded::<String>();
         let (outgoing, mut from_client) = mpsc::unbounded::<String>();
+        let alive = Arc::new(AtomicBool::new(true));
         let handle = FakeAgentHandle {
             to_client,
             received: Arc::new(Mutex::new(Vec::new())),
+            alive: alive.clone(),
         };
         self.agents.lock().push(handle.clone());
         let script = self.script.clone();
-        let agent = executor.spawn({
-            async move {
-                while let Some(line) = from_client.next().await {
-                    let Ok(message) = serde_json::from_str::<Value>(&line) else {
-                        continue;
-                    };
-                    handle.received.lock().push(message.clone());
-                    script(&message, &handle);
-                }
+        let agent = executor.spawn(async move {
+            let _alive = AliveGuard(alive);
+            while let Some(line) = from_client.next().await {
+                let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                handle.received.lock().push(message.clone());
+                script(&message, &handle);
             }
         });
         Ok(AgentTransport {
@@ -1239,6 +1255,38 @@ fn acp_ext_routing_empty_method_is_refused() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["error"]["code"], -32601);
     assert_eq!(sent[0]["error"]["message"], " is not supported");
+}
+
+#[test]
+fn a_streamed_chunk_is_moved_into_its_event() {
+    let mut routing = Routing::new();
+    let text = "word ".repeat(1_000);
+    let pointer = text.as_ptr();
+    let mut message = json!({
+        "jsonrpc": "2.0", "method": "session/update",
+        "params": {
+            "sessionId": "session-1",
+            "update": {"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": ""}},
+        },
+    });
+    message["params"]["update"]["content"]["text"] = Value::String(text);
+    routing.handle(message);
+    let events = routing.events();
+    let AgentEvent::Update(notification) = &events[0] else {
+        panic!("expected an update");
+    };
+    let schema::SessionUpdate::AgentMessageChunk(chunk) = &notification.update else {
+        panic!("expected a message chunk");
+    };
+    let schema::ContentBlock::Text(text) = &chunk.content else {
+        panic!("expected text");
+    };
+    assert_eq!(
+        text.text.as_ptr(),
+        pointer,
+        "the chunk is moved out of the raw JSON, not copied"
+    );
 }
 
 #[test]

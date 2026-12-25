@@ -440,6 +440,36 @@ async fn stopping_closes_the_tools_that_still_ran(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+async fn a_tool_from_an_earlier_turn_survives_a_later_stop(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "first", cx);
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "first", "title": "sleep 60",
+            "kind": "execute", "status": "in_progress"}),
+    );
+    cx.run_until_parked();
+    answer_prompt(&launcher, 0, "end_turn");
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tool = thread.tool("first").expect("the first command");
+        assert_eq!(tool.status, ToolCallStatus::InProgress);
+        assert!(tool.background);
+    });
+    send(&thread, "second", cx);
+    answer_prompt(&launcher, 1, "cancelled");
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        let tool = thread.tool("first").expect("the first command");
+        assert_eq!(tool.status, ToolCallStatus::InProgress);
+        assert!(tool.background);
+        assert!(thread.has_background_work());
+    });
+}
+
 const REFUSED_BY_CLAUDE: &str = "The user doesn't want to proceed with this tool use. The tool use \
     was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
 

@@ -147,6 +147,12 @@ const START_PAGE_BOTTOM_SPACE: Pixels = px(74.);
 const SESSION_TITLE_MAX_WIDTH: Pixels = px(560.);
 /// How long the user rests on a session they step to before its agent starts.
 const STEP_LOAD_DELAY: Duration = Duration::from_millis(300);
+/// How long the user rests on a previewed session before its panel reads the disk again.
+const PREVIEW_REVIEW_DELAY: Duration = Duration::from_millis(300);
+const AGENT_IDLE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+/// How long the active session of a hidden or covered window may idle; T3 Code
+/// also keeps sessions that are looked at for longer than the others.
+const ACTIVE_AGENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// How long the conversation of a stored session may take to be read before an empty page says
 /// that it takes a while.
 const CONTENT_HOLD: Duration = Duration::from_millis(100);
@@ -531,6 +537,7 @@ struct AgentSession {
     /// The checkout the sidebar names, when it is a linked worktree.
     worktree: Option<SessionWorktree>,
     history: SessionHistory,
+    last_worked: std::time::Instant,
     thread: Entity<AgentThread>,
     view: Entity<ThreadView>,
     /// The model the session reported last, to notice when the user picks
@@ -649,6 +656,7 @@ struct WaitingAgent {
 struct HeldContent {
     /// The session that was shown, or `None` for the start page.
     session: Option<ThreadId>,
+    kept_session: Option<AgentSession>,
     _release: Task<()>,
 }
 
@@ -823,14 +831,16 @@ pub struct AgentsWindow {
     traffic_light_y: Option<Pixels>,
     store: Entity<ThreadStore>,
     is_window_active: bool,
+    window_visible: bool,
     /// The sessions with an agent. The store has the others.
     sessions: Vec<AgentSession>,
     active_session: Option<ThreadId>,
     session_load: Option<SessionLoad>,
     early_enter: Option<EarlyEnter>,
-    /// The images pasted in sessions that had no composer yet.
-    early_images: HashMap<ThreadId, Vec<PastedImage>>,
+    /// What was written in sessions that had no composer yet.
+    early_drafts: HashMap<ThreadId, ComposerDraft>,
     held_content: Option<HeldContent>,
+    _review_refresh: Option<Task<()>>,
     opening: Option<Opening>,
     open_timer: Option<OpenTimer>,
     /// The conversation read ahead for this window.
@@ -902,6 +912,7 @@ pub struct AgentsWindow {
     _refresh_checkouts: Task<()>,
     _detect_harnesses: Task<()>,
     _clock: Task<()>,
+    _hibernate: Task<()>,
     _save_sidebar_width: Task<()>,
     _save_state: Task<()>,
     _restore_folder: Task<()>,
@@ -1017,15 +1028,27 @@ impl AgentsWindow {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.is_window_active = window.is_window_active();
+                this.window_visible = window.is_visible();
                 if window.is_window_active() {
-                    this.detect_harnesses(cx);
-                    this.visit_watched_session(window, cx);
                     if let Some(id) = this.active_session {
+                        this.note_session_worked(id, cx);
+                        this.wake_hibernated_session(id, cx);
                         this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                     }
+                    this.detect_harnesses(cx);
+                    this.visit_watched_session(window, cx);
+                    this.schedule_hibernation(cx);
                 }
             }),
-            cx.observe_window_visibility(window, |this, _, window, cx| {
+            cx.observe_window_visibility(window, |this, visibility, window, cx| {
+                this.window_visible = visibility.is_visible();
+                if let Some(id) = this.active_session {
+                    this.note_session_worked(id, cx);
+                    if this.window_visible {
+                        this.wake_hibernated_session(id, cx);
+                    }
+                }
+                this.schedule_hibernation(cx);
                 this.visit_watched_session(window, cx)
             }),
             // Without a focus neither the keys nor the buttons of this window would do anything.
@@ -1074,12 +1097,14 @@ impl AgentsWindow {
             traffic_light_y: None,
             store,
             is_window_active: window.is_window_active(),
+            window_visible: window.is_visible(),
             sessions: Vec::new(),
             active_session: None,
             session_load: None,
             early_enter: None,
-            early_images: HashMap::new(),
+            early_drafts: HashMap::new(),
             held_content: None,
+            _review_refresh: None,
             opening: None,
             open_timer: None,
             stored_conversation: conversation,
@@ -1137,6 +1162,7 @@ impl AgentsWindow {
             _refresh_checkouts: Task::ready(()),
             _detect_harnesses: Task::ready(()),
             _clock: Task::ready(()),
+            _hibernate: Task::ready(()),
             _save_sidebar_width: Task::ready(()),
             _save_state: Task::ready(()),
             _restore_folder: Task::ready(()),
@@ -1187,6 +1213,12 @@ impl AgentsWindow {
             .ok();
         })
         .detach();
+        self.window_visible = window.is_visible();
+        if let Some(id) = self.active_session {
+            self.note_session_worked(id, cx);
+            self.wake_hibernated_session(id, cx);
+        }
+        self.schedule_hibernation(cx);
         self.mark_opening("show");
     }
 
@@ -1380,6 +1412,103 @@ impl AgentsWindow {
         });
     }
 
+    fn note_session_worked(&mut self, id: ThreadId, cx: &App) {
+        let now = cx.background_executor().now();
+        if let Some(session) = self.session_mut(id) {
+            session.last_worked = now;
+        }
+    }
+
+    fn wake_hibernated_session(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        if !session.thread.read(cx).is_hibernated() {
+            return;
+        }
+        let thread = session.thread.clone();
+        self.note_session_worked(id, cx);
+        thread.update(cx, |thread, cx| thread.wake(cx));
+        if self.session_load.as_ref().is_some_and(|load| load.id == id) {
+            self.session_load = None;
+        }
+        self.schedule_hibernation(cx);
+    }
+
+    fn active_session_on_screen(&self, id: ThreadId) -> bool {
+        self.window_visible && self.active_session == Some(id)
+    }
+
+    fn idle_timeout(&self, id: ThreadId) -> Option<Duration> {
+        if self.active_session_on_screen(id) {
+            None
+        } else if self.active_session == Some(id) {
+            Some(ACTIVE_AGENT_IDLE_TIMEOUT)
+        } else {
+            Some(AGENT_IDLE_TIMEOUT)
+        }
+    }
+
+    fn hibernation_wait(&self, cx: &App) -> Option<Duration> {
+        let now = cx.background_executor().now();
+        let deadline = self
+            .sessions
+            .iter()
+            .filter_map(|session| {
+                let timeout = self.idle_timeout(session.id)?;
+                if !session.thread.read(cx).can_hibernate() {
+                    return None;
+                }
+                Some(session.last_worked + timeout)
+            })
+            .min()?;
+        Some(deadline.saturating_duration_since(now))
+    }
+
+    fn hibernate_idle_sessions(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let due = self
+            .sessions
+            .iter()
+            .filter_map(|session| {
+                let timeout = self.idle_timeout(session.id)?;
+                let thread = session.thread.read(cx);
+                (thread.can_hibernate() && session.last_worked + timeout <= now)
+                    .then_some(session.id)
+            })
+            .collect::<Vec<_>>();
+        for id in due {
+            if let Some(session) = self.session(id) {
+                let thread = session.thread.clone();
+                thread.update(cx, |thread, _| thread.hibernate());
+            }
+        }
+    }
+
+    fn schedule_hibernation(&mut self, cx: &mut Context<Self>) {
+        if self.hibernation_wait(cx).is_none() {
+            self._hibernate = Task::ready(());
+            return;
+        }
+        self._hibernate = cx.spawn(async move |this, cx| {
+            while let Some(wait) = this
+                .update(cx, |this, cx| this.hibernation_wait(cx))
+                .ok()
+                .flatten()
+            {
+                if !wait.is_zero() {
+                    cx.background_executor().timer(wait).await;
+                }
+                if this
+                    .update(cx, |this, cx| this.hibernate_idle_sessions(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    }
+
     fn save_state(&mut self, cx: &mut App) {
         // Before that, the window would save that it shows nothing.
         if !self.state_restored {
@@ -1479,7 +1608,11 @@ impl AgentsWindow {
                 self.checkout_mode = CheckoutMode::Local;
             }
             self.selected_worktree = None;
-            self.checkouts = FolderCheckouts::default();
+            let was_repository = self.checkouts.is_repository;
+            self.checkouts = FolderCheckouts {
+                is_repository: was_repository,
+                ..Default::default()
+            };
             self.checkouts_folder = None;
             self.model_probes.clear();
             self.probed_model_harnesses.clear();
@@ -2950,38 +3083,37 @@ impl AgentsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(id) = id {
-            self.forget_unstarted_session(id, cx);
-        }
         let previous = self.content_on_screen();
+        let kept = id.and_then(|id| self.forget_unstarted_session(id, cx));
         self.visit_session(id, window, cx);
         if let Some(id) = id {
             self.load_session(id, window, cx);
             self.read_checkout(id, CHECKOUT_MAX_AGE, cx);
-            if let Some(view) = self.session(id).map(|session| session.view.clone()) {
-                view.update(cx, |view, cx| view.read_review_again(window, cx));
-            }
-            self.hold_content_of(previous, CONTENT_HOLD, cx);
+            self.hold_content_of(previous, kept, CONTENT_HOLD, cx);
         }
     }
 
     /// Lets a stored session that has failed before its agent ran be read again, because the user
     /// may have brought back the agent or the folder since. What was typed there is kept.
-    fn forget_unstarted_session(&mut self, id: ThreadId, cx: &mut Context<Self>) {
-        let Some(session) = self.session(id) else {
-            return;
-        };
+    fn forget_unstarted_session(
+        &mut self,
+        id: ThreadId,
+        cx: &mut Context<Self>,
+    ) -> Option<AgentSession> {
+        let session = self.session(id)?;
         let thread = session.thread.read(cx);
         if thread.has_agent_command() || is_alive(&thread.status) {
-            return;
+            return None;
         }
         let draft = session.view.read(cx).composer_area.read(cx).draft(cx);
-        self.stop_agent(id, cx);
+        let removed = self.stop_agent(id, cx);
         if !draft.images.is_empty() {
-            self.early_images.insert(id, draft.images);
+            self.early_drafts.insert(id, draft.clone());
         }
+        let stored = draft.text_without_images();
         self.store
-            .update(cx, |store, cx| store.set_draft(id, draft.text, cx));
+            .update(cx, |store, cx| store.set_draft(id, stored, cx));
+        removed
     }
 
     /// The session whose conversation is on screen, `Some(None)` for the start page. It is not the
@@ -2992,16 +3124,29 @@ impl AgentsWindow {
             None => self.active_session,
         };
         match shown {
-            Some(id) => self.session(id).map(|session| Some(session.id)),
+            Some(id) => {
+                let is_present = self.session(id).is_some()
+                    || self
+                        .held_content
+                        .as_ref()
+                        .and_then(|held| held.kept_session.as_ref())
+                        .is_some_and(|kept| kept.id == id);
+                is_present.then_some(Some(id))
+            }
             None => Some(None),
         }
     }
 
     /// The session whose conversation is drawn.
     fn content_session(&self) -> Option<&AgentSession> {
-        self.content_on_screen()
-            .flatten()
-            .and_then(|id| self.session(id))
+        let id = self.content_on_screen()??;
+        self.session(id).or_else(|| {
+            self.held_content
+                .as_ref()?
+                .kept_session
+                .as_ref()
+                .filter(|kept| kept.id == id)
+        })
     }
 
     /// Keeps `previous`, which was on screen, there while the shown session is read, but not for
@@ -3009,6 +3154,7 @@ impl AgentsWindow {
     fn hold_content_of(
         &mut self,
         previous: Option<Option<ThreadId>>,
+        kept_session: Option<AgentSession>,
         duration: Duration,
         cx: &mut Context<Self>,
     ) {
@@ -3018,6 +3164,7 @@ impl AgentsWindow {
         };
         self.held_content = Some(HeldContent {
             session: previous,
+            kept_session,
             _release: cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(duration).await;
                 this.update(cx, |this, cx| {
@@ -3027,6 +3174,26 @@ impl AgentsWindow {
                 .ok();
             }),
         });
+    }
+
+    fn preview_session(
+        &mut self,
+        id: Option<ThreadId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.content_on_screen();
+        self.show_session(id, false, window, cx);
+        if let Some(previous) = previous
+            && id.is_some_and(|id| self.session(id).is_none())
+        {
+            self.held_content = Some(HeldContent {
+                session: previous,
+                kept_session: None,
+                _release: Task::ready(()),
+            });
+            cx.notify();
+        }
     }
 
     fn visit_session(&mut self, id: Option<ThreadId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -3039,26 +3206,75 @@ impl AgentsWindow {
             self.new_session_follows = Some(id);
         }
         self.session_switcher = None;
-        self.show_session(id, cx);
+        self.show_session(id, true, window, cx);
         let focus_handle = self.focus_handle(cx);
         window.focus(&focus_handle, cx);
     }
 
     /// Shows the session without taking the focus there or counting it as visited, so what it
-    /// has to report stays marked.
-    fn show_session(&mut self, id: Option<ThreadId>, cx: &mut Context<Self>) {
+    /// has to report stays marked. A preview reads a panel's files only once the session stays
+    /// shown.
+    fn show_session(
+        &mut self,
+        id: Option<ThreadId>,
+        read_review: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = cx.background_executor().now();
+        if let Some(previous) = self.active_session
+            && Some(previous) != id
+            && let Some(session) = self.session_mut(previous)
+        {
+            session.last_worked = now;
+        }
+        if let Some(id) = id
+            && let Some(session) = self.session_mut(id)
+        {
+            session.last_worked = now;
+        }
         self.active_session = id;
         self.session_load = None;
         self.held_content = None;
         self.keep_early_enter(cx);
         self.schedule_state_save(cx);
         self.sync_sidebar(cx);
+        self.schedule_hibernation(cx);
+        self._review_refresh = None;
+        if let Some(view) = id
+            .and_then(|id| self.session(id))
+            .map(|session| session.view.clone())
+        {
+            if read_review {
+                view.update(cx, |view, cx| view.read_review_again(window, cx));
+            } else if let Some(id) = id {
+                self._review_refresh = Some(cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(PREVIEW_REVIEW_DELAY).await;
+                    this.update_in(cx, |this, window, cx| {
+                        if this.active_session == Some(id) {
+                            view.update(cx, |view, cx| view.read_review_again(window, cx));
+                        }
+                    })
+                    .ok();
+                }));
+            }
+        }
         cx.notify();
     }
 
     /// Starts an agent that goes on in the stored session `id`, which is the one shown.
     fn load_session(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.session(id).is_some() {
+        if let Some(session) = self.session(id) {
+            let hibernated = session.thread.read(cx).is_hibernated();
+            let thread = session.thread.clone();
+            if self.session_load.as_ref().is_some_and(|load| load.id == id) {
+                self.session_load = None;
+            }
+            if hibernated {
+                self.note_session_worked(id, cx);
+                thread.update(cx, |thread, cx| thread.wake(cx));
+                self.schedule_hibernation(cx);
+            }
             return;
         }
         let Some(stored) = self.store.read(cx).entry(id).cloned() else {
@@ -3168,18 +3384,23 @@ impl AgentsWindow {
             cx,
         );
         // Read again, because the user may have typed since the session was chosen.
-        let draft = self
+        let stored_draft = self
             .store
             .read(cx)
             .entry(stored.id)
             .and_then(|stored| stored.draft.clone());
-        let early_images = self.early_images.remove(&stored.id).unwrap_or_default();
-        if let Some(draft) = draft {
-            let draft = ComposerDraft::new(draft, early_images.clone());
+        let early_draft = self.early_drafts.remove(&stored.id);
+        let images = early_draft
+            .as_ref()
+            .map(|early| early.images.clone())
+            .unwrap_or_default();
+        let draft = early_draft.map(|early| early.text).or(stored_draft);
+        if let Some(text) = draft {
+            let draft = ComposerDraft::new(text, images.clone());
             self.restore_session_draft(stored.id, draft, window, cx);
         }
         let early_enter = self.early_enter.take_if(|enter| enter.id == stored.id);
-        self.show_session(Some(stored.id), cx);
+        self.show_session(Some(stored.id), true, window, cx);
         if takes_focus {
             window.focus(&self.focus_handle(cx), cx);
         }
@@ -3191,7 +3412,7 @@ impl AgentsWindow {
                 composer_area.send_or_accept_suggestion(window, cx)
             });
             if !enter.typed_after.is_empty() {
-                let draft = ComposerDraft::new(enter.typed_after, early_images);
+                let draft = ComposerDraft::new(enter.typed_after, images);
                 self.restore_session_draft(stored.id, draft, window, cx);
             }
         }
@@ -3269,20 +3490,29 @@ impl AgentsWindow {
             .read(cx)
             .entry(id)
             .map(|stored| stored.directory.clone());
-        let images = self.early_images.entry(id).or_default();
-        let written = written_attachments(attachments, images, directory.as_deref());
+        let stored_draft = self
+            .store
+            .read(cx)
+            .entry(id)
+            .and_then(|stored| stored.draft.clone())
+            .unwrap_or_default();
+        let written = {
+            let early = self
+                .early_drafts
+                .entry(id)
+                .or_insert_with(|| ComposerDraft::from(stored_draft));
+            written_attachments(attachments, &mut early.images, directory.as_deref())
+        };
         if written.is_empty() {
             return;
         }
         if self.session_without_composer(window) == Some(id) {
             self.write_ahead(|draft| append_written(draft, &written), window, cx);
-        } else {
-            self.store.update(cx, |store, cx| {
-                let draft = store.entry(id).and_then(|stored| stored.draft.clone());
-                let mut draft = draft.unwrap_or_default();
-                append_written(&mut draft, &written);
-                store.set_draft(id, draft, cx);
-            });
+        } else if let Some(early) = self.early_drafts.get_mut(&id) {
+            append_written(&mut early.text, &written);
+            let draft = early.text_without_images();
+            self.store
+                .update(cx, |store, cx| store.set_draft(id, draft, cx));
         }
     }
 
@@ -3360,6 +3590,11 @@ impl AgentsWindow {
         };
         if let Some(enter) = &mut self.early_enter {
             write(&mut enter.typed_after);
+        } else if let Some(early) = self.early_drafts.get_mut(&id) {
+            write(&mut early.text);
+            let draft = early.text_without_images();
+            self.store
+                .update(cx, |store, cx| store.set_draft(id, draft, cx));
         } else {
             self.store.update(cx, |store, cx| {
                 let draft = store.entry(id).and_then(|stored| stored.draft.clone());
@@ -3384,13 +3619,20 @@ impl AgentsWindow {
         if let Some(enter) = self.early_enter.take()
             && !enter.typed_after.is_empty()
         {
-            self.store.update(cx, |store, cx| {
-                let draft = store
-                    .entry(enter.id)
-                    .and_then(|stored| stored.draft.clone());
-                let draft = draft.unwrap_or_default();
-                store.set_draft(enter.id, format!("{draft}\n{}", enter.typed_after), cx);
-            });
+            if let Some(early) = self.early_drafts.get_mut(&enter.id) {
+                early.text = format!("{}\n{}", early.text, enter.typed_after);
+                let draft = early.text_without_images();
+                self.store
+                    .update(cx, |store, cx| store.set_draft(enter.id, draft, cx));
+            } else {
+                self.store.update(cx, |store, cx| {
+                    let draft = store
+                        .entry(enter.id)
+                        .and_then(|stored| stored.draft.clone());
+                    let draft = draft.unwrap_or_default();
+                    store.set_draft(enter.id, format!("{draft}\n{}", enter.typed_after), cx);
+                });
+            }
         }
     }
 
@@ -3523,7 +3765,8 @@ impl AgentsWindow {
             previous_focus,
             switcher: switcher.clone(),
         });
-        self.show_session(switcher.read(cx).selected_session(), cx);
+        let selected = switcher.read(cx).selected_session();
+        self.preview_session(selected, window, cx);
     }
 
     fn handle_session_switcher_event(
@@ -3534,13 +3777,13 @@ impl AgentsWindow {
         cx: &mut Context<Self>,
     ) {
         match event {
-            SessionSwitcherEvent::Preview(id) => self.show_session(Some(*id), cx),
+            SessionSwitcherEvent::Preview(id) => self.preview_session(Some(*id), window, cx),
             SessionSwitcherEvent::Confirmed(id) => self.activate_session(Some(*id), window, cx),
             SessionSwitcherEvent::Dismissed => {
                 let Some(open) = self.session_switcher.take() else {
                     return;
                 };
-                self.show_session(open.previous_session, cx);
+                self.show_session(open.previous_session, true, window, cx);
                 if let Some(id) = open.previous_session {
                     self.load_session(id, window, cx);
                 }
@@ -3605,10 +3848,14 @@ impl AgentsWindow {
         let Some(id) = order.get(next).copied() else {
             return;
         };
-        self.forget_unstarted_session(id, cx);
         let previous = self.content_on_screen();
+        let kept = self.forget_unstarted_session(id, cx);
         self.visit_session(Some(id), window, cx);
-        if self.session(id).is_none() {
+        let missing = self.session(id).is_none();
+        let hibernated = self
+            .session(id)
+            .is_some_and(|session| session.thread.read(cx).is_hibernated());
+        if missing || hibernated {
             // Held down, the key passes many sessions, and their agents need not start.
             let task = cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(STEP_LOAD_DELAY).await;
@@ -3620,7 +3867,9 @@ impl AgentsWindow {
                 waits_for_rest: true,
                 _task: task,
             });
-            self.hold_content_of(previous, STEP_LOAD_DELAY + CONTENT_HOLD, cx);
+            if missing {
+                self.hold_content_of(previous, kept, STEP_LOAD_DELAY + CONTENT_HOLD, cx);
+            }
         }
     }
 
@@ -4286,6 +4535,7 @@ impl AgentsWindow {
             activity.remove_session(activity_id)
         });
         self.watch_usage_of_live_sessions(cx);
+        self.schedule_hibernation(cx);
         Some(session)
     }
 
@@ -4321,7 +4571,7 @@ impl AgentsWindow {
         }
         if self.active_session == Some(id) {
             if self.sidebar.focus_handle(cx).contains_focused(window, cx) {
-                self.show_session(next, cx);
+                self.show_session(next, true, window, cx);
             } else {
                 self.activate_session(next, window, cx);
             }
@@ -4855,18 +5105,21 @@ impl AgentsWindow {
                 let Some(id) = this.session_of(thread) else {
                     return;
                 };
+                this.note_session_worked(id, cx);
+                if thread.read(cx).status == ThreadStatus::Idle {
+                    this.schedule_hibernation(cx);
+                }
                 match event {
                     ThreadEvent::SpawnSession { prompt, title } => {
                         this.spawn_session(id, prompt.clone(), title.clone(), window, cx);
                         return;
                     }
-                    ThreadEvent::NewEntry | ThreadEvent::EntryUpdated(_) => {
+                    ThreadEvent::NewEntry(row) | ThreadEvent::EntryUpdated(row) => {
                         let entries = thread.read(cx).shown_entries();
-                        let entry = match event {
-                            ThreadEvent::EntryUpdated(row) => entries.get(*row),
-                            _ => entries.last(),
-                        };
-                        if entry.is_some_and(thread::ThreadEntry::may_have_run_a_command) {
+                        if entries
+                            .get(*row)
+                            .is_some_and(thread::ThreadEntry::may_have_run_a_command)
+                        {
                             this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                         }
                         return;
@@ -4975,12 +5228,15 @@ impl AgentsWindow {
                 let mut changed_files = thread.read(cx).changed_file_count();
                 let mut has_loaded_changes = false;
                 move |this, thread, cx| {
-                    if let Some(id) = this.session_of(&thread) {
+                    let id = this.session_of(&thread);
+                    if let Some(id) = id {
                         this.sync_changed_session(id, cx);
                     }
                     let previous = changed_files;
                     changed_files = thread.read(cx).changed_file_count();
-                    if changed_files != previous {
+                    if changed_files != previous
+                        && id.is_some_and(|id| this.active_session == Some(id))
+                    {
                         cx.notify();
                     }
                     let status = &thread.read(cx).status;
@@ -4991,14 +5247,15 @@ impl AgentsWindow {
                     }
                     if !status.is_running()
                         && std::mem::take(&mut has_loaded_changes)
-                        && let Some(id) = this.session_of(&thread)
+                        && let Some(id) = id
                     {
                         this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                     }
                 }
             }),
-            cx.subscribe(&composer, |this, _, event: &EditorEvent, cx| {
+            cx.subscribe(&composer, move |this, _, event: &EditorEvent, cx| {
                 if matches!(event, EditorEvent::BufferEdited) {
+                    this.note_session_worked(id, cx);
                     this.schedule_state_save(cx);
                 }
             }),
@@ -5028,6 +5285,7 @@ impl AgentsWindow {
                 branch: new_session.branch,
                 worktree,
                 history,
+                last_worked: cx.background_executor().now(),
                 thread,
                 view,
                 model: None,
@@ -5041,6 +5299,7 @@ impl AgentsWindow {
         );
         self.follow_turn(id, cx);
         self.watch_usage_of_live_sessions(cx);
+        self.schedule_hibernation(cx);
     }
 
     fn read_checkout(&mut self, id: ThreadId, min_age: Duration, cx: &mut Context<Self>) {

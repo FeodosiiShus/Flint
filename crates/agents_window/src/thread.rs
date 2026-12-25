@@ -1,13 +1,13 @@
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash as _, Hasher as _},
-    ops::Range,
+    ops::{Deref, Range},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -60,7 +60,7 @@ use activity::{
     Generated, Loading, MidTurnMessages, RunningTurn, SentMessage, estimated_argument_tokens,
     estimated_tokens,
 };
-pub use agent_image::AgentImage;
+pub use agent_image::{AgentImage, decode_picture};
 use child_sessions::ChildSessions;
 use mentions::MentionDelivery;
 use message_queue::{MessageQueue, UserMessage};
@@ -204,7 +204,8 @@ pub struct ToolEntry {
     pub status: ToolCallStatus,
     pub paths: Vec<PathBuf>,
     pub diffs: Vec<ComputedDiff>,
-    pub output: Option<SharedString>,
+    /// What the agent printed, assembled only when read.
+    pub output: Option<ToolOutput>,
     /// The agent's own result data. omp's `task` tool reports its subagents
     /// here while they run.
     pub raw_output: Option<Value>,
@@ -214,6 +215,8 @@ pub struct ToolEntry {
     pub tool_name: Option<SharedString>,
     /// Why a failed tool did not do its work, when it did not simply go wrong.
     pub failure: Option<ToolFailure>,
+    /// Whether the tool goes on without a turn, as a command the agent runs in the background.
+    pub background: bool,
     /// The line of the file the tool is about, counted from 1.
     pub line: Option<u32>,
     /// The pictures it returned.
@@ -226,7 +229,6 @@ pub struct ToolEntry {
 #[derive(Default)]
 pub struct ToolReadings {
     readings: RefCell<Vec<(TypeId, Rc<dyn Any>)>>,
-    streamed_output: RefCell<PrintedText>,
 }
 
 impl std::fmt::Debug for ToolReadings {
@@ -259,8 +261,153 @@ pub enum ToolFailure {
     Denied,
 }
 
+/// A tool's output as the agent streams it: pieces are appended to the printed text once and
+/// only assembled into a string when something reads it.
+pub struct ToolOutput {
+    printed: PrintedText,
+    shared: OnceCell<Option<SharedString>>,
+    #[cfg(test)]
+    assemblies: std::cell::Cell<u64>,
+}
+
+impl ToolOutput {
+    fn replace(&mut self, text: &str) {
+        self.printed.clear();
+        self.printed.push(text);
+        self.printed.keep_last(MAX_TOOL_OUTPUT_BYTES);
+        self.shared = OnceCell::new();
+    }
+
+    fn append(&mut self, delta: &str) {
+        if self.printed.as_str().is_empty()
+            && let Some(output) = self.shared.take().flatten()
+        {
+            self.printed.push(&output);
+        }
+        self.shared = OnceCell::new();
+        self.printed.push(delta);
+        let max = MAX_TOOL_OUTPUT_BYTES;
+        if self.printed.current_line_len() >= max || self.printed.len() > max + max / 2 {
+            self.printed.keep_last(max);
+        }
+    }
+
+    /// The output as it is shown, assembled at most once until it changes.
+    pub fn as_ref(&self) -> Option<&SharedString> {
+        self.shared
+            .get_or_init(|| {
+                #[cfg(test)]
+                self.assemblies.set(self.assemblies.get() + 1);
+                let text = self.printed.last(MAX_TOOL_OUTPUT_BYTES);
+                (!text.trim().is_empty()).then(|| SharedString::from(text))
+            })
+            .as_ref()
+    }
+
+    /// The output as it is shown, or `None` until it has anything to show.
+    pub fn as_deref(&self) -> Option<&str> {
+        self.as_ref().map(SharedString::as_str)
+    }
+
+    /// The output as it is shown, taken out of the tool.
+    pub fn into_shared(self) -> Option<SharedString> {
+        match self.shared.into_inner() {
+            Some(output) => output,
+            None => {
+                let text = self.printed.last(MAX_TOOL_OUTPUT_BYTES);
+                (!text.trim().is_empty()).then(|| SharedString::from(text))
+            }
+        }
+    }
+
+    fn is_empty_state(&self) -> bool {
+        self.printed.is_empty_state() && self.shared.get().is_none_or(Option::is_none)
+    }
+
+    #[cfg(test)]
+    pub(super) fn assemblies(&self) -> u64 {
+        self.assemblies.get()
+    }
+}
+
+impl Default for ToolOutput {
+    fn default() -> Self {
+        Self {
+            printed: PrintedText::default(),
+            shared: OnceCell::new(),
+            #[cfg(test)]
+            assemblies: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl Clone for ToolOutput {
+    fn clone(&self) -> Self {
+        let mut cloned = Self::default();
+        cloned.shared = OnceCell::from(
+            self.shared
+                .get()
+                .cloned()
+                .unwrap_or_else(|| self.as_ref().cloned()),
+        );
+        cloned
+    }
+}
+
+impl PartialEq for ToolOutput {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_ref() == other.as_ref()
+    }
+}
+
+impl std::fmt::Debug for ToolOutput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.as_ref(), formatter)
+    }
+}
+
+impl std::fmt::Display for ToolOutput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_deref().unwrap_or_default())
+    }
+}
+
+impl Deref for ToolOutput {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_deref().unwrap_or_default()
+    }
+}
+
+impl From<SharedString> for ToolOutput {
+    fn from(text: SharedString) -> Self {
+        Self {
+            shared: OnceCell::from(Some(text)),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<String> for ToolOutput {
+    fn from(text: String) -> Self {
+        Self::from(SharedString::from(text))
+    }
+}
+
+impl From<&str> for ToolOutput {
+    fn from(text: &str) -> Self {
+        Self::from(SharedString::from(text))
+    }
+}
+
+impl From<ToolOutput> for SharedString {
+    fn from(output: ToolOutput) -> Self {
+        output.into_shared().unwrap_or_default()
+    }
+}
+
 impl ToolEntry {
-    /// What `read` makes of the tool, worked out once until the tool changes.
     pub fn reading<Reading: 'static, Read: Fn(&Self) -> Reading + 'static>(
         &self,
         read: Read,
@@ -285,9 +432,7 @@ impl ToolEntry {
     }
 
     fn forget_readings(&mut self) {
-        let streamed = std::mem::take(&mut *self.readings.streamed_output.borrow_mut());
         self.readings = ToolReadings::default();
-        *self.readings.streamed_output.borrow_mut() = streamed;
     }
 
     /// Whether `text` is not output but tells the model that the user turned the tool down.
@@ -297,28 +442,36 @@ impl ToolEntry {
         refusal.is_some()
     }
 
+    fn note_background_notice(&mut self, text: &str) -> bool {
+        if claude::background_notice(text) {
+            self.background = true;
+            true
+        } else {
+            false
+        }
+    }
+
     fn replace_streamed_output(&mut self, text: &str) {
-        if self.note_refusal(text) {
+        if self.note_background_notice(text) || self.note_refusal(text) {
             return;
         }
-        let mut buffer = self.readings.streamed_output.borrow_mut();
-        buffer.clear();
-        buffer.push(text);
-        self.output = kept_output(&mut buffer);
+        let mut output = self.output.take().unwrap_or_default();
+        output.replace(text);
+        self.output = (!output.is_empty_state()).then_some(output);
     }
 
     fn append_streamed_output(&mut self, delta: &str) {
-        if delta.is_empty() || self.note_refusal(delta) {
+        if delta.is_empty() || self.note_background_notice(delta) || self.note_refusal(delta) {
             return;
         }
-        let mut buffer = self.readings.streamed_output.borrow_mut();
-        if buffer.as_str().is_empty()
-            && let Some(output) = &self.output
-        {
-            buffer.push(output);
+        let is_empty = {
+            let output = self.output.get_or_insert_with(ToolOutput::default);
+            output.append(delta);
+            output.is_empty_state()
+        };
+        if is_empty {
+            self.output = None;
         }
-        buffer.push(delta);
-        self.output = kept_output(&mut buffer);
     }
 
     pub fn subagents(&self) -> Vec<Subagent> {
@@ -342,10 +495,12 @@ impl ToolEntry {
 
     /// Returns whether the tool was open.
     fn cancel_if_open(&mut self) -> bool {
-        let is_open = matches!(
-            self.status,
-            ToolCallStatus::Pending | ToolCallStatus::InProgress
-        );
+        // Agents report a command as completed once it is in the background.
+        let is_open = std::mem::take(&mut self.background)
+            || matches!(
+                self.status,
+                ToolCallStatus::Pending | ToolCallStatus::InProgress
+            );
         if is_open {
             self.status = ToolCallStatus::Failed;
             self.failure = self.failure.or(Some(ToolFailure::Cancelled));
@@ -1019,10 +1174,10 @@ pub(crate) fn folder_is_gone(directory: &Path) -> String {
 /// told here; `cx.notify` tells of everything else, such as the status.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ThreadEvent {
-    /// An entry was added at the end of [`AgentThread::entries`]; told once for
-    /// each. All changes of one batch are made by then, so a listener counts
-    /// the entries it was told of instead of asking for their number.
-    NewEntry,
+    /// The entry at this index was added at the end of [`AgentThread::entries`];
+    /// told once for each. All changes of one batch are made by then, so more
+    /// entries can follow it already.
+    NewEntry(usize),
     /// The entry at this index changed, or what the thread shows with it: its
     /// tool's permission, its subagent. An answer's markdown tells itself when
     /// it shows more of the entry's text.
@@ -1391,6 +1546,7 @@ const LIVE_RATE_MIN_TOKENS: f64 = 1.;
 pub(in crate::thread) struct TranscriptState {
     entries: Vec<ThreadEntry>,
     user_images: HashMap<usize, Vec<Arc<Image>>>,
+    user_image_numbers: HashMap<usize, Vec<usize>>,
     answer_images: HashMap<usize, Vec<AgentImage>>,
     message_speeds: HashMap<usize, MeasuredMessage>,
     plan: Vec<PlanItem>,
@@ -1479,6 +1635,8 @@ struct SourceExcerpt {
     /// The index of the edit that sent it.
     edit: usize,
     combined: Option<ComputedDiff>,
+    /// `combined`'s or the edit's file as Claude Code shows it, once it was asked for.
+    shown: Option<Option<Arc<FileDiff>>>,
 }
 
 /// A message on its way into the running turn, which shows already.
@@ -1504,6 +1662,7 @@ struct PendingChoice {
     /// The last value the agent is known to run, to return to when it
     /// refuses this one.
     previous: SharedString,
+    previous_picked: Option<SharedString>,
     /// The agent has taken a newer value for the option, so the answer to
     /// this one no longer changes what is chosen.
     superseded: bool,
@@ -1622,8 +1781,8 @@ pub struct AgentThread {
     picked_model: Option<SharedString>,
     /// Which of the agent's messages the last thought chunk belonged to.
     thought_message_id: Option<String>,
-    /// Whether the last message was `/model`, which makes the change that follows the user's.
-    sent_model_command: bool,
+    /// What the last message gave to `/model`, which makes the change that follows the user's.
+    sent_model_command: Option<String>,
     queue: MessageQueue,
     /// What waited in the session the thread left last, until its owner stores it.
     left_messages: Vec<UserMessage>,
@@ -1647,6 +1806,8 @@ pub struct AgentThread {
     options_have_changed: bool,
     kiro: Option<kiro::KiroState>,
     connection: Option<Rc<AcpConnection>>,
+    hibernated: bool,
+    reattaching: bool,
     session_id: Option<schema::SessionId>,
     language_registry: Option<Arc<LanguageRegistry>>,
     fs: Option<Arc<dyn Fs>>,
@@ -1858,7 +2019,7 @@ impl AgentThread {
             lost_prompt: None,
             picked_model: None,
             thought_message_id: None,
-            sent_model_command: false,
+            sent_model_command: None,
             queue: MessageQueue::default(),
             left_messages: Vec::new(),
             cut_off_at: None,
@@ -1881,6 +2042,8 @@ impl AgentThread {
                 )))
             }),
             connection: None,
+            hibernated: false,
+            reattaching: false,
             session_id: None,
             language_registry,
             fs: workspace::AppState::try_global(cx).map(|app_state| app_state.fs.clone()),
@@ -2136,7 +2299,9 @@ impl AgentThread {
         if text.is_empty() {
             return;
         }
-        if self.run_kiro_command(&text, cx) || self.run_omp_local_command(&text, cx) {
+        if self.runs_command_itself(&text)
+            && (self.run_kiro_command(&text, cx) || self.run_omp_local_command(&text, cx))
+        {
             // A command that sends a message takes the images along.
             if !std::mem::take(&mut self.pending_images).is_empty() {
                 self.push_notice(
@@ -2145,6 +2310,9 @@ impl AgentThread {
                 );
             }
             return;
+        }
+        if self.hibernated {
+            self.wake(cx);
         }
         let refused = self.refuse_message_request(&text, cx);
         if self.harness == Harness::Omp {
@@ -2190,6 +2358,37 @@ impl AgentThread {
 
     pub fn awaits_answer(&self) -> bool {
         self.permissions.is_empty() && !self.elicitations.is_empty()
+    }
+
+    /// Whether a command or subagent runs on in the background without a turn.
+    pub fn has_background_work(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| matches!(entry, ThreadEntry::Tool(tool) if tool.background))
+            || self.children.any_running()
+            || self.has_unfinished_subagents()
+    }
+
+    /// What the background work is called, such as the command that runs on.
+    pub fn background_work_label(&self) -> Option<SharedString> {
+        self.entries.iter().find_map(|entry| match entry {
+            ThreadEntry::Tool(tool) if tool.background => Some(match self.harness {
+                Harness::Omp => {
+                    omp::tool_view(tool).map_or_else(|| tool.title.clone(), |view| view.label)
+                }
+                Harness::ClaudeCode | Harness::Codex | Harness::KiroCli => tool.title.clone(),
+            }),
+            _ => None,
+        })
+    }
+
+    /// Whether a turn the agent keeps open waits only on background work.
+    pub fn is_waiting_for_background(&self) -> bool {
+        self.harness == Harness::Omp
+            && self.turn.is_some()
+            && !self.is_stopping()
+            && self.has_background_work()
+            && matches!(self.entries.last(), Some(ThreadEntry::Assistant { .. }))
     }
 
     pub fn last_turn_failed(&self) -> bool {
@@ -2386,6 +2585,7 @@ impl AgentThread {
         else {
             return;
         };
+        self.cut_off_at = None;
         self.last_turn_failed = false;
         let mut turn = RunningTurn::new(self.cost.as_ref(), MidTurnMessages::Join);
         turn.message = Some(message.clone());
@@ -2481,6 +2681,13 @@ impl AgentThread {
         let Some(mut turn) = self.turn.take() else {
             return;
         };
+        if let Some(asked) = self.sent_model_command.take()
+            && let Some(model) = self.current_model_if_called(&asked)
+            && self.picked_model.as_ref() != Some(&model)
+        {
+            self.picked_model = Some(model);
+            self.options_have_changed = true;
+        }
         let failed = response.is_err();
         self.followed_changes.fall_behind();
         self.last_turn_failed = failed;
@@ -2498,7 +2705,24 @@ impl AgentThread {
             Err(_) => true,
         };
         if ended_early {
-            self.cancel_open_tools();
+            self.cancel_open_tools_of_turn();
+        } else {
+            self.entries.update_each(|entry| match entry {
+                // The other agents say themselves what goes on in the background.
+                ThreadEntry::Tool(tool)
+                    if matches!(self.harness, Harness::Codex | Harness::ClaudeCode)
+                        && tool.kind == ToolKind::Execute
+                        && !tool.background
+                        && matches!(
+                            tool.status,
+                            ToolCallStatus::Pending | ToolCallStatus::InProgress
+                        ) =>
+                {
+                    tool.background = true;
+                    true
+                }
+                _ => false,
+            });
         }
         if was_cancelled {
             let children = self.children.cancel_open_tools();
@@ -2893,16 +3117,26 @@ impl AgentThread {
     }
 
     pub fn set_option(&mut self, option_id: &str, value: SharedString, cx: &mut Context<Self>) {
-        // Also when it is the one the agent changed to by itself, which is nothing to tell it.
-        if self.is_model_option(option_id) && self.picked_model.as_ref() != Some(&value) {
-            self.picked_model = Some(value.clone());
-            self.options_have_changed = true;
-            cx.notify();
-        }
-        if let Some(change) = self.change_option(option_id, value, None, cx) {
+        if let Some(change) = self.change_option(option_id, value.clone(), None, cx) {
             change.detach();
             self.auto_approve(cx);
             self.note_later_approval_mode();
+            return;
+        }
+        if !self.is_model_option(option_id) {
+            return;
+        }
+        let previous = self.choose(option_id, value.clone());
+        let mut changed = previous.is_some_and(|previous| previous != value);
+        // Also when it is the one the agent changed to by itself, which is nothing to tell it.
+        if self.picked_model.as_ref() != Some(&value) {
+            self.picked_model = Some(value);
+            self.options_have_changed = true;
+            changed = true;
+        }
+        if changed {
+            self.options_have_changed = true;
+            cx.notify();
         }
     }
 
@@ -2947,6 +3181,19 @@ impl AgentThread {
         }))
     }
 
+    /// The model in use, if it is the one that `/model` was sent with.
+    fn current_model_if_called(&self, asked: &str) -> Option<SharedString> {
+        let option = self.option(OptionCategory::Model)?;
+        let asked = asked.to_lowercase();
+        let is_asked = |name: &str| name.to_lowercase().contains(&asked);
+        let is_called = is_asked(&option.current)
+            || option
+                .choices
+                .iter()
+                .any(|choice| choice.value == option.current && is_asked(&choice.name));
+        is_called.then(|| option.current.clone())
+    }
+
     fn begin_option_change(
         &mut self,
         option_id: &str,
@@ -2959,7 +3206,8 @@ impl AgentThread {
         let option_id = option.id.clone();
         let request = self.option_request(option.source, option_id.clone(), value.clone())?;
         let previous = self.choose(&option_id, value.clone())?;
-        self.sent_model_command = false;
+        let previous_picked = self.picked_model.clone();
+        self.sent_model_command = None;
         if self.is_model_option(&option_id) {
             self.picked_model = Some(value.clone());
         }
@@ -2969,6 +3217,7 @@ impl AgentThread {
             option_id,
             value,
             previous,
+            previous_picked,
             superseded: false,
         });
         Some((self.option_changes, request))
@@ -3077,11 +3326,14 @@ impl AgentThread {
                     .iter_mut()
                     .find(|newer| newer.change > change && newer.option_id == choice.option_id)
                 {
-                    Some(newer) => newer.previous = choice.previous,
+                    Some(newer) => {
+                        newer.previous = choice.previous;
+                        newer.previous_picked = choice.previous_picked;
+                    }
                     None => {
                         if !choice.superseded {
                             if self.is_model_option(&choice.option_id) {
-                                self.picked_model = Some(choice.previous.clone());
+                                self.picked_model = choice.previous_picked;
                             }
                             self.choose(&choice.option_id, choice.previous);
                         }
@@ -3208,6 +3460,8 @@ impl AgentThread {
             self.queue.pause_for_agent();
         }
         self.loading = None;
+        self.reattaching = false;
+        self.hibernated = false;
         self.status = ThreadStatus::Failed(message.into());
         cx.emit(ThreadEvent::StatusChanged);
         cx.notify();
@@ -3289,6 +3543,14 @@ impl AgentThread {
         self.stored_tail.as_deref().unwrap_or(&self.entries)
     }
 
+    /// The pictures sent with the entry at `index`.
+    pub(crate) fn shown_images(&self, index: usize) -> Option<&[Arc<Image>]> {
+        if self.stored_tail.is_some() {
+            return None;
+        }
+        self.entries.user_images(index)
+    }
+
     pub(crate) fn rows_with_subagents(&self) -> Vec<usize> {
         match &self.stored_tail {
             Some(tail) => tail
@@ -3361,6 +3623,9 @@ impl AgentThread {
     fn handle_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
         match event {
             AgentEvent::Update(mut notification) => {
+                if self.reattaching && repeats_conversation(&notification.update) {
+                    return;
+                }
                 match &mut notification.update {
                     SessionUpdate::ToolCall(call) => self.fill_in_paths(&mut call.content),
                     SessionUpdate::ToolCallUpdate(update) => {
@@ -3511,6 +3776,9 @@ impl AgentThread {
     fn apply_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
         match update {
             SessionUpdate::AgentMessageChunk(chunk) => {
+                if self.turn.as_ref().is_some_and(|turn| turn.silent) {
+                    return;
+                }
                 if self.kiro.is_some()
                     && let Some(subtask_id) = kiro::tool_subtask_id(chunk.meta.as_ref())
                 {
@@ -3547,6 +3815,9 @@ impl AgentThread {
                 }
             }
             SessionUpdate::AgentThoughtChunk(chunk) => {
+                if self.turn.as_ref().is_some_and(|turn| turn.silent) {
+                    return;
+                }
                 if self.kiro.is_some()
                     && let Some(subtask_id) = kiro::tool_subtask_id(chunk.meta.as_ref())
                 {
@@ -3732,8 +4003,11 @@ impl AgentThread {
                 let before = model(self);
                 self.replace_config_options(&update.config_options);
                 let after = model(self);
-                if self.sent_model_command && before != after {
+                if let Some(asked) = &self.sent_model_command
+                    && (before != after || self.current_model_if_called(asked).is_some())
+                {
                     self.picked_model = after;
+                    self.sent_model_command = None;
                 }
                 self.auto_approve(cx);
                 cx.notify();
@@ -4071,20 +4345,30 @@ impl AgentThread {
         }
         let goes_on = self.stopped_on_restore.remove(id.as_str());
         if let Some(tool) = self.entries.tool_mut(&id) {
-            let changed_files = !tool.diffs.is_empty();
+            let before_status = tool.status;
             if goes_on && tool.failure == Some(ToolFailure::Cancelled) {
                 tool.failure = None;
                 if update.fields.status.is_none() {
                     tool.status = ToolCallStatus::InProgress;
                 }
             }
-            update_tool(tool, update);
-            self.changed_files_are_stale |= changed_files || !tool.diffs.is_empty();
+            let raw_changed = update_tool(tool, update);
+            let files_may_change =
+                update.fields.content.is_some() || tool.status != before_status || raw_changed;
+            self.changed_files_are_stale |= files_may_change;
             self.followed_changes.fall_behind();
         }
         if self.harness == Harness::Omp
             && let Some(raw_output) = &update.fields.raw_output
         {
+            let running = omp::async_running(raw_output);
+            if self
+                .tool(&id)
+                .is_some_and(|tool| tool.background != running)
+                && let Some(tool) = self.entries.tool_mut(&id)
+            {
+                tool.background = running;
+            }
             self.settle_waited_subagents(raw_output);
         }
     }
@@ -4134,6 +4418,11 @@ impl AgentThread {
 
     pub fn changed_file_count(&self) -> usize {
         self.changed_files.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn command_change_count(&self) -> usize {
+        self.command_changes.files.len()
     }
 
     pub(crate) fn uncommitted_files(&self) -> Vec<UncommittedFile> {
@@ -4304,10 +4593,17 @@ impl AgentThread {
             edits.insert(position.map_or(0, |position| position + 1), &change.diff);
             *writes += change.writes;
         }
-        let covered = command_changes
+        let covered = self
+            .command_changes
+            .covered
             .iter()
-            .flat_map(|change| &change.covers)
-            .map(Arc::as_ptr)
+            .map(Weak::as_ptr)
+            .chain(
+                command_changes
+                    .iter()
+                    .flat_map(|change| &change.covers)
+                    .map(Arc::as_ptr),
+            )
             .collect::<HashSet<_>>();
         for (edits, _) in &mut files {
             edits.retain(|edit| !covered.contains(&Arc::as_ptr(&edit.file)));
@@ -4353,25 +4649,29 @@ impl AgentThread {
                     return Some((ComputedDiff::clone(diff), source));
                 }
                 if !are_whole_files(&edits) {
-                    let combined = combined_excerpts(&edits, continued.map(|(_, known)| *known));
-                    let is_as_before = combined.iter().all(|(edit, file)| {
-                        let file = file.as_ref().or_else(|| Some(&edits.get(*edit)?.file));
-                        file.is_some_and(|file| file.old_text.as_ref() == Some(&file.new_text))
+                    let combined =
+                        combined_excerpt_results(&edits, continued.map(|(_, known)| *known));
+                    let is_as_before = combined.iter().all(|excerpt| {
+                        excerpt.file.old_text.as_ref() == Some(&excerpt.file.new_text)
                     });
                     if is_as_before {
                         return None;
                     }
                     let mut excerpts = Vec::new();
-                    for (edit, file) in combined {
-                        let Some(file) = file else {
+                    for excerpt in combined {
+                        let edit = excerpt.edit;
+                        let shown = excerpt.shown.into_inner();
+                        if !excerpt.is_combined {
                             excerpts.push(ComputedDiff::clone(edits.get(edit)?));
                             source.excerpts.push(SourceExcerpt {
                                 edit,
                                 combined: None,
+                                shown,
                             });
                             continue;
-                        };
-                        let excerpt = known
+                        }
+                        let file = excerpt.file;
+                        let computed = known
                             .and_then(|(_, source)| {
                                 source
                                     .excerpts
@@ -4381,14 +4681,15 @@ impl AgentThread {
                             })
                             .cloned()
                             .unwrap_or_else(|| ComputedDiff::deferred(Arc::unwrap_or_clone(file)));
-                        if excerpt.state == DiffState::Pending {
-                            pending.push(excerpt.clone());
+                        if computed.state == DiffState::Pending {
+                            pending.push(computed.clone());
                         }
                         source.excerpts.push(SourceExcerpt {
                             edit,
-                            combined: Some(excerpt.clone()),
+                            combined: Some(computed.clone()),
+                            shown,
                         });
-                        excerpts.push(excerpt);
+                        excerpts.push(computed);
                     }
                     let joined = match excerpts.as_slice() {
                         [only] => only.clone(),
@@ -4613,6 +4914,36 @@ fn live_token_rate(generating: Duration, tokens: f64) -> Option<f64> {
         .then(|| tokens / generating.as_secs_f64())
 }
 
+/// Whether the call is a command for the background. A subagent there has a row of its own.
+fn starts_in_background(kind: ToolKind, raw_input: Option<&Value>) -> bool {
+    kind == ToolKind::Execute
+        && raw_input
+            .and_then(|input| input.get("run_in_background"))
+            .and_then(Value::as_bool)
+            == Some(true)
+}
+
+fn repeats_conversation(update: &SessionUpdate) -> bool {
+    match update {
+        SessionUpdate::UserMessageChunk(_)
+        | SessionUpdate::AgentMessageChunk(_)
+        | SessionUpdate::AgentThoughtChunk(_)
+        | SessionUpdate::ToolCall(_)
+        | SessionUpdate::ToolCallUpdate(_)
+        | SessionUpdate::Plan(_)
+        | SessionUpdate::PlanRemoved(_)
+        | SessionUpdate::SubagentUpdate(_)
+        | SessionUpdate::SessionMessage(_) => true,
+        SessionUpdate::AvailableCommandsUpdate(_)
+        | SessionUpdate::CurrentModeUpdate(_)
+        | SessionUpdate::ConfigOptionUpdate(_)
+        | SessionUpdate::SessionInfoUpdate(_)
+        | SessionUpdate::UsageUpdate(_)
+        | SessionUpdate::Notice(_) => false,
+        _ => false,
+    }
+}
+
 fn text_of(content: &ContentBlock) -> Option<String> {
     match content {
         ContentBlock::Text(text) => Some(text.text.clone()),
@@ -4661,6 +4992,11 @@ fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> 
             .map(|tool| tool.images.as_slice())
             .unwrap_or_default(),
     );
+    let background = starts_in_background(tool_call.kind, tool_call.raw_input.as_ref())
+        || tool_call
+            .raw_output
+            .as_ref()
+            .is_some_and(omp::async_running);
     let mut tool = ToolEntry {
         id: tool_call.tool_call_id.0.to_string().into(),
         title: tool_call.title.into(),
@@ -4678,6 +5014,7 @@ fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> 
         raw_input: tool_call.raw_input,
         tool_name,
         failure: tool_failure(tool_call.status, tool_call.meta.as_ref()),
+        background,
         images,
         readings: ToolReadings::default(),
     };
@@ -4706,14 +5043,16 @@ fn new_tool(update: &schema::ToolCallUpdate) -> ToolEntry {
         raw_input: None,
         tool_name: None,
         failure: None,
+        background: false,
         line: None,
         images: Vec::new(),
         readings: ToolReadings::default(),
     }
 }
 
-fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
+fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) -> bool {
     let fields = &update.fields;
+    let mut raw_changed = false;
     if let Some(title) = &fields.title {
         tool.title = title.clone().into();
     }
@@ -4751,11 +5090,24 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
             tool.replace_streamed_output("");
         }
     }
-    if let Some(raw_output) = &fields.raw_output {
+    if let Some(raw_output) = &fields.raw_output
+        && tool.raw_output.as_ref() != Some(raw_output)
+    {
         tool.raw_output = Some(raw_output.clone());
+        raw_changed = true;
     }
-    if let Some(raw_input) = &fields.raw_input {
+    if let Some(raw_input) = &fields.raw_input
+        && tool.raw_input.as_ref() != Some(raw_input)
+    {
         tool.raw_input = Some(raw_input.clone());
+        raw_changed = true;
+    }
+    if starts_in_background(tool.kind, fields.raw_input.as_ref()) {
+        tool.background = true;
+    }
+    if tool.status == ToolCallStatus::Failed {
+        // It was refused, or ended before it got there.
+        tool.background = false;
     }
     if let Some(name) = tool_name_of(fields.name.as_deref(), update.meta.as_ref()) {
         tool.tool_name = Some(name);
@@ -4766,6 +5118,7 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
     }
     add_written_file(tool);
     tool.name_failed_edit();
+    raw_changed
 }
 
 fn add_written_file(tool: &mut ToolEntry) {
@@ -4796,15 +5149,32 @@ fn apply_tool_output_meta(tool: &mut ToolEntry, meta: Option<&schema::Meta>) {
     if let Some(delta) = data("mcp_output_delta") {
         tool.append_streamed_output(delta);
     }
+    if let Some(exit) = meta.get("terminal_exit") {
+        let was_in_background = tool.background;
+        if !tool.raw_output.as_ref().is_some_and(omp::async_running) {
+            tool.background = false;
+        }
+        if !was_in_background || tool.background {
+            // Agents give the status of a command that ran in the turn themselves.
+            return;
+        }
+        let code_failed = exit
+            .get("exit_code")
+            .and_then(Value::as_i64)
+            .is_some_and(|code| code != 0);
+        let signalled = exit.get("signal").is_some_and(|signal| !signal.is_null());
+        let output_failed = tool
+            .output
+            .as_deref()
+            .is_some_and(|output| claude::exit_failure(output).is_some());
+        if (code_failed || signalled || output_failed) && tool.status != ToolCallStatus::Failed {
+            tool.status = ToolCallStatus::Failed;
+            tool.failure = None;
+        }
+    }
 }
 
 const MAX_TOOL_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
-
-fn kept_output(printed: &mut PrintedText) -> Option<SharedString> {
-    printed.keep_last(MAX_TOOL_OUTPUT_BYTES);
-    let output = printed.as_str();
-    (!output.trim().is_empty()).then(|| SharedString::from(output))
-}
 
 /// Agents send a tool's whole content with every update, so a diff whose
 /// texts did not change keeps the lines worked out before.
@@ -4861,10 +5231,21 @@ fn are_whole_files(edits: &[&ComputedDiff]) -> bool {
 /// What `edits` of excerpts come to: the index of the edit that sent each excerpt and, if other
 /// edits touched the same place, what became of it. Goes on from `known`, whose edits are the
 /// first of `edits`.
+#[cfg(test)]
 fn combined_excerpts(
     edits: &[&ComputedDiff],
     known: Option<&ChangedFileSource>,
 ) -> Vec<(usize, Option<Arc<FileDiff>>)> {
+    combined_excerpt_results(edits, known)
+        .into_iter()
+        .map(|excerpt| (excerpt.edit, excerpt.is_combined.then_some(excerpt.file)))
+        .collect()
+}
+
+fn combined_excerpt_results(
+    edits: &[&ComputedDiff],
+    known: Option<&ChangedFileSource>,
+) -> Vec<CombinedExcerpt> {
     let known = known.filter(|known| !known.excerpts.is_empty());
     let mut excerpts = known
         .into_iter()
@@ -4874,10 +5255,11 @@ fn combined_excerpts(
                 Some(combined) => &combined.file,
                 None => &edits.get(excerpt.edit)?.file,
             };
-            Some(CombinedExcerpt::new(
+            Some(CombinedExcerpt::with_shown(
                 excerpt.edit,
                 file.clone(),
                 excerpt.combined.is_some(),
+                excerpt.shown.clone(),
             ))
         })
         .collect::<Vec<_>>();
@@ -4886,44 +5268,82 @@ fn combined_excerpts(
         add_excerpt(&mut excerpts, index, &edit.file);
     }
     excerpts
-        .into_iter()
-        .map(|excerpt| (excerpt.edit, excerpt.is_combined.then_some(excerpt.file)))
-        .collect()
 }
 
+#[derive(Debug)]
 struct CombinedExcerpt {
     edit: usize,
     file: Arc<FileDiff>,
     is_combined: bool,
     /// `file` as Claude Code shows it, if that is something else.
-    shown: Option<Arc<FileDiff>>,
+    shown: OnceCell<Option<Arc<FileDiff>>>,
+}
+
+impl PartialEq for CombinedExcerpt {
+    fn eq(&self, other: &Self) -> bool {
+        self.edit == other.edit && self.is_combined == other.is_combined && self.file == other.file
+    }
 }
 
 impl CombinedExcerpt {
     fn new(edit: usize, file: Arc<FileDiff>, is_combined: bool) -> Self {
         Self {
             edit,
-            shown: file.as_claude_shows().map(Arc::new),
             file,
             is_combined,
+            shown: OnceCell::new(),
         }
     }
 
-    fn text(&self, as_shown: bool) -> &Arc<FileDiff> {
+    fn with_shown(
+        edit: usize,
+        file: Arc<FileDiff>,
+        is_combined: bool,
+        shown: Option<Option<Arc<FileDiff>>>,
+    ) -> Self {
+        Self {
+            edit,
+            file,
+            is_combined,
+            shown: shown.map_or_else(OnceCell::new, OnceCell::from),
+        }
+    }
+
+    fn shown(&self) -> Option<&Arc<FileDiff>> {
         self.shown
+            .get_or_init(|| self.file.as_claude_shows().map(Arc::new))
             .as_ref()
-            .filter(|_| as_shown)
-            .unwrap_or(&self.file)
+    }
+
+    fn has_shown(&self) -> bool {
+        self.shown().is_some()
+    }
+
+    fn text(&self, as_shown: bool) -> &Arc<FileDiff> {
+        if as_shown {
+            self.shown().unwrap_or(&self.file)
+        } else {
+            &self.file
+        }
     }
 
     /// Whether `text`, which Claude Code shows as `shown_text`, has what was written here.
     fn is_written_in(&self, text: &str, shown_text: &str) -> bool {
+        if self.file.old_text.is_none() {
+            let shown = self.text(true);
+            return text == self.file.new_text || shown_text == shown.new_text;
+        }
+        if self.file.old_text.as_deref() == Some("") {
+            return false;
+        }
+        fn old_text(file: &FileDiff) -> &str {
+            file.old_text.as_deref().unwrap_or_default()
+        }
         let has = |text: &str, part: &str| memmem::find(text.as_bytes(), part.as_bytes()).is_some();
-        let old_text = |file: &FileDiff| file.old_text.clone().unwrap_or_default();
         let shown = self.text(true);
         has(shown_text, &shown.new_text)
-            && (has(&shown.new_text, &old_text(shown))
-                || !has(shown_text, &old_text(shown)) && !has(text, &old_text(&self.file)))
+            && (has(&shown.new_text, old_text(shown))
+                || !has(shown_text, old_text(shown)) && !has(text, old_text(&self.file)))
     }
 }
 
@@ -4941,12 +5361,11 @@ fn add_excerpt(excerpts: &mut Vec<CombinedExcerpt>, index: usize, edit: &Arc<Fil
         return;
     }
     // Claude Code sends what it writes as it is, but what it edits as it shows it.
-    let has_shown_texts =
-        added.shown.is_some() || excerpts.iter().any(|excerpt| excerpt.shown.is_some());
-    if !combine_excerpt(excerpts, &added, false)
-        && !(has_shown_texts && combine_excerpt(excerpts, &added, true))
-    {
-        excerpts.push(added);
+    if !combine_excerpt(excerpts, &added, false) {
+        let has_shown_texts = added.has_shown() || excerpts.iter().any(CombinedExcerpt::has_shown);
+        if !(has_shown_texts && combine_excerpt(excerpts, &added, true)) {
+            excerpts.push(added);
+        }
     }
 }
 

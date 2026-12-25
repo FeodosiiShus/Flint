@@ -396,7 +396,12 @@ pub(super) fn kiro_tool_has_details(view: &KiroToolView, tool: &ToolEntry) -> bo
         KiroToolKind::Command => view.command.is_some() || view.output.is_some(),
         KiroToolKind::Read => !view.lines.is_empty(),
         KiroToolKind::Write | KiroToolKind::Edit => {
-            !tool.diffs.is_empty() || view.text.is_some() || tool.output.is_some()
+            !tool.diffs.is_empty()
+                || view.text.is_some()
+                || tool
+                    .output
+                    .as_ref()
+                    .is_some_and(|output| output.as_ref().is_some())
         }
     }
 }

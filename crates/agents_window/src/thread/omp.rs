@@ -17,8 +17,8 @@ use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, FileDiff, OptionCategory, ThreadEntry, ThreadOption, ThreadStatus, ToolCallStatus,
-    ToolEntry,
+    AgentThread, FileDiff, OptionCategory, SubagentStatus, ThreadEntry, ThreadOption, ThreadStatus,
+    ToolCallStatus, ToolEntry,
     activity::{Loading, LoadingEnd},
     command_summary::{command_label, cut_to, first_line, name_list},
     sessions::{AgentFeatures, SignIn, shell_quote},
@@ -176,6 +176,21 @@ pub(super) fn applied_in_part(tool: &ToolEntry) -> bool {
     tool.tool_name.as_deref() == Some("edit") && string_at(details, "rejected").is_some()
 }
 
+/// Whether omp's async job in `raw_output` still runs.
+pub(super) fn async_running(raw_output: &Value) -> bool {
+    let Some(details) = raw_output.get("details") else {
+        return false;
+    };
+    let Some(state) = details
+        .get("async")
+        .filter(|value| !value.is_null())
+        .map(|async_details| string_at(Some(async_details), "state"))
+    else {
+        return false;
+    };
+    !matches!(state, Some("completed" | "failed" | "cancelled"))
+}
+
 fn started_job(tool: &ToolEntry, job: &str) -> bool {
     let Some(started) = tool
         .raw_output
@@ -202,6 +217,32 @@ impl AgentThread {
         self.entries
             .iter()
             .any(|entry| matches!(entry, ThreadEntry::Tool(tool) if started_job(tool, job)))
+    }
+
+    pub(super) fn settle_reported_job(&mut self, report: &str) {
+        let ended = report
+            .lines()
+            .filter_map(|line| line.strip_prefix("Background job ")?.split_once(' '))
+            .map(|(job, _)| job)
+            .collect::<Vec<_>>();
+        if ended.is_empty() {
+            return;
+        }
+        self.entries.update_each(|entry| match entry {
+            ThreadEntry::Tool(tool)
+                if tool.background && ended.iter().any(|job| started_job(tool, job)) =>
+            {
+                // One call can start several subagents, which are told about one by one.
+                tool.background = tool.subagents().iter().any(|subagent| {
+                    matches!(
+                        subagent.status,
+                        SubagentStatus::Pending | SubagentStatus::Running
+                    )
+                });
+                !tool.background
+            }
+            _ => false,
+        });
     }
 }
 
@@ -1824,33 +1865,24 @@ impl AgentThread {
             return false;
         };
         let name = canonical_name(typed);
-        !self.agent_lists_command(typed)
-            && !self.agent_lists_command(name)
-            && [FLINT_RUN_COMMANDS, APP_COMMANDS, TERMINAL_ONLY_COMMANDS]
+        let known = name == "resume"
+            || [FLINT_RUN_COMMANDS, APP_COMMANDS, TERMINAL_ONLY_COMMANDS]
                 .into_iter()
                 .flatten()
-                .any(|(command, _)| *command == name)
+                .any(|(command, _)| *command == name);
+        !self.agent_lists_command(typed) && !self.agent_lists_command(name) && known
     }
 
     /// Runs a command of omp's terminal that its ACP server leaves out.
     /// Returns whether `text` was one.
     pub(super) fn run_omp_local_command(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
-        if self.harness != super::Harness::Omp {
+        if !self.is_omp_local_command(text) {
             return false;
         }
         let Some((typed, arguments)) = parse_command(text) else {
             return false;
         };
         let name = canonical_name(typed);
-        // A command omp's server lists is one it runs, as for the adapters'
-        // own commands.
-        if self
-            .agent_commands
-            .iter()
-            .any(|command| command.name == typed || command.name == name)
-        {
-            return false;
-        }
         let has_extension = self.has_flint_extension();
         match name {
             "new" => self.new_conversation(cx),

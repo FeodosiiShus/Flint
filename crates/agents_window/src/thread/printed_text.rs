@@ -22,6 +22,30 @@ impl PrintedText {
         &self.text
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.text.len()
+    }
+
+    pub(super) fn current_line_len(&self) -> usize {
+        self.text.len() - self.line_start
+    }
+
+    pub(super) fn is_empty_state(&self) -> bool {
+        self.text.is_empty() && self.parser.is_none()
+    }
+
+    /// The last `max_bytes` characters of the text, starting at a character boundary.
+    pub(super) fn last(&self, max_bytes: usize) -> &str {
+        if self.text.len() <= max_bytes {
+            return &self.text;
+        }
+        let mut start = self.text.len() - max_bytes;
+        while !self.text.is_char_boundary(start) {
+            start += 1;
+        }
+        &self.text[start..]
+    }
+
     pub(super) fn clear(&mut self) {
         self.text.clear();
         self.line_start = 0;

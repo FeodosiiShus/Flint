@@ -8,21 +8,25 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use agent_client_protocol_schema::v1::{self as schema, AGENT_METHOD_NAMES, ContentBlock};
-use gpui::{Context, SharedString, Task};
+use base64::Engine as _;
+use gpui::{Context, Image, ImageFormat, SharedString, Task};
 use serde_json::Value;
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, SessionChange, SessionCost, ThreadEntry, ThreadEvent, ThreadOption, ThreadStatus,
-    ToolCallStatus, TranscriptState, UNTITLED,
+    AgentThread, OptionCategory, SessionChange, SessionCost, ThreadEntry, ThreadEvent,
+    ThreadOption, ThreadStatus, ToolCallStatus, TranscriptState, UNTITLED,
     claude::{self, ReplayedText, WorkSign},
     elicitation::{Elicitation, ElicitationResponse},
     keywords, live_token_rate,
     message_queue::{MessageQueue, UserMessage},
+    omp::{OmpChooser, parse_command},
     text_of,
     transcript::{MIN_GENERATING, MessageSpeed, Transcript},
 };
@@ -150,7 +154,9 @@ impl Generation {
     }
 
     pub(super) fn note_steered(&mut self, now: Instant) {
-        self.steered = Some(now);
+        if self.tools.values().any(StepTool::holds_step) {
+            self.steered = Some(now);
+        }
     }
 
     pub(super) fn add_thought(
@@ -268,8 +274,7 @@ impl Generation {
 
     fn end_step(&mut self, now: Instant, transcript: &mut Transcript) {
         self.close_response(transcript);
-        self.began = Some(now);
-        self.steered = None;
+        self.began = Some(self.steered.take().unwrap_or(now));
     }
 
     pub(super) fn finish(
@@ -316,6 +321,8 @@ pub(super) struct RunningTurn {
     has_started: bool,
     /// Sends the `session/cancel` that waits for the agent to start.
     held_cancel: Option<Task<()>>,
+    /// A command Flint sends for its own sake, whose reply is not the agent's answer.
+    pub(super) silent: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,6 +351,17 @@ fn send_cancel(connection: &acp::AcpConnection, session_id: schema::SessionId) {
         .log_err();
 }
 
+fn user_image(content: &ContentBlock) -> Option<Arc<Image>> {
+    let ContentBlock::Image(image) = content else {
+        return None;
+    };
+    let format = ImageFormat::from_mime_type(&image.mime_type)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(image.data.as_bytes())
+        .log_err()?;
+    Some(Arc::new(Image::from_bytes(format, bytes)))
+}
+
 impl RunningTurn {
     pub(super) fn new(cost: Option<&SessionCost>, messages: MidTurnMessages) -> Self {
         Self {
@@ -360,6 +378,7 @@ impl RunningTurn {
             unprompted: None,
             has_started: false,
             held_cancel: None,
+            silent: false,
         }
     }
 
@@ -429,6 +448,8 @@ pub(super) struct PreviousSession {
     pub cost: Option<SessionCost>,
     pub credits: Option<f64>,
     pub options: Vec<ThreadOption>,
+    pub picked_model: Option<SharedString>,
+    pub cut_off_at: Option<usize>,
     pub transcript: TranscriptState,
     pub queue: MessageQueue,
     pub opening_prompt: Option<UserMessage>,
@@ -578,10 +599,36 @@ impl AgentThread {
     }
 
     /// Whether `text` is a command that Flint runs, for which no turn has to end.
-    fn runs_command_itself(&self, text: &str) -> bool {
+    pub(crate) fn runs_command_itself(&self, text: &str) -> bool {
         self.flint_command(text).is_some()
+            || self.runs_kiro_view_command(text)
             || self.runs_kiro_command_now(text)
+            || self.runs_chooser_command(text)
             || self.is_omp_local_command(text)
+    }
+
+    pub(crate) fn runs_kiro_view_command(&self, text: &str) -> bool {
+        self.harness == Harness::KiroCli && matches!(text.trim(), "/chat" | "/resume")
+    }
+
+    pub(crate) fn runs_chooser_command(&self, text: &str) -> bool {
+        if self.harness != Harness::Omp {
+            return parse_command(text) == Some(("model", ""))
+                && !self.agent_lists_command("model")
+                && self.offers_menu(OptionCategory::Model);
+        }
+        match self.omp_chooser(text) {
+            Some(OmpChooser::Models | OmpChooser::Agents | OmpChooser::Extensions) => true,
+            Some(OmpChooser::Effort) => self.offers_menu(OptionCategory::Thinking),
+            None => false,
+        }
+    }
+
+    fn offers_menu(&self, category: OptionCategory) -> bool {
+        self.stored_model().is_none()
+            && self
+                .option(category)
+                .is_some_and(|option| option.choices.len() > 1)
     }
 
     pub(super) fn is_command(&self, text: &str) -> bool {
@@ -650,7 +697,10 @@ impl AgentThread {
     /// Notes a message handed to the agent, to know it again when the agent
     /// echoes it.
     pub(super) fn note_sent_message(&mut self, text: &str) {
-        self.sent_model_command = text.split_whitespace().next() == Some("/model");
+        self.sent_model_command = text
+            .trim()
+            .strip_prefix("/model ")
+            .map(|model| model.trim().to_string());
         let entry = self
             .entries
             .iter()
@@ -867,8 +917,30 @@ impl AgentThread {
         if is_background_report {
             if let Some(text) = text_of(&chunk.content) {
                 self.settle_reported_subagents(&text);
+                self.settle_reported_job(&text);
                 self.push_notice(text.trim().to_string(), false);
             }
+            return;
+        }
+        if let Some(image) = user_image(&chunk.content) {
+            if self.continues_reported_message(&id) {
+                if let Some(ThreadEntry::User { .. }) = self.entries.last() {
+                    let index = self.entries.len().saturating_sub(1);
+                    let mut images = self
+                        .entries
+                        .user_images(index)
+                        .map(<[_]>::to_vec)
+                        .unwrap_or_default();
+                    images.push(image);
+                    self.entries.set_user_images(index, images);
+                }
+            } else {
+                self.reported_message = Some((self.entries.len(), id));
+                self.push_user_entry("");
+                let index = self.entries.len().saturating_sub(1);
+                self.entries.set_user_images(index, vec![image]);
+            }
+            self.note_kiro_user_message(chunk.meta.as_ref(), None);
             return;
         }
         if let Some(text) = text_of(&chunk.content) {
@@ -929,6 +1001,94 @@ impl AgentThread {
         self.changed_files_are_stale = true;
     }
 
+    /// Marks what still runs of this turn as cancelled, leaving background work alone.
+    pub(super) fn cancel_open_tools_of_turn(&mut self) {
+        self.stopped_on_restore.clear();
+        self.entries.update_each(|entry| match entry {
+            ThreadEntry::Tool(tool) if !tool.background => tool.cancel_if_open(),
+            _ => false,
+        });
+        self.changed_files_are_stale = true;
+    }
+
+    /// Whether Flint can stop the background work, which omp's `/jobs kill all` does.
+    pub fn can_stop_background_work(&self) -> bool {
+        self.harness == Harness::Omp
+            && self.has_background_work()
+            && !self.omp.in_terminal
+            && self.turn.is_none()
+            && self.loading.is_none()
+            && self.connection.is_some()
+            && self.session_id.is_some()
+    }
+
+    /// Stops the background work without ending the conversation.
+    pub fn stop_background_work(&mut self, cx: &mut Context<Self>) {
+        if !self.can_stop_background_work() {
+            return;
+        }
+        let (Some(connection), Some(session_id)) = (
+            self.connection.as_ref().map(Rc::downgrade),
+            self.session_id.clone(),
+        ) else {
+            return;
+        };
+        let mut turn = RunningTurn::new(self.cost.as_ref(), MidTurnMessages::Wait);
+        turn.silent = true;
+        self.turn = Some(turn);
+        self.sent_messages.push(SentMessage {
+            text: "/jobs kill all".into(),
+            entry: None,
+        });
+        self.settle_status(cx);
+        self._turn = cx.spawn(async move |this, cx| {
+            let result = match connection.upgrade() {
+                Some(connection) => {
+                    connection
+                        .request::<_, Value>(
+                            AGENT_METHOD_NAMES.session_prompt,
+                            serde_json::json!({
+                                "sessionId": session_id.0.as_ref(),
+                                "prompt": [{"type": "text", "text": "/jobs kill all"}],
+                            }),
+                        )
+                        .await
+                }
+                None => Err(anyhow::anyhow!("The agent stopped.")),
+            };
+            this.update(cx, |this, cx| {
+                let was_stopped = this.turn.take().is_some_and(|turn| turn.is_stopping());
+                this.sent_messages.clear();
+                if !was_stopped {
+                    match result {
+                        Ok(_) => {
+                            this.entries.update_each(|entry| match entry {
+                                ThreadEntry::Tool(tool) if tool.background => tool.cancel_if_open(),
+                                _ => false,
+                            });
+                            this.changed_files_are_stale = true;
+                        }
+                        Err(error) => {
+                            if this.is_agent_gone() {
+                                log::info!("the agent did not stop its background work: {error:#}");
+                            } else {
+                                this.push_notice(
+                                    format!("Could not stop the background work: {error:#}"),
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                }
+                this.publish(cx);
+                this.settle_status(cx);
+                this.run_waiting_work(cx);
+                cx.notify();
+            })
+            .log_err();
+        });
+    }
+
     fn stop_unfinished_tools(&mut self) {
         let mut stopped = HashSet::new();
         self.entries.update_each(|entry| {
@@ -939,6 +1099,11 @@ impl AgentThread {
                 .permissions
                 .iter()
                 .any(|permission| permission.tool_call_id == tool.id);
+            if tool.background && tool.status == ToolCallStatus::Completed {
+                // It runs no longer, but how it ended isn't part of the conversation.
+                tool.background = false;
+                return true;
+            }
             if is_asked_for || !tool.cancel_if_open() {
                 return false;
             }
@@ -1101,7 +1266,7 @@ impl AgentThread {
         } else {
             send_cancel(&connection, session_id);
         }
-        self.cancel_open_tools();
+        self.cancel_open_tools_of_turn();
         let children = self.children.cancel_open_tools();
         self.note_child_updates(children);
         if let Some(turn) = &mut self.turn {
@@ -1189,20 +1354,23 @@ impl AgentThread {
         self._events = Task::ready(());
         self._quota_fetch = Task::ready(());
         self._quota_timer = Task::ready(());
+        self.hibernated = false;
         self.close(ThreadStatus::Closed(STOPPED.into()), cx);
     }
 
     /// Ends everything that waited on the agent.
     pub(super) fn close(&mut self, status: ThreadStatus, cx: &mut Context<Self>) {
+        let was_reattaching = std::mem::take(&mut self.reattaching);
+        self.hibernated = false;
         match self.loading.take() {
             Some(Loading::Switch(previous) | Loading::Reload(previous)) => {
                 self.return_to(*previous, cx);
             }
-            Some(Loading::Restored) => {
+            Some(Loading::Restored) if !was_reattaching => {
                 self.session_id = None;
                 drop(self.reset_transcript());
             }
-            Some(Loading::First | Loading::Fork) | None => {}
+            Some(Loading::Restored | Loading::First | Loading::Fork) | None => {}
         }
         self.loading_id += 1;
         let was_working = self.turn.as_ref().is_some_and(|turn| !turn.is_stopping());
@@ -1212,7 +1380,7 @@ impl AgentThread {
         } else if had_lost_prompt || self.opening_prompt.is_some() {
             self.last_user_entry()
         } else {
-            None
+            self.cut_off_at
         };
         if let Some(turn) = self.turn.take() {
             turn.generation.finish(None, &mut self.entries);
@@ -1267,6 +1435,7 @@ impl AgentThread {
         let Some(loading) = self.loading.take() else {
             return;
         };
+        let was_reattaching = std::mem::replace(&mut self.reattaching, false);
         self.loading_id += 1;
         // Asked again, as the other agent may have got work while this one loaded the session.
         let end = match (&loading, self.session_id.clone(), end) {
@@ -1335,6 +1504,9 @@ impl AgentThread {
                 None
             }
         };
+        if succeeded {
+            self.cut_off_at = None;
+        }
         if succeeded
             && let Some(change) = change
             && let Some(session_id) = &self.session_id
@@ -1348,17 +1520,23 @@ impl AgentThread {
             self.show_held_kiro_text(cx);
         }
         self.flush_streamed_text(cx);
-        if succeeded && replayed {
-            self.name_after_first_message(cx);
-            let children = self.children.forget_times();
-            self.note_child_updates(children);
-            self.stop_unfinished_tools();
+        if !was_reattaching {
+            if succeeded && replayed {
+                self.name_after_first_message(cx);
+                let children = self.children.forget_times();
+                self.note_child_updates(children);
+                self.stop_unfinished_tools();
+            }
+            self.end_thoughts_for(replayed);
+            self.leave_stored_tail();
         }
-        self.end_thoughts_for(replayed);
-        self.leave_stored_tail();
         match &end {
             LoadingEnd::Opened => {}
-            LoadingEnd::Failed(reason) => self.push_notice(reason.clone(), true),
+            LoadingEnd::Failed(reason) => {
+                if self.lost_prompt.is_none() {
+                    self.push_notice(reason.clone(), true);
+                }
+            }
             LoadingEnd::Stopped => self.push_notice(STOPPED_NOTICE, false),
         }
         // Told only below: a thread that goes right on with a waiting message
@@ -1378,6 +1556,9 @@ impl AgentThread {
         if self.status == settled {
             cx.emit(ThreadEvent::StatusChanged);
         }
+        if was_reattaching {
+            self.publish(cx);
+        }
         cx.notify();
     }
 
@@ -1386,6 +1567,8 @@ impl AgentThread {
         self.title = previous.title;
         self.has_agent_title = previous.has_agent_title;
         self.options = previous.options;
+        self.picked_model = previous.picked_model;
+        self.cut_off_at = previous.cut_off_at;
         self.options_have_changed = true;
         self.pending_choices.clear();
         self.restore_transcript(previous.transcript);

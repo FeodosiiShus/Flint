@@ -2,13 +2,17 @@
 //! it neither was nor becomes. Each test makes one input and looks at every frame until the
 //! window is at rest.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use chrono::{Duration as Age, Utc};
 use gpui::{
     ClipboardItem, Context, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollDelta, ScrollWheelEvent, Styled as _, TestAppContext,
-    VisualTestContext, Window, div, point, px, size,
+    Modifiers, ParentElement as _, Render, ScrollDelta, ScrollWheelEvent, Styled as _,
+    TestAppContext, VisualTestContext, Window, div, point, px, size,
 };
 use serde_json::{Value, json};
 
@@ -17,7 +21,10 @@ use crate::{
     harness::Harness,
     saved_sessions_tests::{agent, app, open, requests, restart, row, say},
     sidebar::tests::{TestWindow, end_turn, scroll_list, silent_agent},
-    tests::window::{add_session, init},
+    tests::{
+        shell::install_every_harness,
+        window::{add_session, init},
+    },
     thread_store::{ThreadId, ThreadMetadata},
 };
 
@@ -465,6 +472,132 @@ fn a_running_omp_subagent_never_shows_zero_seconds() {
                 "{name} counts from when it was first seen: {text}"
             );
         }
+    });
+}
+
+#[test]
+fn a_background_command_shows_in_its_row_and_above_the_message_field() {
+    run(0..1, async |cx| {
+        let mut window = working(Harness::Omp, cx).await;
+        update(
+            &window,
+            json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_A", "name": "bash",
+                "title": "$ sleep 47", "kind": "execute", "status": "in_progress",
+                "rawInput": {"command": "sleep 47"}}),
+        );
+        update(
+            &window,
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_A",
+                "status": "completed",
+                "rawOutput": {"details": {"async": {"state": "running", "jobId": "sleep-1",
+                    "type": "bash"}}}}),
+        );
+        settle(&mut window);
+        let frame = Frame::take(&mut window.cx);
+        assert!(
+            frame
+                .text_in("thread-tool-header-1")
+                .contains("Runninginthebackground"),
+            "{}",
+            frame.text_in("thread-tool-header-1")
+        );
+        assert!(
+            frame
+                .text_in("thread-background")
+                .contains("1commandrunsinthebackground"),
+            "{}",
+            frame.text_in("thread-background")
+        );
+        window.cx.executor().advance_clock(Duration::from_secs(5));
+        window.cx.run_until_parked();
+        window.draw();
+        let frame = Frame::take(&mut window.cx);
+        let time = frame.text_in("thread-tool-background-time-1");
+        assert!(
+            time.ends_with('s') && time.len() > 1,
+            "the row shows how long the command runs in the background: {time:?}"
+        );
+
+        end_turn(&window.launcher.agent());
+        settle(&mut window);
+        let frame = Frame::take(&mut window.cx);
+        assert!(frame.place("thread-background-stop").is_some());
+        click(&mut window.cx, "thread-background-stop");
+        window.cx.run_until_parked();
+        assert_eq!(
+            requests(&window.launcher, "session/prompt")
+                .last()
+                .map(|prompt| prompt["prompt"][0]["text"].clone()),
+            Some(json!("/jobs kill all"))
+        );
+        end_turn(&window.launcher.agent());
+        settle(&mut window);
+        let frame = Frame::take(&mut window.cx);
+        assert_eq!(frame.place("thread-background"), None);
+        assert!(frame.text_in("thread-tool-header-1").contains("Stopped"));
+    });
+}
+
+#[test]
+fn background_work_without_a_way_to_stop_shows_no_stop_button() {
+    run(0..1, async |cx| {
+        let mut window = working(Harness::Codex, cx).await;
+        update(
+            &window,
+            json!({"sessionUpdate": "tool_call", "toolCallId": "exec-1",
+                "title": "sleep 60", "kind": "execute", "status": "in_progress",
+                "rawInput": {"command": "sleep 60"}}),
+        );
+        end_turn(&window.launcher.agent());
+        settle(&mut window);
+        let frame = Frame::take(&mut window.cx);
+        assert!(
+            frame
+                .text_in("thread-tool-header-1")
+                .contains("Runninginthebackground"),
+            "{}",
+            frame.text_in("thread-tool-header-1")
+        );
+        assert!(
+            frame
+                .text_in("thread-background")
+                .contains("1commandrunsinthebackground"),
+            "{}",
+            frame.text_in("thread-background")
+        );
+        assert_eq!(frame.place("thread-background-stop"), None);
+    });
+}
+
+#[test]
+fn a_next_answer_that_waits_for_a_background_command_says_so() {
+    run(0..1, async |cx| {
+        let mut window = working(Harness::Omp, cx).await;
+        update(
+            &window,
+            json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_A", "name": "bash",
+                "title": "$ sleep 47", "kind": "execute", "status": "in_progress",
+                "rawInput": {"command": "sleep 47"}}),
+        );
+        update(
+            &window,
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_A",
+                "status": "completed",
+                "rawOutput": {"details": {"async": {"state": "running", "jobId": "sleep-1",
+                    "type": "bash"}}}}),
+        );
+        end_turn(&window.launcher.agent());
+        settle(&mut window);
+        window.press("f i n e enter");
+        window.cx.run_until_parked();
+        say(&window.launcher.agent(), "s", "agent_message_chunk", "fine");
+        settle(&mut window);
+        let frame = Frame::take(&mut window.cx);
+        let line = frame.text_in("thread-generating");
+        assert!(line.contains("Waitingforabackgroundcommand"), "{line}");
+        assert!(line.contains("sleep47"), "{line}");
+        end_turn(&window.launcher.agent());
+        settle(&mut window);
     });
 }
 
@@ -1446,5 +1579,134 @@ fn a_file_the_agent_changes_stays_where_the_user_scrolled_it() {
         for frame in &recording.0 {
             assert_eq!(frame.text_in("inspector-file-body"), before);
         }
+    });
+}
+
+#[test]
+fn opening_a_failed_session_again_keeps_its_conversation_on_screen() {
+    run(SEEDS, async |cx| {
+        let loads = Arc::default();
+        let (mut window, id) = with_stored_session(&loads, cx).await;
+        window.view.update(&mut window.cx, |this, cx| {
+            for (_, command) in &mut this.installed {
+                *command = None;
+            }
+            cx.notify();
+        });
+        window.draw();
+        click(&mut window.cx, &row(id));
+        settle(&mut window);
+        assert!(
+            Frame::take(&mut window.cx)
+                .place("thread-failure")
+                .is_some(),
+            "the stored session failed to open"
+        );
+        install_every_harness(&mut window);
+        let recording = record(&mut window.cx, LONG_QUIET, |cx| click(cx, &row(id)));
+        assert_stays(&recording, "agents-window-content", "Thecachewasstale.");
+    });
+}
+
+#[test]
+fn choosing_another_folder_keeps_the_checkout_button() {
+    run(SEEDS, async |cx| {
+        let app_state = app(cx).await;
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree("/code/app", json!({".git": {}, "main.rs": ""}))
+            .await;
+        fs.insert_tree("/code/other", json!({".git": {}, "main.rs": ""}))
+            .await;
+        let mut window = open(app_state, silent_agent(), cx);
+        window.view.update(&mut window.cx, |this, cx| {
+            this.add_folders(
+                vec![PathBuf::from("/code/app"), PathBuf::from("/code/other")],
+                cx,
+            )
+        });
+        window.draw();
+        settle(&mut window);
+        assert!(
+            Frame::take(&mut window.cx)
+                .place("agent-checkout")
+                .is_some(),
+            "the chosen folder is in a repository"
+        );
+        click(&mut window.cx, "agent-folder");
+        settle(&mut window);
+        let recording = record(&mut window.cx, LONG_QUIET, |cx| {
+            click(cx, "MENU_ITEM-/code/other")
+        });
+        assert_stays(&recording, "agent-checkout", "Local");
+    });
+}
+
+#[test]
+fn the_session_switcher_keeps_the_conversation_while_a_stored_session_opens() {
+    run(SEEDS, async |cx| {
+        let loads = Arc::default();
+        let (mut window, id) = with_stored_session(&loads, cx).await;
+        let opened = record(&mut window.cx, LONG_QUIET, |cx| {
+            cx.simulate_modifiers_change(Modifiers::control());
+            press(cx, "ctrl-tab");
+        });
+        assert_eq!(window.active(), Some(id));
+        for (index, frame) in opened.0.iter().enumerate() {
+            assert!(
+                !frame.text_in("agents-window-content").is_empty(),
+                "frame {index} shows an empty window behind the switcher"
+            );
+        }
+        let confirmed = record(&mut window.cx, LONG_QUIET, |cx| {
+            cx.simulate_modifiers_change(Modifiers::none());
+        });
+        assert_eq!(window.active(), Some(id));
+        for (index, frame) in confirmed.0.iter().enumerate() {
+            assert!(
+                !frame.text_in("agents-window-content").is_empty(),
+                "frame {index} shows an empty window while the session opens"
+            );
+        }
+        assert_stays(&confirmed, "agents-window-content", "Thecachewasstale.");
+    });
+}
+
+#[test]
+fn the_sidebar_marks_a_question_in_the_frame_it_asks() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        let id = window.active().expect("a session");
+        update(
+            &window,
+            json!({"sessionUpdate": "tool_call", "toolCallId": "run", "title": "cargo test",
+                "kind": "execute", "status": "pending"}),
+        );
+        settle(&mut window);
+        let recording = record(&mut window.cx, LONG_QUIET, |_| {
+            window.launcher.agent().ask(
+                "permission",
+                "session/request_permission",
+                json!({"sessionId": "s", "toolCall": {"toolCallId": "run"}, "options": [
+                    {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]}),
+            );
+        });
+        let waiting = format!("agent-session-attention-{id}");
+        let running = format!("agent-session-snake-{id}");
+        let mut saw_question = false;
+        for (index, frame) in recording.0.iter().enumerate() {
+            if frame.place("permission-option-0-0").is_some() {
+                saw_question = true;
+                assert!(
+                    frame.place(&waiting).is_some(),
+                    "frame {index} shows the question before the sidebar marks it"
+                );
+                assert!(
+                    frame.place(&running).is_none(),
+                    "frame {index} still marks the session as running"
+                );
+            }
+        }
+        assert!(saw_question, "a frame shows the question");
     });
 }
