@@ -152,7 +152,7 @@ const STEP_LOAD_DELAY: Duration = Duration::from_millis(300);
 const CONTENT_HOLD: Duration = Duration::from_millis(100);
 /// How often timers of working agents update.
 const CLOCK_TICK: Duration = Duration::from_secs(1);
-const BRANCH_MAX_AGE: Duration = Duration::from_secs(3);
+const CHECKOUT_MAX_AGE: Duration = Duration::from_secs(3);
 /// How old the stored models of the chosen agent get before the start page fetches them again.
 /// That starts the agent for a moment, so it is not done more often than needed.
 const MODELS_MAX_AGE: Duration = Duration::from_secs(60 * 60);
@@ -538,12 +538,12 @@ struct AgentSession {
     model: Option<SharedString>,
     /// The stored session the agent opened last.
     opened_session: Option<SharedString>,
-    branch_read: Option<BranchRead>,
+    checkout_read: Option<CheckoutRead>,
     _subscriptions: Vec<Subscription>,
 }
 
-struct BranchRead {
-    started: std::time::Instant,
+struct CheckoutRead {
+    due: std::time::Instant,
     _task: Task<()>,
 }
 
@@ -1001,6 +1001,9 @@ impl AgentsWindow {
                 if window.is_window_active() {
                     this.detect_harnesses(cx);
                     this.visit_watched_session(window, cx);
+                    if let Some(id) = this.active_session {
+                        this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
+                    }
                 }
             }),
             cx.observe_window_visibility(window, |this, _, window, cx| {
@@ -2928,7 +2931,7 @@ impl AgentsWindow {
         self.visit_session(id, window, cx);
         if let Some(id) = id {
             self.load_session(id, window, cx);
-            self.read_branch(id, BRANCH_MAX_AGE, cx);
+            self.read_checkout(id, CHECKOUT_MAX_AGE, cx);
             self.hold_content_of(previous, CONTENT_HOLD, cx);
         }
     }
@@ -4614,19 +4617,18 @@ impl AgentsWindow {
                         this.spawn_session(id, prompt.clone(), title.clone(), window, cx);
                         return;
                     }
-                    ThreadEvent::EntryUpdated(row) => {
-                        let ran_a_command = thread
-                            .read(cx)
-                            .shown_entries()
-                            .get(*row)
-                            .is_some_and(thread::ThreadEntry::is_finished_command);
-                        if ran_a_command {
-                            this.read_branch(id, BRANCH_MAX_AGE, cx);
+                    ThreadEvent::NewEntry | ThreadEvent::EntryUpdated(_) => {
+                        let entries = thread.read(cx).shown_entries();
+                        let entry = match event {
+                            ThreadEvent::EntryUpdated(row) => entries.get(*row),
+                            _ => entries.last(),
+                        };
+                        if entry.is_some_and(thread::ThreadEntry::may_have_run_a_command) {
+                            this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                         }
                         return;
                     }
-                    ThreadEvent::NewEntry
-                    | ThreadEvent::EntriesRemoved(_)
+                    ThreadEvent::EntriesRemoved(_)
                     | ThreadEvent::EntriesReset
                     | ThreadEvent::QueueChanged => return,
                     ThreadEvent::MessageSent => {
@@ -4674,7 +4676,7 @@ impl AgentsWindow {
                     cx.update_default_global::<AgentActivity, _>(|activity, _| {
                         activity.session_turn_finished(activity_id)
                     });
-                    this.read_branch(id, Duration::ZERO, cx);
+                    this.read_checkout(id, Duration::ZERO, cx);
                 }
                 if this.active_session == Some(id) {
                     this.visit_watched_session(window, cx);
@@ -4730,6 +4732,12 @@ impl AgentsWindow {
                     if changed_files != previous {
                         cx.notify();
                     }
+                    if changed_files > previous
+                        && !thread.read(cx).status.is_running()
+                        && let Some(id) = this.session_of(&thread)
+                    {
+                        this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
+                    }
                 }
             }),
             cx.subscribe(&composer, |this, _, event: &EditorEvent, cx| {
@@ -4767,43 +4775,65 @@ impl AgentsWindow {
                 view,
                 model: None,
                 opened_session: None,
-                branch_read: None,
+                checkout_read: None,
                 _subscriptions: subscriptions,
             },
         );
         self.watch_usage_of_live_sessions(cx);
     }
 
-    fn read_branch(&mut self, id: ThreadId, min_age: Duration, cx: &mut Context<Self>) {
+    fn read_checkout(&mut self, id: ThreadId, min_age: Duration, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         let Some(session) = self.session(id) else {
             return;
         };
-        let was_read_lately = session
-            .branch_read
-            .as_ref()
-            .is_some_and(|read| now.saturating_duration_since(read.started) < min_age);
-        if was_read_lately {
-            return;
-        }
+        let wait = match &session.checkout_read {
+            Some(read) if !min_age.is_zero() => {
+                if read.due > now {
+                    return;
+                }
+                min_age.saturating_sub(now.saturating_duration_since(read.due))
+            }
+            Some(_) | None => Duration::ZERO,
+        };
         let directory = session.directory.clone();
+        let thread = session.thread.downgrade();
         let fs = self.app_state.fs.clone();
         let git_binary = self.services.git_binary.clone();
         let task = cx.spawn(async move |this, cx| {
-            match checked_out(fs.as_ref(), &directory, git_binary.as_deref()).await {
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
+            let Ok(files) = thread.read_with(cx, |thread, _| thread.uncommitted_files()) else {
+                return;
+            };
+            let paths = files
+                .iter()
+                .map(|file| file.path.clone())
+                .collect::<Vec<_>>();
+            match checked_out(fs.as_ref(), &directory, git_binary.as_deref(), &paths).await {
                 Ok(Some(checked_out)) => {
+                    let committed = files
+                        .into_iter()
+                        .filter(|file| checked_out.committed.contains(&file.path))
+                        .collect::<Vec<_>>();
+                    if !committed.is_empty() {
+                        thread
+                            .update(cx, |thread, cx| thread.note_committed(committed, cx))
+                            .ok();
+                    }
                     this.update(cx, |this, cx| this.set_branch(id, checked_out.branch, cx))
                         .ok();
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    log::debug!("reading the branch of {}: {error:#}", directory.display())
+                    log::debug!("reading the checkout of {}: {error:#}", directory.display())
                 }
             }
         });
         if let Some(session) = self.session_mut(id) {
-            session.branch_read = Some(BranchRead {
-                started: now,
+            session.checkout_read = Some(CheckoutRead {
+                due: now + wait,
                 _task: task,
             });
         }
@@ -6022,20 +6052,30 @@ async fn local_branch(
     folder: &Path,
     git_binary: Option<&Path>,
 ) -> Option<SharedString> {
-    checked_out(fs, folder, git_binary).await.log_err()??.branch
+    checked_out(fs, folder, git_binary, &[])
+        .await
+        .log_err()??
+        .branch
 }
 
 struct CheckedOut {
     branch: Option<SharedString>,
+    committed: HashSet<PathBuf>,
 }
 
 async fn checked_out(
     fs: &dyn Fs,
     folder: &Path,
     git_binary: Option<&Path>,
+    changed_paths: &[PathBuf],
 ) -> anyhow::Result<Option<CheckedOut>> {
     let Some(repository) = worktree::repository_for_folder(fs, folder, git_binary).await? else {
         return Ok(None);
+    };
+    let committed = if changed_paths.is_empty() {
+        HashSet::default()
+    } else {
+        worktree::committed_paths(fs, &repository, changed_paths).await?
     };
     let work_directory = fs.canonicalize(&repository.work_directory).await?;
     Ok(worktree::list_worktrees(repository.repository.as_ref())
@@ -6044,6 +6084,7 @@ async fn checked_out(
         .find(|worktree| worktree.path == work_directory)
         .map(|worktree| CheckedOut {
             branch: worktree.branch.map(Into::into),
+            committed,
         }))
 }
 

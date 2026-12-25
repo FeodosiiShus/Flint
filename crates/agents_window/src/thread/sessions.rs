@@ -1480,6 +1480,7 @@ impl AgentThread {
             children: std::mem::take(&mut self.children),
             changed_files: std::mem::take(&mut self.changed_files),
             recorded_changes: std::mem::take(&mut self.recorded_changes),
+            committed_edits: std::mem::take(&mut self.committed_edits),
             context: self.context.take(),
             context_percent: self.context_percent.take(),
             last_turn: self.last_turn.take(),
@@ -1504,6 +1505,7 @@ impl AgentThread {
         self.children = state.children;
         self.changed_files = state.changed_files;
         self.recorded_changes = state.recorded_changes;
+        self.committed_edits = state.committed_edits;
         self.followed_changes = Default::default();
         self.context = state.context;
         self.context_percent = state.context_percent;

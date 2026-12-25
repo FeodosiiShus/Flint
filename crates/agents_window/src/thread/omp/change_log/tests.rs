@@ -237,6 +237,47 @@ async fn the_changed_files_are_those_of_omp_and_all_its_subagents(cx: &mut TestA
     assert_eq!(changes(&thread, cx), expected, "the end of a turn does");
 }
 
+#[gpui::test]
+async fn a_committed_file_comes_back_with_only_what_is_new(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    let mut session = Session::new(&launcher, cx).await;
+    let fs = session.fs.clone();
+    thread.update(cx, |thread, _| thread.fs = Some(fs));
+    let path = "/code/app/large.rs";
+
+    session.keep_text("large", "one\ntwo\n").await;
+    session
+        .record(
+            MAIN,
+            "edit",
+            path,
+            json!({"base": "large", "edit": [[1, 1, ["TWO"]]]}),
+        )
+        .await;
+    finish_tool(&launcher, "first", "edit", json!([]));
+    assert_eq!(changes(&thread, cx).len(), 1);
+
+    thread.update(cx, |thread, cx| {
+        let files = thread.uncommitted_files();
+        thread.note_committed(files, cx);
+    });
+    assert_eq!(changes(&thread, cx), []);
+
+    session
+        .record(MAIN, "edit", path, json!({"edit": [[2, 0, ["three"]]]}))
+        .await;
+    finish_tool(&launcher, "second", "edit", json!([]));
+    assert_eq!(
+        changes(&thread, cx),
+        [(
+            path.to_string(),
+            Some("one\nTWO\n".to_string()),
+            "one\nTWO\nthree\n".to_string()
+        )]
+    );
+}
+
 #[test]
 fn hunks_replace_lines_and_reject_a_text_they_do_not_fit() {
     let hunk = |start, removed, added: &[&str]| {

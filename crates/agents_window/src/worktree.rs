@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
@@ -6,13 +7,13 @@ use std::{
 use anyhow::{Context as _, Result, anyhow};
 use askpass::AskPassDelegate;
 use fs::Fs;
-use git::repository::{Branch, FetchOptions, GitRepository, Remote};
+use git::repository::{Branch, FetchOptions, GitRepository, Remote, RepoPath};
 use git_ui_core::worktree_dialog::{
     NewWorktreeRequest, RepositoryRefs, WorktreeBranch, WorktreeFormBackend, WorktreeFormRepository,
 };
 use git_ui_core::worktree_service::RemoteBranchName;
 use gpui::{App, AppContext as _, AsyncApp, Task};
-use util::ResultExt as _;
+use util::{ResultExt as _, paths::PathStyle, rel_path::RelPath};
 
 /// Where an agent session runs: the folder itself, a fresh worktree from the
 /// New Worktree form, or a worktree that already exists.
@@ -115,6 +116,57 @@ impl WorktreeFormBackend for FolderWorktreeFormBackend {
             })
         })
     }
+}
+
+pub async fn committed_paths(
+    fs: &dyn Fs,
+    found: &FolderRepository,
+    paths: &[PathBuf],
+) -> Result<HashSet<PathBuf>> {
+    let resolved_directory = fs.canonicalize(&found.work_directory).await?;
+    let in_repository = paths
+        .iter()
+        .filter_map(|path| {
+            let relative = path
+                .strip_prefix(&found.work_directory)
+                .or_else(|_| path.strip_prefix(&resolved_directory))
+                .ok()?;
+            let relative = RelPath::new(relative, PathStyle::local()).ok()?;
+            Some((path, RepoPath::from_rel_path(&relative)))
+        })
+        .collect::<Vec<_>>();
+    if in_repository.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let repo_paths = in_repository
+        .iter()
+        .map(|(_, repo_path)| repo_path.clone())
+        .collect::<Vec<_>>();
+    let status = found.repository.status(&repo_paths).await?;
+    let changed = status
+        .entries
+        .iter()
+        .map(|(repo_path, _)| repo_path)
+        .collect::<HashSet<_>>();
+    let unchanged = in_repository
+        .into_iter()
+        .filter(|(_, repo_path)| !changed.contains(repo_path))
+        .collect::<Vec<_>>();
+    if unchanged.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let revisions = unchanged
+        .iter()
+        .map(|(_, repo_path)| format!("HEAD:{}", repo_path.as_unix_str()))
+        .collect();
+    let committed_texts = found.repository.load_revisions(revisions).await?;
+    let mut committed = HashSet::new();
+    for ((path, _), text) in unchanged.into_iter().zip(committed_texts) {
+        if text.is_some() || !fs.is_file(path).await {
+            committed.insert(path.clone());
+        }
+    }
+    Ok(committed)
 }
 
 pub async fn list_worktrees(repository: &dyn GitRepository) -> Result<Vec<WorktreeEntry>> {

@@ -1170,6 +1170,7 @@ async fn the_title_row_is_drawn_again_only_when_it_changes(cx: &mut TestAppConte
         )
     };
     write("start\n");
+    window.cx.simulate_input("a");
     let_time_pass(&mut window, 5);
 
     let [_, _, transcript, composer, title] = render_counts(&window);

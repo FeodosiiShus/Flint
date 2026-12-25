@@ -127,11 +127,11 @@ impl ThreadEntry {
         }
     }
 
-    pub(crate) fn is_finished_command(&self) -> bool {
+    pub(crate) fn may_have_run_a_command(&self) -> bool {
         matches!(
             self,
             ThreadEntry::Tool(tool)
-                if tool.kind == ToolKind::Execute
+                if matches!(tool.kind, ToolKind::Execute | ToolKind::Other)
                     && matches!(tool.status, ToolCallStatus::Completed | ToolCallStatus::Failed)
         )
     }
@@ -1334,6 +1334,7 @@ pub(in crate::thread) struct TranscriptState {
     changed_files: Vec<ComputedDiff>,
     changed_file_sources: Vec<ChangedFileSource>,
     recorded_changes: omp::change_log::RecordedChanges,
+    committed_edits: HashMap<PathBuf, Vec<Arc<FileDiff>>>,
     context: Option<ContextUsage>,
     context_percent: Option<f64>,
     last_turn: Option<TurnStats>,
@@ -1344,6 +1345,11 @@ pub(in crate::thread) struct TranscriptState {
     reported_message: Option<(usize, Option<String>)>,
     turn_credits: Option<f64>,
     kiro: Option<kiro::KiroSessionSnapshot>,
+}
+
+pub(crate) struct UncommittedFile {
+    pub(crate) path: PathBuf,
+    edits: Vec<Arc<FileDiff>>,
 }
 
 /// The first and the latest diff of a changed file, which its own goes across.
@@ -1482,6 +1488,7 @@ pub struct AgentThread {
     /// Whether a tool changed so that the changed files may be others now.
     changed_files_are_stale: bool,
     recorded_changes: omp::change_log::RecordedChanges,
+    committed_edits: HashMap<PathBuf, Vec<Arc<FileDiff>>>,
     followed_changes: omp::change_log::FollowedChanges,
     #[cfg(test)]
     changed_file_refreshes: usize,
@@ -1707,6 +1714,7 @@ impl AgentThread {
             changed_file_sources: Vec::new(),
             changed_files_are_stale: false,
             recorded_changes: Default::default(),
+            committed_edits: HashMap::default(),
             followed_changes: Default::default(),
             #[cfg(test)]
             changed_file_refreshes: 0,
@@ -3804,6 +3812,27 @@ impl AgentThread {
         self.changed_files.len()
     }
 
+    pub(crate) fn uncommitted_files(&self) -> Vec<UncommittedFile> {
+        self.changed_files
+            .iter()
+            .zip(&self.changed_file_sources)
+            .map(|(diff, source)| UncommittedFile {
+                path: diff.path().to_path_buf(),
+                edits: source.edits.clone(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn note_committed(&mut self, files: Vec<UncommittedFile>, cx: &mut Context<Self>) {
+        for file in files {
+            self.committed_edits
+                .entry(file.path)
+                .or_default()
+                .extend(file.edits);
+        }
+        self.refresh_changed_files(cx);
+    }
+
     fn recorded_files(
         &self,
         pending: &mut Vec<Arc<FileDiff>>,
@@ -3816,13 +3845,37 @@ impl AgentThread {
         self.recorded_changes
             .files
             .iter()
-            .map(|recorded| {
+            .filter_map(|recorded| {
+                let committed = self
+                    .committed_edits
+                    .get(&recorded.diff.path)
+                    .and_then(|edits| edits.last());
+                if committed.is_some_and(|committed| {
+                    Arc::ptr_eq(committed, &recorded.diff)
+                        || committed.new_text == recorded.diff.new_text
+                }) {
+                    return None;
+                }
                 let known = known.get(recorded.diff.path.as_path()).copied();
                 let diff = known
-                    .filter(|known| Arc::ptr_eq(&known.file, &recorded.diff))
+                    .filter(|known| match committed {
+                        Some(committed) => {
+                            known.file.old_text.as_ref() == Some(&committed.new_text)
+                                && known.file.new_text == recorded.diff.new_text
+                        }
+                        None => Arc::ptr_eq(&known.file, &recorded.diff),
+                    })
                     .cloned()
                     .unwrap_or_else(|| {
-                        ComputedDiff::deferred(recorded.diff.clone()).replacing(known)
+                        let file = match committed {
+                            Some(committed) => Arc::new(FileDiff {
+                                path: recorded.diff.path.clone(),
+                                old_text: Some(committed.new_text.clone()),
+                                new_text: recorded.diff.new_text.clone(),
+                            }),
+                            None => recorded.diff.clone(),
+                        };
+                        ComputedDiff::deferred(file).replacing(known)
                     });
                 if diff.state == DiffState::Pending {
                     pending.push(diff.file.clone());
@@ -3833,7 +3886,7 @@ impl AgentThread {
                     waits_for_edits: false,
                     excerpts: Vec::new(),
                 };
-                (diff, source)
+                Some((diff, source))
             })
             .collect()
     }
@@ -3854,6 +3907,12 @@ impl AgentThread {
         let mut indices: HashMap<&Path, usize> = HashMap::new();
         let mut pending: Vec<Arc<FileDiff>> = Vec::new();
         let recorded_files = self.recorded_files(&mut pending);
+        let committed = self
+            .committed_edits
+            .values()
+            .flatten()
+            .map(Arc::as_ptr)
+            .collect::<HashSet<_>>();
         for tool in own_tools.chain(child_tools) {
             for diff in &tool.diffs {
                 if diff.state == DiffState::Pending {
@@ -3868,6 +3927,7 @@ impl AgentThread {
                 if !is_applied
                     || is_claude_plan(diff.path())
                     || self.recorded_changes.knows(diff.path())
+                    || committed.contains(&Arc::as_ptr(&diff.file))
                 {
                     continue;
                 }
