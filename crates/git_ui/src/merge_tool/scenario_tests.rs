@@ -24,8 +24,8 @@ use super::conflicts_dialog::actions::ConflictsExtendSelectionDown;
 use super::conflicts_dialog::test_driver::{OpenConflictsDialog, find_open_dialog};
 use super::dialog_window::DialogWindowShell;
 use super::merge_viewer::actions::{
-    AcceptLeftSide, AcceptRight, AcceptRightSide, ApplyChanges, IgnoreLeftSide, IgnoreRightSide,
-    SaveAndClose,
+    AcceptLeft, AcceptLeftSide, AcceptRight, AcceptRightSide, ApplyChanges, IgnoreLeftSide,
+    IgnoreRightSide, SaveAndClose,
 };
 use super::single_file_merge::open_single_file_merge;
 use super::{resolve_conflicts_after_pull, show_conflicts_dialog};
@@ -449,13 +449,21 @@ impl Scenario {
         .await;
     }
 
-    async fn open_banner_merge(&mut self, path: &str) -> AnyWindowHandle {
+    fn start_banner_merge(&mut self, path: &str) {
         let workspace = self.workspace.downgrade();
         let repository = self.repository.clone();
         let path = repo_path(path);
         self.cx.update(|window, cx| {
             open_single_file_merge(workspace, repository, path, window, cx);
         });
+    }
+
+    async fn open_banner_merge(&mut self, path: &str) -> AnyWindowHandle {
+        self.start_banner_merge(path);
+        self.opened_banner_merge().await
+    }
+
+    async fn opened_banner_merge(&mut self) -> AnyWindowHandle {
         self.wait_until("the merge window", |scenario| {
             scenario.dialog_windows() == 1
         })
@@ -1303,6 +1311,169 @@ async fn edits_made_after_resolving_are_kept_and_staged_by_closing(cx: &mut Test
     assert_resolved(&root, "main.txt", BY_HAND).await;
     assert!(!buffer.read_with(&scenario.cx, |buffer, _| buffer.is_dirty()));
     assert_resolved(&root, "untouched.txt", "one\nFOO bar BAZ\nthree\n").await;
+}
+
+/// Presses the key in the window, with the shortcuts Flint ships.
+fn press(scenario: &mut Scenario, window: AnyWindowHandle, key: &str) {
+    let mut window_cx = VisualTestContext::from_window(window, &scenario.cx);
+    window_cx.update(|_, cx| {
+        let bindings = settings::KeymapFile::load_asset_allow_partial_failure(
+            "keymaps/default-macos.json",
+            cx,
+        )
+        .expect("the default keymap loads");
+        cx.clear_key_bindings();
+        cx.bind_keys(bindings);
+    });
+    window_cx.simulate_keystrokes(key);
+    window_cx.run_until_parked();
+}
+
+async fn wait_for_question(scenario: &mut Scenario, dialog: &OpenConflictsDialog) -> String {
+    scenario
+        .wait_until("the question", |_| dialog.question().is_some())
+        .await;
+    dialog.question().expect("the question is open")
+}
+
+async fn wait_until_idle(scenario: &mut Scenario, dialog: &OpenConflictsDialog) {
+    scenario
+        .wait_until("the dialog to finish", |_| dialog.is_idle())
+        .await;
+}
+
+#[gpui::test]
+async fn accepting_a_side_asks_once_about_all_hand_edited_files(cx: &mut TestAppContext) {
+    let (directory, root) = new_directory(cx);
+    simple_conflicts(&root).await;
+    let edits = EDITED_FILES.map(|path| (path, edited_by_hand(&root, path)));
+    for (path, text) in &edits {
+        write(&root, path, text);
+    }
+    let conflicted = disk(&root, "untouched.txt");
+    let mut scenario = Scenario::open(cx, directory, root.clone()).await;
+    let mut dialog = scenario.show_dialog().await;
+    let dialog_window = AnyWindowHandle::from(dialog.window);
+    let all_files = dialog.unresolved_files();
+
+    dialog.accept(Side::Left);
+    let question = wait_for_question(&mut scenario, &dialog).await;
+    for path in EDITED_FILES {
+        assert!(question.contains(path), "{path} is not in: {question}");
+    }
+    assert!(!question.contains("untouched.txt"), "{question}");
+    press(&mut scenario, dialog_window, "escape");
+    wait_until_idle(&mut scenario, &dialog).await;
+
+    assert_eq!(dialog.unresolved_files(), all_files);
+    for (path, text) in &edits {
+        assert_eq!(disk(&root, path), *text, "{path}");
+    }
+    assert_eq!(disk(&root, "untouched.txt"), conflicted);
+
+    dialog.accept(Side::Left);
+    wait_for_question(&mut scenario, &dialog).await;
+    press(&mut scenario, dialog_window, "enter");
+    scenario
+        .wait_until("the accepted files", |_| {
+            dialog.unresolved_files().is_empty()
+        })
+        .await;
+
+    assert_eq!(dialog.question(), None);
+    assert_eq!(disk(&root, "auto.txt"), "one\nFOO bar baz\nthree\n");
+    assert_eq!(disk(&root, "both.txt"), "foo bar\n");
+    assert_eq!(disk(&root, "main.txt"), RENAMED_CONTENT);
+}
+
+#[gpui::test]
+async fn accepting_a_side_does_not_ask_about_a_file_that_holds_a_whole_side(
+    cx: &mut TestAppContext,
+) {
+    let (directory, root) = new_directory(cx);
+    merge_conflicts(&root, &[changed("a.txt", "base\n", "main\n", "feature\n")]).await;
+    write(&root, "a.txt", "main\n");
+    let mut scenario = Scenario::open(cx, directory, root.clone()).await;
+    let mut dialog = scenario.show_dialog().await;
+
+    scenario.accept(&mut dialog, Side::Right, &["a.txt"]).await;
+
+    assert_eq!(disk(&root, "a.txt"), "feature\n");
+}
+
+#[gpui::test]
+async fn a_manual_merge_asks_before_it_replaces_hand_edits(cx: &mut TestAppContext) {
+    let (directory, root) = new_directory(cx);
+    merge_conflicts(&root, &[changed("a.txt", "base\n", "main\n", "feature\n")]).await;
+    write(&root, "a.txt", BY_HAND);
+    let mut scenario = Scenario::open(cx, directory, root.clone()).await;
+    let mut dialog = scenario.show_dialog().await;
+    let dialog_window = AnyWindowHandle::from(dialog.window);
+
+    dialog.review();
+    assert!(
+        wait_for_question(&mut scenario, &dialog)
+            .await
+            .contains("a.txt")
+    );
+    press(&mut scenario, dialog_window, "escape");
+    wait_until_idle(&mut scenario, &dialog).await;
+    assert!(scenario.merge_window(&dialog).is_none());
+
+    dialog.review();
+    wait_for_question(&mut scenario, &dialog).await;
+    press(&mut scenario, dialog_window, "enter");
+    let merge_window = scenario.next_merge_window(&dialog, None).await;
+    write(&root, "a.txt", "edited while merging\n");
+    scenario.dispatch_in(merge_window, AcceptLeft);
+    wait_for_question(&mut scenario, &dialog).await;
+    press(&mut scenario, dialog_window, "escape");
+    wait_until_idle(&mut scenario, &dialog).await;
+
+    assert_eq!(dialog.unresolved_files(), ["a.txt"]);
+    scenario.close(&mut dialog).await;
+    assert_eq!(disk(&root, "a.txt"), "edited while merging\n");
+    assert_eq!(unmerged(&root).await, ["a.txt"]);
+}
+
+#[gpui::test]
+async fn the_banner_merge_asks_before_it_replaces_hand_edits(cx: &mut TestAppContext) {
+    let (directory, root) = new_directory(cx);
+    merge_conflicts(&root, &[changed("a.txt", "base\n", "main\n", "feature\n")]).await;
+    write(&root, "a.txt", BY_HAND);
+    let mut scenario = Scenario::open(cx, directory, root.clone()).await;
+
+    scenario.start_banner_merge("a.txt");
+    scenario
+        .wait_until("the question", |scenario| scenario.cx.has_pending_prompt())
+        .await;
+    scenario.cx.simulate_prompt_answer("Keep My Edits");
+    scenario.cx.run_until_parked();
+    assert_eq!(scenario.dialog_windows(), 0);
+
+    scenario
+        .wait_until("the next question", |scenario| {
+            scenario.start_banner_merge("a.txt");
+            scenario.cx.run_until_parked();
+            scenario.cx.has_pending_prompt()
+        })
+        .await;
+    scenario
+        .cx
+        .simulate_prompt_answer("Discard Edits and Merge");
+    let merge_window = scenario.opened_banner_merge().await;
+    write(&root, "a.txt", "edited while merging\n");
+    scenario.dispatch_in(merge_window, AcceptRight);
+    scenario
+        .wait_until("the question about the later edit", |scenario| {
+            scenario.cx.has_pending_prompt()
+        })
+        .await;
+    scenario.cx.simulate_prompt_answer("Keep My Edits");
+    scenario.cx.run_until_parked();
+
+    assert_eq!(disk(&root, "a.txt"), "edited while merging\n");
+    assert_eq!(unmerged(&root).await, ["a.txt"]);
 }
 
 #[gpui::test]

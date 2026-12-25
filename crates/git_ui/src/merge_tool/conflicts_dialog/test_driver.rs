@@ -91,6 +91,10 @@ impl OpenConflictsDialog {
         })
     }
 
+    pub(crate) fn is_idle(&self) -> bool {
+        self.read(|dialog| dialog.overlay.is_none())
+    }
+
     pub(crate) fn review(&mut self) {
         self.update_in(|dialog, window, cx| dialog.review_button_pressed(window, cx));
     }
