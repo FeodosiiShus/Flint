@@ -224,16 +224,21 @@ pub fn init(languages: Arc<LanguageRegistry>, fs: Arc<dyn Fs>, node: NodeRuntime
         LanguageServerName::new_static("vtsls"),
         Arc::new(tsgo::TypeScriptServerFit::vtsls()),
     );
-    // The ESLint server loads each project's own ESLint library, so one serves every version.
+    // One ESLint server for several folders loads a plugin that they resolve from the same
+    // `node_modules` once, and typescript-eslint then fails to parse the files of every folder but
+    // the first. Sharing saves next to nothing either: the memory goes to each folder's types.
     languages.register_server_project_fit(
         LanguageServerName::new_static("eslint"),
-        Arc::new(server_activation::InstalledToolFit::new("eslint", false)),
+        Arc::new(server_activation::InstalledToolFit::new(
+            "eslint",
+            server_activation::ServerSharing::Never,
+        )),
     );
     languages.register_server_project_fit(
         LanguageServerName::new_static("oxlint"),
         Arc::new(server_activation::InstalledToolFit::new(
             oxlint::PROJECT_PACKAGE,
-            true,
+            server_activation::ServerSharing::SameVersion,
         )),
     );
     // Biome also runs from `PATH` in projects that do not install it, such as ones formatting

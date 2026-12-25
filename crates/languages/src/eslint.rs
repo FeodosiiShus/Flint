@@ -1512,9 +1512,14 @@ mod tests {
 mod extra_tests {
     use super::*;
     use ::fs::FakeFs;
+    use futures::FutureExt as _;
     use gpui::TestAppContext;
+    use project::Project;
+    use settings::SettingsStore;
+    use std::collections::BTreeSet;
     use std::path::MAIN_SEPARATOR;
     use std::str::FromStr as _;
+    use util::path;
 
     fn version(text: &str) -> Version {
         Version::parse(text).expect("valid version")
@@ -1756,6 +1761,103 @@ mod extra_tests {
         }
         .apply_to(&mut configuration);
         assert_eq!(configuration, json!(null));
+    }
+
+    #[gpui::test]
+    async fn each_folder_with_an_open_file_runs_its_own_eslint_server(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut settings_store = SettingsStore::test(cx);
+            settings_store
+                .set_user_settings(
+                    r#"{ "languages": { "TypeScript": { "language_servers": ["eslint"] } } }"#,
+                    cx,
+                )
+                .unwrap();
+            cx.set_global(settings_store);
+            release_channel::init(Version::new(0, 0, 0), cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/repository"),
+            json!({
+                ".git": {},
+                "node_modules": { "eslint": { "package.json": r#"{ "version": "9.39.5" }"# } },
+                "worktrees": {
+                    "feature": { "eslint.config.mjs": "", "main.ts": "" },
+                    "bugfix": { "eslint.config.mjs": "", "main.ts": "" },
+                },
+            }),
+        )
+        .await;
+        let project = Project::test(
+            fs.clone(),
+            [
+                path!("/repository/worktrees/feature").as_ref(),
+                path!("/repository/worktrees/bugfix").as_ref(),
+            ],
+            cx,
+        )
+        .await;
+        let languages = project.read_with(cx, |project, _| project.languages().clone());
+        cx.update(|cx| {
+            crate::init(languages.clone(), fs, NodeRuntime::unavailable(), cx);
+        });
+        let mut started_servers = languages.register_fake_lsp_server(
+            EsLintLspAdapter::SERVER_NAME,
+            lsp::ServerCapabilities {
+                workspace: Some(lsp::WorkspaceServerCapabilities {
+                    workspace_folders: Some(lsp::WorkspaceFoldersServerCapabilities {
+                        supported: Some(true),
+                        change_notifications: Some(lsp::OneOf::Left(true)),
+                    }),
+                    file_operations: None,
+                }),
+                ..lsp::ServerCapabilities::default()
+            },
+            None,
+        );
+
+        cx.run_until_parked();
+        assert!(
+            started_servers.next().now_or_never().is_none(),
+            "a folder without an open file runs no server"
+        );
+
+        let mut handles = Vec::new();
+        for (folder, file) in [
+            (
+                path!("/repository/worktrees/feature"),
+                path!("/repository/worktrees/feature/main.ts"),
+            ),
+            (
+                path!("/repository/worktrees/bugfix"),
+                path!("/repository/worktrees/bugfix/main.ts"),
+            ),
+        ] {
+            handles.push(
+                project
+                    .update(cx, |project, cx| {
+                        project.open_local_buffer_with_lsp(file, cx)
+                    })
+                    .await
+                    .unwrap(),
+            );
+            cx.run_until_parked();
+
+            let server = started_servers
+                .next()
+                .now_or_never()
+                .flatten()
+                .expect("typescript-eslint, loaded once for both folders, refuses to lint the second one, so each needs its own server");
+            assert_eq!(
+                server.server.workspace_folders(),
+                BTreeSet::from([Uri::from_file_path(folder).unwrap()])
+            );
+            assert!(
+                started_servers.next().now_or_never().is_none(),
+                "opening a file starts the server of its folder only"
+            );
+        }
     }
 
     #[gpui::test]
