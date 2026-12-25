@@ -23,7 +23,7 @@ use util::ResultExt as _;
 
 use super::{
     AgentThread, OptionCategory, OptionSource, SessionChange, SlashCommand, ThreadEntry,
-    ThreadEvent, ThreadOption, ThreadStatus, UNTITLED, YOLO,
+    ThreadEvent, ThreadOption, ThreadStatus, UNTITLED, UserMessage, YOLO,
     activity::{Loading, LoadingEnd, PreviousSession},
     asking_value,
     kiro::commands::APPROVE_FOR_ME,
@@ -32,7 +32,7 @@ use super::{
     offers_yolo, thread_options,
 };
 use crate::{
-    acp::{AcpConnection, RESOURCE_NOT_FOUND, RpcError},
+    acp::{self, AcpConnection, RpcError},
     harness::Harness,
 };
 
@@ -223,13 +223,7 @@ pub(super) fn request_delete(
     async move {
         match response.await {
             Ok(_) => Ok(()),
-            Err(error)
-                if error
-                    .downcast_ref::<RpcError>()
-                    .is_some_and(|error| error.code == RESOURCE_NOT_FOUND) =>
-            {
-                Ok(())
-            }
+            Err(error) if acp::is_resource_not_found(&error) => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -620,6 +614,60 @@ impl AgentThread {
         );
     }
 
+    /// Loads the session of the running turn again, to send the turn's message once more. Claude
+    /// Code's adapter outlives its CLI, and then knows none of the sessions it had.
+    pub(super) fn load_lost_session(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(turn) = &self.turn else {
+            return false;
+        };
+        if turn.resent || turn.is_stopping() || !(self.features.load || self.features.resume) {
+            return false;
+        }
+        let (Some(message), Some(session)) = (turn.message.clone(), self.stored_session()) else {
+            return false;
+        };
+        if let Some(turn) = self.turn.take() {
+            turn.generation.finish(None, &mut self.entries);
+        }
+        self.sent_messages.clear();
+        self.flush_streamed_text(cx);
+        self.end_thoughts();
+        self.restore_effort(cx);
+        let has_agent_title = self.has_agent_title;
+        self.load_session(session, false, SessionChange::Switched, cx);
+        self.has_agent_title = has_agent_title;
+        self.lost_prompt = Some(message);
+        true
+    }
+
+    pub(super) fn send_lost_prompt(
+        &mut self,
+        message: UserMessage,
+        end: &LoadingEnd,
+        cx: &mut Context<Self>,
+    ) {
+        match end {
+            LoadingEnd::Opened => {
+                self.push_notice(
+                    format!(
+                        "{} had stopped. Flint loaded the session again and sent your message once more.",
+                        self.harness.name()
+                    ),
+                    false,
+                );
+                self.start_turn(message, cx);
+                if let Some(turn) = &mut self.turn {
+                    turn.resent = true;
+                }
+            }
+            LoadingEnd::Failed(reason) => {
+                self.cut_off_at = self.last_user_entry();
+                self.fail(reason.to_string(), cx);
+            }
+            LoadingEnd::Stopped => {}
+        }
+    }
+
     /// Starts a fresh conversation with the same agent, as `/clear` and
     /// Codex's `/new` do in the terminal.
     pub fn new_conversation(&mut self, cx: &mut Context<Self>) {
@@ -660,6 +708,7 @@ impl AgentThread {
 
     /// Empties the thread for another session.
     fn leave_session(&mut self, keeps_queue: bool, change: SessionChange) -> PreviousSession {
+        self.lost_prompt = None;
         PreviousSession {
             queue: if keeps_queue {
                 MessageQueue::default()
@@ -742,6 +791,9 @@ impl AgentThread {
             opened.modes.as_ref(),
             &opened.raw,
         );
+        self.picked_model = self
+            .option(OptionCategory::Model)
+            .map(|option| option.current.clone());
     }
 
     /// The request that opens the thread's first session: the stored one it
@@ -1157,7 +1209,11 @@ impl AgentThread {
             .map(|option| KeptChoice {
                 option_id: option.id.clone(),
                 category: option.category,
-                value: option.current.clone(),
+                value: match option.category {
+                    OptionCategory::Model => self.chosen_model(),
+                    OptionCategory::Mode | OptionCategory::Thinking | OptionCategory::Other => None,
+                }
+                .unwrap_or_else(|| option.current.clone()),
             })
             .collect::<Vec<_>>();
         kept.sort_by_key(|choice| match choice.category {

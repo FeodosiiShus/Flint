@@ -1084,7 +1084,7 @@ fn subtask_aborted(raw_output: Option<&Value>) -> bool {
         Some(Value::Object(fields)) => fields.get("aborted").and_then(Value::as_bool) == Some(true),
         Some(Value::String(text)) => matches!(
             text.trim().to_ascii_lowercase().as_str(),
-            "aborted" | "cancelled" | "canceled"
+            "aborted" | "cancelled" | "canceled" | "sub-agent execution was cancelled"
         ),
         _ => false,
     }
@@ -1562,13 +1562,19 @@ impl AgentThread {
                     .unwrap_or_else(|| "Kiro is rate limited; it retries on its own.".into()),
                 true,
             )),
-            "customAgent/not_found" => notices.push((
-                match text(params, "agentName").or_else(|| text(params, "name")) {
+            "customAgent/not_found" => {
+                let mut notice = match text(params, "requestedAgent")
+                    .or_else(|| text(params, "agentName"))
+                    .or_else(|| text(params, "name"))
+                {
                     Some(agent) => format!("The agent {agent} was not found."),
                     None => "The agent was not found.".to_string(),
-                },
-                true,
-            )),
+                };
+                if let Some(fallback) = text(params, "fallbackAgent") {
+                    notice.push_str(&format!(" Kiro goes on with {fallback}."));
+                }
+                notices.push((notice, true));
+            }
             "customAgent/config_error" => notices.push((
                 format!(
                     "An agent's configuration has an error: {}",

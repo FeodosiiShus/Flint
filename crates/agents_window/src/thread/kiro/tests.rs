@@ -1776,6 +1776,48 @@ async fn kiro_subagent_spawn_routes_child_tools_and_completes_the_answer(cx: &mu
 }
 
 #[gpui::test]
+async fn a_kiro_subagent_that_was_stopped_is_not_a_failed_one(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    let session = session_id();
+    let agent = launcher.agent();
+    agent.update(
+        &session,
+        subtask_spawn_call("sub-stopped", "spawn-stopped", "scan", "Scan"),
+    );
+    agent.update(
+        &session,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "spawn-stopped",
+            "status": "failed", "rawOutput": "Sub-agent execution was cancelled",
+            "_meta": {"kiro": {"kind": "agent-subtask", "agentSubtaskId": "sub-stopped"}}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let child = thread.children.get("sub-stopped").expect("the subagent");
+        assert!(child.cancelled());
+        assert_eq!(child.error, None);
+    });
+}
+
+#[gpui::test]
+async fn a_missing_kiro_agent_is_named_with_the_one_that_runs(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    launcher.agent().send(
+        json!({"jsonrpc": "2.0", "method": "_kiro/customAgent/not_found",
+        "params": {"sessionId": session_id(), "requestedAgent": "nope", "fallbackAgent": "vibe"}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, .. }
+                if text.as_ref() == "The agent nope was not found. Kiro goes on with vibe."
+        )));
+    });
+}
+
+#[gpui::test]
 async fn kiro_subagent_failures_aborts_and_malformed_meta(cx: &mut TestAppContext) {
     let launcher = kiro_agent(|_, _| {});
     let thread = start(&launcher, cx);

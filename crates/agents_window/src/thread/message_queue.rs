@@ -353,6 +353,12 @@ impl AgentThread {
         })
     }
 
+    pub(super) fn last_user_entry(&self) -> Option<usize> {
+        self.entries
+            .iter()
+            .rposition(|entry| matches!(entry, ThreadEntry::User { .. }))
+    }
+
     pub fn has_answers(&self) -> bool {
         self.last_answer().is_some()
     }

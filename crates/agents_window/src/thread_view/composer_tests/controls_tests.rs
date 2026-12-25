@@ -1309,6 +1309,34 @@ async fn a_plan_in_a_tool_card_is_read_as_markdown(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_refused_plan_stays_in_its_card(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let plan = "[The plan](https://example.com/plan)\n\n- add `mul`";
+    let refusal = "The user doesn't want to proceed with this tool use.";
+    for update in [
+        json!({"sessionUpdate": "tool_call", "toolCallId": "plan", "title": "Approve Plan",
+            "kind": "switch_mode", "status": "pending", "rawInput": {}, "content": []}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "plan",
+            "rawInput": {"plan": plan},
+            "content": [{"type": "content", "content": {"type": "text", "text": plan}}]}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "plan", "status": "failed",
+            "rawOutput": refusal,
+            "content": [{"type": "content", "content": {"type": "text", "text": refusal}}]}),
+    ] {
+        launcher.agent().update("session-1", update);
+    }
+    cx.run_until_parked();
+    draw(cx);
+    if !has_bounds(cx, "thread-plan-0") {
+        click_at(cx, "thread-tool-header-0");
+    }
+    click_first_line(cx, "thread-plan-0");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/plan"));
+}
+
+#[gpui::test]
 async fn an_opened_subagent_shows_its_task_once_and_its_reply(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (view, cx) = open(Harness::Omp, &idle_agent(), &app_state, cx);

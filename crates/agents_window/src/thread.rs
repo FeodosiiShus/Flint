@@ -1602,6 +1602,15 @@ pub struct AgentThread {
     /// The message a new session starts with, which shows while the session is
     /// being opened.
     opening_prompt: Option<UserMessage>,
+    /// A message the agent did not have the session for, sent again once it is loaded.
+    lost_prompt: Option<UserMessage>,
+    /// The model the session started with or the user chose since. Claude Code and Codex also
+    /// change it by themselves, such as to plan with another one.
+    picked_model: Option<SharedString>,
+    /// Which of the agent's messages the last thought chunk belonged to.
+    thought_message_id: Option<String>,
+    /// Whether the last message was `/model`, which makes the change that follows the user's.
+    sent_model_command: bool,
     queue: MessageQueue,
     /// What waited in the session the thread left last, until its owner stores it.
     left_messages: Vec<UserMessage>,
@@ -1831,6 +1840,10 @@ impl AgentThread {
             thoughts_may_be_open: false,
             streaming_text: None,
             opening_prompt: None,
+            lost_prompt: None,
+            picked_model: None,
+            thought_message_id: None,
+            sent_model_command: false,
             queue: MessageQueue::default(),
             left_messages: Vec::new(),
             cut_off_at: None,
@@ -2235,6 +2248,9 @@ impl AgentThread {
                 };
                 if matches!(outcome, Some("injected" | "startedNewTurn")) {
                     this.take_joining_message(joining);
+                    if let Some(turn) = &mut this.turn {
+                        turn.generation.note_steered(cx.background_executor().now());
+                    }
                 } else {
                     this.queue_refused_message(joining, message, cx);
                 }
@@ -2431,6 +2447,12 @@ impl AgentThread {
         if self.turn.is_none() {
             return;
         }
+        if let Err(error) = &response
+            && acp::is_resource_not_found(error)
+            && self.load_lost_session(cx)
+        {
+            return;
+        }
         self.show_held_kiro_text(cx);
         let Some(mut turn) = self.turn.take() else {
             return;
@@ -2486,7 +2508,7 @@ impl AgentThread {
             Ok(_) => kiro::commands::TurnOutcome::Finished,
             Err(_) => kiro::commands::TurnOutcome::Failed,
         };
-        let mut auth_failure = None;
+        let mut failure = None;
         match response {
             Ok(response) => {
                 let notice = match response.stop_reason {
@@ -2526,7 +2548,10 @@ impl AgentThread {
                 }
                 if waits_for_login {
                     self.opening_prompt = turn.message.take();
-                    auth_failure = Some(message);
+                    failure = Some(message);
+                } else if turn.resent && acp::is_resource_not_found(&error) {
+                    self.cut_off_at = self.last_user_entry();
+                    failure = Some(message);
                 } else if !kiro_error_shown {
                     // Kiro already showed why the turn failed; its prompt error
                     // only repeats it as "Internal error".
@@ -2538,7 +2563,7 @@ impl AgentThread {
             }
         }
         let previous_status = self.status.clone();
-        if let Some(reason) = auth_failure {
+        if let Some(reason) = failure {
             self.status = ThreadStatus::Failed(reason.into());
             cx.emit(ThreadEvent::StatusChanged);
             cx.notify();
@@ -2572,6 +2597,8 @@ impl AgentThread {
         usage: Option<&schema::Usage>,
         generated: &Generated,
     ) -> Option<TurnStats> {
+        // Claude Code answers `/compact` with a usage of nothing but zeros.
+        let usage = usage.filter(|usage| usage.total_tokens > 0);
         let credits = self.turn_credits.take();
         let cost = self.cost.as_ref().and_then(|cost| {
             let before = match turn.cost_before {
@@ -2800,6 +2827,23 @@ impl AgentThread {
         self.run_waiting_work(cx);
     }
 
+    /// The model to remember and to go on with, which is not the one in use while the agent has
+    /// changed it by itself.
+    pub fn chosen_model(&self) -> Option<SharedString> {
+        let current = &self.option(OptionCategory::Model)?.current;
+        match self.harness {
+            Harness::ClaudeCode | Harness::Codex => {
+                Some(self.picked_model.as_ref().unwrap_or(current).clone())
+            }
+            Harness::Omp | Harness::KiroCli => Some(current.clone()),
+        }
+    }
+
+    fn is_model_option(&self, option_id: &str) -> bool {
+        self.option(OptionCategory::Model)
+            .is_some_and(|option| option.id == option_id)
+    }
+
     /// Keeps why the tool fails until the agent reports that it did.
     fn note_denied_tool(&mut self, id: &str) {
         if let Some(tool) = self.entries.tool_mut(id) {
@@ -2817,6 +2861,12 @@ impl AgentThread {
     }
 
     pub fn set_option(&mut self, option_id: &str, value: SharedString, cx: &mut Context<Self>) {
+        // Also when it is the one the agent changed to by itself, which is nothing to tell it.
+        if self.is_model_option(option_id) && self.picked_model.as_ref() != Some(&value) {
+            self.picked_model = Some(value.clone());
+            self.options_have_changed = true;
+            cx.notify();
+        }
         if let Some(change) = self.change_option(option_id, value, None, cx) {
             change.detach();
             self.auto_approve(cx);
@@ -2877,6 +2927,10 @@ impl AgentThread {
         let option_id = option.id.clone();
         let request = self.option_request(option.source, option_id.clone(), value.clone())?;
         let previous = self.choose(&option_id, value.clone())?;
+        self.sent_model_command = false;
+        if self.is_model_option(&option_id) {
+            self.picked_model = Some(value.clone());
+        }
         self.option_changes += 1;
         self.pending_choices.push(PendingChoice {
             change: self.option_changes,
@@ -2994,6 +3048,9 @@ impl AgentThread {
                     Some(newer) => newer.previous = choice.previous,
                     None => {
                         if !choice.superseded {
+                            if self.is_model_option(&choice.option_id) {
+                                self.picked_model = Some(choice.previous.clone());
+                            }
                             self.choose(&choice.option_id, choice.previous);
                         }
                     }
@@ -3453,6 +3510,7 @@ impl AgentThread {
                             self.append_assistant_text(&text, cx);
                         }
                         self.measure_message_output(&text, starts_message, cx);
+                        self.note_omp_compaction(&text);
                     }
                 }
             }
@@ -3473,11 +3531,14 @@ impl AgentThread {
                         self.entries.last(),
                         Some(ThreadEntry::Thought { duration: None, .. })
                     );
+                    let item = chunk.message_id.map(|id| id.0.to_string());
+                    let is_new_item = item.is_some() && item != self.thought_message_id;
+                    self.thought_message_id = item;
                     if continues
                         && let Some(ThreadEntry::Thought { text: thought, .. }) =
                             self.entries.last_mut()
                     {
-                        thought.push_str(&text);
+                        child_sessions::append_thought(thought, &text, is_new_item);
                     } else {
                         self.entries.push(ThreadEntry::Thought {
                             text,
@@ -3487,7 +3548,7 @@ impl AgentThread {
                         self.thoughts_may_be_open = true;
                     }
                     self.measure_generation(cx, |generation, now, transcript| {
-                        generation.add_output(tokens, now, transcript);
+                        generation.add_thought(tokens, now, transcript);
                     });
                 }
             }
@@ -3632,7 +3693,16 @@ impl AgentThread {
                 }
             }
             SessionUpdate::ConfigOptionUpdate(update) => {
+                let model = |this: &Self| {
+                    this.option(OptionCategory::Model)
+                        .map(|option| option.current.clone())
+                };
+                let before = model(self);
                 self.replace_config_options(&update.config_options);
+                let after = model(self);
+                if self.sent_model_command && before != after {
+                    self.picked_model = after;
+                }
                 self.auto_approve(cx);
                 cx.notify();
             }
@@ -3809,6 +3879,32 @@ impl AgentThread {
             self.choose(&option_id, value);
         }
         self.options_have_changed = true;
+    }
+
+    /// omp answers `/compact` with "Tokens: 50439 -> 27667" and no `usage_update`.
+    fn note_omp_compaction(&mut self, reply: &str) {
+        let is_compacting = self.harness == Harness::Omp
+            && self
+                .turn
+                .as_ref()
+                .and_then(|turn| turn.message.as_ref())
+                .is_some_and(|message| message.text.split_whitespace().next() == Some("/compact"));
+        if !is_compacting {
+            return;
+        }
+        let used = reply
+            .split_once("Tokens: ")
+            .and_then(|(_, counts)| counts.split_once("-> "))
+            .and_then(|(_, after)| {
+                after
+                    .split(|character: char| !character.is_ascii_digit())
+                    .next()?
+                    .parse()
+                    .ok()
+            });
+        if let (Some(used), Some(context)) = (used, self.context.as_mut()) {
+            context.used = used;
+        }
     }
 
     fn add_answer_image(
