@@ -177,6 +177,11 @@ impl AgentActivity {
         self.matching_activity(|session| session.in_project(project))
     }
 
+    /// What the agents in the terminals of a workspace do.
+    pub fn terminal_activity(&self, workspace: EntityId) -> Option<ActivityIndicatorKind> {
+        self.matching_activity(|session| session.in_workspace(workspace))
+    }
+
     pub fn workspace_activity(
         &self,
         workspace: &crate::Workspace,

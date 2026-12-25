@@ -67,6 +67,7 @@ use awaiting_user::SessionsAwaitingUser;
 use harness::Harness;
 use open_timer::OpenTimer;
 use opening::StoredConversation;
+use pull_request::{PullRequestMonitor, render_pull_request};
 use session_switcher::{SessionSwitcher, SessionSwitcherEvent, SwitcherEntry};
 use sidebar::{
     AgentsSidebar, AgentsSidebarEvent, DraggedAgentsSidebar, SessionSummary, SessionWorktree,
@@ -771,6 +772,9 @@ pub struct AgentsWindow {
     active_session: Option<ThreadId>,
     session_load: Option<SessionLoad>,
     awaiting_user: SessionsAwaitingUser,
+    pull_requests: Entity<PullRequestMonitor>,
+    /// Whether the user has the window in front of them.
+    is_window_watched: bool,
     held_content: Option<HeldContent>,
     opening: Option<Opening>,
     open_timer: Option<OpenTimer>,
@@ -920,6 +924,7 @@ impl AgentsWindow {
             editor
         });
         let sidebar = cx.new(|cx| AgentsSidebar::new(window, cx));
+        let pull_requests = cx.new(|_| PullRequestMonitor::new(services.commands.clone()));
         let store = ThreadStore::global(cx);
         let agents_window = cx.entity();
         let content = cx.new(|cx| AgentsContent::new(&agents_window, cx));
@@ -933,6 +938,7 @@ impl AgentsWindow {
                 }
             }),
             cx.subscribe_in(&sidebar, window, Self::handle_sidebar_event),
+            cx.observe(&pull_requests, |_, _, cx| cx.notify()),
             cx.observe_global::<AgentActivity>(|this, cx| {
                 this.forget_seen_elsewhere(cx);
                 this.sync_sidebar(cx)
@@ -943,12 +949,14 @@ impl AgentsWindow {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.is_window_active = window.is_window_active();
+                this.watch_pull_request_while_visible(window, cx);
                 if window.is_window_active() {
                     this.detect_harnesses(cx);
                     this.visit_watched_session(window, cx);
                 }
             }),
             cx.observe_window_visibility(window, |this, _, window, cx| {
+                this.watch_pull_request_while_visible(window, cx);
                 this.visit_watched_session(window, cx)
             }),
             // Without a focus neither the keys nor the buttons of this window would do anything.
@@ -999,6 +1007,8 @@ impl AgentsWindow {
             active_session: None,
             session_load: None,
             awaiting_user: SessionsAwaitingUser::default(),
+            pull_requests,
+            is_window_watched: false,
             held_content: None,
             opening: None,
             open_timer: None,
@@ -2377,6 +2387,7 @@ impl AgentsWindow {
                 }
             }
             AgentsSidebarEvent::Archive(id) => self.archive_session(*id, window, cx),
+            AgentsSidebarEvent::DeleteWorktree(id) => self.delete_worktree(*id, window, cx),
             AgentsSidebarEvent::Restore(id) => self.restore_session(*id, cx),
             AgentsSidebarEvent::Delete(id) => self.delete_session(*id, window, cx),
             AgentsSidebarEvent::Rename { id, title } => self.rename_session(*id, title.clone(), cx),
@@ -2576,9 +2587,31 @@ impl AgentsWindow {
         self.active_session = id;
         self.session_load = None;
         self.held_content = None;
+        self.watch_pull_request(cx);
         self.schedule_state_save(cx);
         self.sync_sidebar(cx);
         cx.notify();
+    }
+
+    fn watch_pull_request_while_visible(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.is_window_watched = window.is_window_active() && window.is_visible();
+        self.watch_pull_request(cx);
+    }
+
+    fn watch_pull_request(&mut self, cx: &mut Context<Self>) {
+        let directory = self
+            .active_session
+            .filter(|_| self.is_window_watched)
+            .and_then(|id| self.session_directory(id, cx));
+        self.pull_requests
+            .update(cx, |monitor, cx| monitor.watch(directory, cx));
+    }
+
+    fn session_directory(&self, id: ThreadId, cx: &App) -> Option<PathBuf> {
+        match self.session(id) {
+            Some(session) => Some(session.directory.clone()),
+            None => Some(self.store.read(cx).entry(id)?.directory.clone()),
+        }
     }
 
     /// Starts an agent that goes on in the stored session `id`, which is the one shown.
@@ -3528,14 +3561,7 @@ impl AgentsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let directory = self
-            .session(id)
-            .map(|session| session.directory.clone())
-            .or_else(|| {
-                let stored = self.store.read(cx).entry(id)?;
-                Some(stored.directory.clone())
-            });
-        if let Some(directory) = directory {
+        if let Some(directory) = self.session_directory(id, cx) {
             open_in_editor::show_in_editor(directory, window, cx);
         }
     }
@@ -3979,6 +4005,12 @@ impl AgentsWindow {
                     this.visit_watched_session(window, cx);
                 }
                 this.note_who_awaits_user(id, event, window, cx);
+                if matches!(event, ThreadEvent::TurnFinished)
+                    && let Some(directory) = this.session_directory(id, cx)
+                {
+                    this.pull_requests
+                        .update(cx, |monitor, cx| monitor.turn_finished(&directory, cx));
+                }
                 let stopped = matches!(&status, Some(status) if !is_alive(status));
                 // A turn or a stopped agent spends subscription usage, so the
                 // numbers are fetched again.
@@ -4516,10 +4548,20 @@ impl AgentsWindow {
         } else {
             format!("Review · {changed_files}")
         };
+        let pull_request = self
+            .pull_requests
+            .read(cx)
+            .pull_request(&session.directory)
+            .map(|pull_request| {
+                let composer = session.view.read(cx).composer().clone();
+                render_pull_request(pull_request, &self.pull_requests, &composer)
+            });
         Some(
             h_flex()
                 .flex_none()
                 .gap_1()
+                // Comes and goes, so it stands where it moves none of the buttons.
+                .children(pull_request)
                 .child(
                     div().debug_selector(|| "toggle-review".into()).child(
                         Button::new("toggle-review", review_label)

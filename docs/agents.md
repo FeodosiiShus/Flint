@@ -58,6 +58,23 @@ To turn these notifications off:
 
 Closing a session stops its agent and moves the session to the history. Flint asks first only if the agent is working.
 
+If the session works in a separate worktree, right-click it in the sidebar and choose Close and Delete Worktree…. Flint first shows what is deleted: the folder, the files in it that Git ignores, such as `.env`, and the local branch if all its commits are on the remote. `main`, `master` and the default branch stay.
+
+Nothing is deleted, and Flint tells you why, while
+
+- another session, or an agent in Flint's terminal, works in the worktree;
+- it has changed or new files that aren't committed, or unsaved changes in the editor;
+- it has commits that aren't pushed;
+- a merge, a rebase or a similar operation isn't finished there, or the worktree is locked.
+
+After a squash merge, Git no longer finds the branch's commits on the remote once the remote branch is deleted and you fetched with pruning. Flint then counts them as not pushed and keeps the worktree.
+
+## Pull request
+
+If the branch of the session has a pull request on GitHub, its number and the state of its checks show above the conversation. Click it to see the checks, open the pull request or read the state again. If checks failed, Ask Agent to Fix adds their names and links to the message field; you send the message yourself.
+
+This needs the [GitHub CLI](https://cli.github.com), `gh`, signed in to your account. Without it nothing shows. Flint only reads, for the session you are looking at: once a minute while checks run, and then not until there is a new commit or you choose Refresh.
+
 ## History
 
 The button at the bottom of the sidebar, or `⇧⌘H`, shows the sessions you started in Flint, including closed ones. Search them, open or restore one, or delete it. Deleting also removes the session from the agent if the agent supports that; omp doesn't, so there it disappears only from Flint.

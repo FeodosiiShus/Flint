@@ -125,11 +125,18 @@ pub(crate) enum AgentsSidebarEvent {
     Activate(ThreadId),
     Stop(ThreadId),
     Archive(ThreadId),
+    /// Also deletes the worktree the session works in.
+    DeleteWorktree(ThreadId),
     Restore(ThreadId),
     Delete(ThreadId),
-    Rename { id: ThreadId, title: SharedString },
+    Rename {
+        id: ThreadId,
+        title: SharedString,
+    },
     OpenFolder(ThreadId),
-    NewSession { project: Option<Arc<Path>> },
+    NewSession {
+        project: Option<Arc<Path>>,
+    },
     ToggleHistory,
     CollapsedProjectsChanged,
 }
@@ -286,15 +293,17 @@ impl AgentsSidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ContextMenu> {
-        let title = self
-            .summary(id)
+        let summary = self.summary(id);
+        let title = summary
             .map(|session| session.title.clone())
             .unwrap_or_default();
+        let has_worktree = summary.is_some_and(|session| session.worktree.is_some());
         let sidebar = cx.weak_entity();
         ContextMenu::build(window, cx, move |menu, _, _| {
             let rename = sidebar.clone();
             let open = sidebar.clone();
             let close = sidebar.clone();
+            let delete = sidebar.clone();
             menu.entry("Rename", None, move |window, cx| {
                 rename
                     .update(cx, |this, cx| this.start_renaming(id, window, cx))
@@ -312,6 +321,13 @@ impl AgentsSidebar {
                 close
                     .update(cx, |_, cx| cx.emit(AgentsSidebarEvent::Archive(id)))
                     .ok();
+            })
+            .when(has_worktree, |menu| {
+                menu.entry("Close and Delete Worktree…", None, move |_, cx| {
+                    delete
+                        .update(cx, |_, cx| cx.emit(AgentsSidebarEvent::DeleteWorktree(id)))
+                        .ok();
+                })
             })
         })
     }
