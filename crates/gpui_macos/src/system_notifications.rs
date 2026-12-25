@@ -146,7 +146,10 @@ impl NotificationCenter {
             // SAFETY: when non-null, `error` is a valid `NSError` for the
             // duration of the callback.
             if let Some(error) = unsafe { error.as_ref() } {
-                log_error("system notification authorization failed", error);
+                log::warn!(
+                    "system notification authorization failed: {}",
+                    error.localizedDescription()
+                );
             } else if !granted.as_bool() {
                 log::info!("system notification authorization denied");
             }
@@ -181,7 +184,10 @@ impl NotificationCenter {
             // SAFETY: when non-null, `error` is a valid `NSError` for the
             // duration of the callback.
             if let Some(error) = unsafe { error.as_ref() } {
-                log_error("failed to deliver system notification", error);
+                log::warn!(
+                    "failed to deliver system notification: {}",
+                    error.localizedDescription()
+                );
             }
         });
         self.center
@@ -231,20 +237,6 @@ impl NotificationCenter {
         self.center
             .removeDeliveredNotificationsWithIdentifiers(&identifiers);
     }
-}
-
-/// `UNErrorCodeNotificationsNotAllowed`.
-const NOTIFICATIONS_NOT_ALLOWED: isize = 1;
-
-/// A refusal is the user's choice or that of a build macOS doesn't trust, and comes back for every
-/// notification, so it isn't reported as a problem.
-fn log_error(context: &str, error: &NSError) {
-    let level = if error.code() == NOTIFICATIONS_NOT_ALLOWED {
-        log::Level::Debug
-    } else {
-        log::Level::Warn
-    };
-    log::log!(level, "{context}: {}", error.localizedDescription());
 }
 
 struct DelegateIvars {
