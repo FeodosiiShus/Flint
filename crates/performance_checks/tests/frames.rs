@@ -33,7 +33,7 @@ fn main() {
         ),
         (
             "an answer that is being written",
-            60,
+            59,
             OpenAgents::with_running_turn(10).stream(20),
         ),
         (
