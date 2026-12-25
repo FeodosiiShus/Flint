@@ -1006,14 +1006,25 @@ pub enum AutoIndentExclusion {
 /// `format > file` empties the file first and writes to it later. Showing that would lose the
 /// cursor, the scroll position and the folds.
 const EMPTY_FILE_DELAY: Duration = Duration::from_secs(1);
+/// The same for a file that ends early, because the program that writes it isn't done yet.
+const SHORTENED_FILE_DELAY: Duration = Duration::from_millis(250);
 
-/// How long to wait for the rest of a file, if `new_text` is empty.
+/// How long to wait for the rest of a file, if `new_text` is only the beginning of `old_text`.
 fn unfinished_write_delay(old_text: &Rope, new_text: &str) -> Option<Duration> {
     if old_text.is_empty() {
         return None;
     }
     if new_text.is_empty() {
         return Some(EMPTY_FILE_DELAY);
+    }
+    let mut new_text = new_text.to_owned();
+    LineEnding::normalize(&mut new_text);
+    let mut rest = new_text.as_str();
+    for chunk in old_text.chunks() {
+        if rest.len() < chunk.len() {
+            return chunk.starts_with(rest).then_some(SHORTENED_FILE_DELAY);
+        }
+        rest = rest.strip_prefix(chunk)?;
     }
     None
 }
