@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use collections::HashMap;
 use futures::channel::{mpsc, oneshot};
 use futures::{
     AsyncBufReadExt as _, AsyncWriteExt as _, FutureExt as _, SinkExt, StreamExt, io::BufReader,
@@ -106,7 +107,15 @@ impl AskPassDelegate {
     }
 }
 
+/// What the user typed for each prompt, for a second command that asks the same.
+#[derive(Default)]
+struct GivenAnswers {
+    answers: HashMap<String, EncryptedPassword>,
+    reuse: bool,
+}
+
 pub struct AskPassSession {
+    given_answers: Arc<parking_lot::Mutex<GivenAnswers>>,
     #[cfg(target_os = "windows")]
     secret: std::sync::Arc<std::sync::Mutex<Option<EncryptedPassword>>>,
     askpass_task: PasswordProxy,
@@ -136,12 +145,26 @@ impl AskPassSession {
         let (askpass_kill_master_tx, askpass_kill_master_rx) = oneshot::channel::<()>();
         let kill_tx = Arc::new(Mutex::new(Some(askpass_kill_master_tx)));
 
+        let given_answers = Arc::new(parking_lot::Mutex::new(GivenAnswers::default()));
+
         let get_password = {
             let executor = executor.clone();
+            let given_answers = given_answers.clone();
 
             #[cfg(target_os = "windows")]
             let askpass_secret = secret.clone();
-            move |prompt| {
+            move |prompt: String| {
+                {
+                    let mut given_answers = given_answers.lock();
+                    // Taken out, so that an answer that is refused this time is asked for again.
+                    if given_answers.reuse
+                        && let Some(password) = given_answers.answers.remove(&prompt)
+                    {
+                        return Task::ready(ControlFlow::Continue(Ok(password)));
+                    }
+                }
+                let given_answers = given_answers.clone();
+                let question = prompt.clone();
                 let prompt = delegate.ask_password(prompt);
                 let kill_tx = kill_tx.clone();
                 let askpass_opened_tx = askpass_opened_tx.clone();
@@ -156,6 +179,10 @@ impl AskPassSession {
                         {
                             askpass_secret.lock().unwrap().replace(password.clone());
                         }
+                        given_answers
+                            .lock()
+                            .answers
+                            .insert(question, password.clone());
                         ControlFlow::Continue(Ok(password))
                     } else {
                         if let Some(kill_tx) = kill_tx.lock().await.take() {
@@ -169,6 +196,7 @@ impl AskPassSession {
         let askpass_task = PasswordProxy::new(Box::new(get_password), executor.clone()).await?;
 
         Ok(Self {
+            given_answers,
             #[cfg(target_os = "windows")]
             secret,
 
@@ -214,6 +242,13 @@ impl AskPassSession {
                 AskPassResult::Timedout
             }
         }
+    }
+
+    /// Returns a function to call when a command succeeded and the next one talks to the same
+    /// server. From then on each prompt gets the user's last answer to it once, without asking.
+    pub fn reuse_answers(&self) -> impl Fn() + use<> {
+        let given_answers = self.given_answers.clone();
+        move || given_answers.lock().reuse = true
     }
 
     /// This will return the password that was last set by the askpass script.

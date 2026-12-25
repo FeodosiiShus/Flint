@@ -14,6 +14,7 @@ use crate::completions::Shell;
 use anyhow::{Context as _, Result};
 use clap::{CommandFactory, Parser};
 use cli::{CliRequest, CliResponse, IpcHandshake, ipc::IpcOneShotServer};
+use collections::HashMap;
 use parking_lot::Mutex;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -97,7 +98,7 @@ struct Args {
     /// The paths to open in Flint (space-separated).
     ///
     /// Use `path:line:column` syntax to open a file at the given line and column.
-    #[arg(trailing_var_arg = true, value_hint = clap::ValueHint::AnyPath)]
+    #[arg(value_hint = clap::ValueHint::AnyPath)]
     paths_with_position: Vec<String>,
     /// Print Flint's version and the app path.
     #[arg(short, long)]
@@ -127,6 +128,68 @@ struct Args {
     /// by having Flint act like netcat communicating over a Unix socket.
     #[arg(long, hide = true)]
     askpass: Option<String>,
+}
+
+/// What Git sets for the programs it starts, such as the editor of a commit message, an alias or a
+/// hook: the variables of `git rev-parse --local-env-vars` and those about the current commit.
+const VARIABLES_OF_A_RUNNING_GIT_COMMAND: [&str; 20] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_AUTHOR_DATE",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_NAME",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR",
+    "GIT_EXEC_PATH",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_QUARANTINE_PATH",
+    "GIT_REFLOG_ACTION",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+];
+
+/// The environment that a project opened from the command line gets.
+///
+/// When Git started `flint`, it leaves out what only concerns that Git command. A later commit
+/// from the project would otherwise use its temporary index, which lacks files, or its author.
+fn environment_for_project(
+    variables: impl IntoIterator<Item = (String, String)>,
+) -> HashMap<String, String> {
+    let mut environment: HashMap<String, String> = variables.into_iter().collect();
+    // Git sets this for everything it starts. Without it, a variable such as `GIT_DIR` was set by
+    // the user, who wants to work with that repository.
+    if environment.contains_key("GIT_PREFIX") {
+        for variable in VARIABLES_OF_A_RUNNING_GIT_COMMAND {
+            environment.remove(variable);
+        }
+        // Git's way to keep the hooks of a commit without an editor from opening one.
+        if environment
+            .get("GIT_EDITOR")
+            .is_some_and(|editor| editor == ":")
+        {
+            environment.remove("GIT_EDITOR");
+        }
+    }
+    environment
+}
+
+/// Takes what only concerns a running Git command out of this process too, because a Flint that it
+/// starts inherits the environment and gives it to everything it runs.
+fn forget_running_git_command() {
+    let inherited: HashMap<String, String> = std::env::vars().collect();
+    let kept = environment_for_project(inherited.clone());
+    for variable in inherited.keys().filter(|name| !kept.contains_key(*name)) {
+        // SAFETY: `run` calls this before it starts any thread, so nothing else accesses the
+        // environment.
+        unsafe { std::env::remove_var(variable) };
+    }
 }
 
 /// Parses a path containing a position (e.g. `path:line:column`)
@@ -400,6 +463,161 @@ mod tests {
         .unwrap();
         assert_eq!(result, expected);
     }
+
+    #[test]
+    fn test_flags_after_a_path_are_flags() {
+        let args = Args::try_parse_from(["flint", "notes.txt", "--wait"]).unwrap();
+        assert!(args.wait, "`flint` would return before notes.txt is closed");
+        assert_eq!(args.paths_with_position, ["notes.txt"]);
+
+        let args = Args::try_parse_from(["flint", "a.txt", "-n", "b.txt"]).unwrap();
+        assert!(args.new);
+        assert_eq!(args.paths_with_position, ["a.txt", "b.txt"]);
+
+        let args = Args::try_parse_from(["flint", "-", "--wait"]).unwrap();
+        assert!(args.wait);
+        assert_eq!(args.paths_with_position, ["-"]);
+
+        let args = Args::try_parse_from(["flint", "--wait", "--", "--odd-name"]).unwrap();
+        assert!(args.wait);
+        assert_eq!(args.paths_with_position, ["--odd-name"]);
+    }
+
+    fn git(directory: &Path, variables: &HashMap<String, String>, arguments: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(arguments)
+            .current_dir(directory)
+            .env_clear()
+            .envs(variables)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {arguments:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    }
+
+    /// Lets Git open the message of `commit_arguments` in an editor, as it does with
+    /// `core.editor = flint --wait`, and returns the environment that this editor starts with.
+    fn environment_of_commit_editor(
+        repository: &Path,
+        shell: &HashMap<String, String>,
+        commit_arguments: &[&str],
+    ) -> HashMap<String, String> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let editor = directory.path().join("editor");
+        let recorded = directory.path().join("environment");
+        fs::write(
+            &editor,
+            format!(
+                "#!/bin/sh\nenv -0 > '{}'\necho message > \"$1\"\n",
+                recorded.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&editor, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut variables = shell.clone();
+        variables.insert("GIT_EDITOR".into(), editor.to_string_lossy().into_owned());
+        git(repository, &variables, commit_arguments);
+        fs::read_to_string(recorded)
+            .unwrap()
+            .split_terminator('\0')
+            .map(|variable| {
+                let (name, value) = variable.split_once('=').unwrap();
+                (name.to_string(), value.to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_commits_from_a_window_that_git_opened_keep_every_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let main = directory.path().join("main");
+        let linked = directory.path().join("linked");
+        fs::create_dir(&main).unwrap();
+        let shell = HashMap::from_iter([
+            ("PATH".to_string(), env::var("PATH").unwrap()),
+            ("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string()),
+            ("GIT_CONFIG_SYSTEM".to_string(), "/dev/null".to_string()),
+        ]);
+        git(&main, &shell, &["init", "-b", "main"]);
+        git(&main, &shell, &["config", "user.name", "Me"]);
+        git(&main, &shell, &["config", "user.email", "me@example.com"]);
+        fs::write(main.join("edited.txt"), "one").unwrap();
+        fs::write(main.join("untouched.txt"), "one").unwrap();
+        git(&main, &shell, &["add", "."]);
+        git(
+            &main,
+            &shell,
+            &[
+                "commit",
+                "-m",
+                "first",
+                "--author=Someone Else <else@example.com>",
+            ],
+        );
+        git(
+            &main,
+            &shell,
+            &["worktree", "add", linked.to_str().unwrap()],
+        );
+
+        for (opened_by, commit_arguments) in [
+            (&main, ["commit", "--amend", "--all"]),
+            (&linked, ["commit", "--amend", "--all"]),
+        ] {
+            fs::write(opened_by.join("edited.txt"), "two").unwrap();
+            let editor = environment_of_commit_editor(opened_by, &shell, &commit_arguments);
+            assert!(editor.contains_key("GIT_INDEX_FILE"));
+            let project = environment_for_project(editor);
+
+            // What Flint runs when the user commits in the main folder.
+            fs::write(main.join("edited.txt"), format!("three {opened_by:?}")).unwrap();
+            git(&main, &project, &["add", "edited.txt"]);
+            git(&main, &project, &["commit", "-m", "next"]);
+
+            assert_eq!(
+                git(&main, &shell, &["ls-tree", "--name-only", "main"]),
+                "edited.txt\nuntouched.txt",
+                "opened by a commit in {opened_by:?}"
+            );
+            assert_eq!(
+                git(&main, &shell, &["log", "-1", "--format=%s by %an", "main"]),
+                "next by Me"
+            );
+        }
+    }
+
+    #[test]
+    fn test_editor_is_left_out_only_when_git_turned_it_off() {
+        let editor = |value: &str| {
+            environment_for_project([
+                ("GIT_PREFIX".to_string(), String::new()),
+                ("GIT_EDITOR".to_string(), value.to_string()),
+            ])
+            .remove("GIT_EDITOR")
+        };
+        assert_eq!(editor(":"), None);
+        assert_eq!(editor("flint --wait").as_deref(), Some("flint --wait"));
+    }
+
+    #[test]
+    fn test_repository_chosen_in_the_shell_is_kept() {
+        let variables = [
+            ("GIT_DIR".to_string(), "/home/me/.dotfiles".to_string()),
+            ("GIT_WORK_TREE".to_string(), "/home/me".to_string()),
+            ("GIT_AUTHOR_NAME".to_string(), "Me".to_string()),
+        ];
+        assert_eq!(
+            environment_for_project(variables.clone()),
+            HashMap::from_iter(variables)
+        );
+    }
 }
 
 fn main() {
@@ -437,6 +655,8 @@ fn run() -> Result<()> {
         askpass::main(socket);
         return Ok(());
     }
+
+    forget_running_git_command();
 
     // Set custom data directory before any path operations
     let user_data_dir = args.user_data_dir.clone();
@@ -509,8 +729,6 @@ fn run() -> Result<()> {
     let env = {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
-            use collections::HashMap;
-
             // On Linux, the desktop entry uses `cli` to spawn `zed`.
             // We need to handle env vars correctly since std::env::vars() may not contain
             // project-specific vars (e.g. those set by direnv).
@@ -519,15 +737,13 @@ fn run() -> Result<()> {
             if !std::io::stdout().is_terminal() {
                 None
             } else {
-                Some(std::env::vars().collect::<HashMap<_, _>>())
+                Some(environment_for_project(std::env::vars()))
             }
         }
 
         #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
         {
-            use collections::HashMap;
-
-            Some(std::env::vars().collect::<HashMap<_, _>>())
+            Some(environment_for_project(std::env::vars()))
         }
     };
 

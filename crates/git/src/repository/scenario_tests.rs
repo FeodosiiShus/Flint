@@ -2919,3 +2919,176 @@ async fn a_merge_base_diff_shows_only_what_the_branch_changed(cx: &mut TestAppCo
     assert!(diff.contains("+uncommitted"), "{diff}");
     assert!(!diff.contains("from main"), "{diff}");
 }
+
+#[cfg(unix)]
+fn write_executable(directory: &Path, file: &str, contents: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    write(directory, file, contents);
+    fs::set_permissions(directory.join(file), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Waits at most 10 seconds, on real time, because it waits for another program.
+#[cfg(unix)]
+fn appears(path: &Path) -> bool {
+    for _ in 0..100 {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn git_ends_while_a_program_that_a_hook_started_still_runs(cx: &mut TestAppContext) {
+    for (operation, hook) in [
+        ("commit", "post-commit"),
+        ("push", "pre-push"),
+        ("pull", "post-merge"),
+    ] {
+        let sandbox = Sandbox::new(cx);
+        let remotes = sandbox.remotes();
+        let running = sandbox.path("running");
+        let finished = sandbox.path("finished");
+        fs::write(&running, "").unwrap();
+        // The program gives up after 10 seconds, so that a Flint that waits for it fails the test
+        // instead of hanging it.
+        write_executable(
+            &remotes.local,
+            &format!(".git/hooks/{hook}"),
+            &format!(
+                "#!/bin/sh
+echo 'printed by the hook' >&2
+(
+    for _ in $(seq 100); do
+        [ -e '{running}' ] || break
+        sleep 0.1
+    done
+    rm -f '{running}'
+    echo 'printed later' >&2 && touch '{finished}'
+) &
+",
+                running = text(&running),
+                finished = text(&finished),
+            ),
+        );
+        let repository = open(&remotes.local, cx);
+        repository.set_trusted(true);
+
+        match operation {
+            "commit" => {
+                write(&remotes.local, "file.txt", "changed\n");
+                git(&remotes.local, &["add", "file.txt"]);
+                commit(&repository, "change", None, CommitOptions::default(), cx)
+                    .await
+                    .unwrap();
+                assert_eq!(git(&remotes.local, &["log", "-1", "--format=%s"]), "change");
+            }
+            "push" => {
+                git(&remotes.local, &["commit", "--allow-empty", "-m", "ours"]);
+                let output = push(&repository, "main", "origin", None, cx).await.unwrap();
+                assert!(
+                    output.stderr.contains("printed by the hook"),
+                    "{}",
+                    output.stderr
+                );
+                assert_eq!(tip(&remotes.remote, "main"), head(&remotes.local));
+            }
+            _ => {
+                let theirs = commit_file(&remotes.teammate, "theirs.txt", "theirs\n", "theirs");
+                git(&remotes.teammate, &["push", "origin", "main"]);
+                pull(&repository, false, cx).await.unwrap();
+                assert_eq!(head(&remotes.local), theirs);
+            }
+        }
+
+        assert!(
+            running.exists(),
+            "{operation} waited for the program that {hook} started"
+        );
+        fs::remove_file(&running).unwrap();
+        assert!(
+            appears(&finished),
+            "the program that {hook} started did not survive {operation}"
+        );
+    }
+}
+
+/// Makes `local` reach its remote through a program that, like `ssh`, asks for the passphrase of
+/// a key until it is right.
+#[cfg(unix)]
+fn environment_with_protected_key(sandbox: &Sandbox, remotes: &Remotes) -> HashMap<String, String> {
+    let url = format!("ssh://server{}", text(&remotes.remote));
+    git(&remotes.local, &["remote", "set-url", "origin", &url]);
+    write_executable(
+        &sandbox.root,
+        "ssh",
+        r#"#!/bin/sh
+socket=$(sed -n 's/.*--askpass=\([^ ]*\).*/\1/p' "$SSH_ASKPASS")
+eval "socket=$socket"
+for _ in 1 2 3; do
+    passphrase=$(perl -MIO::Socket::UNIX -e 'my $peer = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 1; syswrite($peer, "Enter passphrase for key: \0"); local $/; print <$peer>' "$socket")
+    if [ "$passphrase" = right ]; then
+        eval "exec $2"
+    fi
+done
+exit 1
+"#,
+    );
+    let mut environment = scenario_git_envs();
+    environment.insert(
+        "GIT_SSH_COMMAND".to_string(),
+        text(&sandbox.path("ssh")).to_string(),
+    );
+    environment.insert("GIT_SSH_VARIANT".to_string(), "simple".to_string());
+    environment
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_pull_asks_for_each_password_once(cx: &mut TestAppContext) {
+    for (answers, rebase) in [
+        (vec!["right"], false),
+        (vec!["right"], true),
+        (vec!["wrong", "right"], false),
+    ] {
+        let sandbox = Sandbox::new(cx);
+        let remotes = sandbox.remotes();
+        let environment = environment_with_protected_key(&sandbox, &remotes);
+        let theirs = commit_file(&remotes.teammate, "theirs.txt", "theirs\n", "theirs");
+        git(&remotes.teammate, &["push", "origin", "main"]);
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let delegate = AskPassDelegate::new(&mut cx.to_async(), {
+            let prompts = prompts.clone();
+            let answers = answers.clone();
+            move |prompt, answer, _| {
+                let mut prompts = prompts.lock();
+                let typed = answers.get(prompts.len()).copied().unwrap_or("right");
+                prompts.push(prompt);
+                answer.send(typed.try_into().unwrap()).ok();
+            }
+        });
+
+        open(&remotes.local, cx)
+            .pull(
+                Some("main".to_string()),
+                "origin".to_string(),
+                rebase,
+                delegate,
+                Arc::new(environment),
+                cx.to_async(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(head(&remotes.local), theirs);
+        let prompts = prompts.lock();
+        assert_eq!(
+            prompts.len(),
+            answers.len(),
+            "the user would answer {answers:?} and was asked for {prompts:?}"
+        );
+    }
+}
