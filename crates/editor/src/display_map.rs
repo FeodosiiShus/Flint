@@ -879,6 +879,11 @@ impl DisplayMap {
             .disable_header_for_buffer(buffer_id);
     }
 
+    #[cfg(test)]
+    pub(crate) fn placed_block_count(&self) -> usize {
+        self.block_map.placed_block_count.get()
+    }
+
     #[instrument(skip_all)]
     pub fn fold_buffers(
         &mut self,
@@ -912,6 +917,19 @@ impl DisplayMap {
         cx: &mut Context<Self>,
     ) {
         let buffer_ids: Vec<_> = buffer_ids.into_iter().collect();
+
+        // This is called for every edit, and unfolding places all blocks of a buffer again.
+        let has_folded_buffer = buffer_ids
+            .iter()
+            .any(|buffer_id| self.block_map.folded_buffers.contains(buffer_id));
+        let companion_has_folded_buffer = self
+            .companion
+            .as_ref()
+            .and_then(|(display_map, _)| display_map.upgrade())
+            .is_some_and(|display_map| !display_map.read(cx).block_map.folded_buffers.is_empty());
+        if !has_folded_buffer && !companion_has_folded_buffer {
+            return;
+        }
 
         let (self_wrap_snapshot, self_wrap_edits) = self.sync_through_wrap(cx);
 

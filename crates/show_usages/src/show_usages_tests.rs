@@ -32,6 +32,7 @@ use workspace::{Item as _, ModalView as _};
 
 use crate::{
     OpenInFindWindow, ToggleWriteAccess, UsagesKind, UsagesTarget,
+    collect::{self, UsageContext},
     hint::UsagesHint,
     model::{
         DisplayRow, ShowUsagesState, USAGES_PAGE_SIZE, UsageAccess, UsageFilters, UsageRow,
@@ -1842,4 +1843,42 @@ async fn test_access_classification_opens_usage_files_only_in_highlight_servers(
         !linter_opened_files.lock().unwrap().contains(&other_uri),
         "a server without document highlights is not given usage files to load"
     );
+}
+
+#[gpui::test]
+async fn test_usage_rows_are_not_made_on_the_foreground_thread(cx: &mut TestAppContext) {
+    let mut cx = show_usages_context(references_capabilities(), cx).await;
+    cx.set_state(MAIN_SOURCE);
+    cx.run_until_parked();
+
+    let buffer = cx.buffer(|buffer, _| buffer.remote_id());
+    let project = cx.update_workspace(|workspace, _, _| workspace.project().clone());
+    let mut rows = cx.update(|_, cx| {
+        let buffer = project
+            .read(cx)
+            .buffer_for_id(buffer, cx)
+            .expect("the buffer is open");
+        let usage = {
+            let buffer = buffer.read(cx);
+            buffer.anchor_after(text::Point::new(5, 16))
+                ..buffer.anchor_before(text::Point::new(5, 22))
+        };
+        let context = UsageContext {
+            origin: None,
+            current_buffer: None,
+            open_buffers: Default::default(),
+            visible_worktrees: Vec::new(),
+        };
+        let locations = vec![Location {
+            buffer,
+            range: usage,
+        }];
+        collect::raw_usages(locations, &context, project.read(cx), cx)
+    });
+    assert!((&mut rows).now_or_never().is_none());
+
+    let rows = rows.await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].row, rows[0].column), (5, 16));
+    assert_eq!(rows[0].line_text, "    let total = helper() + helper();");
 }

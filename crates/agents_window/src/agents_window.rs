@@ -1,4 +1,5 @@
 mod acp;
+mod adapter_install;
 mod harness;
 mod history;
 mod inspector;
@@ -62,6 +63,7 @@ pub use zed_actions::agents_window::{
 };
 
 use acp::{AgentCommand, AgentLauncher, AgentProcesses, ProcessLauncher};
+use adapter_install::{Adapters, NpmSource};
 use harness::Harness;
 use open_timer::OpenTimer;
 use opening::StoredConversation;
@@ -659,10 +661,14 @@ pub struct AgentsServices {
 }
 
 impl AgentsServices {
-    fn system(executor: gpui::BackgroundExecutor, agent_processes: AgentProcesses) -> Self {
+    fn system(
+        executor: gpui::BackgroundExecutor,
+        agent_processes: AgentProcesses,
+        adapters: Option<Arc<Adapters>>,
+    ) -> Self {
         Self {
             commands: Arc::new(SystemCommandRunner::new(executor)),
-            launcher: Arc::new(ProcessLauncher::new(agent_processes)),
+            launcher: Arc::new(ProcessLauncher::new(agent_processes, adapters)),
             usage_environment: UsageEnvironment::from_process(),
             git_binary: which::which("git").log_err(),
             search_path: std::env::var_os("PATH"),
@@ -675,12 +681,21 @@ fn services_for_new_window(cx: &App) -> AgentsServices {
     if let Some(tests::TestServices(services)) = cx.try_global::<tests::TestServices>() {
         return services();
     }
-    AgentsServices::system(
-        cx.background_executor().clone(),
-        cx.try_global::<AgentProcesses>()
-            .cloned()
-            .unwrap_or_default(),
-    )
+    let agent_processes = cx
+        .try_global::<AgentProcesses>()
+        .cloned()
+        .unwrap_or_default();
+    let adapters = AppState::try_global(cx).map(|app_state| {
+        let source = NpmSource {
+            node_runtime: app_state.node_runtime.clone(),
+            processes: agent_processes.clone(),
+        };
+        Adapters::new(
+            paths::data_dir().join(adapter_install::FOLDER),
+            Arc::new(source),
+        )
+    });
+    AgentsServices::system(cx.background_executor().clone(), agent_processes, adapters)
 }
 
 /// The harness and models the user picked last, kept across restarts.

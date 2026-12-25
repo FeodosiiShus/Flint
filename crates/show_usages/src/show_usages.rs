@@ -522,12 +522,17 @@ async fn search(mut session: UsagesSession, cx: &mut AsyncWindowContext) {
         return;
     }
 
-    let Ok(mut raw_usages) = cx.update(|_, cx| {
+    let Ok(raw_usages) = cx.update(|_, cx| {
         let context = usage_context(&session, cx);
         collect::raw_usages(locations, &context, session.project.read(cx), cx)
     }) else {
         return;
     };
+    let mut raw_usages =
+        wait_with_popup(raw_usages, &session, &mut popup_timer, &mut popup, cx).await;
+    if popup_dismissed(&session, popup.as_ref(), cx) {
+        return;
+    }
 
     let mut access = None;
     if session.kind == UsagesKind::References && !raw_usages.is_empty() {

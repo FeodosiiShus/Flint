@@ -1,11 +1,13 @@
 use anyhow::{Context as _, Result, anyhow};
 use collections::HashMap;
-use gpui::{Context, Entity, Window};
+use gpui::{App, Context, Entity, Window};
 use multi_buffer::{BufferOffset, MultiBuffer, ToOffset};
 use std::ops::Range;
 use util::ResultExt as _;
 
-use language::{BufferSnapshot, JsxTagAutoCloseConfig, Node, language_settings::LanguageSettings};
+use language::{
+    Buffer, BufferSnapshot, JsxTagAutoCloseConfig, Node, language_settings::LanguageSettings,
+};
 use text::{Anchor, OffsetRangeExt as _};
 
 use crate::{Editor, SelectionEffects};
@@ -308,31 +310,47 @@ pub(crate) fn refresh_enabled_in_any_buffer(
     multi_buffer: &Entity<MultiBuffer>,
     cx: &Context<Editor>,
 ) {
-    editor.jsx_tag_auto_close_enabled_in_any_buffer = {
-        let multi_buffer = multi_buffer.read(cx);
-        let mut found_enabled = false;
-        multi_buffer.for_each_buffer(&mut |buffer| {
-            if found_enabled {
-                return;
-            }
+    let mut found_enabled = false;
+    multi_buffer.read(cx).for_each_buffer(&mut |buffer| {
+        found_enabled = found_enabled || is_enabled_in_buffer(buffer, cx);
+    });
+    editor.jsx_tag_auto_close_enabled_in_any_buffer = found_enabled;
+}
 
-            let buffer = buffer.read(cx);
-            let snapshot = buffer.snapshot();
-            for language in snapshot.syntax_layers_languages() {
-                if language.config().jsx_tag_auto_close.is_none() {
-                    continue;
-                }
-                let should_auto_close =
-                    LanguageSettings::resolve(Some(buffer), Some(&language.name()), cx)
-                        .jsx_tag_auto_close;
-                if should_auto_close {
-                    found_enabled = true;
-                }
-            }
-        });
+/// Like [`refresh_enabled_in_any_buffer`] when only one buffer changed. The other buffers are
+/// looked at only if this one may have been the reason why it was enabled: a search result has
+/// thousands of buffers, and each of them reports its own change.
+pub(crate) fn refresh_enabled_after_buffer_change(
+    editor: &mut Editor,
+    multi_buffer: &Entity<MultiBuffer>,
+    buffer_id: language::BufferId,
+    cx: &Context<Editor>,
+) {
+    let is_enabled = multi_buffer
+        .read(cx)
+        .buffer(buffer_id)
+        .is_some_and(|buffer| is_enabled_in_buffer(&buffer, cx));
+    if is_enabled {
+        editor.jsx_tag_auto_close_enabled_in_any_buffer = true;
+    } else if editor.jsx_tag_auto_close_enabled_in_any_buffer {
+        refresh_enabled_in_any_buffer(editor, multi_buffer, cx);
+    }
+}
 
-        found_enabled
-    };
+#[cfg(test)]
+thread_local! {
+    static CHECKED_BUFFERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn is_enabled_in_buffer(buffer: &Entity<Buffer>, cx: &App) -> bool {
+    #[cfg(test)]
+    CHECKED_BUFFERS.with(|count| count.set(count.get() + 1));
+    let buffer = buffer.read(cx);
+    buffer.snapshot().syntax_layers_languages().any(|language| {
+        language.config().jsx_tag_auto_close.is_some()
+            && LanguageSettings::resolve(Some(buffer), Some(&language.name()), cx)
+                .jsx_tag_auto_close
+    })
 }
 
 pub(crate) type InitialBufferVersionsMap = HashMap<language::BufferId, clock::Global>;
@@ -844,5 +862,91 @@ mod jsx_tag_autoclose_tests {
         cx.run_until_parked();
 
         cx.assert_editor_state("<div>ˇ</div>\n<pre>ˇ</pre>\n<span>ˇ");
+    }
+
+    #[gpui::test]
+    async fn test_change_of_one_buffer_does_not_check_the_others(cx: &mut TestAppContext) {
+        const BUFFERS: usize = 50;
+        init_test(cx, |settings| {
+            settings
+                .defaults
+                .jsx_tag_auto_close
+                .get_or_insert_default()
+                .enabled = Some(true);
+        });
+        let rust = language("rust", tree_sitter_rust::LANGUAGE.into());
+        let buffers = (0..BUFFERS)
+            .map(|_| {
+                cx.new(|cx| {
+                    let mut buffer = language::Buffer::local("fn main() {}", cx);
+                    buffer.set_language(Some(rust.clone()), cx);
+                    buffer
+                })
+            })
+            .collect::<Vec<_>>();
+        cx.run_until_parked();
+        let multi_buffer = cx.new(|cx| {
+            let mut multi_buffer = MultiBuffer::new(language::Capability::ReadWrite);
+            for (index, buffer) in buffers.iter().enumerate() {
+                let range = language::Point::zero()..buffer.read(cx).max_point();
+                multi_buffer.set_excerpts_for_path(
+                    PathKey::sorted(index as u64),
+                    buffer.clone(),
+                    [range],
+                    0,
+                    cx,
+                );
+            }
+            multi_buffer
+        });
+        let editor = cx.add_window(|window, cx| build_editor(multi_buffer.clone(), window, cx));
+        cx.run_until_parked();
+
+        CHECKED_BUFFERS.set(0);
+        for buffer in &buffers {
+            buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "pub ")], None, cx));
+        }
+        cx.run_until_parked();
+        let checked = CHECKED_BUFFERS.get();
+        assert!(
+            (BUFFERS..=BUFFERS * 3).contains(&checked),
+            "checked {checked} buffers after a change of {BUFFERS}"
+        );
+
+        let is_enabled = |cx: &mut TestAppContext| {
+            editor
+                .read_with(cx, |editor, _| {
+                    editor.jsx_tag_auto_close_enabled_in_any_buffer
+                })
+                .unwrap()
+        };
+        assert!(!is_enabled(cx));
+        let tsx_buffer = cx.new(|cx| {
+            let mut buffer = language::Buffer::local("<div", cx);
+            buffer.set_language(
+                Some(language("tsx", tree_sitter_typescript::LANGUAGE_TSX.into())),
+                cx,
+            );
+            buffer
+        });
+        cx.run_until_parked();
+        multi_buffer.update(cx, |multi_buffer, cx| {
+            let range = language::Point::zero()..tsx_buffer.read(cx).max_point();
+            multi_buffer.set_excerpts_for_path(
+                PathKey::sorted(BUFFERS as u64),
+                tsx_buffer.clone(),
+                [range],
+                0,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(is_enabled(cx));
+        multi_buffer.update(cx, |multi_buffer, cx| {
+            let buffer_id = tsx_buffer.read(cx).remote_id();
+            multi_buffer.remove_excerpts_for_buffer(buffer_id, cx);
+        });
+        cx.run_until_parked();
+        assert!(!is_enabled(cx));
     }
 }
