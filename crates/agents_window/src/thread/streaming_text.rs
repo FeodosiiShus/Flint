@@ -52,6 +52,13 @@ impl AgentThread {
         text: &str,
         cx: &mut Context<Self>,
     ) {
+        if !self.on_screen {
+            self.flush_streamed_text(cx);
+            if !text.is_empty() {
+                markdown.update(cx, |markdown, cx| markdown.append(text, cx));
+            }
+            return;
+        }
         if let Some(streaming) = &mut self.streaming_text
             && streaming.markdown == markdown
         {
@@ -85,6 +92,15 @@ impl AgentThread {
             self.streaming_text = None;
         }
         is_done
+    }
+
+    /// Tells whether the session is shown and its window is visible.
+    pub(crate) fn set_on_screen(&mut self, on_screen: bool, cx: &mut Context<Self>) {
+        if self.on_screen == on_screen {
+            return;
+        }
+        self.on_screen = on_screen;
+        self.flush_streamed_text(cx);
     }
 
     /// Shows all of the text at once.

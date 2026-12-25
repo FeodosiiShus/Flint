@@ -151,11 +151,11 @@ fn summary_in(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
             },
             None => plain(kiro_fallback_label(tool)),
         },
-        ToolLook::Omp => match crate::thread::omp::tool_view(tool) {
-            Some(view) => ToolSummary {
-                expandable: has_plain_body || view.body != OmpToolBody::Default,
-                label: view.label,
-                detail: view.summary,
+        ToolLook::Omp => match crate::thread::omp::tool_header(tool) {
+            Some(header) => ToolSummary {
+                expandable: has_plain_body || header.has_body,
+                label: header.label,
+                detail: header.summary,
                 counts,
                 location,
             },

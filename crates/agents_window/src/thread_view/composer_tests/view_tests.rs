@@ -1808,6 +1808,72 @@ async fn an_unchanged_tool_is_worked_out_once(cx: &mut TestAppContext) {
     assert!(changed.label.contains("b.rs"));
 }
 
+#[test]
+fn omp_output_is_built_only_for_open_changed_tools() {
+    use super::super::tool_body::{ToolCache, ToolLook};
+    let tool = tool_entry(
+        "bash",
+        "$ ls",
+        ToolKind::Execute,
+        ToolCallStatus::Completed,
+        Some("bash"),
+        Some(json!({"command": "ls"})),
+        Some(json!({
+            "content": [{"type": "text", "text": "line\n".repeat(200)}],
+            "details": {"exitCode": 0}
+        })),
+    );
+    crate::thread::omp::reset_result_text_calls();
+    let cache = ToolCache::default();
+    let closed = cache.prepare(None, ToolLook::Omp, &tool, false);
+    assert!(closed.sections.is_none());
+    assert_eq!(
+        crate::thread::omp::result_text_calls(),
+        0,
+        "a closed row does not build the output"
+    );
+    let opened = cache.prepare(None, ToolLook::Omp, &tool, true);
+    assert!(opened.sections.is_some());
+    assert_eq!(
+        crate::thread::omp::result_text_calls(),
+        1,
+        "an open row builds the output once"
+    );
+    let again = cache.prepare(None, ToolLook::Omp, &tool, true);
+    assert_eq!(
+        crate::thread::omp::result_text_calls(),
+        1,
+        "an unchanged tool keeps its body"
+    );
+    assert!(std::rc::Rc::ptr_eq(
+        opened.sections.as_ref().expect("the body"),
+        again.sections.as_ref().expect("the body")
+    ));
+    let mut changed = tool.clone();
+    changed.raw_output = Some(json!({
+        "content": [{"type": "text", "text": "line\n".repeat(201)}],
+        "details": {"exitCode": 0}
+    }));
+    let rebuilt = cache.prepare(None, ToolLook::Omp, &changed, true);
+    assert_eq!(
+        crate::thread::omp::result_text_calls(),
+        2,
+        "a changed tool builds its body again"
+    );
+    assert!(!std::rc::Rc::ptr_eq(
+        opened.sections.as_ref().expect("the body"),
+        rebuilt.sections.as_ref().expect("the body")
+    ));
+    crate::thread::omp::reset_result_text_calls();
+    let header = crate::thread::omp::tool_header(&tool).expect("a known tool");
+    assert!(header.has_body);
+    assert_eq!(
+        crate::thread::omp::result_text_calls(),
+        0,
+        "the header does not build the output"
+    );
+}
+
 const TRANSCRIPTS: &str =
     "/nonexistent/agents-window-test-home/.omp/agent/sessions/-code-app/2026-01-01_session-1";
 

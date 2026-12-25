@@ -159,6 +159,8 @@ const CONTENT_HOLD: Duration = Duration::from_millis(100);
 /// How often timers of working agents update.
 const CLOCK_TICK: Duration = Duration::from_secs(1);
 const CHECKOUT_MAX_AGE: Duration = Duration::from_secs(3);
+/// How long the result of looking for the agents is reused when the window comes back.
+const HARNESS_SEARCH_MAX_AGE: Duration = Duration::from_secs(30);
 /// How old the stored models of the chosen agent get before the start page fetches them again.
 /// That starts the agent for a moment, so it is not done more often than needed.
 const MODELS_MAX_AGE: Duration = Duration::from_secs(60 * 60);
@@ -862,6 +864,8 @@ pub struct AgentsWindow {
     installed: Vec<(Harness, Option<AgentCommand>)>,
     /// Whether `installed` is known yet: until then no harness is reported as missing.
     harnesses_detected: bool,
+    /// When the agents were last looked for.
+    harnesses_searched_at: Option<std::time::Instant>,
     /// Start was pressed before the harnesses were known, so it runs once they are.
     start_when_detected: bool,
     selected_harness: Harness,
@@ -1029,19 +1033,21 @@ impl AgentsWindow {
             cx.observe_window_activation(window, |this, window, cx| {
                 this.is_window_active = window.is_window_active();
                 this.window_visible = window.is_visible();
+                this.sync_on_screen(cx);
                 if window.is_window_active() {
                     if let Some(id) = this.active_session {
                         this.note_session_worked(id, cx);
                         this.wake_hibernated_session(id, cx);
                         this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                     }
-                    this.detect_harnesses(cx);
+                    this.detect_harnesses_on_activation(cx);
                     this.visit_watched_session(window, cx);
                     this.schedule_hibernation(cx);
                 }
             }),
             cx.observe_window_visibility(window, |this, visibility, window, cx| {
                 this.window_visible = visibility.is_visible();
+                this.sync_on_screen(cx);
                 if let Some(id) = this.active_session {
                     this.note_session_worked(id, cx);
                     if this.window_visible {
@@ -1122,6 +1128,7 @@ impl AgentsWindow {
                 .map(|harness| (*harness, None))
                 .collect(),
             harnesses_detected: false,
+            harnesses_searched_at: None,
             start_when_detected: false,
             selected_harness: remembered.harness.unwrap_or(Harness::ALL[0]),
             prompt_keyword_stops: Vec::new(),
@@ -1214,6 +1221,7 @@ impl AgentsWindow {
         })
         .detach();
         self.window_visible = window.is_visible();
+        self.sync_on_screen(cx);
         if let Some(id) = self.active_session {
             self.note_session_worked(id, cx);
             self.wake_hibernated_session(id, cx);
@@ -1437,6 +1445,17 @@ impl AgentsWindow {
 
     fn active_session_on_screen(&self, id: ThreadId) -> bool {
         self.window_visible && self.active_session == Some(id)
+    }
+
+    fn sync_on_screen(&mut self, cx: &mut Context<Self>) {
+        let active = self.active_session;
+        let visible = self.window_visible;
+        for session in &mut self.sessions {
+            let on_screen = visible && active == Some(session.id);
+            session
+                .thread
+                .update(cx, |thread, cx| thread.set_on_screen(on_screen, cx));
+        }
     }
 
     fn idle_timeout(&self, id: ThreadId) -> Option<Duration> {
@@ -1813,6 +1832,19 @@ impl AgentsWindow {
         }
     }
 
+    fn detect_harnesses_on_activation(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let all_found =
+            self.harnesses_detected && self.installed.iter().all(|(_, command)| command.is_some());
+        let is_recent = self.harnesses_searched_at.is_some_and(|searched_at| {
+            now.saturating_duration_since(searched_at) < HARNESS_SEARCH_MAX_AGE
+        });
+        if all_found && is_recent {
+            return;
+        }
+        self.detect_harnesses(cx);
+    }
+
     /// Finds which harnesses are installed. Their subscription usage is not
     /// fetched here: only harnesses with a live session are watched.
     fn detect_harnesses(&mut self, cx: &mut Context<Self>) {
@@ -1857,6 +1889,7 @@ impl AgentsWindow {
                     this.agent_versions = versions;
                     this.sign_ins_changed_at = sign_ins;
                     this.harnesses_detected = true;
+                    this.harnesses_searched_at = Some(cx.background_executor().now());
                     this.log_agents_found();
                     let previous_harness = this.selected_harness;
                     if !this.is_installed(this.selected_harness)
@@ -3236,6 +3269,7 @@ impl AgentsWindow {
         self.active_session = id;
         self.session_load = None;
         self.held_content = None;
+        self.sync_on_screen(cx);
         self.keep_early_enter(cx);
         self.schedule_state_save(cx);
         self.sync_sidebar(cx);
@@ -4859,7 +4893,7 @@ impl AgentsWindow {
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
                 let checkout = resolve_checkout(
-                    fs.as_ref(),
+                    &fs,
                     &folder,
                     checkout,
                     git_binary.as_deref(),
@@ -5040,6 +5074,8 @@ impl AgentsWindow {
         cx: &mut Context<Self>,
     ) {
         let thread = new_session.thread;
+        let on_screen = self.active_session_on_screen(id);
+        thread.update(cx, |thread, cx| thread.set_on_screen(on_screen, cx));
         let view = cx.new(|cx| {
             ThreadView::new(
                 thread.clone(),
@@ -5359,7 +5395,17 @@ impl AgentsWindow {
                 .iter()
                 .map(|file| file.path.clone())
                 .collect::<Vec<_>>();
-            match checked_out(fs.as_ref(), &directory, git_binary.as_deref(), &paths).await {
+            let checked = cx
+                .background_spawn({
+                    let fs = fs.clone();
+                    let directory = directory.clone();
+                    let git_binary = git_binary.clone();
+                    async move {
+                        checked_out(fs.as_ref(), &directory, git_binary.as_deref(), &paths).await
+                    }
+                })
+                .await;
+            match checked {
                 Ok(Some(checked_out)) => {
                     let committed = cx
                         .background_spawn(async move {
@@ -6639,17 +6685,39 @@ impl std::fmt::Display for BaseFetchFailed {
     }
 }
 
+async fn load_folder_repository(
+    fs: &Arc<dyn Fs>,
+    folder: &Path,
+    git_binary: Option<&Path>,
+    cx: &AsyncApp,
+) -> anyhow::Result<Option<worktree::FolderRepository>> {
+    let fs = fs.clone();
+    let folder = folder.to_path_buf();
+    let git_binary = git_binary.map(Path::to_path_buf);
+    cx.background_spawn(async move {
+        worktree::repository_for_folder(fs.as_ref(), &folder, git_binary.as_deref()).await
+    })
+    .await
+}
+
 /// The branch checked out in `folder`. A folder outside git, or a repository
 /// git cannot read, still starts a session; it just shows no branch.
 async fn local_branch(
-    fs: &dyn Fs,
+    fs: &Arc<dyn Fs>,
     folder: &Path,
     git_binary: Option<&Path>,
+    cx: &AsyncApp,
 ) -> Option<SharedString> {
-    checked_out(fs, folder, git_binary, &[])
-        .await
-        .log_err()??
-        .branch
+    let fs = fs.clone();
+    let folder = folder.to_path_buf();
+    let git_binary = git_binary.map(Path::to_path_buf);
+    cx.background_spawn(async move {
+        checked_out(fs.as_ref(), &folder, git_binary.as_deref(), &[])
+            .await
+            .log_err()?
+            .and_then(|checked| checked.branch)
+    })
+    .await
 }
 
 struct CheckedOut {
@@ -6683,29 +6751,24 @@ async fn checked_out(
 }
 
 async fn resolve_checkout(
-    fs: &dyn Fs,
+    fs: &Arc<dyn Fs>,
     folder: &Path,
     checkout: CheckoutChoice,
     git_binary: Option<&Path>,
     base_fetch: BaseFetch,
     cx: &mut AsyncApp,
 ) -> anyhow::Result<ResolvedCheckout> {
-    let repository = async || {
-        worktree::repository_for_folder(fs, folder, git_binary)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("{} is not in a git repository", folder.display()))
-    };
     match checkout {
         CheckoutChoice::Local => Ok(ResolvedCheckout {
             directory: folder.to_path_buf(),
-            branch: local_branch(fs, folder, git_binary).await,
+            branch: local_branch(fs, folder, git_binary, cx).await,
             is_linked_worktree: false,
         }),
         CheckoutChoice::NewWorktree(request) => {
             // The session keeps the folder's place inside the repository when the
             // form's repository is the folder's; a repository chosen apart from the
             // folder starts the session at the worktree's root.
-            let folder_repository = worktree::repository_for_folder(fs, folder, git_binary)
+            let folder_repository = load_folder_repository(fs, folder, git_binary, cx)
                 .await
                 .log_err()
                 .flatten()
@@ -6717,7 +6780,7 @@ async fn resolve_checkout(
                 Some(repository) => repository,
                 None => {
                     let mut repository =
-                        worktree::repository_for_folder(fs, &request.repository, git_binary)
+                        load_folder_repository(fs, &request.repository, git_binary, cx)
                             .await?
                             .ok_or_else(|| {
                                 anyhow::anyhow!(
@@ -6743,23 +6806,34 @@ async fn resolve_checkout(
                 None => request,
             };
             let worktree =
-                worktree::create_worktree_or_roll_back(fs, &repository, &request).await?;
+                worktree::create_worktree_or_roll_back(fs.as_ref(), &repository, &request).await?;
             Ok(ResolvedCheckout {
-                directory: worktree::present_session_directory(fs, &repository, &worktree).await,
+                directory: worktree::present_session_directory(fs.as_ref(), &repository, &worktree)
+                    .await,
                 branch: Some(request.branch_name().to_string().into()),
                 is_linked_worktree: true,
             })
         }
         CheckoutChoice::ExistingWorktree { path } => {
-            let repository = repository().await?;
+            let repository = load_folder_repository(fs, folder, git_binary, cx)
+                .await?
+                .ok_or_else(|| {
+                    anyhow::anyhow!("{} is not in a git repository", folder.display())
+                })?;
             let worktrees =
-                worktree::list_present_worktrees(fs, repository.repository.as_ref()).await?;
+                worktree::list_present_worktrees(fs.as_ref(), repository.repository.as_ref())
+                    .await?;
             let entry = worktrees
                 .into_iter()
                 .find(|worktree| worktree.path == path)
                 .ok_or_else(|| anyhow::anyhow!("{} is no longer a worktree", path.display()))?;
             Ok(ResolvedCheckout {
-                directory: worktree::present_session_directory(fs, &repository, &entry.path).await,
+                directory: worktree::present_session_directory(
+                    fs.as_ref(),
+                    &repository,
+                    &entry.path,
+                )
+                .await,
                 branch: entry.branch.map(Into::into),
                 is_linked_worktree: !entry.is_main,
             })
