@@ -10,6 +10,7 @@ use crate::{
     },
     move_item,
     notifications::NotifyResultExt,
+    shows_as_unsaved,
     tab_context_menu::{
         TAB_BAR_MORE_MENU_TOOLTIP, build_tab_bar_more_menu, build_tab_context_menu,
     },
@@ -5075,7 +5076,9 @@ pub fn tab_details(items: &[Box<dyn ItemHandle>], _window: &Window, cx: &App) ->
 }
 
 pub fn item_indicator_color(item: &dyn ItemHandle, cx: &App) -> Option<Color> {
-    match (item.has_conflict(cx), item.is_dirty(cx)) {
+    // While a file is saved, its new modification time looks like another program's change.
+    let has_conflict = item.has_conflict(cx) && !item.is_saving(cx);
+    match (has_conflict, shows_as_unsaved(item, cx)) {
         (true, _) => Some(Color::Warning),
         (_, true) => Some(Color::Accent),
         (false, false) => None,

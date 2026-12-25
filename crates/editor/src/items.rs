@@ -934,6 +934,17 @@ impl Item for Editor {
         self.buffer().read(cx).read(cx).has_conflict()
     }
 
+    fn is_saving(&self, cx: &App) -> bool {
+        self.project().is_some_and(|project| {
+            let buffer_store = project.read(cx).buffer_store().read(cx);
+            self.buffer()
+                .read(cx)
+                .all_buffers()
+                .iter()
+                .any(|buffer| buffer_store.is_saving(buffer.read(cx).remote_id()))
+        })
+    }
+
     fn can_save(&self, cx: &App) -> bool {
         if self.read_only(cx) {
             return false;
