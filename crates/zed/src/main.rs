@@ -62,10 +62,7 @@ use util::ResultExt;
 use uuid::Uuid;
 use workspace::{
     AppState, MultiWorkspace, SessionWorkspace, Toast, WorkspaceSettings, WorkspaceStore,
-    notifications::{
-        NotificationId, show_app_notification, simple_message_notification::MessageNotification,
-    },
-    restore_multiworkspace,
+    notifications::NotificationId, restore_multiworkspace,
 };
 use zed::{
     OpenListener, OpenRequest, RawOpenRequest, app_menus, build_window_options,
@@ -151,22 +148,9 @@ fn fail_to_open_window_async(e: anyhow::Error, cx: &mut AsyncApp) {
     cx.update(|cx| fail_to_open_window(e, cx));
 }
 
-/// Without any window nobody would notice that Flint runs, so it ends. Otherwise it goes on, because
-/// the open windows can have unsaved files.
-fn fail_to_open_window(e: anyhow::Error, cx: &mut App) {
-    log::error!("Failed to open a window: {e:?}");
-    if cx.windows().is_empty() {
-        eprintln!("Flint failed to open a window: {e:?}.");
-        process::exit(1);
-    }
-
-    struct FailedToOpenWindow;
-    let message = format!("Failed to open: {e:#}");
-    show_app_notification(
-        NotificationId::unique::<FailedToOpenWindow>(),
-        cx,
-        move |cx| cx.new(|cx| MessageNotification::new(message.clone(), cx)),
-    );
+fn fail_to_open_window(e: anyhow::Error, _cx: &mut App) {
+    eprintln!("Flint failed to open a window: {e:?}.");
+    process::exit(1);
 }
 static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
@@ -1014,7 +998,6 @@ pub(crate) async fn restore_or_create_workspace(
     cx: &mut AsyncApp,
 ) -> Result<()> {
     if let Some(multi_workspaces) = restorable_workspaces(cx, &app_state).await {
-        let restoring = zed::RestoringProjects::start(&multi_workspaces, cx);
         let mut error_count = 0;
         for multi_workspace in multi_workspaces {
             let result = restore_multiworkspace(multi_workspace, app_state.clone(), cx)
@@ -1026,7 +1009,6 @@ pub(crate) async fn restore_or_create_workspace(
                 error_count += 1;
             }
         }
-        drop(restoring);
 
         if error_count > 0 {
             let message = if error_count == 1 {
