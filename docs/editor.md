@@ -84,7 +84,7 @@ The top right corner of the editor counts errors, warnings and weak warnings, or
 
 A Markdown file opens with its preview beside the text. Three buttons at the right end of the tab bar switch between the editor, both, and the preview. Click the middle one again to put the preview below the text. Flint uses your last choice for the next file.
 
-The preview follows the editor as you type and scroll. Links, images and task list checkboxes work in it. Scrolling the preview doesn't move the editor.
+The preview follows the editor as you type and scroll. Links, images and task list checkboxes work in it. An image in the project is shown anew when its file changes. Scrolling the preview doesn't move the editor.
 
 ## Images and videos
 
@@ -95,7 +95,7 @@ Images and videos open in a tab.
 | Images | PNG, JPEG, GIF, WebP, BMP, TIFF, ICO, TGA, DDS, QOI, PNM, HDR, EXR, Farbfeld                               |
 | Videos | WebM, MKV, MP4, M4V, MOV, QT, 3GP, 3G2, AVI, WMV, ASF, FLV, F4V, OGV, OGM, MPEG, VOB, M2TS, all with sound |
 
-AVIF, HEIC and JPEG XL images don't open. Videos with AV1 inside don't play in WebM and MKV files; VP8, VP9, H.264 and HEVC do.
+GIFs play, unless their frames need more than 512 MB of memory: then only the first one is shown. AVIF, HEIC and JPEG XL images don't open. Videos with AV1 inside don't play in WebM and MKV files; VP8, VP9, H.264 and HEVC do.
 
 ## Breadcrumbs
 
