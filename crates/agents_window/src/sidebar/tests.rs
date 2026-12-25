@@ -530,6 +530,54 @@ async fn renaming_scrolls_to_a_row_far_down_a_folded_project(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn the_shown_session_is_in_view_past_rows_never_drawn(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    let sessions = (0..100)
+        .map(|index| window.add("/code/app", &format!("session {index}")))
+        .collect::<Vec<_>>();
+    window.draw();
+    // Its rows come back as new ones, of which only the first are drawn.
+    window.click("agent-project-/code/app");
+    window.click("agent-project-/code/app");
+
+    // The newest is on top: one at the end of the list, and one above it.
+    for index in [0, 40] {
+        let id = sessions[index];
+        window.view.update_in(&mut window.cx, |this, window, cx| {
+            this.activate_session(Some(id), window, cx)
+        });
+        window.draw();
+        let row = window.expect_bounds(&format!("agent-session-row-{id}"));
+        let sidebar = window.expect_bounds("agents-window-sidebar");
+        assert!(
+            sidebar.contains(&row.center()),
+            "session {index} is at {row:?} in {sidebar:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_new_session_that_is_in_view_does_not_scroll_the_list(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    for index in 0..5 {
+        window.add("/code/app", &format!("application {index}"));
+    }
+    for index in 0..40 {
+        window.add("/code/lib", &format!("library {index}"));
+    }
+    window.draw();
+    let header = window.expect_bounds("agent-project-/code/lib");
+
+    let id = window.add("/code/lib", "one more");
+    window.draw();
+
+    let row = window.expect_bounds(&format!("agent-session-row-{id}"));
+    let sidebar = window.expect_bounds("agents-window-sidebar");
+    assert!(sidebar.contains(&row.center()), "the row is at {row:?}");
+    assert_eq!(window.expect_bounds("agent-project-/code/lib"), header);
+}
+
+#[gpui::test]
 async fn renaming_from_the_composer_names_the_shown_session(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     window.add("/code/app", "one");

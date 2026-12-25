@@ -518,10 +518,32 @@ impl AgentsSidebar {
 
     /// Scrolls the entry into view, clear of the sticky header that covers the top of the list.
     fn reveal_entry(&self, index: usize) {
+        // Rows that were never laid out count as having no height, so scrolling past them by
+        // pixels ends short of the row. The row before it leaves room for the header.
+        let row_before = ListOffset {
+            item_ix: index.saturating_sub(1),
+            offset_in_item: px(0.),
+        };
+        let scroll_top = self.list_state.logical_scroll_top().item_ix;
+        let is_measured = |item| self.list_state.bounds_for_item(item).is_some();
+        // A new row can be in view, though it was not laid out yet.
+        let is_past_view = (scroll_top..=index)
+            .find(|item| !is_measured(*item))
+            .and_then(|item| self.list_state.bounds_for_item(item.checked_sub(1)?))
+            .is_some_and(|last| last.bottom() >= self.list_state.viewport_bounds().bottom());
+        if is_past_view {
+            self.list_state.scroll_to(row_before);
+            return;
+        }
         self.list_state.scroll_to_reveal_item(index);
+        let revealed = self.list_state.logical_scroll_top();
         let is_session = matches!(self.entries.get(index), Some(ListEntry::Session(_)));
-        if is_session && self.list_state.logical_scroll_top().item_ix == index {
-            self.list_state.scroll_by(-self.project_header_height);
+        if is_session && revealed.item_ix == index {
+            self.list_state.scroll_to(row_before);
+            if is_measured(row_before.item_ix) {
+                self.list_state.scroll_to(revealed);
+                self.list_state.scroll_by(-self.project_header_height);
+            }
         }
     }
 
