@@ -1560,7 +1560,11 @@ async fn the_tree_is_updated_while_files_change_without_a_pause(cx: &mut TestApp
         project.update(cx, |_, cx| {
             cx.emit(project::Event::WorktreeUpdatedEntries(
                 worktree_id,
-                Arc::new([(rel_path("").into(), root_id, PathChange::AddedOrUpdated)]),
+                Arc::new([(
+                    rel_path("").into(),
+                    root_id,
+                    project::PathChange::AddedOrUpdated,
+                )]),
             ));
         });
         cx.executor().tick();
