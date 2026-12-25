@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::cmp::min;
+use std::mem;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -8,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use collections::HashMap;
 use editor::display_map::DisplayRow;
 use editor::items::open_resolved_target;
 use editor::{
@@ -15,15 +17,16 @@ use editor::{
     PreviewLayout,
 };
 use gpui::{
-    App, AsyncWindowContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, ImageSource,
-    InteractiveElement, IntoElement, IsZero, Pixels, Render, Resource, RetainAllImageCache,
-    ScrollHandle, SharedString, SharedUri, Subscription, Task, WeakEntity, Window, point, px,
+    App, AsyncWindowContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, ImageCache,
+    ImageCacheError, ImageCacheItem, ImageSource, Img, InteractiveElement, IntoElement, IsZero,
+    Pixels, Render, RenderImage, Resource, ScrollHandle, SharedString, SharedUri, Subscription,
+    Task, WeakEntity, Window, point, px,
 };
 use markdown::{
     CodeBlockRenderer, CopyButtonVisibility, Markdown, MarkdownElement, MarkdownFont,
     MarkdownOptions, MarkdownStyle, WrapButtonVisibility,
 };
-use project::{Project, ProjectPath, image_store};
+use project::{PathChange, Project, ProjectPath, image_store};
 use settings::{Settings, update_settings_file};
 use theme_settings::ThemeSettings;
 use ui::utils::WithRemSize;
@@ -56,12 +59,82 @@ fn reset_persisted_font_size(settings: &mut settings::SettingsContent) {
     }
 }
 
+/// Keeps the images of a preview, and the old version of one while the new version loads, so that
+/// the text below an image doesn't jump when its file changes.
+struct PreviewImageCache {
+    images: HashMap<Resource, PreviewImage>,
+}
+
+struct PreviewImage {
+    current: ImageCacheItem,
+    previous: Option<Arc<RenderImage>>,
+}
+
+impl PreviewImageCache {
+    fn new(cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| {
+            cx.on_release(|this: &mut Self, cx| {
+                for (_, image) in this.images.drain() {
+                    let current = image.current.get().and_then(Result::ok);
+                    for image in current.into_iter().chain(image.previous) {
+                        cx.drop_image(image, None);
+                    }
+                }
+            })
+            .detach();
+            Self {
+                images: HashMap::default(),
+            }
+        })
+    }
+
+    fn reload(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let resource = Resource::Path(Arc::from(path));
+        let Some(image) = self.images.get_mut(&resource) else {
+            return;
+        };
+        let replaced = mem::replace(&mut image.current, ImageCacheItem::new(&resource, cx));
+        if let Some(Ok(replaced)) = replaced.get()
+            && let Some(older) = image.previous.replace(replaced)
+        {
+            cx.drop_image(older, None);
+        }
+    }
+}
+
+impl ImageCache for PreviewImageCache {
+    fn load(
+        &mut self,
+        resource: &Resource,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        let image = self
+            .images
+            .entry(resource.clone())
+            .or_insert_with(|| PreviewImage {
+                current: ImageCacheItem::new(resource, cx),
+                previous: None,
+            });
+        let Some(result) = image.current.use_image(window) else {
+            return image.previous.clone().map(Ok);
+        };
+        if let Some(previous) = image.previous.take() {
+            // It is part of the presented scene until the next frame is drawn.
+            window.on_next_frame(move |window, _| {
+                window.drop_image(previous).log_err();
+            });
+        }
+        Some(result)
+    }
+}
+
 pub struct MarkdownPreview {
     editor: WeakEntity<Editor>,
     focus_handle: FocusHandle,
     markdown: Entity<Markdown>,
     scroll_handle: ScrollHandle,
-    image_cache: Entity<RetainAllImageCache>,
+    image_cache: Entity<PreviewImageCache>,
     project: Option<Entity<Project>>,
     source_path: Option<PathBuf>,
     source_project_path: Option<ProjectPath>,
@@ -71,6 +144,7 @@ pub struct MarkdownPreview {
     last_synced_source_index: Option<usize>,
     hovered_url: Option<SharedString>,
     _editor_subscription: Subscription,
+    _project_subscription: Option<Subscription>,
 }
 
 impl MarkdownPreview {
@@ -97,12 +171,15 @@ impl MarkdownPreview {
                     cx,
                 )
             });
+            let project_subscription = project
+                .as_ref()
+                .map(|project| cx.subscribe(project, Self::handle_project_event));
             let mut this = Self {
                 editor: editor_entity.downgrade(),
                 focus_handle: cx.focus_handle(),
                 markdown,
                 scroll_handle: ScrollHandle::new(),
-                image_cache: RetainAllImageCache::new(cx),
+                image_cache: PreviewImageCache::new(cx),
                 project,
                 source_path,
                 source_project_path,
@@ -116,6 +193,7 @@ impl MarkdownPreview {
                     window,
                     Self::handle_editor_event,
                 ),
+                _project_subscription: project_subscription,
             };
             this.update_markdown(false, true, window, cx);
             this
@@ -156,6 +234,42 @@ impl MarkdownPreview {
             }
             _ => {}
         }
+    }
+
+    fn handle_project_event(
+        &mut self,
+        project: Entity<Project>,
+        event: &project::Event,
+        cx: &mut Context<Self>,
+    ) {
+        let project::Event::WorktreeUpdatedEntries(worktree_id, changes) = event else {
+            return;
+        };
+        let changed_images = changes
+            .iter()
+            .filter(|(path, _, _)| {
+                path.extension().is_some_and(|extension| {
+                    Img::extensions().contains(&extension.to_lowercase().as_str())
+                })
+            })
+            .collect::<Vec<_>>();
+        if changed_images.is_empty() {
+            return;
+        }
+        for (path, _, change) in changed_images {
+            let project_path = ProjectPath {
+                worktree_id: *worktree_id,
+                path: path.clone(),
+            };
+            if *change != PathChange::Removed
+                && let Some(path) = project.read(cx).absolute_path(&project_path, cx)
+            {
+                self.image_cache
+                    .update(cx, |image_cache, cx| image_cache.reload(&path, cx));
+            }
+        }
+        // An image that was missing until now isn't in the cache.
+        cx.notify();
     }
 
     fn update_markdown(
