@@ -2661,8 +2661,8 @@ mod tests {
         assert_eq!(status, 1);
     }
 
-    #[gpui::test]
-    async fn test_cli_waits_for_a_file_url_to_be_closed(cx: &mut TestAppContext) {
+    /// Runs `flint --wait` with the URL of a file. The result tells whether the command has ended.
+    async fn wait_for_file_url(cx: &mut TestAppContext) -> Box<dyn Fn() -> bool> {
         let app_state = init_test(cx);
         app_state
             .fs
@@ -2689,7 +2689,7 @@ mod tests {
         request_tx.unbounded_send(request).unwrap();
         cx.run_until_parked();
 
-        let has_ended = || {
+        let has_ended = move || {
             response_rx
                 .try_iter()
                 .any(|response| matches!(response, CliResponse::Exit { .. }))
@@ -2697,6 +2697,12 @@ mod tests {
         assert_eq!(open_file_names(cx), [vec!["file.txt".to_string()]]);
         assert!(!has_ended(), "the file is still open");
 
+        Box::new(has_ended)
+    }
+
+    #[gpui::test]
+    async fn test_cli_waits_for_a_file_url_to_be_closed(cx: &mut TestAppContext) {
+        let has_ended = wait_for_file_url(cx).await;
         let window = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
         window
             .update(cx, |multi_workspace, window, cx| {
@@ -2710,6 +2716,16 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert_eq!(open_file_names(cx), [Vec::<String>::new()]);
+        assert!(has_ended());
+    }
+
+    #[gpui::test]
+    async fn test_cli_stops_waiting_when_the_window_of_the_file_is_closed(cx: &mut TestAppContext) {
+        let has_ended = wait_for_file_url(cx).await;
+        cx.windows()[0]
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
         assert!(has_ended());
     }
 

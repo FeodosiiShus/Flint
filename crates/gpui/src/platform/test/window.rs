@@ -475,6 +475,9 @@ impl PlatformWindow for TestWindow {
     }
 
     fn removed(&self) {
+        // Like the window of macOS, which would otherwise keep the focused element's view alive.
+        let input_handler = self.0.lock().input_handler.take();
+        drop(input_handler);
         let platform = self.0.lock().platform.upgrade();
         if let Some(platform) = platform {
             platform.window_removed(self);
