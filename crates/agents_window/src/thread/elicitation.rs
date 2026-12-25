@@ -389,6 +389,15 @@ fn format_number(number: f64) -> String {
     }
 }
 
+/// The question that Codex's note field adds to or answers instead.
+fn codex_note_question(property: &Value) -> Option<&str> {
+    let meta = property.get("_meta")?.get("codex")?;
+    if meta.get("role")?.as_str()? != "user_note" {
+        return None;
+    }
+    meta.get("questionId")?.as_str()
+}
+
 fn parse_fields(schema: &Value) -> Result<Vec<ElicitationField>, String> {
     let properties = schema
         .get("properties")
@@ -472,6 +481,7 @@ fn parse_fields(schema: &Value) -> Result<Vec<ElicitationField>, String> {
                 .and_then(|meta| meta.get(CUSTOM_ANSWER_META))
                 .and_then(|answer| answer.get("questionId"))
                 .and_then(Value::as_str)
+                .or_else(|| codex_note_question(property))
                 .or_else(|| key.strip_suffix(OTHER_SUFFIX))
                 .or_else(|| key.strip_suffix(CUSTOM_ANSWER_SUFFIX))
                 .filter(|_| matches!(input, FieldInput::Text { .. }))
