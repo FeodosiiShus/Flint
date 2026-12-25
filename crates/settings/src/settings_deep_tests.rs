@@ -272,7 +272,7 @@ fn editorconfig_external_root_config_resets_previous_external_properties() {
     store
         .set_configs(
             worktree,
-            LocalSettingsPath::OutsideWorktree(PathBuf::from("/b").into()),
+            LocalSettingsPath::OutsideWorktree(PathBuf::from("/a/b").into()),
             Some("root = true\n\n[*]\nindent_size = 8\n"),
         )
         .unwrap();

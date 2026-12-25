@@ -87,8 +87,12 @@ impl OpenConflictsDialog {
     pub(crate) fn question(&self) -> Option<String> {
         self.read(|dialog| match dialog.overlay.as_ref() {
             Some(Overlay::Confirm(confirmation)) => Some(confirmation.message.to_string()),
-            Some(Overlay::Progress(_)) | None => None,
+            Some(Overlay::Progress(_) | Overlay::Check { .. }) | None => None,
         })
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        self.read(|dialog| dialog.overlay.is_none())
     }
 
     pub(crate) fn review(&mut self) {

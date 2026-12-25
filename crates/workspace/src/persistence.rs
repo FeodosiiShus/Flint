@@ -2453,8 +2453,13 @@ pub fn delete_unloaded_items(
             .collect::<Vec<&str>>()
             .join(", ");
 
+        // The stored panes can still name other items, if storing the new panes failed.
         let query = format!(
-            "DELETE FROM {table} WHERE workspace_id = ? AND item_id NOT IN ({placeholders})"
+            "DELETE FROM {table}
+             WHERE
+                workspace_id = ?1 AND
+                item_id NOT IN ({placeholders}) AND
+                item_id NOT IN (SELECT item_id FROM items WHERE workspace_id = ?1)"
         );
 
         db.write(move |conn| {

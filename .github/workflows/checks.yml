@@ -237,6 +237,10 @@ jobs:
       - name: Check that closing editors and agent sessions frees their memory
         run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test memory
 
+      - name: Check that nothing is drawn more often than before
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test frames
+
       - name: Install gungraun-runner and Valgrind
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: gungraun/setup-gungraun@c4b0ee72531e780f10f46002e9fbca5d2e31558b
@@ -259,6 +263,10 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           overwrite: true
+
+      - name: Check that the comparison fails for slower numbers
+        if: ${{ !cancelled() && steps.head.outcome == 'success' }}
+        run: script/ci-performance check-comparison "${RUNNER_TEMP}/head" --numbers "${RUNNER_TEMP}/numbers/head"
 
       - name: Find the numbers of the base branch
         id: base
@@ -293,7 +301,8 @@ jobs:
           overwrite: true
 
       - name: Compare this branch with the base branch
-        if: ${{ !cancelled() && (steps.base.outputs.found == 'true' || steps.measure-base.outcome == 'success') }}
+        # Runs without the numbers of the base branch too, because then it has to fail.
+        if: ${{ !cancelled() && steps.head.outcome == 'success' && github.event_name == 'pull_request' }}
         run: >-
           script/ci-performance compare "${RUNNER_TEMP}/head"
           --head "${RUNNER_TEMP}/numbers/head" --base "${RUNNER_TEMP}/numbers/base"

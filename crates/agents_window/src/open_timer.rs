@@ -14,6 +14,7 @@ pub(crate) struct OpenTimer {
     stages: Vec<(&'static str, Duration)>,
     awaits_frame: bool,
     is_shown: bool,
+    awaits_programs: bool,
     awaits_agent: bool,
     awaits_models: bool,
 }
@@ -27,6 +28,7 @@ impl OpenTimer {
             stages: Vec::new(),
             awaits_frame: false,
             is_shown: false,
+            awaits_programs: true,
             awaits_agent: false,
             awaits_models: false,
         }
@@ -104,12 +106,37 @@ impl AgentsWindow {
     }
 
     /// The agent of the session shown at the opening has loaded it, or failed to.
-    pub(crate) fn log_agent_ready(&mut self) {
+    pub(crate) fn log_agent_ready(&mut self, has_failed: bool) {
         if let Some(timer) = &mut self.open_timer
             && std::mem::take(&mut timer.awaits_agent)
         {
             let elapsed = milliseconds(timer.started.elapsed());
-            log::info!("the agent was ready {elapsed:.1} ms after the agents window was asked for");
+            let outcome = if has_failed { "failed" } else { "was ready" };
+            log::info!("the agent {outcome} {elapsed:.1} ms after the agents window was asked for");
+        }
+    }
+
+    /// Which agents are on `PATH`, and when that was known.
+    pub(crate) fn log_agents_found(&mut self) {
+        if let Some(timer) = &mut self.open_timer
+            && std::mem::take(&mut timer.awaits_programs)
+        {
+            let found = self
+                .installed
+                .iter()
+                .filter(|(_, command)| command.is_some())
+                .map(|(harness, _)| harness.name())
+                .collect::<Vec<_>>();
+            let found = if found.is_empty() {
+                "none".to_string()
+            } else {
+                found.join(", ")
+            };
+            let elapsed = milliseconds(timer.started.elapsed());
+            log::info!(
+                "the agents on PATH ({found}) were known {elapsed:.1} ms after the agents window \
+                 was asked for"
+            );
         }
     }
 
