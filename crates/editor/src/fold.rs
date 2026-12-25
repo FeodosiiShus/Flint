@@ -411,10 +411,13 @@ impl Editor {
     pub fn fold_all(&mut self, _: &actions::FoldAll, window: &mut Window, cx: &mut Context<Self>) {
         if self.buffer.read(cx).is_singleton() {
             let mut fold_ranges = Vec::new();
-            let snapshot = self.display_snapshot(cx);
+            let snapshot = self.buffer.read(cx).snapshot(cx);
 
-            for row in 0..snapshot.buffer_snapshot().max_row().0 {
-                if let Some(foldable_range) = snapshot.crease_for_buffer_row(MultiBufferRow(row)) {
+            for row in 0..snapshot.max_row().0 {
+                if let Some(foldable_range) = self
+                    .snapshot(window, cx)
+                    .crease_for_buffer_row(MultiBufferRow(row))
+                {
                     fold_ranges.push(foldable_range);
                 }
             }

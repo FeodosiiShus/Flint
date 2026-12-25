@@ -119,7 +119,7 @@ use ui::{SharedString, px};
 use unicode_segmentation::UnicodeSegmentation;
 use ztracing::instrument;
 
-use std::cell::{LazyCell, RefCell};
+use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::{
     any::TypeId,
@@ -2555,8 +2555,7 @@ impl DisplaySnapshot {
             // Used to tell standalone top-level comments (which terminate the
             // fold) apart from unindented content inside a multi-line string
             // or block comment belonging to the folded node (which does not).
-            // Finding it is slow, and most folds don't need it.
-            let foldable_node_end = LazyCell::new(|| {
+            let foldable_node_end = {
                 #[cfg(test)]
                 FOLD_NODE_SEARCHES.with(|searches| searches.set(searches.get() + 1));
                 let row_start = Point::new(buffer_row.0, 0);
@@ -2564,7 +2563,7 @@ impl DisplaySnapshot {
                 snapshot
                     .syntax_ancestor(row_start..row_end)
                     .map(|(_, range)| range.end)
-            });
+            };
 
             for row in (buffer_row.0 + 1)..=max_point.row {
                 let line_indent = self.line_indent_for_buffer_row(MultiBufferRow(row));
@@ -2580,7 +2579,7 @@ impl DisplaySnapshot {
                             )
                         });
                     if in_string_or_comment_scope
-                        && let Some(end) = *foldable_node_end
+                        && let Some(end) = foldable_node_end
                         && Point::new(row, 0).to_offset(snapshot) < end
                     {
                         continue;
