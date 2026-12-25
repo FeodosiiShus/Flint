@@ -1346,6 +1346,39 @@ async fn a_session_out_of_sight_draws_only_its_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_session_out_of_sight_editing_files_draws_only_its_row(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    keep_caret_still(&mut window);
+    window.cx.update(|_, cx| cx.set_reduce_motion(true));
+    window.add("/code/app", "works");
+    window.add("/code/app", "is shown");
+    window.finish_turn(1);
+    let_time_pass(&mut window, 5);
+    let agent = window.launcher.agents.lock()[0].clone();
+    let shown = |window: &TestWindow| {
+        let [_, content, timeline, composer, title] = render_counts(window);
+        (content, timeline, composer, title)
+    };
+    let before = shown(&window);
+    for index in 0..20 {
+        agent.update(
+            "s",
+            json!({"sessionUpdate": "tool_call",
+                "toolCallId": format!("edit-{index}"), "title": "Edit", "kind": "edit",
+                "status": "completed",
+                "content": [{"type": "diff", "path": "/code/app/a.rs",
+                    "oldText": "a\n", "newText": format!("b{index}\n")}]}),
+        );
+        window.cx.run_until_parked();
+    }
+    assert_eq!(
+        shown(&window),
+        before,
+        "an out-of-sight session's edits do not redraw the shown window"
+    );
+}
+
+#[gpui::test]
 async fn the_title_row_is_drawn_again_only_when_it_changes(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     keep_caret_still(&mut window);

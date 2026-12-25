@@ -259,6 +259,33 @@ async fn running_icons_breathe_without_drawing_any_part_again(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn a_hidden_window_stops_running_icons_until_it_is_shown(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(&view, cx, vec![read_tool(0, ToolCallStatus::InProgress)]);
+    cx.update(|window, cx| window.blur(cx));
+    settle(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.pulses.len()), 1);
+    cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    steps_of_time(cx, PULSE_STEP, 2);
+    let hidden = view.read_with(cx, |view, _| view.renders);
+    steps_of_time(cx, PULSE_STEP, 20);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.renders),
+        hidden,
+        "a hidden window does not animate"
+    );
+    cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    steps_of_time(cx, PULSE_STEP, 2);
+    assert!(
+        view.read_with(cx, |view, _| view.renders) > hidden,
+        "showing the window resumes the animation"
+    );
+    assert_eq!(view.read_with(cx, |view, _| view.pulses.len()), 1);
+}
+
+#[gpui::test]
 async fn reduced_motion_keeps_running_icons_still(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));

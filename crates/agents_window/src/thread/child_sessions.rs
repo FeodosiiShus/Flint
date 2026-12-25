@@ -596,7 +596,9 @@ fn set_or_receive(child: &mut ChildSession, text: String) {
 fn apply_tool_update(child: &mut ChildSession, update: &schema::ToolCallUpdate) {
     let id = update.tool_call_id.0.to_string();
     match child.tool_mut(&id) {
-        Some(tool) => update_tool(tool, update),
+        Some(tool) => {
+            update_tool(tool, update);
+        }
         None => {
             let mut tool = new_tool(update);
             update_tool(&mut tool, update);

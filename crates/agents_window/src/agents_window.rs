@@ -5009,12 +5009,15 @@ impl AgentsWindow {
                 let mut changed_files = thread.read(cx).changed_file_count();
                 let mut has_loaded_changes = false;
                 move |this, thread, cx| {
-                    if let Some(id) = this.session_of(&thread) {
+                    let id = this.session_of(&thread);
+                    if let Some(id) = id {
                         this.sync_changed_session(id, cx);
                     }
                     let previous = changed_files;
                     changed_files = thread.read(cx).changed_file_count();
-                    if changed_files != previous {
+                    if changed_files != previous
+                        && id.is_some_and(|id| this.active_session == Some(id))
+                    {
                         cx.notify();
                     }
                     let status = &thread.read(cx).status;
@@ -5025,7 +5028,7 @@ impl AgentsWindow {
                     }
                     if !status.is_running()
                         && std::mem::take(&mut has_loaded_changes)
-                        && let Some(id) = this.session_of(&thread)
+                        && let Some(id) = id
                     {
                         this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                     }

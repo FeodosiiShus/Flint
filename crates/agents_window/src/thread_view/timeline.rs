@@ -40,7 +40,7 @@ use crate::{
     harness::Harness,
     text_style::{AgentText, StyledAgentText as _, markdown_style},
     thread::{
-        AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus, ToolEntry,
+        AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus, ToolEntry, ToolOutput,
         keywords::{self, KeywordLetter},
     },
 };
@@ -501,7 +501,7 @@ impl Timeline {
             .and_then(|plan| plan.as_str())
             .map(|plan| SharedString::from(plan.to_string()));
         let Some(plan) = proposed
-            .or_else(|| tool.output.clone())
+            .or_else(|| tool.output.as_ref().and_then(ToolOutput::as_ref).cloned())
             .filter(|plan| !plan.trim().is_empty())
         else {
             return;
