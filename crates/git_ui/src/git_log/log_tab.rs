@@ -189,6 +189,11 @@ impl GitLogTab {
         this
     }
 
+    #[cfg(test)]
+    pub(crate) fn commit_table(&self) -> &Entity<CommitTable> {
+        &self.commit_table
+    }
+
     pub(crate) fn tab_id(&self) -> &SharedString {
         &self.tab_id
     }

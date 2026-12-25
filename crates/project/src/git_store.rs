@@ -133,6 +133,11 @@ const MIN_PARKED_REPOSITORY_DEPTH: usize = 2;
 
 pub const MAX_CONCURRENT_OBJECT_READS: usize = 16;
 
+/// Above this, a status update looks at the whole repository. Git compares every path it is given
+/// with every tracked file, so for thousands of paths that takes seconds instead of milliseconds,
+/// and with too many of them the command doesn't start at all.
+const MAX_PATHS_IN_STATUS_UPDATE: usize = 50;
+
 #[derive(Clone, Debug)]
 pub struct ParkedRepository {
     worktree_id: WorktreeId,
@@ -7375,9 +7380,9 @@ impl Repository {
 
                 let buffer_diff_base_changes = cx
                     .background_spawn(async move {
-                        let mut loaded_bases = Vec::with_capacity(repo_diff_state_updates.len());
-                        for chunk in repo_diff_state_updates.chunks(MAX_CONCURRENT_OBJECT_READS) {
-                            let loads = chunk.iter().map(
+                        let revisions = repo_diff_state_updates
+                            .iter()
+                            .map(
                                 |(_, repo_path, is_symlink, current_index, current_head_text)| {
                                     let mut revisions = Vec::new();
                                     if current_index.is_some() && !*is_symlink {
@@ -7386,11 +7391,12 @@ impl Repository {
                                     if current_head_text.is_some() && !*is_symlink {
                                         revisions.push(format!("HEAD:{}", repo_path.as_unix_str()));
                                     }
-                                    backend.load_revisions_filtered(revisions)
+                                    revisions
                                 },
-                            );
-                            loaded_bases.extend(future::join_all(loads).await);
-                        }
+                            )
+                            .collect();
+                        let loaded_bases =
+                            load_revisions_of_files(backend.as_ref(), revisions).await;
 
                         let mut changes = Vec::new();
                         for (
@@ -10965,68 +10971,87 @@ impl Repository {
         _cx: &App,
     ) -> oneshot::Receiver<Result<TreeDiff>> {
         let repository_id = self.snapshot.id;
-        self.send_job("diff_tree", None, move |repo, _cx| async move {
-            match repo {
-                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
-                    backend.diff_tree(diff_type).await
-                }
-                RepositoryState::Remote(RemoteRepositoryState { client, project_id }) => {
-                    let (is_merge, includes_worktree, base, head) = match diff_type {
-                        DiffTreeType::MergeBase { base, head } => (true, false, base, head),
-                        // Older servers ignore `includes_worktree` and use the existing fields,
-                        // so HEAD keeps this request valid as a committed-only fallback.
-                        DiffTreeType::MergeBaseWithWorktree { base } => {
-                            (true, true, base, SharedString::new_static("HEAD"))
-                        }
-                        DiffTreeType::Since { base, head } => (false, false, base, head),
-                    };
-                    let response = client
-                        .request(proto::GetTreeDiff {
-                            project_id: project_id.0,
-                            repository_id: repository_id.0,
-                            is_merge,
-                            base: base.to_string(),
-                            head: head.to_string(),
-                            includes_worktree,
-                        })
-                        .await?;
-
-                    let entries = response
-                        .entries
-                        .into_iter()
-                        .filter_map(|entry| {
-                            let status = match entry.status() {
-                                proto::tree_diff_status::Status::Added => TreeDiffStatus::Added,
-                                proto::tree_diff_status::Status::Modified => {
-                                    TreeDiffStatus::Modified {
-                                        old: git::Oid::from_str(
-                                            &entry.oid.context("missing oid").log_err()?,
-                                        )
-                                        .log_err()?,
-                                    }
-                                }
-                                proto::tree_diff_status::Status::Deleted => {
-                                    TreeDiffStatus::Deleted {
-                                        old: git::Oid::from_str(
-                                            &entry.oid.context("missing oid").log_err()?,
-                                        )
-                                        .log_err()?,
-                                    }
-                                }
-                            };
-                            Some((
-                                RepoPath::from_rel_path(
-                                    RelPath::from_unix_str(&entry.path).log_err()?,
-                                ),
-                                status,
-                            ))
-                        })
-                        .collect();
-
-                    Ok(TreeDiff { entries })
-                }
-            }
+        self.send_job("diff_tree", None, move |repo, _cx| {
+            Self::load_tree_diff(repo, repository_id, diff_type)
         })
+    }
+
+    /// The files that differ between two commits. Doesn't wait for the job queue, since commits
+    /// don't change.
+    pub fn diff_commits(&self, base: String, head: Oid, cx: &App) -> Task<Result<TreeDiff>> {
+        let repository_id = self.snapshot.id;
+        let repository_state = self.repository_state.clone();
+        let object_read_limiter = self.object_read_limiter.clone();
+        cx.background_spawn(async move {
+            let _permit = object_read_limiter.acquire_arc().await;
+            let state = repository_state.await.map_err(|err| anyhow::anyhow!(err))?;
+            let diff_type = DiffTreeType::Since {
+                base: base.into(),
+                head: head.to_string().into(),
+            };
+            Self::load_tree_diff(state, repository_id, diff_type).await
+        })
+    }
+
+    async fn load_tree_diff(
+        state: RepositoryState,
+        repository_id: RepositoryId,
+        diff_type: DiffTreeType,
+    ) -> Result<TreeDiff> {
+        match state {
+            RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                backend.diff_tree(diff_type).await
+            }
+            RepositoryState::Remote(RemoteRepositoryState { client, project_id }) => {
+                let (is_merge, includes_worktree, base, head) = match diff_type {
+                    DiffTreeType::MergeBase { base, head } => (true, false, base, head),
+                    // Older servers ignore `includes_worktree` and use the existing fields,
+                    // so HEAD keeps this request valid as a committed-only fallback.
+                    DiffTreeType::MergeBaseWithWorktree { base } => {
+                        (true, true, base, SharedString::new_static("HEAD"))
+                    }
+                    DiffTreeType::Since { base, head } => (false, false, base, head),
+                };
+                let response = client
+                    .request(proto::GetTreeDiff {
+                        project_id: project_id.0,
+                        repository_id: repository_id.0,
+                        is_merge,
+                        base: base.to_string(),
+                        head: head.to_string(),
+                        includes_worktree,
+                    })
+                    .await?;
+
+                let entries = response
+                    .entries
+                    .into_iter()
+                    .filter_map(|entry| {
+                        let status = match entry.status() {
+                            proto::tree_diff_status::Status::Added => TreeDiffStatus::Added,
+                            proto::tree_diff_status::Status::Modified => TreeDiffStatus::Modified {
+                                old: git::Oid::from_str(
+                                    &entry.oid.context("missing oid").log_err()?,
+                                )
+                                .log_err()?,
+                            },
+                            proto::tree_diff_status::Status::Deleted => TreeDiffStatus::Deleted {
+                                old: git::Oid::from_str(
+                                    &entry.oid.context("missing oid").log_err()?,
+                                )
+                                .log_err()?,
+                            },
+                        };
+                        Some((
+                            RepoPath::from_rel_path(RelPath::from_unix_str(&entry.path).log_err()?),
+                            status,
+                        ))
+                    })
+                    .collect();
+
+                Ok(TreeDiff { entries })
+            }
+        }
     }
 
     pub fn diff(&mut self, diff_type: DiffType, _cx: &App) -> oneshot::Receiver<Result<String>> {
@@ -12443,6 +12468,19 @@ impl Repository {
         })
     }
 
+    fn report_scan_error(&mut self, scan_error: Option<String>, cx: &mut Context<Self>) {
+        if scan_error == self.reported_scan_error {
+            return;
+        }
+        if let Some(error) = &scan_error
+            && let Some(git_store) = self.git_store()
+        {
+            let error = anyhow::Error::msg(error.clone());
+            git_store.update(cx, |_, cx| cx.emit(GitStoreEvent::IndexWriteError(error)));
+        }
+        self.reported_scan_error = scan_error;
+    }
+
     fn paths_changed(
         &mut self,
         paths: Vec<RepoPath>,
@@ -12474,28 +12512,38 @@ impl Repository {
                     return Ok(());
                 }
 
+                let changed_paths = changed_paths.into_iter().flatten().collect::<Vec<_>>();
+                let failed_paths = changed_paths.clone();
                 let changed_path_statuses = cx
                     .background_spawn(async move {
-                        let changed_paths = GitStore::coalesce_repo_paths(
+                        let mut changed_paths = GitStore::coalesce_repo_paths(
                             changed_paths
                                 .into_iter()
-                                .flatten()
                                 .collect::<BTreeSet<_>>()
                                 .into_iter()
                                 .collect(),
                         );
+                        if changed_paths.len() > MAX_PATHS_IN_STATUS_UPDATE {
+                            changed_paths = vec![RepoPath::from_rel_path(RelPath::empty())];
+                        }
                         let changed_paths_vec = changed_paths.iter().cloned().collect::<Vec<_>>();
 
                         let status_task = backend.status(&changed_paths_vec);
                         let (statuses, diff_stats, staged_diff_stats, unstaged_diff_stats) =
-                            futures::future::try_join4(
+                            futures::future::join4(
                                 status_task,
                                 backend.diff_stat(DiffStatType::HeadToWorktree, &changed_paths_vec),
                                 backend.diff_stat(DiffStatType::HeadToIndex, &changed_paths_vec),
                                 backend
                                     .diff_stat(DiffStatType::IndexToWorktree, &changed_paths_vec),
                             )
-                            .await?;
+                            .await;
+                        // Handled like in `compute_snapshot`: several commands can fail for the
+                        // same reason, and whichever is first, the user is told about it once.
+                        let statuses = statuses?;
+                        let diff_stats = diff_stats.log_err().unwrap_or_default();
+                        let staged_diff_stats = staged_diff_stats.log_err().unwrap_or_default();
+                        let unstaged_diff_stats = unstaged_diff_stats.log_err().unwrap_or_default();
 
                         let diff_stats: HashMap<RepoPath, DiffStat> =
                             HashMap::from_iter(diff_stats.entries.into_iter().cloned());
@@ -12559,7 +12607,17 @@ impl Repository {
                         }
                         anyhow::Ok(changed_path_statuses)
                     })
-                    .await?;
+                    .await;
+                let changed_path_statuses = match changed_path_statuses {
+                    Ok(statuses) => statuses,
+                    Err(error) => {
+                        return this.update(&mut cx, |this, cx| {
+                            log::error!("failed to update the git status: {error:#}");
+                            this.paths_needing_status_update.push(failed_paths);
+                            this.report_scan_error(Some(format!("{error:#}")), cx);
+                        });
+                    }
+                };
 
                 this.update(&mut cx, |this, cx| {
                     if !changed_path_statuses.is_empty() {
@@ -14313,6 +14371,380 @@ mod tests {
         cx.run_until_parked();
     }
 
+    #[allow(clippy::disallowed_methods)]
+    fn run_git(directory: &Path, arguments: &[&str]) {
+        let status = std::process::Command::new("git")
+            .current_dir(directory)
+            .args(["-c", "user.name=test", "-c", "user.email=test@zed.dev"])
+            .args(arguments)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {arguments:?} failed");
+    }
+
+    /// Opens a folder of a repository that has `a.txt` next to that folder: the worktree doesn't
+    /// report changes of this file, so its status is only read when a test asks for it.
+    async fn open_repository_with_unwatched_file(
+        directory: &Path,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Project>, Entity<Repository>) {
+        init_test(cx);
+        cx.executor().allow_parking();
+        std::fs::create_dir_all(directory.join("folder")).unwrap();
+        std::fs::write(directory.join("folder/b.txt"), "b\n").unwrap();
+        std::fs::write(directory.join("a.txt"), "before\n").unwrap();
+        run_git(directory, &["init", "-q"]);
+        run_git(directory, &["add", "-A"]);
+        run_git(directory, &["commit", "-q", "-m", "base"]);
+        let project = Project::test(
+            fs::RealFs::new(None, cx.executor()),
+            [directory.join("folder").as_path()],
+            cx,
+        )
+        .await;
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+        let repository = project.read_with(cx, |project, cx| {
+            project.active_repository(cx).expect("a repository")
+        });
+        update_statuses(&repository, Vec::new(), cx).await;
+        assert_eq!(listed_paths(&repository, cx), Vec::<RepoPath>::new());
+        (project, repository)
+    }
+
+    async fn update_statuses(
+        repository: &Entity<Repository>,
+        paths: Vec<RepoPath>,
+        cx: &mut TestAppContext,
+    ) {
+        repository
+            .update(cx, |repository, cx| {
+                repository.paths_changed(paths, None, cx);
+                repository.barrier()
+            })
+            .await
+            .unwrap();
+    }
+
+    fn listed_paths(repository: &Entity<Repository>, cx: &TestAppContext) -> Vec<RepoPath> {
+        repository.read_with(cx, |repository, _| {
+            repository
+                .cached_status()
+                .map(|entry| entry.repo_path)
+                .collect()
+        })
+    }
+
+    /// Runs git through a script that adds a line with the arguments of each process to the
+    /// returned file.
+    #[cfg(unix)]
+    fn repository_logging_processes(
+        directory: &Path,
+        cx: &TestAppContext,
+    ) -> (git::repository::RealGitRepository, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let log = directory.join(".git/processes");
+        let script = directory.join(".git/counting-git");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let backend = git::repository::RealGitRepository::new(
+            &directory.join(".git"),
+            None,
+            Some(script),
+            cx.executor(),
+        )
+        .unwrap();
+        (backend, log)
+    }
+
+    #[cfg(unix)]
+    fn log_processes(
+        repository: &Entity<Repository>,
+        directory: &Path,
+        cx: &mut TestAppContext,
+    ) -> PathBuf {
+        let (backend, log) = repository_logging_processes(directory, cx);
+        let state = LocalRepositoryState {
+            fs: fs::RealFs::new(None, cx.executor()),
+            backend: Arc::new(backend),
+            environment: Arc::default(),
+        };
+        repository.update(cx, |repository, cx| {
+            let state = Task::ready(Ok(state)).shared();
+            let (job_sender, worker) = Repository::spawn_local_git_worker(state, cx);
+            repository.job_sender = job_sender;
+            repository._worker_task = worker;
+        });
+        log
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_a_failure_is_reported_once_whichever_command_fails_first(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (project, repository) = open_repository_with_unwatched_file(&root, cx).await;
+        let errors = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update({
+            let errors = errors.clone();
+            |cx| {
+                let git_store = project.read(cx).git_store().clone();
+                cx.subscribe(&git_store, move |_, event, _| {
+                    if let GitStoreEvent::IndexWriteError(error) = event {
+                        errors.borrow_mut().push(error.to_string());
+                    }
+                })
+            }
+        });
+        log_processes(&repository, &root, cx);
+        let script = root.join(".git/counting-git");
+        let scan = async |cx: &mut TestAppContext| {
+            repository
+                .update(cx, |repository, cx| {
+                    repository.schedule_scan(None, cx);
+                    repository.barrier()
+                })
+                .await
+                .unwrap();
+        };
+
+        for slow_command in ["status", "diff"] {
+            for scan_first in [true, false] {
+                let set_failing = |failing: &str| {
+                    std::fs::write(
+                        &script,
+                        format!(
+                            "#!/bin/sh\nfor argument; do\ncase \"$argument\" in\n\
+                             {slow_command}) sleep 0.2;;\nesac\ncase \"$argument\" in\n\
+                             {failing}) echo 'fatal: broken' >&2; exit 128;;\nesac\ndone\n\
+                             exec git \"$@\"\n"
+                        ),
+                    )
+                    .unwrap();
+                };
+                set_failing("status|diff");
+                if scan_first {
+                    scan(cx).await;
+                }
+                update_statuses(&repository, vec![repo_path("a.txt")], cx).await;
+                update_statuses(&repository, vec![repo_path("a.txt")], cx).await;
+                if !scan_first {
+                    scan(cx).await;
+                }
+                let reported = errors.take();
+                assert_eq!(
+                    reported.len(),
+                    1,
+                    "{slow_command} was slow, scan first: {scan_first}, {reported:?}"
+                );
+                assert!(reported[0].contains("fatal: broken"), "{reported:?}");
+
+                set_failing("nothing");
+                scan(cx).await;
+                assert!(errors.borrow().is_empty());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_git_is_not_given_long_lists_of_changed_paths(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (_project, repository) = open_repository_with_unwatched_file(&root, cx).await;
+        let log = log_processes(&repository, &root, cx);
+        std::fs::write(root.join("a.txt"), "changed\n").unwrap();
+        let mut most_paths = async |path_count: usize| {
+            let mut paths = (1..path_count)
+                .map(|index| repo_path(&format!("changed-{index}.txt")))
+                .collect::<Vec<_>>();
+            paths.push(repo_path("a.txt"));
+            std::fs::write(&log, "").unwrap();
+            update_statuses(&repository, paths, cx).await;
+            assert_eq!(listed_paths(&repository, cx), [repo_path("a.txt")]);
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .map(|arguments| arguments.matches("changed-").count())
+                .max()
+        };
+
+        assert_eq!(most_paths(5).await, Some(4));
+        for path_count in [100, 1_000] {
+            let most_paths = most_paths(path_count).await;
+            assert!(
+                most_paths.is_some_and(|count| count < 100),
+                "git was given {most_paths:?} of {path_count} paths"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_open_files_reload_their_diff_bases_together(cx: &mut TestAppContext) {
+        const FILE_COUNT: usize = 10;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("folder")).unwrap();
+        for index in 0..FILE_COUNT {
+            std::fs::write(root.join(format!("folder/{index}.txt")), "text\n").unwrap();
+        }
+        let (project, repository) = open_repository_with_unwatched_file(&root, cx).await;
+        let mut open_diffs = Vec::new();
+        for index in 0..FILE_COUNT {
+            let buffer = project
+                .update(cx, |project, cx| {
+                    project.open_local_buffer(root.join(format!("folder/{index}.txt")), cx)
+                })
+                .await
+                .unwrap();
+            let diff = project
+                .update(cx, |project, cx| {
+                    project.open_uncommitted_diff(buffer.clone(), cx)
+                })
+                .await
+                .unwrap();
+            open_diffs.push((buffer, diff));
+        }
+        let log = log_processes(&repository, &root, cx);
+
+        repository
+            .update(cx, |repository, cx| {
+                repository.reload_buffer_diff_bases(cx);
+                repository.barrier()
+            })
+            .await
+            .unwrap();
+
+        let processes = std::fs::read_to_string(&log).unwrap();
+        let read_count = processes
+            .lines()
+            .filter(|arguments| arguments.contains(" cat-file "))
+            .count();
+        assert_eq!(read_count, 2, "{processes}");
+        drop(open_diffs);
+    }
+
+    #[gpui::test]
+    async fn test_a_status_update_of_more_paths_than_fit_on_a_command_line(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (_project, repository) = open_repository_with_unwatched_file(&root, cx).await;
+        let folder = ["long"; 200].join("/");
+        let mut paths = (0..8_000)
+            .map(|index| repo_path(&format!("{folder}/{index}.txt")))
+            .collect::<Vec<_>>();
+        paths.push(repo_path("a.txt"));
+
+        std::fs::write(root.join("a.txt"), "changed\nby a formatter\n").unwrap();
+        update_statuses(&repository, paths.clone(), cx).await;
+        assert_eq!(listed_paths(&repository, cx), [repo_path("a.txt")]);
+        repository.read_with(cx, |repository, _| {
+            assert_eq!(
+                repository.diff_stat_for_path(&repo_path("a.txt")),
+                Some(DiffStat {
+                    added: 2,
+                    deleted: 1,
+                })
+            );
+        });
+
+        std::fs::write(root.join("a.txt"), "before\n").unwrap();
+        update_statuses(&repository, paths, cx).await;
+        assert_eq!(listed_paths(&repository, cx), Vec::<RepoPath>::new());
+    }
+
+    #[gpui::test]
+    async fn test_a_failed_status_update_is_reported_and_made_up_for(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (project, repository) = open_repository_with_unwatched_file(&root, cx).await;
+        let errors = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update({
+            let errors = errors.clone();
+            |cx| {
+                let git_store = project.read(cx).git_store().clone();
+                cx.subscribe(&git_store, move |_, event, _| {
+                    if let GitStoreEvent::IndexWriteError(error) = event {
+                        errors.borrow_mut().push(error.to_string());
+                    }
+                })
+            }
+        });
+
+        let index = root.join(".git/index");
+        let contents = std::fs::read(&index).unwrap();
+        std::fs::write(&index, "broken").unwrap();
+        std::fs::write(root.join("a.txt"), "changed\n").unwrap();
+        update_statuses(&repository, vec![repo_path("a.txt")], cx).await;
+        assert!(
+            errors
+                .borrow()
+                .iter()
+                .any(|error: &String| error.contains("index file")),
+            "{errors:?}"
+        );
+
+        std::fs::write(&index, contents).unwrap();
+        update_statuses(&repository, Vec::new(), cx).await;
+        assert_eq!(listed_paths(&repository, cx), [repo_path("a.txt")]);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_revisions_of_many_files_are_loaded_together(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        run_git(path, &["init", "-q"]);
+        for index in 0..20 {
+            std::fs::write(path.join(format!("{index}.txt")), format!("{index}\n")).unwrap();
+        }
+        run_git(path, &["add", "-A"]);
+        run_git(path, &["commit", "-q", "-m", "base"]);
+        let (backend, log) = repository_logging_processes(path, cx);
+        let mut revisions = (0..20)
+            .map(|index| vec![format!(":{index}.txt"), format!("HEAD:{index}.txt")])
+            .collect::<Vec<_>>();
+        let assert_loaded = |loaded: &[Result<Vec<Option<Vec<u8>>>>]| {
+            for (index, loaded) in loaded.iter().take(20).enumerate() {
+                let contents = Some(format!("{index}\n").into_bytes());
+                assert_eq!(loaded.as_ref().unwrap(), &[contents.clone(), contents]);
+            }
+        };
+
+        let loaded = load_revisions_of_files(&backend, revisions.clone()).await;
+        assert_eq!(loaded.len(), 20);
+        assert_loaded(&loaded);
+        let processes = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            processes.lines().count() <= 6,
+            "git was started too often:\n{processes}"
+        );
+
+        revisions.push(vec!["--not-a-revision".to_string()]);
+        revisions.push(Vec::new());
+        let loaded = load_revisions_of_files(&backend, revisions).await;
+        assert_eq!(loaded.len(), 22);
+        assert_loaded(&loaded);
+        assert!(loaded[20].is_err());
+        assert_eq!(loaded[21].as_ref().unwrap(), &Vec::new());
+    }
+
     #[gpui::test]
     async fn test_append_pattern_to_ignore_file_creates_and_deduplicates(cx: &mut TestAppContext) {
         let fs: Arc<dyn Fs> = FakeFs::new(cx.executor());
@@ -14778,6 +15210,40 @@ mod tests {
     }
 }
 
+/// Loads the revisions of all files at once, since git needs a few processes for a request, no
+/// matter how many revisions it asks for. If that fails, each file is loaded on its own, so that
+/// one that can't be read doesn't affect the others.
+async fn load_revisions_of_files(
+    backend: &dyn GitRepository,
+    revisions_by_file: Vec<Vec<String>>,
+) -> Vec<Result<Vec<Option<Vec<u8>>>>> {
+    let all_revisions = revisions_by_file.concat();
+    let revision_count = all_revisions.len();
+    match backend.load_revisions_filtered(all_revisions).await {
+        Ok(loaded) if loaded.len() == revision_count => {
+            let mut loaded = loaded.into_iter();
+            return revisions_by_file
+                .iter()
+                .map(|revisions| Ok(loaded.by_ref().take(revisions.len()).collect()))
+                .collect();
+        }
+        Ok(loaded) => log::error!(
+            "git returned {} of {revision_count} revisions",
+            loaded.len()
+        ),
+        Err(error) => log::debug!("loading the diff bases file by file: {error:#}"),
+    }
+
+    let mut loaded = Vec::with_capacity(revisions_by_file.len());
+    for chunk in revisions_by_file.chunks(MAX_CONCURRENT_OBJECT_READS) {
+        let loads = chunk
+            .iter()
+            .map(|revisions| backend.load_revisions_filtered(revisions.clone()));
+        loaded.extend(future::join_all(loads).await);
+    }
+    loaded
+}
+
 /// This snapshot computes the repository state on the foreground thread while
 /// running the git commands on the background thread. We update branch, head,
 /// remotes, and worktrees first so the UI can react sooner, then compute file
@@ -14999,15 +15465,7 @@ async fn compute_snapshot(
             this.snapshot.stash_entries = stash_entries;
         }
 
-        if scan_error != this.reported_scan_error {
-            if let Some(error) = &scan_error
-                && let Some(git_store) = this.git_store()
-            {
-                let error = anyhow::Error::msg(error.clone());
-                git_store.update(cx, |_, cx| cx.emit(GitStoreEvent::IndexWriteError(error)));
-            }
-            this.reported_scan_error = scan_error;
-        }
+        this.report_scan_error(scan_error, cx);
 
         this.snapshot.clone()
     })

@@ -140,6 +140,7 @@ dependencies = [
  "git_ui_core",
  "gpui",
  "http_client",
+ "image",
  "language",
  "log",
  "markdown",
@@ -3771,15 +3772,6 @@ dependencies = [
  "gpui",
  "inventory",
  "settings",
-]
-
-[[package]]
-name = "feature_flags_macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]

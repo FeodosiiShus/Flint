@@ -1160,7 +1160,7 @@ fn tool_label_execute_title_is_preserved() {
 }
 
 #[test]
-fn total_counts_are_withheld_until_every_diff_is_ready() {
+fn total_counts_are_those_of_the_diffs_compared_so_far() {
     let file = |path: &str, old_text: Option<String>, new_text: String| FileDiff {
         path: PathBuf::from(path),
         old_text,
@@ -1168,7 +1168,7 @@ fn total_counts_are_withheld_until_every_diff_is_ready() {
     };
     let ready = ComputedDiff::new(file("/a", Some("a\n".into()), "b\n".into()));
     assert_eq!(
-        total_counts_if_ready(std::slice::from_ref(&ready)),
+        total_counts_if_known(std::slice::from_ref(&ready)),
         Some((1, 1))
     );
     let pending = ComputedDiff::deferred(file(
@@ -1177,12 +1177,13 @@ fn total_counts_are_withheld_until_every_diff_is_ready() {
         "b".repeat(80 * 1024),
     ));
     assert_eq!(pending.state, DiffState::Pending);
-    assert_eq!(total_counts_if_ready(&[ready, pending]), None);
+    assert_eq!(total_counts_if_known(std::slice::from_ref(&pending)), None);
+    assert_eq!(total_counts_if_known(&[ready, pending]), Some((1, 1)));
     let too_large = ComputedDiff::deferred(file(
         "/c",
         None,
         "a".repeat(crate::thread::MAX_DIFF_BYTES + 1),
     ));
     assert_eq!(too_large.state, DiffState::TooLarge);
-    assert_eq!(total_counts_if_ready(&[too_large]), None);
+    assert_eq!(total_counts_if_known(&[too_large]), None);
 }

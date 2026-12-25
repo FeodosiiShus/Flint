@@ -437,7 +437,7 @@ async fn thread_updates_do_not_diff_unchanged_files_again(cx: &mut TestAppContex
             .map(|change| (change.added, change.removed))
             .collect::<Vec<_>>();
         assert_eq!(counts, [(1000, 2000), (1000, 2000)]);
-        assert_eq!(inspector.total_line_counts(), (2000, 4000));
+        assert_eq!(inspector.total_line_counts(), Some((2000, 4000)));
     });
 }
 
@@ -537,10 +537,10 @@ fn folders_holding_changes_are_marked() {
 
 #[test]
 fn total_counts_add_every_change() {
-    assert_eq!(total_line_counts(&[]), (0, 0));
+    assert_eq!(total_line_counts(&[]), Some((0, 0)));
     assert_eq!(
         total_line_counts(&[changed("/a", None, 3, 0), changed("/b", Some("x"), 2, 5)]),
-        (5, 5)
+        Some((5, 5))
     );
 }
 
@@ -1018,7 +1018,7 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
             },
         ];
         inspector.sync_changes();
-        assert!(!inspector.counts_ready());
+        assert_eq!(inspector.total_line_counts(), None);
         cx.notify();
     });
     cx.run_until_parked();
@@ -1167,14 +1167,17 @@ fn contains_changes_does_not_match_partial_folder_name() {
 
 #[test]
 fn total_line_counts_single_change() {
-    assert_eq!(total_line_counts(&[changed("/a", None, 7, 3)]), (7, 3));
+    assert_eq!(
+        total_line_counts(&[changed("/a", None, 7, 3)]),
+        Some((7, 3))
+    );
 }
 
 #[test]
 fn total_line_counts_zero_counts() {
     assert_eq!(
         total_line_counts(&[changed("/a", None, 0, 0), changed("/b", None, 0, 0)]),
-        (0, 0)
+        Some((0, 0))
     );
 }
 
@@ -1410,7 +1413,7 @@ async fn changes_status_colors_created_and_modified_tabs(cx: &mut TestAppContext
             inspector.change_status(Path::new("/code/app/none.rs")),
             None
         );
-        assert_eq!(inspector.total_line_counts(), (3, 1));
+        assert_eq!(inspector.total_line_counts(), Some((3, 1)));
     });
 }
 

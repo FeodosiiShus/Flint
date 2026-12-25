@@ -403,9 +403,8 @@ impl LspStore {
                 Ok(Some(colors))
             })
         } else {
-            let document_colors_task = self.request_filtered_lsp_locally(
+            let document_colors_task = self.request_decorations_locally(
                 buffer,
-                None::<usize>,
                 GetDocumentColor,
                 for_servers.as_ref(),
                 cx,
@@ -413,7 +412,7 @@ impl LspStore {
             cx.background_spawn(async move {
                 Ok(Some(
                     document_colors_task
-                        .await
+                        .await?
                         .into_iter()
                         .fold(HashMap::default(), |mut acc, (server_id, colors)| {
                             acc.entry(server_id)

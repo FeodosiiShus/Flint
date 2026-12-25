@@ -22,7 +22,7 @@ use crate::{
 
 const LIST_OVERDRAW: Pixels = px(400.);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum TimeBucket {
     Today,
     Yesterday,
@@ -73,7 +73,7 @@ enum HistoryItem {
     Session(Box<HistoryRow>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ItemId {
     Bucket(TimeBucket),
     Session(ThreadId),

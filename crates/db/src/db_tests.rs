@@ -573,3 +573,84 @@ async fn scoped_store_overwrite_replaces_value() {
         .unwrap();
     assert_eq!(scope.read("k").unwrap(), Some("new".to_string()));
 }
+
+#[gpui::test]
+async fn a_damaged_database_is_replaced_and_kept_aside(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    const SQLITE_HEADER_LENGTH: usize = 100;
+    for kept_bytes in [0, SQLITE_HEADER_LENGTH] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = db_path(directory.path(), ReleaseChannel::Dev);
+        drop(open_db::<KeyValueStore>(directory.path(), ReleaseChannel::Dev).await);
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = path.clone().into_os_string();
+            sidecar.push(suffix);
+            std::fs::remove_file(sidecar).ok();
+        }
+        let mut damaged = std::fs::read(&path).unwrap();
+        damaged[kept_bytes..].fill(0xAB);
+        std::fs::write(&path, &damaged).unwrap();
+
+        let opened =
+            KeyValueStore(open_db::<KeyValueStore>(directory.path(), ReleaseChannel::Dev).await);
+        assert!(
+            opened.persistent(),
+            "a database that can't be read must not turn off saving for good"
+        );
+        opened
+            .write_kvp("key".to_string(), "value".to_string())
+            .await
+            .unwrap();
+        drop(opened);
+        let reopened =
+            KeyValueStore(open_db::<KeyValueStore>(directory.path(), ReleaseChannel::Dev).await);
+        assert_eq!(reopened.read_kvp("key").unwrap().as_deref(), Some("value"));
+
+        let kept_aside = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .any(|entry| std::fs::read(entry.unwrap().path()).unwrap() == damaged);
+        assert!(kept_aside, "the damaged file is kept for recovery");
+    }
+}
+
+#[gpui::test]
+async fn a_database_that_is_only_busy_or_unavailable_stays_in_place(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    let directory = tempfile::tempdir().unwrap();
+    let path = db_path(directory.path(), ReleaseChannel::Dev);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let other_program = sqlez::connection::Connection::open_file(path.to_str().unwrap());
+    assert!(other_program.persistent());
+    other_program
+        .exec("CREATE TABLE kept (value INTEGER)")
+        .unwrap()()
+    .unwrap();
+    other_program.exec("BEGIN EXCLUSIVE").unwrap()().unwrap();
+    let opened = open_db::<KeyValueStore>(directory.path(), ReleaseChannel::Dev).await;
+    assert!(!opened.persistent());
+    other_program.exec("ROLLBACK").unwrap()().unwrap();
+    assert_eq!(
+        other_program
+            .select_row::<i64>("SELECT COUNT(*) FROM sqlite_master WHERE name = 'kept'")
+            .unwrap()()
+        .unwrap(),
+        Some(1)
+    );
+    let is_only_database = |path: &Path| {
+        std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .all(|entry| {
+                let name = entry.unwrap().file_name().into_string().unwrap();
+                !name.contains("damaged")
+            })
+    };
+    assert!(is_only_database(&path));
+
+    let blocked = tempfile::tempdir().unwrap();
+    let blocked_path = db_path(blocked.path(), ReleaseChannel::Dev);
+    std::fs::create_dir_all(&blocked_path).unwrap();
+    let opened = open_db::<KeyValueStore>(blocked.path(), ReleaseChannel::Dev).await;
+    assert!(!opened.persistent());
+    assert!(blocked_path.is_dir());
+    assert!(is_only_database(&blocked_path));
+}

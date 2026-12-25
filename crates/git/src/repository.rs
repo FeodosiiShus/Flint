@@ -856,6 +856,8 @@ async fn has_unmerged_files(git: &GitBinary, env: &HashMap<String, String>) -> R
 const LITERAL_PATHSPECS_ENV: &str = "GIT_LITERAL_PATHSPECS";
 const KEEP_IGNORED_FILES: &str = "--no-overwrite-ignore";
 const MAX_CONCURRENT_REVISION_LOADS: usize = 8;
+/// Loading a batch takes two processes.
+const MAX_REVISIONS_LOADED_ONE_BY_ONE: usize = 2;
 const GIT_USAGE_ERROR_EXIT_CODE: i32 = 129;
 const ENGLISH_UTF8_LOCALE: &str = if cfg!(target_os = "macos") {
     "en_US.UTF-8"
@@ -990,14 +992,20 @@ fn is_missing_revision_error(message: &str) -> bool {
         || lowered.starts_with("error: cannot read object")
 }
 
-fn is_missing_diff_base_error(revision: &str, message: &str) -> bool {
+/// The path of a revision that names a file in HEAD or in the index.
+fn diff_base_path(revision: &str) -> Option<&str> {
+    if let Some(path) = revision.strip_prefix("HEAD:") {
+        return Some(path);
+    }
     let names_conflict_stage = [":1:", ":2:", ":3:"]
         .iter()
         .any(|stage| revision.starts_with(stage));
-    let names_diff_base =
-        revision.starts_with("HEAD:") || (revision.starts_with(':') && !names_conflict_stage);
+    revision.strip_prefix(':').filter(|_| !names_conflict_stage)
+}
+
+fn is_missing_diff_base_error(revision: &str, message: &str) -> bool {
     let message = message.trim().to_lowercase();
-    names_diff_base
+    diff_base_path(revision).is_some()
         && (message.starts_with("fatal: invalid object name 'head'")
             || (message.starts_with("fatal: path '")
                 && (message.contains("' exists on disk, but not in ")
@@ -1070,6 +1078,101 @@ async fn load_filtered_revision(
         return Ok(None);
     }
     Err(git_failure_from_output(&output))
+}
+
+/// Loads the revisions that name a file in HEAD or in the index with two processes. The others,
+/// and those whose path `git cat-file --batch` can't take, are missing in the result.
+async fn load_filtered_diff_bases(
+    git: &GitBinary,
+    disabled_filter_drivers: &[String],
+    revisions: &[String],
+) -> Result<HashMap<String, Option<Vec<u8>>>> {
+    let revisions = revisions
+        .iter()
+        .filter_map(|revision| Some((revision, diff_base_path(revision)?)))
+        .filter(|(_, path)| !path.contains(['\n', '\r']) && !path.starts_with([' ', '\t']))
+        .collect::<Vec<_>>();
+    let mut contents = HashMap::default();
+    if revisions.is_empty() {
+        return Ok(contents);
+    }
+
+    let input = revisions
+        .iter()
+        .map(|(revision, _)| format!("{revision}\n"))
+        .collect::<String>();
+    let output = ensure_git_success(
+        git.build_stable_command(&["cat-file", "--batch-check=%(objecttype) %(objectname)"])
+            .output_with_input(input.as_bytes())
+            .await?,
+    )?;
+    let output = String::from_utf8_lossy(&output.stdout);
+    let objects = output.lines().collect::<Vec<_>>();
+    anyhow::ensure!(
+        objects.len() == revisions.len(),
+        "git described {} of {} objects",
+        objects.len(),
+        revisions.len()
+    );
+
+    let mut blobs = Vec::new();
+    for ((revision, path), object) in revisions.iter().zip(objects) {
+        match object
+            .strip_prefix("blob ")
+            .filter(|object_name| object_name.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
+            Some(object_name) => blobs.push((revision, format!("{object_name} {path}\n"))),
+            None => {
+                contents.insert(revision.to_string(), None);
+            }
+        }
+    }
+    if blobs.is_empty() {
+        return Ok(contents);
+    }
+
+    // The size that git reports is the one before the filters, so it doesn't tell where the
+    // contents end. A header that no file contains does.
+    let header = Uuid::new_v4().to_string();
+    let batch = format!("--batch={header}");
+    let mut arguments = disabled_filter_drivers
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    arguments.extend(["cat-file", batch.as_str(), "--filters"]);
+    let input = blobs
+        .iter()
+        .map(|(_, line)| line.as_str())
+        .collect::<String>();
+    let output = ensure_git_success(
+        git.build_stable_command(&arguments)
+            .output_with_input(input.as_bytes())
+            .await?,
+    )?
+    .stdout;
+
+    let header = format!("{header}\n");
+    let mut starts = output
+        .windows(header.len())
+        .enumerate()
+        .filter(|(_, window)| *window == header.as_bytes())
+        .map(|(start, _)| start)
+        .collect::<Vec<_>>();
+    anyhow::ensure!(
+        starts.len() == blobs.len() && starts.first() == Some(&0),
+        "git returned {} of {} objects",
+        starts.len(),
+        blobs.len()
+    );
+    starts.push(output.len());
+    for ((revision, _), bounds) in blobs.iter().zip(starts.windows(2)) {
+        let blob = output
+            .get(bounds[0] + header.len()..bounds[1])
+            .and_then(|blob| blob.strip_suffix(b"\n"))
+            .context("git cut off the contents of an object")?;
+        contents.insert(revision.to_string(), Some(blob.to_vec()));
+    }
+    Ok(contents)
 }
 
 async fn resolve_commit(git: &GitBinary, revision: &str) -> Result<Option<String>> {
@@ -5769,13 +5872,34 @@ impl GitRepository for RealGitRepository {
     ) -> BoxFuture<'_, Result<Vec<Option<Vec<u8>>>>> {
         let git = self.git_binary();
         classify_task(self.executor.spawn(async move {
+            if revisions.is_empty() {
+                return Ok(Vec::new());
+            }
             let disabled_filter_drivers = disabled_filter_drivers(&git).await?;
             let git = &git;
             let disabled_filter_drivers = &disabled_filter_drivers;
+            let mut batch = if revisions.len() > MAX_REVISIONS_LOADED_ONE_BY_ONE {
+                load_filtered_diff_bases(git, disabled_filter_drivers, &revisions)
+                    .await
+                    .context("loading the diff bases in a batch")
+                    .log_err()
+                    .unwrap_or_default()
+            } else {
+                HashMap::default()
+            };
             let loads = revisions
                 .into_iter()
-                .map(|revision| async move {
-                    load_filtered_revision(git, disabled_filter_drivers, &revision).await
+                .map(|revision| {
+                    let batched = batch.remove(&revision);
+                    async move {
+                        match batched {
+                            Some(contents) => Ok(contents),
+                            None => {
+                                load_filtered_revision(git, disabled_filter_drivers, &revision)
+                                    .await
+                            }
+                        }
+                    }
                 })
                 .collect::<Vec<_>>();
             futures::stream::iter(loads)
@@ -15382,6 +15506,157 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
             .await
             .expect_err("a revision that looks like an option must be rejected");
         assert!(error.to_string().contains("must not start with a dash"));
+    }
+
+    /// Runs git through a script that adds a line to the returned file for every process.
+    #[cfg(unix)]
+    fn open_repository_counting_processes(
+        path: &Path,
+        cx: &TestAppContext,
+    ) -> (RealGitRepository, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let log = path.join(".git/processes");
+        let script = path.join(".git/counting-git");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let repository =
+            RealGitRepository::new(&path.join(".git"), None, Some(script), cx.executor()).unwrap();
+        (repository, log)
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_diff_bases_of_many_files_are_read_with_a_few_processes(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let path = repo_dir.path();
+        git_init_repo(path);
+        write_bytes(path, ".gitattributes", b"*.crlf text eol=crlf\n");
+        write_bytes(path, "windows.crlf", b"one\ntwo\n");
+        write_bytes(path, "sp ace \u{e9}.txt", b"space\n");
+        write_bytes(path, "new\nline.txt", b"newline\n");
+        write_bytes(path, "binary.dat", b"a\0b\n\nmissing\n");
+        write_bytes(path, "empty.txt", b"");
+        write_bytes(path, "no newline.txt", b"no newline");
+        fs::create_dir(path.join("folder")).unwrap();
+        write_bytes(path, "folder/inside.txt", b"inside\n");
+        for index in 0..30 {
+            write_bytes(
+                path,
+                &format!("{index}.txt"),
+                format!("committed {index}\n").as_bytes(),
+            );
+        }
+        write_bytes(path, "removed.txt", b"removed\n");
+        write_bytes(path, "conflict.txt", b"base\n");
+        write_bytes(path, "partly staged.txt", b"one\ntwo\n");
+        git_command(path, ["add", "-A"]);
+        let submodule = "1234567890123456789012345678901234567890";
+        let cache_info = format!("160000,{submodule},submodule");
+        git_command(path, ["update-index", "--add", "--cacheinfo", &cache_info]);
+        git_command(path, ["commit", "-m", "base"]);
+        git_command(path, ["checkout", "-b", "theirs"]);
+        write_bytes(path, "conflict.txt", b"theirs\n");
+        git_command(path, ["commit", "-m", "theirs", "conflict.txt"]);
+        git_command(path, ["checkout", "main"]);
+        write_bytes(path, "conflict.txt", b"ours\n");
+        git_command(path, ["commit", "-m", "ours", "conflict.txt"]);
+        git_command_expecting_failure(path, ["merge", "theirs"]);
+        for index in 0..30 {
+            write_bytes(
+                path,
+                &format!("{index}.txt"),
+                format!("staged {index}\n").as_bytes(),
+            );
+        }
+        write_bytes(path, "added.txt", b"added\n");
+        write_bytes(path, "partly staged.txt", b"ONE\ntwo\n");
+        let staged = (0..30)
+            .map(|index| format!("{index}.txt"))
+            .chain(["added.txt".to_string(), "partly staged.txt".to_string()]);
+        git_command(
+            path,
+            ["add".to_string(), "--".to_string()]
+                .into_iter()
+                .chain(staged),
+        );
+        write_bytes(path, "partly staged.txt", b"ONE\nTWO\n");
+        git_command(path, ["rm", "--cached", "removed.txt"]);
+        write_bytes(path, "untracked.txt", b"untracked\n");
+
+        let mut expected = Vec::new();
+        for (file, committed, staged) in [
+            (
+                "windows.crlf",
+                Some("one\r\ntwo\r\n"),
+                Some("one\r\ntwo\r\n"),
+            ),
+            ("sp ace \u{e9}.txt", Some("space\n"), Some("space\n")),
+            ("new\nline.txt", Some("newline\n"), Some("newline\n")),
+            (
+                "binary.dat",
+                Some("a\0b\n\nmissing\n"),
+                Some("a\0b\n\nmissing\n"),
+            ),
+            ("empty.txt", Some(""), Some("")),
+            ("no newline.txt", Some("no newline"), Some("no newline")),
+            ("folder/inside.txt", Some("inside\n"), Some("inside\n")),
+            ("folder", None, None),
+            ("added.txt", None, Some("added\n")),
+            ("untracked.txt", None, None),
+            ("removed.txt", Some("removed\n"), None),
+            ("conflict.txt", Some("ours\n"), None),
+            ("submodule", None, None),
+            ("partly staged.txt", Some("one\ntwo\n"), Some("ONE\ntwo\n")),
+        ] {
+            expected.push((format!("HEAD:{file}"), committed.map(str::to_string)));
+            expected.push((format!(":{file}"), staged.map(str::to_string)));
+        }
+        for index in 0..30 {
+            expected.push((
+                format!("HEAD:{index}.txt"),
+                Some(format!("committed {index}\n")),
+            ));
+            expected.push((format!(":{index}.txt"), Some(format!("staged {index}\n"))));
+        }
+
+        let (repository, log) = open_repository_counting_processes(path, cx);
+        let loaded = repository
+            .load_revisions_filtered(
+                expected
+                    .iter()
+                    .map(|(revision, _)| revision.clone())
+                    .collect(),
+            )
+            .await
+            .unwrap();
+        let processes = fs::read_to_string(log).unwrap();
+
+        for ((revision, expected), loaded) in expected.iter().zip(loaded) {
+            assert_eq!(
+                loaded.map(|contents| String::from_utf8(contents).unwrap()),
+                *expected,
+                "{revision}"
+            );
+        }
+        // The name with a newline takes two lines.
+        let process_count = processes
+            .lines()
+            .filter(|line| line.starts_with("-c "))
+            .count();
+        assert!(
+            (1..=5).contains(&process_count),
+            "git was started {process_count} times:\n{processes}"
+        );
     }
 
     #[gpui::test]
