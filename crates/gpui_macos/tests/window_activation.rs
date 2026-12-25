@@ -50,6 +50,7 @@ mod macos {
     const SETTLE_TIME: Duration = Duration::from_millis(300);
     const FULLSCREEN_ANIMATION: Duration = Duration::from_millis(1500);
     const FULLSCREEN_STYLE: NSUInteger = 1 << 14;
+    const GITHUB_ACTIONS_VARIABLE: &str = "GITHUB_ACTIONS";
 
     struct Test {
         name: &'static str,
@@ -117,6 +118,7 @@ mod macos {
     struct Arguments {
         list: bool,
         only_ignored: bool,
+        include_ignored: bool,
         exact: bool,
         filters: Vec<String>,
         skipped: Vec<String>,
@@ -129,6 +131,7 @@ mod macos {
                 match argument.as_str() {
                     "--list" => parsed.list = true,
                     "--ignored" => parsed.only_ignored = true,
+                    "--include-ignored" => parsed.include_ignored = true,
                     "--exact" => parsed.exact = true,
                     "--skip" => parsed.skipped.extend(arguments.next()),
                     "--format" | "--test-threads" | "--color" | "--logfile" | "-Z" => {
@@ -149,23 +152,35 @@ mod macos {
                     name.contains(filter.as_str())
                 }
             };
-            // None of the tests is ignored.
-            !self.only_ignored
-                && (self.filters.is_empty() || self.filters.iter().any(matches))
+            (self.filters.is_empty() || self.filters.iter().any(matches))
                 && !self.skipped.iter().any(matches)
         }
     }
 
+    fn would_disturb_a_person() -> bool {
+        env::var_os(GITHUB_ACTIONS_VARIABLE).is_none()
+    }
+
     pub fn run() -> ExitCode {
         let arguments = Arguments::parse(env::args().skip(1));
+        let are_ignored = would_disturb_a_person();
         let tests = TESTS
             .iter()
             .filter(|test| arguments.selects(test.name))
+            .filter(|_| are_ignored || !arguments.only_ignored)
             .collect::<Vec<_>>();
         if arguments.list {
             for test in tests {
                 println!("{}: test", test.name);
             }
+            return ExitCode::SUCCESS;
+        }
+        if are_ignored && !arguments.only_ignored && !arguments.include_ignored {
+            println!(
+                "ignored {} tests, because they open windows and take the focus; add --ignored to \
+                 run them",
+                tests.len()
+            );
             return ExitCode::SUCCESS;
         }
         match tests.as_slice() {
@@ -181,8 +196,11 @@ mod macos {
     fn run_in_own_processes(tests: &[&Test]) -> ExitCode {
         let mut exit_code = ExitCode::SUCCESS;
         for test in tests {
-            let status = env::current_exe()
-                .and_then(|binary| Command::new(binary).args(["--exact", test.name]).status());
+            let status = env::current_exe().and_then(|binary| {
+                Command::new(binary)
+                    .args(["--exact", test.name, "--include-ignored"])
+                    .status()
+            });
             match status {
                 Ok(status) if status.success() => {}
                 Ok(status) => {

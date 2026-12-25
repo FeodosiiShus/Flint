@@ -23,7 +23,27 @@ cargo run -p zed
 
 The first build also downloads and compiles FFmpeg, which takes a few minutes. On Linux this needs `nasm`, `libclang` and the ALSA headers (`nasm`, `libclang-dev` and `libasound2-dev` on Ubuntu).
 
-`target/` grows quickly. If [cargo-sweep](https://github.com/holmgr/cargo-sweep) is installed, the test script keeps it under 100 GB; `cargo sweep --maxsize 100GB .` does the same by hand.
+### Limit the disk space
+
+Cargo never deletes old build files, so they can take hundreds of gigabytes. To set a hard limit, keep them on a volume of their own with a quota. It shares the free space of the disk and takes only what is stored on it:
+
+```sh
+diskutil apfs addVolume "$(diskutil info -plist / | plutil -extract APFSContainerReference raw -)" APFS RustBuild -quota 60g
+```
+
+Then add this to `~/.cargo/config.toml`:
+
+```toml
+[build]
+build-dir = "/Volumes/RustBuild/{workspace-path-hash}"
+incremental = false
+```
+
+It applies to every Rust project on the Mac. Finished programs and the DMG are still in `target/`.
+
+Most of the space goes to incremental compilation. Without it, compiling a crate again after a change takes longer. `script/local-ci-tests` never uses it.
+
+When the volume is full, builds stop with "No space left on device". `cargo clean` deletes the build files of the repository it runs in.
 
 ## Test
 
@@ -47,6 +67,7 @@ To debug a test by hand:
 | The same, compared with a branch                              | `bash script/local-ci-tests --affected --base origin/main`    |
 | Tests that need macOS, for crates changed since `origin/main` | `bash script/local-ci-tests --macos`                          |
 | All tests that need macOS                                     | `bash script/local-ci-tests --macos --all`                    |
+| The tests that open windows and take the focus                | `bash script/local-ci-tests -p gpui_macos --test window_activation -- --ignored` |
 | The app in a finished DMG                                     | `script/test-mac-app <path to the DMG>`                       |
 | The scripts in `script/`                                      | `python3 -m unittest discover -s script/tests`                |
 
@@ -78,6 +99,8 @@ Pushes to `main` and to branches without a pull request are not checked.
 - Changes to the checks themselves, to the toolchain or to build profiles run everything. So does starting the workflow by hand.
 
 Tests that need macOS are listed in the `macos` profile of [`.config/nextest.toml`](../.config/nextest.toml). They run with the macOS build, not on pull requests.
+
+Some of them open real windows, take the focus and switch to full screen. Outside GitHub Actions these are skipped, so that they don't get in the way of your work. Run them by hand after changing how windows open, switch or go full screen, and don't touch the Mac until they finish.
 
 ### Performance and memory
 
@@ -139,7 +162,7 @@ script/publish-mac
 
 This takes the newest `main` and:
 
-1. runs the tests that need macOS;
+1. runs the tests that need macOS, except the ones that open windows and take the focus;
 2. builds the app once and packs it into a DMG;
 3. tests the app from that DMG: its signature, the programs inside it, and a [UI script](#check-the-interface-with-a-script) in the running app;
 4. publishes the same DMG as the latest release, `vX.Y.Z`.
