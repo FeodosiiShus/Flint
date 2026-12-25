@@ -2,6 +2,11 @@ use super::*;
 
 const ORDERED_LIST_MAX_MARKER_LEN: usize = 16;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BRACKET_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Editor {
     pub fn set_input_enabled(&mut self, input_enabled: bool) {
         self.input_enabled = input_enabled;
@@ -2407,6 +2412,9 @@ impl NewlineConfig {
         buffer: &MultiBufferSnapshot,
         range: Range<MultiBufferOffset>,
     ) -> bool {
+        #[cfg(test)]
+        BRACKET_SEARCHES.with(|searches| searches.set(searches.get() + 1));
+
         let (buffer, range) = match buffer
             .range_to_buffer_ranges(range.start..range.end)
             .as_slice()

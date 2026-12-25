@@ -56,6 +56,8 @@ pub struct WrapMap {
     background_task: Option<Task<()>>,
     font_with_size: (Font, Pixels),
     inlay_hint_font: Font,
+    #[cfg(test)]
+    wrap_passes: usize,
 }
 
 #[derive(Clone)]
@@ -292,6 +294,8 @@ impl WrapMap {
                 edits_since_sync: Default::default(),
                 snapshot: WrapSnapshot::new(tab_snapshot),
                 background_task: None,
+                #[cfg(test)]
+                wrap_passes: 0,
             };
             this.set_wrap_width(wrap_width, cx);
             mem::take(&mut this.edits_since_sync);
@@ -514,6 +518,10 @@ impl WrapMap {
                 .flat_map(|(_, tab_edits)| tab_edits.iter())
                 .map(|edit| (edit.new.end.row().saturating_sub(edit.new.start.row()) + 1) as usize)
                 .sum::<usize>();
+            #[cfg(test)]
+            {
+                self.wrap_passes += pending_edits.len();
+            }
             if update_passes + total_new_rows < WRAP_YIELD_ROW_INTERVAL {
                 let mut wrap_edits = Patch::default();
                 for (tab_snapshot, tab_edits) in pending_edits {
@@ -1638,6 +1646,7 @@ mod tests {
     };
     use futures::stream::StreamExt;
     use gpui::{LineFragment, px, test::observe};
+    use multi_buffer::MultiBufferOffset;
     use rand::prelude::*;
     use settings::SettingsStore;
     use std::{cmp, env, num::NonZeroU32};
@@ -1951,6 +1960,69 @@ mod tests {
                  {wrap_width:?}: {row:?}"
             );
         }
+    }
+
+    #[gpui::test]
+    async fn test_typing_in_a_long_line_wraps_it_in_the_background(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        cx.background_executor.set_block_on_ticks(0..=0);
+
+        let tab_size = 4.try_into().unwrap();
+        let wrap_width = Some(px(14.0) * 80.0);
+        let buffer = cx.new(|cx| language::Buffer::local("word ".repeat(40_000), cx));
+        let buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
+        let buffer_snapshot = buffer.read_with(cx, |buffer, cx| buffer.snapshot(cx));
+        let (mut inlay_map, inlay_snapshot) = InlayMap::new(buffer_snapshot);
+        let (mut fold_map, fold_snapshot) = FoldMap::new(inlay_snapshot);
+        let (mut tab_map, tab_snapshot) = TabMap::new(fold_snapshot, tab_size);
+        let (wrap_map, initial_snapshot) =
+            cx.update(|cx| WrapMap::new(tab_snapshot, test_font(), px(14.0), wrap_width, cx));
+        let initial_text = initial_snapshot.text();
+        assert!(initial_snapshot.max_point().row().0 > 1_000);
+        wrap_map.update(cx, |map, _| map.wrap_passes = 0);
+
+        for letter_count in 1..=20 {
+            let edits = buffer.update(cx, |buffer, cx| {
+                let subscription = buffer.subscribe();
+                buffer.edit(
+                    [(MultiBufferOffset(1_000)..MultiBufferOffset(1_000), "x")],
+                    None,
+                    cx,
+                );
+                subscription.consume().into_inner()
+            });
+            let buffer_snapshot = buffer.read_with(cx, |buffer, cx| buffer.snapshot(cx));
+            let (inlay_snapshot, edits) = inlay_map.sync(buffer_snapshot, edits);
+            let (fold_snapshot, edits) = fold_map.read(inlay_snapshot, edits);
+            let (tab_snapshot, edits) = tab_map.sync(fold_snapshot, edits, tab_size);
+            let (snapshot, _) = wrap_map.update(cx, |map, cx| {
+                let result = map.sync(tab_snapshot, edits, cx);
+                assert!(map.is_rewrapping(), "the line was wrapped before the frame");
+                result
+            });
+            let text = snapshot.text();
+            assert_eq!(text.matches('x').count(), letter_count);
+            assert_eq!(
+                text.replace('x', ""),
+                initial_text,
+                "until the line is wrapped again, it keeps the wraps it had"
+            );
+        }
+
+        cx.run_until_parked();
+        let (text, tab_snapshot) = wrap_map.read_with(cx, |map, _| {
+            assert!(!map.is_rewrapping());
+            assert!(
+                map.wrap_passes <= 2,
+                "20 letters wrapped the line {} times",
+                map.wrap_passes
+            );
+            (map.snapshot.text(), map.snapshot.tab_snapshot.clone())
+        });
+        let (_, expected_snapshot) =
+            cx.update(|cx| WrapMap::new(tab_snapshot, test_font(), px(14.0), wrap_width, cx));
+        assert!(text.contains(&"x".repeat(20)));
+        assert_eq!(text, expected_snapshot.text());
     }
 
     #[gpui::test(iterations = 100)]
