@@ -93,7 +93,7 @@ pub(crate) enum ComposerEvent {
 /// What the user wrote in the composer and has not sent.
 pub(crate) struct ComposerDraft {
     pub(crate) text: String,
-    images: Vec<PastedImage>,
+    pub(crate) images: Vec<PastedImage>,
 }
 
 impl ComposerDraft {

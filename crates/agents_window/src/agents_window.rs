@@ -2943,6 +2943,9 @@ impl AgentsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(id) = id {
+            self.forget_unstarted_session(id, cx);
+        }
         let previous = self.content_on_screen();
         self.visit_session(id, window, cx);
         if let Some(id) = id {
@@ -2950,6 +2953,25 @@ impl AgentsWindow {
             self.read_checkout(id, CHECKOUT_MAX_AGE, cx);
             self.hold_content_of(previous, CONTENT_HOLD, cx);
         }
+    }
+
+    /// Lets a stored session that has failed before its agent ran be read again, because the user
+    /// may have brought back the agent or the folder since. What was typed there is kept.
+    fn forget_unstarted_session(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        let thread = session.thread.read(cx);
+        if thread.has_agent_command() || is_alive(&thread.status) {
+            return;
+        }
+        let draft = session.view.read(cx).composer_area.read(cx).draft(cx);
+        self.stop_agent(id, cx);
+        if !draft.images.is_empty() {
+            self.early_images.insert(id, draft.images);
+        }
+        self.store
+            .update(cx, |store, cx| store.set_draft(id, draft.text, cx));
     }
 
     /// The session whose conversation is on screen, `Some(None)` for the start page. It is not the
@@ -3570,6 +3592,7 @@ impl AgentsWindow {
         let Some(id) = order.get(next).copied() else {
             return;
         };
+        self.forget_unstarted_session(id, cx);
         let previous = self.content_on_screen();
         self.visit_session(Some(id), window, cx);
         if self.session(id).is_none() {

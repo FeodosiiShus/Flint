@@ -522,6 +522,30 @@ async fn retry_opens_a_session_whose_harness_is_installed_again(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn going_back_to_a_session_whose_harness_is_installed_again_starts_it(
+    cx: &mut TestAppContext,
+) {
+    let launcher = agent(Harness::Codex, |_, _| false);
+    let (mut window, id) = restarted(Harness::Codex, launcher.clone(), cx).await;
+    window.view.update(&mut window.cx, |this, _| {
+        for (_, command) in &mut this.installed {
+            *command = None;
+        }
+    });
+    window.click(&row(id));
+    window.type_text("and the tests");
+    window.expect_bounds("thread-failure");
+    window.press("cmd-n");
+
+    install_every_harness(&mut window);
+    window.click(&row(id));
+    assert_eq!(window.bounds("thread-failure"), None);
+    assert_eq!(status(&window), Some(ThreadStatus::Idle));
+    assert_eq!(composer_text(&window), "and the tests");
+    assert_eq!(requests(&launcher, "session/load").len(), 1);
+}
+
+#[gpui::test]
 async fn a_session_nobody_wrote_in_is_not_kept(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
     let mut window = open(app_state, silent_agent(), cx);
