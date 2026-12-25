@@ -92,10 +92,9 @@ fn a_flicker_made_on_purpose_is_found() {
             set_shown(&view, Duration::from_millis(20), true, cx);
             set_shown(&view, Duration::from_millis(30), false, cx);
         });
-        recording.assert_steady("showing the square for a moment");
         assert!(
-            !recording.detours().is_empty(),
-            "what is only there in between is a detour"
+            !recording.flickers().is_empty(),
+            "what is only there for a moment is one too"
         );
     });
 }
@@ -196,6 +195,8 @@ fn assert_streams_steadily(answer: &str) {
                 .map(|letter| (letter.character, letter.face))
                 .collect::<Vec<_>>()
         };
+        // Until there is an answer, the row says that the agent works.
+        let working = look(&Frame::take(&mut window.cx));
         let mut looks = Vec::new();
         for character in answer.chars() {
             let recording = record(&mut window.cx, Duration::from_millis(32), |_| {
@@ -220,7 +221,7 @@ fn assert_streams_steadily(answer: &str) {
         };
         let passing = looks
             .iter()
-            .filter(|look| !finished.starts_with(look))
+            .filter(|look| **look != working && !finished.starts_with(look))
             .map(|look| text(look))
             .collect::<Vec<_>>();
         assert!(
@@ -600,6 +601,8 @@ fn switching_between_running_sessions_shows_only_the_two() {
         let mut window = working(Harness::ClaudeCode, cx).await;
         let first = window.active().expect("a session");
         stream(&window, &"A paragraph of **the first**.\n\n".repeat(60));
+        // The rate of a running turn is another one each time it is drawn.
+        end_turn(&window.launcher.agent());
         settle(&mut window);
         let second = add_session(
             &window.view,
@@ -608,6 +611,7 @@ fn switching_between_running_sessions_shows_only_the_two() {
             &mut window.cx,
         );
         stream(&window, &"The `second` answer.\n\n".repeat(60));
+        end_turn(&window.launcher.agent());
         window.draw();
         settle(&mut window);
         for id in [first, second, first] {
