@@ -38,6 +38,11 @@ pub type WrapPatch = text::Patch<WrapRow>;
 pub struct WrapRow(pub u32);
 
 const WRAP_YIELD_ROW_INTERVAL: usize = 100;
+/// Wrapping starts at the beginning of a line, so an edit in a line longer than this is wrapped
+/// in the background, like an edit of many rows.
+const LONG_LINE_LEN: u32 = 64 * 1024;
+/// Until inserted text is wrapped it is shown as one row, which is slow to draw if it is long.
+const MAX_UNWRAPPED_INSERTION_LEN: u32 = 4 * 1024;
 
 impl_for_row_types! {
     WrapRow => RowDelta
@@ -56,6 +61,7 @@ pub struct WrapMap {
     background_task: Option<Task<()>>,
     font_with_size: (Font, Pixels),
     inlay_hint_font: Font,
+    long_line_len: u32,
     #[cfg(test)]
     wrap_passes: usize,
 }
@@ -294,6 +300,7 @@ impl WrapMap {
                 edits_since_sync: Default::default(),
                 snapshot: WrapSnapshot::new(tab_snapshot),
                 background_task: None,
+                long_line_len: LONG_LINE_LEN,
                 #[cfg(test)]
                 wrap_passes: 0,
             };
@@ -479,6 +486,36 @@ impl WrapMap {
         }
     }
 
+    /// Whether only little text was inserted, but into a line that is slow to wrap.
+    fn edits_long_line(&self, pending_edits: &VecDeque<(TabSnapshot, Vec<TabEdit>)>) -> bool {
+        let mut has_long_line = false;
+        for (tab_snapshot, tab_edits) in pending_edits {
+            for edit in tab_edits {
+                let (start, end) = (edit.new.start, edit.new.end);
+                let mut inserted_len = 0;
+                for row in start.row()..=end.row() {
+                    let line_len = tab_snapshot.line_len(row);
+                    has_long_line |= line_len > self.long_line_len;
+                    let inserted_start = if row == start.row() {
+                        start.column()
+                    } else {
+                        0
+                    };
+                    let inserted_end = if row == end.row() {
+                        end.column()
+                    } else {
+                        line_len
+                    };
+                    inserted_len += inserted_end.saturating_sub(inserted_start);
+                }
+                if inserted_len > MAX_UNWRAPPED_INSERTION_LEN {
+                    return false;
+                }
+            }
+        }
+        has_long_line
+    }
+
     #[ztracing::instrument(skip_all)]
     fn flush_edits(&mut self, cx: &mut Context<Self>) {
         if !self.snapshot.interpolated {
@@ -500,7 +537,7 @@ impl WrapMap {
         if let Some(wrap_width) = self.wrap_width
             && self.background_task.is_none()
         {
-            let pending_edits = self.pending_edits.clone();
+            let mut pending_edits = self.pending_edits.clone();
             let mut snapshot = self.snapshot.clone();
             let text_system = cx.text_system().clone();
             let (font, font_size) = self.font_with_size.clone();
@@ -518,11 +555,16 @@ impl WrapMap {
                 .flat_map(|(_, tab_edits)| tab_edits.iter())
                 .map(|edit| (edit.new.end.row().saturating_sub(edit.new.start.row()) + 1) as usize)
                 .sum::<usize>();
+            let wrap_now = update_passes + total_new_rows < WRAP_YIELD_ROW_INTERVAL
+                && !self.edits_long_line(&pending_edits);
+            if !wrap_now {
+                pending_edits = merge_pending_edits(pending_edits);
+            }
             #[cfg(test)]
             {
                 self.wrap_passes += pending_edits.len();
             }
-            if update_passes + total_new_rows < WRAP_YIELD_ROW_INTERVAL {
+            if wrap_now {
                 let mut wrap_edits = Patch::default();
                 for (tab_snapshot, tab_edits) in pending_edits {
                     let indent_adjustment = self.indent_adjustment(tab_snapshot.tab_size);
@@ -1604,6 +1646,39 @@ impl<'a> sum_tree::Dimension<'a, TransformSummary> for WrapPoint {
     }
 }
 
+/// Merges edits that wait for wrapping, so that a line is wrapped once and not once per edit.
+/// The merged edits cover whole rows, because wrapping always starts at the beginning of a row.
+fn merge_pending_edits(
+    mut pending_edits: VecDeque<(TabSnapshot, Vec<TabEdit>)>,
+) -> VecDeque<(TabSnapshot, Vec<TabEdit>)> {
+    if pending_edits.len() < 2 {
+        return pending_edits;
+    }
+    let mut merged = Patch::<WrapRow>::default();
+    for (_, tab_edits) in &pending_edits {
+        let mut row_edits = Patch::default();
+        for edit in tab_edits {
+            row_edits.push(WrapEdit {
+                old: WrapRow(edit.old.start.row())..WrapRow(edit.old.end.row() + 1),
+                new: WrapRow(edit.new.start.row())..WrapRow(edit.new.end.row() + 1),
+            });
+        }
+        merged = merged.compose(row_edits);
+    }
+    let tab_edits = merged
+        .into_iter()
+        .map(|edit| TabEdit {
+            old: TabPoint::new(edit.old.start.0, 0)..TabPoint::new(edit.old.end.0 - 1, 0),
+            new: TabPoint::new(edit.new.start.0, 0)..TabPoint::new(edit.new.end.0 - 1, 0),
+        })
+        .collect();
+    pending_edits
+        .pop_back()
+        .map(|(tab_snapshot, _)| (tab_snapshot, tab_edits))
+        .into_iter()
+        .collect()
+}
+
 fn consolidate_wrap_edits(edits: Vec<WrapEdit>) -> Vec<WrapEdit> {
     let _old_alloc_ptr = edits.as_ptr();
     let mut wrap_edits = edits.into_iter();
@@ -2076,6 +2151,9 @@ mod tests {
 
         let (wrap_map, _) =
             cx.update(|cx| WrapMap::new(tabs_snapshot.clone(), font, font_size, wrap_width, cx));
+        if rng.random() {
+            wrap_map.update(cx, |map, _| map.long_line_len = 8);
+        }
         let mut notifications = observe(&wrap_map, cx);
 
         let inlay_hint_font_id =
