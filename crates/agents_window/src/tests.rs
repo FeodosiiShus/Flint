@@ -5755,6 +5755,83 @@ mod keyboard {
         assert_eq!(cx.update(|cx| cx.windows().len()), 2);
     }
 
+    /// Answers the message that `path` is gone.
+    #[track_caller]
+    fn dismiss_missing(
+        agents: WindowHandle<AgentsWindow>,
+        message: &str,
+        path: &str,
+        cx: &mut TestAppContext,
+    ) {
+        let visual = VisualTestContext::from_window(agents.into(), cx);
+        assert_eq!(
+            visual.pending_prompt(),
+            Some((message.to_string(), path.to_string()))
+        );
+        visual.simulate_prompt_answer("OK");
+        visual.run_until_parked();
+        assert_shown(agents.into(), cx);
+    }
+
+    #[gpui::test]
+    async fn open_in_flint_says_that_the_file_is_gone(cx: &mut TestAppContext) {
+        let Setup {
+            app_state,
+            code_window,
+            ..
+        } = setup(cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        start_session_in(agents, "/code/app", Harness::KiroCli, cx);
+        inspect_file(agents, "/code/app/a.rs", cx);
+        app_state
+            .fs
+            .remove_file(Path::new("/code/app/a.rs"), Default::default())
+            .await
+            .expect("the file is there");
+        cx.run_until_parked();
+
+        click(agents.into(), "inspector-open-in-flint", cx);
+        dismiss_missing(agents, "This file does not exist.", "/code/app/a.rs", cx);
+        assert_eq!(open_file(code_window, cx), None);
+    }
+
+    #[gpui::test]
+    async fn opening_the_folder_of_a_session_says_that_it_is_gone(cx: &mut TestAppContext) {
+        let Setup {
+            app_state,
+            code_window,
+            ..
+        } = setup(cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/code/worktree", json!({"b.rs": "b\n"}))
+            .await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        start_session_in(agents, "/code/worktree", Harness::KiroCli, cx);
+        app_state
+            .fs
+            .remove_dir(
+                Path::new("/code/worktree"),
+                fs::RemoveOptions {
+                    recursive: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("the folder is there");
+        cx.run_until_parked();
+
+        click(agents.into(), "open-session-folder", cx);
+        dismiss_missing(agents, "This folder does not exist.", "/code/worktree", cx);
+        press(agents.into(), "cmd-shift-o", cx);
+        dismiss_missing(agents, "This folder does not exist.", "/code/worktree", cx);
+        assert_eq!(open_folders(code_window, cx), [PathBuf::from("/code/app")]);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    }
+
     #[gpui::test]
     async fn files_open_in_the_editor_the_user_came_from(cx: &mut TestAppContext) {
         let Setup {

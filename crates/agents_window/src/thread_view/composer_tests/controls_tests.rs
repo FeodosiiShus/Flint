@@ -3806,6 +3806,109 @@ async fn open_review(
 }
 
 #[gpui::test]
+async fn opening_the_review_panel_again_shows_new_files(cx: &mut TestAppContext) {
+    let (_, cx) = open_review(1600., cx).await;
+    cx.simulate_keystrokes("cmd-shift-r");
+    settle_motion(cx);
+    let app_state = cx.update(|_, cx| AppState::global(cx));
+    app_state
+        .fs
+        .as_fake()
+        .insert_file("/code/app/c.rs", b"three\n".to_vec())
+        .await;
+    cx.simulate_keystrokes("cmd-shift-r");
+    draw(cx);
+    assert_bounds(cx, "inspector-tree-c.rs");
+}
+
+fn is_selected(cx: &mut VisualTestContext, row: &str) -> bool {
+    draw(cx);
+    let row = assert_bounds(cx, row);
+    bounds_for(cx, "inspector-tree-selected")
+        .is_some_and(|selected| selected.contains(&row.center()))
+}
+
+#[gpui::test]
+async fn files_are_found_and_opened_with_the_keyboard(cx: &mut TestAppContext) {
+    let (view, cx) = open_review(1600., cx).await;
+    let shown = |cx: &mut VisualTestContext| {
+        shown_inspector(&view, cx).read_with(cx, |inspector, cx| inspector.active_file_text(cx))
+    };
+    click_at(cx, "inspector-find-file");
+    cx.simulate_input("rs");
+    assert!(is_selected(cx, "inspector-tree-a.rs"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(shown(cx).as_deref(), Some("one\n"));
+    cx.simulate_keystrokes("down");
+    assert!(is_selected(cx, "inspector-tree-b.rs"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(shown(cx).as_deref(), Some("two\n"));
+    cx.simulate_keystrokes("down");
+    assert!(
+        is_selected(cx, "inspector-tree-a.rs"),
+        "the list wraps around"
+    );
+    cx.simulate_keystrokes("up");
+    assert!(is_selected(cx, "inspector-tree-b.rs"));
+
+    cx.simulate_input("x");
+    draw(cx);
+    assert!(!has_bounds(cx, "inspector-tree-a.rs"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(shown(cx).as_deref(), Some("two\n"), "nothing was found");
+
+    assert_bounds(cx, "CLOSE_BUTTON-inspector-clear-filter");
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(!has_bounds(cx, "CLOSE_BUTTON-inspector-clear-filter"));
+    assert_bounds(cx, "inspector-tree-a.rs");
+    assert!(!has_bounds(cx, "inspector-tree-selected"));
+
+    cx.simulate_input("b.");
+    draw(cx);
+    assert!(!has_bounds(cx, "inspector-tree-a.rs"));
+    click_at(cx, "CLOSE_BUTTON-inspector-clear-filter");
+    draw(cx);
+    assert_bounds(cx, "inspector-tree-a.rs");
+    cx.simulate_input("a.");
+    draw(cx);
+    assert!(
+        !has_bounds(cx, "inspector-tree-b.rs"),
+        "the field keeps the keyboard"
+    );
+}
+
+#[gpui::test]
+async fn the_arrows_walk_through_the_tree_of_files(cx: &mut TestAppContext) {
+    let (view, cx) = open_review(1600., cx).await;
+    let app_state = cx.update(|_, cx| AppState::global(cx));
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code/app/docs", json!({"guide.md": "guide\n"}))
+        .await;
+    cx.simulate_keystrokes("cmd-shift-r");
+    settle_motion(cx);
+    cx.simulate_keystrokes("cmd-shift-r");
+    click_at(cx, "inspector-find-file");
+    cx.simulate_keystrokes("down");
+    assert!(is_selected(cx, "inspector-tree-docs"));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("down");
+    assert!(is_selected(cx, "inspector-tree-guide.md"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        shown_inspector(&view, cx)
+            .read_with(cx, |inspector, cx| inspector.active_file_text(cx))
+            .as_deref(),
+        Some("guide\n")
+    );
+    cx.simulate_keystrokes("up enter");
+    draw(cx);
+    assert!(!has_bounds(cx, "inspector-tree-guide.md"));
+}
+
+#[gpui::test]
 async fn hiding_the_review_panel_gives_the_keyboard_back_to_the_composer(cx: &mut TestAppContext) {
     let (view, cx) = open_review(1600., cx).await;
     click_at(cx, "inspector-tree-a.rs");
