@@ -13,6 +13,7 @@ mod thread_store;
 mod thread_view;
 mod usage;
 mod worktree;
+mod worktree_removal;
 
 use std::{
     cell::Cell,
