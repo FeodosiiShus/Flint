@@ -11,7 +11,7 @@ use async_channel::Sender;
 use collections::HashMap;
 use file_content::{ByteContent, decode_byte_header};
 use futures::channel::oneshot;
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, Either};
 use futures::io::BufWriter;
 use futures::{AsyncWriteExt, FutureExt as _, StreamExt as _, TryStreamExt as _, select_biased};
 use gpui::{AppContext as _, AsyncApp, BackgroundExecutor, SharedString, Task};
@@ -6403,8 +6403,13 @@ impl GitRepository for RealGitRepository {
                 use_askpass_session(&mut fetch, ask_pass, &env);
                 use_askpass_session(&mut pull, ask_pass, &env);
             }
+            let reuse_answers = ask_pass.as_ref().map(AskPassSession::reuse_answers);
             run_askpass_command(ask_pass, async {
                 let fetched = remote_command_output(fetch.output().await?)?;
+                // The pull connects to the remote again.
+                if let Some(reuse_answers) = reuse_answers {
+                    reuse_answers();
+                }
                 match preference {
                     PullPreference::Rebase => {
                         ensure_rebase_keeps_local_files(&git, "pull", "FETCH_HEAD", None, &env)
@@ -7997,7 +8002,12 @@ impl GitBinary {
                 working_directory: self.working_directory.clone(),
                 subcommand_index,
             });
-        GitCommand { command, console }
+        GitCommand {
+            command,
+            console,
+            executor: self.executor.clone(),
+            has_stdin: false,
+        }
     }
 
     fn build_stable_command<S>(&self, args: &[S]) -> GitCommand
@@ -8049,6 +8059,8 @@ struct GitBinaryCommandError {
 pub(crate) struct GitCommand {
     command: util::command::Command,
     console: Option<GitCommandConsole>,
+    executor: BackgroundExecutor,
+    has_stdin: bool,
 }
 
 struct GitCommandConsole {
@@ -8088,6 +8100,7 @@ impl GitCommand {
     }
 
     pub(crate) fn stdin(&mut self, configuration: Stdio) -> &mut Self {
+        self.has_stdin = true;
         self.command.stdin(configuration);
         self
     }
@@ -8117,7 +8130,11 @@ impl GitCommand {
         self.use_english_output();
         let console = self.start_console_run();
         let child = self.command.spawn()?;
-        Ok(GitChild { child, console })
+        Ok(GitChild {
+            child,
+            console,
+            executor: self.executor.clone(),
+        })
     }
 
     async fn output_with_input(&mut self, input: &[u8]) -> Result<Output> {
@@ -8140,13 +8157,14 @@ impl GitCommand {
     }
 
     pub(crate) async fn output(&mut self) -> std::io::Result<Output> {
-        self.use_english_output();
-        let console = self.start_console_run();
-        let output = self.command.output().await?;
-        if let Some(console) = console {
-            console.record_output(&output.stdout, &output.stderr);
+        if !self.has_stdin {
+            self.stdin(Stdio::null());
         }
-        Ok(output)
+        self.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?
+            .output()
+            .await
     }
 
     fn start_console_run(&self) -> Option<GitConsoleRecorder> {
@@ -8167,12 +8185,12 @@ impl GitCommand {
 pub(crate) struct GitChild {
     child: util::command::Child,
     console: Option<GitConsoleRecorder>,
+    executor: BackgroundExecutor,
 }
 
 impl GitChild {
     pub(crate) async fn output(self) -> std::io::Result<Output> {
-        let GitChild { child, console } = self;
-        let output = child.output().await?;
+        let (output, console) = self.collect_output(None).await?;
         if let Some(console) = console {
             console.record_output(&output.stdout, &output.stderr);
         }
@@ -8183,21 +8201,66 @@ impl GitChild {
         self,
         progress: Option<RemoteProgressSender>,
     ) -> std::io::Result<Output> {
-        let GitChild { mut child, console } = self;
-        let status = child.status();
-        let stdout = read_pipe(child.stdout.take());
-        let stderr = read_stderr_reporting_progress(child.stderr.take(), progress);
-        let (stdout, stderr) = futures::future::try_join(stdout, stderr).await?;
-        let status = status.await?;
-        let stderr = remote_progress::without_progress_rewrites(&stderr);
+        let (mut output, console) = self.collect_output(progress).await?;
+        output.stderr = remote_progress::without_progress_rewrites(&output.stderr);
         if let Some(console) = console {
-            console.record_output(&stdout, &stderr);
+            console.record_output(&output.stdout, &output.stderr);
         }
-        Ok(Output {
-            status,
-            stdout,
-            stderr,
-        })
+        Ok(output)
+    }
+
+    /// Waits until Git exits and returns what it printed. A program that a hook left running keeps
+    /// Git's output open, so the end of the output can come much later, or never.
+    async fn collect_output(
+        self,
+        progress: Option<RemoteProgressSender>,
+    ) -> std::io::Result<(Output, Option<GitConsoleRecorder>)> {
+        let GitChild {
+            mut child,
+            console,
+            executor,
+        } = self;
+        let status = child.status();
+        let mut stdout_pipe = child.stdout.take();
+        let mut stderr_pipe = child.stderr.take();
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let read = futures::future::try_join(
+            read_pipe(stdout_pipe.as_mut(), &mut stdout),
+            read_stderr_reporting_progress(stderr_pipe.as_mut(), progress, &mut stderr),
+        );
+        let (status, reached_end) =
+            match futures::future::select(Box::pin(read), Box::pin(status)).await {
+                Either::Left((read, status)) => {
+                    read?;
+                    (status.await?, true)
+                }
+                Either::Right((status, read)) => {
+                    // Everything that Git printed is in the pipes by now, and one poll reads until
+                    // they are empty.
+                    let read = read.now_or_never().transpose()?;
+                    (status?, read.is_some())
+                }
+            };
+        if !reached_end {
+            // Closing the pipes would end the program at its next line of output.
+            executor
+                .spawn(async move {
+                    futures::future::join(discard_pipe(stdout_pipe), discard_pipe(stderr_pipe))
+                        .await;
+                })
+                .detach();
+        }
+
+        Ok((
+            Output {
+                status,
+                stdout,
+                stderr,
+            },
+            console,
+        ))
     }
 }
 
@@ -8215,23 +8278,32 @@ impl std::ops::DerefMut for GitChild {
     }
 }
 
-async fn read_pipe(pipe: Option<impl AsyncRead + Unpin>) -> std::io::Result<Vec<u8>> {
-    let mut contents = Vec::new();
+async fn read_pipe(
+    pipe: Option<impl AsyncRead + Unpin>,
+    contents: &mut Vec<u8>,
+) -> std::io::Result<()> {
     if let Some(mut pipe) = pipe {
-        pipe.read_to_end(&mut contents).await?;
+        pipe.read_to_end(contents).await?;
     }
-    Ok(contents)
+    Ok(())
 }
 
 async fn read_stderr_reporting_progress(
     stderr: Option<impl AsyncRead + Unpin>,
     progress: Option<RemoteProgressSender>,
-) -> std::io::Result<Vec<u8>> {
+    contents: &mut Vec<u8>,
+) -> std::io::Result<()> {
     match (stderr, progress) {
         (Some(stderr), Some(progress)) => {
-            remote_progress::read_reporting_progress(stderr, progress).await
+            remote_progress::read_reporting_progress(stderr, progress, contents).await
         }
-        (stderr, _) => read_pipe(stderr).await,
+        (stderr, _) => read_pipe(stderr, contents).await,
+    }
+}
+
+async fn discard_pipe(pipe: Option<impl AsyncRead + Unpin>) {
+    if let Some(pipe) = pipe {
+        smol::io::copy(pipe, smol::io::sink()).await.log_err();
     }
 }
 
