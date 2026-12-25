@@ -922,8 +922,8 @@ fn sent_and_written(window: &TestWindow) -> (Option<String>, String) {
 
 #[test]
 fn what_is_typed_while_a_session_opens_is_written_there() {
-    run(SEEDS, async |cx| {
-        for opens in ["cmd-}", "a click"] {
+    for opens in ["cmd-}", "a click"] {
+        run(SEEDS, async |cx| {
             let loads = Arc::default();
             let (mut window, id) = with_stored_session(&loads, cx).await;
             // Nothing runs between the keys, so the session has no composer for any of them.
@@ -942,8 +942,8 @@ fn what_is_typed_while_a_session_opens_is_written_there() {
                 (Some("other work".into()), "hi".into()),
                 "after {opens}"
             );
-        }
-    });
+        });
+    }
 }
 
 #[test]
