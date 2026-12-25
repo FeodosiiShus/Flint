@@ -13,7 +13,7 @@ use util::{
 };
 
 use crate::{
-    search::{MatchPositionHint, SearchQuery},
+    search::{DetectBuffers, MatchPositionHint, SearchQuery},
     search_history::{QueryInsertionBehavior, SearchHistory, SearchHistoryCursor},
 };
 
@@ -1865,4 +1865,30 @@ async fn regex_search_in_selection_sees_surrounding_text(cx: &mut TestAppContext
         search_in_buffer(cx, "barfoo foobar", &query, Some(3..10)).await,
         Vec::<Range<usize>>::new()
     );
+}
+
+#[test]
+fn detect_reuses_its_buffers_and_forgets_the_last_file() {
+    let filler = "lorem ipsum\n".repeat(20_000);
+    let inputs = [
+        format!("{filler}needle\n").into_bytes(),
+        b"nee".to_vec(),
+        b"dle\n".to_vec(),
+        b"\n\nneedle".to_vec(),
+        Vec::new(),
+        b"needle \xff\n".to_vec(),
+        filler.into_bytes(),
+        b"one\ntwo needle\n".to_vec(),
+    ];
+    let query = text("needle", false, true, false);
+    let mut buffers = DetectBuffers::default();
+    let mut memory = None;
+    for (index, input) in inputs.iter().enumerate() {
+        let reused =
+            smol::block_on(query.detect_with_buffers(&mut Cursor::new(input), &mut buffers));
+        assert_eq!(reused.ok(), detect(&query, input).ok(), "input {index}");
+        let block = buffers.block_memory();
+        assert_eq!(*memory.get_or_insert(block), block, "input {index}");
+    }
+    assert!(memory.is_some_and(|(_, length)| length > 0));
 }
