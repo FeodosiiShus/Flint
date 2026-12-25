@@ -10,11 +10,11 @@ use editor::{Editor, MultiBufferOffset};
 use fs::Fs;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardEntry, ClipboardItem, Context, Div,
-    Entity, ExternalPaths, Focusable as _, Image, ImageFormat, ObjectFit, PathPromptOptions,
+    Entity, ExternalPaths, Focusable as _, Hsla, Image, ImageFormat, ObjectFit, PathPromptOptions,
     StyledImage as _, Window, img,
 };
 use theme::ActiveTheme as _;
-use ui::{Tooltip, prelude::*};
+use ui::{CloseButton, CloseButtonSize, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{AppState, notifications::DetachAndPromptErr as _};
 
@@ -329,15 +329,20 @@ pub(crate) fn attached_images_strip(
         return None;
     }
     let text = editor.read(cx).text(cx);
+    let backdrop = cx
+        .theme()
+        .colors()
+        .elevated_surface_background
+        .opacity(0.85);
     let thumbnails = pasted
         .iter()
         .filter(|pasted| text.contains(&image_marker(pasted.number)))
-        .map(|pasted| thumbnail(pasted, editor.clone()))
+        .map(|pasted| thumbnail(pasted, editor.clone(), backdrop))
         .collect::<Vec<_>>();
     (!thumbnails.is_empty()).then(|| h_flex().flex_wrap().gap_2().children(thumbnails))
 }
 
-fn thumbnail(pasted: &PastedImage, editor: Entity<Editor>) -> Div {
+fn thumbnail(pasted: &PastedImage, editor: Entity<Editor>, backdrop: Hsla) -> Div {
     let number = pasted.number;
     div()
         .debug_selector(move || format!("attached-image-{number}"))
@@ -350,18 +355,23 @@ fn thumbnail(pasted: &PastedImage, editor: Entity<Editor>) -> Div {
                 .object_fit(ObjectFit::Cover),
         )
         .child(
-            div().absolute().top_0().right_0().child(named(
-                format!("remove-attached-image-{number}"),
-                IconButton::new(("remove-attached-image", number), IconName::Close)
-                    .icon_size(IconSize::XSmall)
-                    .style(ButtonStyle::Filled)
-                    .aria_label(format!("Remove Image #{number}"))
-                    .tooltip(Tooltip::text("Remove Image"))
-                    .on_click(move |_, window, cx| {
-                        remove_marker(&editor, number, cx);
-                        window.focus(&editor.focus_handle(cx), cx);
-                    }),
-            )),
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .rounded_md()
+                .bg(backdrop)
+                .child(named(
+                    format!("remove-attached-image-{number}"),
+                    CloseButton::new(("remove-attached-image", number), CloseButtonSize::Inline)
+                        .icon_color(Color::Default)
+                        .aria_label(format!("Remove Image #{number}"))
+                        .tooltip(Tooltip::text("Remove Image"))
+                        .on_click(move |_, window, cx| {
+                            remove_marker(&editor, number, cx);
+                            window.focus(&editor.focus_handle(cx), cx);
+                        }),
+                )),
         )
 }
 

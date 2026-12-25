@@ -97,7 +97,7 @@ The files and pictures also work on the page where you start a session. The list
 
 ## Follow the work
 
-Above the message field you see what the session is busy with. Click a line to open or close it:
+Above the message field you see what the session is busy with. Click a line to open or close it. The plan and the subagents fold while a question waits for your answer.
 
 - **Plan**: the agent's to-do list, and how much of it is done.
 - **Subagents**: the agents that the agent started, what each one does now and how long it has worked. Click one to read its whole conversation in the place of the main one, and Back or `Esc` to return. It stays there until your next message. If omp keeps its sessions in a folder of your own, you see only the last tools and the result.

@@ -189,6 +189,7 @@ pub(crate) struct ComposerArea {
     pub(super) permission_prompts: Entity<PermissionPrompts>,
     /// The parts of the activity bar shown the other way than at first.
     pub(super) toggled_sections: HashSet<ActivitySection>,
+    pub(super) sections_opened_beside_question: HashSet<ActivitySection>,
     pub(super) section_scrolls: RefCell<HashMap<ActivitySection, ScrollHandle>>,
     pub(super) subagent_clocks: SubagentClocks,
     pub(super) opened_subagent: Option<EntryKey>,
@@ -294,6 +295,7 @@ impl ComposerArea {
             cards: None,
             permission_prompts,
             toggled_sections: HashSet::default(),
+            sections_opened_beside_question: HashSet::default(),
             section_scrolls: RefCell::default(),
             subagent_clocks,
             opened_subagent: None,

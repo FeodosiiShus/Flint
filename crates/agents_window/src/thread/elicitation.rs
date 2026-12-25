@@ -26,6 +26,7 @@ const TOOL_APPROVAL_PREFIX: &str = "Allow tool: ";
 const TOOL_APPROVAL_FIELD: &str = "value";
 const APPROVE_ONCE_VALUES: [&str; 2] = ["Approve", "Approve Once"];
 const DENY_VALUE: &str = "Deny";
+const UNNAMED_OMP_FORM: &str = "Fill in the form";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolApproval {
@@ -67,6 +68,12 @@ pub struct ElicitationField {
     pub input: FieldInput,
     /// The text property that holds a typed answer for this choice.
     pub other_key: Option<String>,
+}
+
+impl ElicitationField {
+    fn has_title(&self) -> bool {
+        self.title != self.key.as_str()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -251,6 +258,20 @@ impl Elicitation {
                 }
             })
             .collect()
+    }
+
+    pub fn question(&self) -> SharedString {
+        let is_unnamed = self.message.is_empty() || self.message == UNNAMED_OMP_FORM;
+        match self.fields() {
+            [field] if is_unnamed && field.has_title() => field.title.clone(),
+            _ if self.message.is_empty() => "The agent asks".into(),
+            _ => self.message.clone(),
+        }
+    }
+
+    pub fn needs_title(&self, field: &ElicitationField) -> bool {
+        self.fields().len() > 1
+            || field.has_title() && !self.question().contains(field.title.as_ref())
     }
 
     /// The `content` to accept the form with, or why it cannot be sent yet.
@@ -719,6 +740,58 @@ mod tests {
         assert_eq!(
             Value::Object(empty_text),
             json!({"db__other": "Mongo", "features": []})
+        );
+    }
+
+    #[test]
+    fn the_question_is_shown_once_wherever_the_agent_puts_it() {
+        let shown = |message: &str, properties: Value| {
+            let params = json!({"mode": "form", "message": message,
+                "requestedSchema": {"type": "object", "properties": properties}});
+            let form = Elicitation::parse(json!("r1"), &params).unwrap();
+            let titles = form
+                .fields()
+                .iter()
+                .filter(|field| form.needs_title(field))
+                .map(|field| field.title.to_string())
+                .collect::<Vec<_>>();
+            (form.question().to_string(), titles)
+        };
+        let file = json!({"file": {"type": "string", "title": "Which file?", "enum": ["a", "b"]}});
+        let expected = |question: &str, titles: &[&str]| {
+            (
+                question.to_string(),
+                titles
+                    .iter()
+                    .map(|title| title.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            shown("Fill in the form", file.clone()),
+            expected("Which file?", &[])
+        );
+        assert_eq!(shown("", file.clone()), expected("Which file?", &[]));
+        assert_eq!(
+            shown("Which file? It is deleted.", file.clone()),
+            expected("Which file? It is deleted.", &[])
+        );
+        assert_eq!(
+            shown("Two files are alike.", file),
+            expected("Two files are alike.", &["Which file?"])
+        );
+        let value = json!({"value": {"type": "string", "enum": ["a", "b"]}});
+        assert_eq!(
+            shown("Approve plan?", value.clone()),
+            expected("Approve plan?", &[])
+        );
+        assert_eq!(shown("", value), expected("The agent asks", &[]));
+        assert_eq!(
+            shown(
+                "Fill in the form",
+                json!({"a": {"type": "string", "title": "A"}, "b": {"type": "boolean", "title": "B"}})
+            ),
+            expected("Fill in the form", &["A", "B"])
         );
     }
 

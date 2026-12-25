@@ -17,7 +17,7 @@ use crate::{
     },
     harness::Harness,
     thread::{
-        AgentThread, StartOptions, ThreadEntry, ThreadStatus,
+        AgentThread, StartOptions, SubagentStatus, ThreadEntry, ThreadStatus,
         elicitation::{ElicitationResponse, FieldInput},
     },
 };
@@ -9455,6 +9455,101 @@ async fn an_omp_edit_that_failed_in_part_counts_what_it_applied(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn a_replayed_omp_session_knows_how_its_subagents_ended(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) != Some("session/load") {
+            return;
+        }
+        let started = ["Waited", "Reported", "Cancelled", "Lost"]
+            .map(|id| json!({"id": id, "agent": "task", "status": "pending", "durationMs": 0}));
+        agent.update(
+            &session_id(),
+            json!({"sessionUpdate": "tool_call", "toolCallId": "task", "name": "task",
+                "title": "task", "kind": "other", "status": "completed",
+                "rawOutput": {"details": {"progress": started, "results": [],
+                    "async": {"state": "running", "jobId": "Waited",
+                        "jobIds": ["Waited", "Reported", "Cancelled", "Lost"]}}}}),
+        );
+        agent.update(
+            &session_id(),
+            json!({"sessionUpdate": "tool_call", "toolCallId": "wait", "name": "wait",
+                "title": "wait", "kind": "other", "status": "pending"}),
+        );
+        agent.update(
+            &session_id(),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "wait",
+            "status": "completed", "rawOutput": {"details": {"op": "wait", "jobs": [
+                {"id": "Waited", "type": "task", "status": "completed", "durationMs": 15876},
+                {"id": "Lost", "type": "task", "status": "running", "durationMs": 9000},
+                {"id": "Reported", "type": "bash", "status": "completed", "durationMs": 1},
+            ]}}}),
+        );
+        agent.update(
+            &session_id(),
+            json!({"sessionUpdate": "user_message_chunk", "messageId": "report",
+                "content": {"type": "text", "text":
+                    "Background job Reported failed after 3s: Reported\n\
+                     Background job Cancelled was cancelled after 4s: Cancelled"}}),
+        );
+        agent.respond(&message["id"], fixture(fixtures::SESSION_NEW));
+    });
+    let thread = restore_omp(launcher, cx);
+
+    thread.read_with(cx, |thread, _| {
+        let subagents = thread
+            .tool("task")
+            .expect("the task was replayed")
+            .subagents();
+        assert_eq!(
+            subagents
+                .iter()
+                .map(|subagent| (subagent.id.as_ref(), subagent.status, subagent.duration))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "Waited",
+                    SubagentStatus::Completed,
+                    Some(Duration::from_millis(15876))
+                ),
+                ("Reported", SubagentStatus::Failed, None),
+                ("Cancelled", SubagentStatus::Aborted, None),
+                ("Lost", SubagentStatus::Aborted, None),
+            ]
+        );
+    });
+}
+
+fn restore_omp(launcher: Arc<FakeLauncher>, cx: &mut TestAppContext) -> Entity<AgentThread> {
+    let thread = cx.new(|cx| {
+        AgentThread::restore(
+            StartOptions {
+                harness: Harness::Omp,
+                command: AgentCommand {
+                    program: PathBuf::from("omp"),
+                    arguments: vec!["acp".to_string()],
+                    environment: Vec::new(),
+                },
+                directory: PathBuf::from("/code/app"),
+                model: None,
+                effort: None,
+                client_version: "0.0.0".into(),
+            },
+            crate::thread::sessions::PastSession {
+                id: session_id().into(),
+                cwd: PathBuf::from("/code/app"),
+                title: Some("replayed".into()),
+                updated_at: None,
+            },
+            launcher,
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    thread
+}
+
+#[gpui::test]
 async fn a_replayed_omp_job_report_stays_a_notice(cx: &mut TestAppContext) {
     let launcher = omp_agent(|message, agent| {
         if method(message) != Some("session/load") {
@@ -9481,32 +9576,7 @@ async fn a_replayed_omp_job_report_stays_a_notice(cx: &mut TestAppContext) {
         }
         agent.respond(&message["id"], fixture(fixtures::SESSION_NEW));
     });
-    let thread = cx.new(|cx| {
-        AgentThread::restore(
-            StartOptions {
-                harness: Harness::Omp,
-                command: AgentCommand {
-                    program: PathBuf::from("omp"),
-                    arguments: vec!["acp".to_string()],
-                    environment: Vec::new(),
-                },
-                directory: PathBuf::from("/code/app"),
-                model: None,
-                effort: None,
-                client_version: "0.0.0".into(),
-            },
-            crate::thread::sessions::PastSession {
-                id: session_id().into(),
-                cwd: PathBuf::from("/code/app"),
-                title: Some("sleep".into()),
-                updated_at: None,
-            },
-            launcher,
-            None,
-            cx,
-        )
-    });
-    cx.run_until_parked();
+    let thread = restore_omp(launcher, cx);
 
     thread.read_with(cx, |thread, _| {
         let messages = thread

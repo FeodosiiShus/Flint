@@ -1883,7 +1883,7 @@ async fn kiro_subagent_failures_aborts_and_malformed_meta(cx: &mut TestAppContex
             |entry| matches!(entry, ThreadEntry::Subagent(id) if id.as_ref() == "orphan-sub")
         ));
         let nameless = thread.children.get("sub-no-input").expect("nameless child");
-        assert_eq!(nameless.title.as_deref(), Some("Sub-agent: nameless"));
+        assert_eq!(nameless.title.as_deref(), Some("nameless"));
         assert_eq!(nameless.task, None);
         assert_eq!(nameless.description.as_deref(), Some("Subagent"));
         assert!(thread.tool("spawn-no-input").is_none());

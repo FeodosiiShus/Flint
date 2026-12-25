@@ -1036,6 +1036,8 @@ fn subtask_input(raw_input: Option<&Value>) -> (Option<SharedString>, Option<Str
     (name, prompt)
 }
 
+const SUBTASK_TITLE_PREFIX: &str = "Sub-agent: ";
+
 pub(super) fn subtask_spawn(tool_call: &schema::ToolCall) -> Option<SubtaskSpawn> {
     if !tool_is_subtask_spawn(tool_call.meta.as_ref()) {
         return None;
@@ -1044,6 +1046,7 @@ pub(super) fn subtask_spawn(tool_call: &schema::ToolCall) -> Option<SubtaskSpawn
     let (name, prompt) = subtask_input(tool_call.raw_input.as_ref());
     let name = name.or_else(|| {
         let title = tool_call.title.trim();
+        let title = title.strip_prefix(SUBTASK_TITLE_PREFIX).unwrap_or(title);
         (!title.is_empty()).then(|| SharedString::from(title.to_string()))
     });
     Some(SubtaskSpawn { id, name, prompt })

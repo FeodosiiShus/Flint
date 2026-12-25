@@ -112,8 +112,21 @@ impl ComposerArea {
             })
     }
 
-    fn is_section_open(&self, section: ActivitySection) -> bool {
-        section.is_open_at_first() != self.toggled_sections.contains(&section)
+    fn makes_room_for_question(&self, section: ActivitySection, cx: &App) -> bool {
+        let is_asked =
+            || !self.elicitation_cards.is_empty() || !self.thread.read(cx).permissions.is_empty();
+        match section {
+            ActivitySection::Plan | ActivitySection::Subagents => is_asked(),
+            ActivitySection::Edits | ActivitySection::Queue => false,
+        }
+    }
+
+    fn is_section_open(&self, section: ActivitySection, cx: &App) -> bool {
+        if self.makes_room_for_question(section, cx) {
+            self.sections_opened_beside_question.contains(&section)
+        } else {
+            section.is_open_at_first() != self.toggled_sections.contains(&section)
+        }
     }
 
     fn render_section_header(&self, header: SectionHeader, cx: &Context<Self>) -> Stateful<Div> {
@@ -152,8 +165,13 @@ impl ComposerArea {
             )
             .child(detail)
             .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.toggled_sections.remove(&section) {
-                    this.toggled_sections.insert(section);
+                let toggled = if this.makes_room_for_question(section, cx) {
+                    &mut this.sections_opened_beside_question
+                } else {
+                    &mut this.toggled_sections
+                };
+                if !toggled.remove(&section) {
+                    toggled.insert(section);
                 }
                 cx.notify();
             }))
@@ -175,7 +193,7 @@ impl ComposerArea {
         if thread.plan.is_empty() || !(unfinished || was_completed_now) {
             return None;
         }
-        let is_open = self.is_section_open(ActivitySection::Plan);
+        let is_open = self.is_section_open(ActivitySection::Plan, cx);
         let done = thread
             .plan
             .iter()
@@ -236,7 +254,7 @@ impl ComposerArea {
         if subagents.is_empty() {
             return None;
         }
-        let is_open = self.is_section_open(ActivitySection::Subagents);
+        let is_open = self.is_section_open(ActivitySection::Subagents, cx);
         let done = subagents
             .iter()
             .filter(|subagent| !subagent.state.is_running())
@@ -398,7 +416,7 @@ impl ComposerArea {
         if changed.is_empty() {
             return None;
         }
-        let is_open = self.is_section_open(ActivitySection::Edits);
+        let is_open = self.is_section_open(ActivitySection::Edits, cx);
         let counts = total_counts_if_known(changed);
         let review = named(
             "review-changes",
@@ -507,7 +525,7 @@ impl ComposerArea {
         if queued.is_empty() {
             return None;
         }
-        let is_open = self.is_section_open(ActivitySection::Queue);
+        let is_open = self.is_section_open(ActivitySection::Queue, cx);
         let title = match queued.len() {
             1 => "1 Queued Message".to_string(),
             count => format!("{count} Queued Messages"),

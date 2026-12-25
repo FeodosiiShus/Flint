@@ -804,6 +804,7 @@ impl AgentThread {
                 || text_of(&chunk.content).is_some_and(|text| self.reports_omp_job(&text)));
         if is_background_report {
             if let Some(text) = text_of(&chunk.content) {
+                self.settle_reported_subagents(&text);
                 self.push_notice(text.trim().to_string(), false);
             }
             return;
@@ -883,6 +884,7 @@ impl AgentThread {
             true
         });
         self.stopped_on_restore = stopped;
+        self.stop_unfinished_subagents();
         let children = self.children.cancel_open_tools();
         self.note_child_updates(children);
         self.changed_files_are_stale = true;

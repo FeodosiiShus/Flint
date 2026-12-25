@@ -810,6 +810,47 @@ async fn the_wheel_over_an_open_diff_scrolls_the_transcript(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn a_question_folds_the_plan_until_it_is_answered(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    set_plan(
+        &view,
+        cx,
+        vec![PlanItem {
+            content: "Step".into(),
+            status: PlanEntryStatus::InProgress,
+        }],
+    );
+    draw(cx);
+    assert_bounds(cx, "thread-plan-items");
+
+    launcher.agent().ask(
+        "ask-1",
+        "elicitation/create",
+        json!({"mode": "form", "sessionId": "session-1", "message": "Which one?",
+            "requestedSchema": {"type": "object", "properties": {
+                "value": {"type": "string", "enum": ["a", "b"]}}}}),
+    );
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "elicitation-card");
+    assert_bounds(cx, "thread-plan-header");
+    assert!(!has_bounds(cx, "thread-plan-items"));
+
+    click_at(cx, "thread-plan-header");
+    draw(cx);
+    assert_bounds(cx, "thread-plan-items");
+    click_at(cx, "thread-plan-header");
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-plan-items"));
+
+    click_at(cx, "elicitation-pick-0");
+    draw(cx);
+    assert_bounds(cx, "thread-plan-items");
+}
+
+#[gpui::test]
 async fn the_wheel_over_a_long_plan_scrolls_only_the_plan(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));

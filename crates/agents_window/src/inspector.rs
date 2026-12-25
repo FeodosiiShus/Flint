@@ -159,6 +159,7 @@ pub struct Inspector {
     tabs: Vec<FileTab>,
     /// The file tab shown; `None` shows the changes.
     active_file: Option<PathBuf>,
+    changes_tab_closed: bool,
     /// What was shown when the active file began to load, as `active_file`. It stays until the
     /// file is there or takes long enough to say that it loads.
     shown_before: Option<Option<PathBuf>>,
@@ -225,6 +226,7 @@ impl Inspector {
             collapsed_changes: HashSet::default(),
             tabs: Vec::new(),
             active_file: None,
+            changes_tab_closed: false,
             shown_before: None,
             listings: HashMap::default(),
             listing_tasks: HashMap::default(),
@@ -379,10 +381,30 @@ impl Inspector {
                 .or_else(|| index.checked_sub(1).and_then(|index| self.tabs.get(index)))
                 .map(|tab| tab.path.clone());
         }
+        if self.changes_tab_closed && self.tabs.is_empty() {
+            self.close_with_last_tab(cx);
+        }
         cx.notify();
     }
 
+    fn close_changes(&mut self, cx: &mut Context<Self>) {
+        let Some(first_file) = self.tabs.first().map(|tab| tab.path.clone()) else {
+            self.close_with_last_tab(cx);
+            return;
+        };
+        self.changes_tab_closed = true;
+        self.shown_before = None;
+        self.active_file.get_or_insert(first_file);
+        cx.notify();
+    }
+
+    fn close_with_last_tab(&mut self, cx: &mut Context<Self>) {
+        self.changes_tab_closed = false;
+        cx.emit(InspectorEvent::Close);
+    }
+
     pub fn show_changes(&mut self, cx: &mut Context<Self>) {
+        self.changes_tab_closed = false;
         self.active_file = None;
         self.shown_before = None;
         cx.notify();
@@ -715,6 +737,16 @@ impl Inspector {
                         .color(Color::Muted),
                 )
             })
+            .child(named(
+                "inspector-close-changes",
+                CloseButton::new("inspector-close-changes", CloseButtonSize::Inline)
+                    .aria_label("Close tab")
+                    .tooltip(Tooltip::text("Close Tab"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.close_changes(cx);
+                    })),
+            ))
             .on_click(cx.listener(|this, _, _, cx| this.show_changes(cx)));
 
         let file_tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
@@ -767,7 +799,7 @@ impl Inspector {
                     .min_w_0()
                     .gap_1()
                     .overflow_x_scroll()
-                    .child(changes_tab)
+                    .when(!self.changes_tab_closed, |this| this.child(changes_tab))
                     .children(file_tabs)
                     .child(
                         div()

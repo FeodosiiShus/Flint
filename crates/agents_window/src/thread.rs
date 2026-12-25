@@ -3710,6 +3710,11 @@ impl AgentThread {
             self.changed_files_are_stale |= changed_files || !tool.diffs.is_empty();
             self.followed_changes.fall_behind();
         }
+        if self.harness == Harness::Omp
+            && let Some(raw_output) = &update.fields.raw_output
+        {
+            self.settle_waited_subagents(raw_output);
+        }
     }
 
     /// Applies an update of a subagent the thread knows.

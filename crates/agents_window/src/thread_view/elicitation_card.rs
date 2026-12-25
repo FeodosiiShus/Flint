@@ -10,7 +10,8 @@ use gpui::{
 use markdown::{Markdown, MarkdownElement};
 use serde_json::{Map, Value};
 use ui::{
-    GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL, TintColor, Tooltip, prelude::*,
+    CloseButton, CloseButtonSize, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL,
+    TintColor, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -21,8 +22,8 @@ use crate::{
     thread::{
         AgentThread,
         elicitation::{
-            ChoiceOption, Elicitation, ElicitationKind, ElicitationResponse, FieldInput,
-            FieldValue, ToolApproval,
+            ChoiceOption, Elicitation, ElicitationField, ElicitationKind, ElicitationResponse,
+            FieldInput, FieldValue, ToolApproval,
         },
     },
 };
@@ -359,12 +360,8 @@ impl ElicitationCard {
         let subject = match elicitation.tool_approval() {
             Some(asked) => ElicitationSubject::Approval(Approval::new(asked)),
             None => {
-                let message = if elicitation.message.is_empty() {
-                    SharedString::from("The agent asks")
-                } else {
-                    elicitation.message.clone()
-                };
-                ElicitationSubject::Question(cx.new(|cx| Markdown::new(message, None, None, cx)))
+                let question = elicitation.question();
+                ElicitationSubject::Question(cx.new(|cx| Markdown::new(question, None, None, cx)))
             }
         };
         Self {
@@ -524,7 +521,7 @@ impl ElicitationCard {
     ) -> AnyElement {
         message.update(cx, |message, cx| message.parse_before_first_draw(cx));
         let mut style = markdown_style(AgentText::Body, window, cx);
-        if !self.elicitation.message.contains('\n') {
+        if !self.elicitation.question().contains('\n') {
             style.base_text_style.font_weight = FontWeight::MEDIUM;
         }
         let thread = self.thread.clone();
@@ -682,6 +679,25 @@ impl ElicitationCard {
         )
     }
 
+    fn render_field_title(&self, field_index: usize, field: &ElicitationField) -> Option<Div> {
+        self.elicitation.needs_title(field).then(|| {
+            h_flex()
+                .debug_selector(move || format!("elicitation-field-title-{field_index}"))
+                .w_full()
+                .min_w_0()
+                .items_start()
+                .gap_1()
+                .child(
+                    div()
+                        .min_w_0()
+                        .child(Label::new(field.title.clone()).weight(FontWeight::MEDIUM)),
+                )
+                .when(field.required, |this| {
+                    this.child(Label::new("*").color(Color::Error))
+                })
+        })
+    }
+
     fn render_field(&self, field_index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let field = self.elicitation.fields().get(field_index)?;
         let input = match &field.input {
@@ -708,8 +724,6 @@ impl ElicitationCard {
             .cloned()
             .flatten()
             .map(|editor| text_box(editor, cx));
-        let shows_title =
-            self.elicitation.fields().len() > 1 || self.elicitation.message.is_empty();
         Some(
             v_flex()
                 .w_full()
@@ -720,23 +734,7 @@ impl ElicitationCard {
                         .border_t_1()
                         .border_color(cx.theme().colors().border_variant)
                 })
-                .when(shows_title, |this| {
-                    this.child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .items_start()
-                            .gap_1()
-                            .child(
-                                div().min_w_0().child(
-                                    Label::new(field.title.clone()).weight(FontWeight::MEDIUM),
-                                ),
-                            )
-                            .when(field.required, |this| {
-                                this.child(Label::new("*").color(Color::Error))
-                            }),
-                    )
-                })
+                .children(self.render_field_title(field_index, field))
                 .when_some(
                     field
                         .description
@@ -828,6 +826,7 @@ impl ElicitationCard {
                     .w_full()
                     .min_w_0()
                     .gap_1p5()
+                    .children(self.render_field_title(0, field))
                     .children(options.iter().enumerate().map(|(index, option)| {
                         let key = field.key.clone();
                         let value = option.value.clone();
@@ -923,9 +922,7 @@ impl Render for ElicitationCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let decline = named(
             "elicitation-decline",
-            IconButton::new("elicitation-decline", IconName::Close)
-                .icon_size(IconSize::Small)
-                .icon_color(Color::Muted)
+            CloseButton::new("elicitation-decline", CloseButtonSize::Header)
                 .aria_label("Dismiss")
                 .tooltip(Tooltip::text(
                     "Answer nothing; the agent goes on without it",

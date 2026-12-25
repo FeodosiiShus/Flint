@@ -25,6 +25,7 @@ use crate::acp::AgentCommand;
 
 pub(crate) mod change_log;
 pub(crate) mod session_file;
+mod settled_subagents;
 pub(crate) mod subagent_transcript;
 
 /// How one of omp's tools reads, as its terminal shows it.
