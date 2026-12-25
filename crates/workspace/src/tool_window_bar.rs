@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use theme::ThemeColors;
 use ui::{
-    ActivityIndicator, ActivityIndicatorKind, ContextMenu, CountBadge, IslandMetrics, PopoverMenu,
-    ToolbarWidgetColors, Tooltip, bar_is_glass, prelude::*, right_click_menu,
+    ContextMenu, CountBadge, IslandMetrics, PopoverMenu, ToolbarWidgetColors, Tooltip,
+    bar_is_glass, prelude::*, right_click_menu,
 };
 
 const BUTTON_GAP: Pixels = px(0.);
@@ -191,7 +191,6 @@ struct ToolWindowButton {
     name: &'static str,
     state: ToolWindowButtonState,
     badge: Option<usize>,
-    activity: Option<SharedString>,
 }
 
 fn stripe_click_action(
@@ -503,7 +502,6 @@ impl ToolWindowBar {
                     name,
                     state: ToolWindowButtonState::new(panel_visible, panel_focused),
                     badge,
-                    activity: panel.activity(cx),
                 })
             })
             .collect()
@@ -550,10 +548,7 @@ impl ToolWindowBar {
         let (menu_anchor, menu_attach) = self.side.menu_placement();
         let panel = button.panel;
         let dock = button.dock;
-        let activity = button.activity;
-        // Both sit in the same corner.
-        let badge = button.badge.filter(|_| activity.is_none());
-        let shows_activity = activity.is_some();
+        let badge = button.badge;
         let click_panel = panel.clone();
         let click_dock = dock.clone();
         let tooltip_panel = panel.clone();
@@ -633,12 +628,7 @@ impl ToolWindowBar {
             .tooltip_show_delay(Duration::ZERO)
             .tooltip(move |window, cx| {
                 let action = tooltip_panel.toggle_action(window, cx);
-                match &activity {
-                    Some(activity) => {
-                        Tooltip::with_meta(name, Some(&*action), activity.clone(), cx)
-                    }
-                    None => Tooltip::for_action(name, &*action, cx),
-                }
+                Tooltip::for_action(name, &*action, cx)
             });
 
         right_click_menu(("tool-window-menu", panel_id))
@@ -651,19 +641,6 @@ impl ToolWindowBar {
                 div()
                     .relative()
                     .child(trigger)
-                    .when(shows_activity, |this| {
-                        this.child(
-                            div()
-                                .debug_selector(|| "tool_window_button_activity".into())
-                                .absolute()
-                                .top_0()
-                                .right(BADGE_INSET)
-                                .child(
-                                    ActivityIndicator::new(ActivityIndicatorKind::Running)
-                                        .size(IconSize::XSmall),
-                                ),
-                        )
-                    })
                     .when_some(badge, |this, count| {
                         this.child(
                             div()

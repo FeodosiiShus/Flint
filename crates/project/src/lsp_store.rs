@@ -12508,24 +12508,6 @@ impl LspStore {
         }
     }
 
-    /// The servers that load the project and what they do, such as "rust-analyzer: Indexing".
-    /// Checks that run after a save are not included: the server answers meanwhile.
-    pub fn loading_language_servers(&self) -> Vec<SharedString> {
-        self.language_server_statuses
-            .values()
-            .filter_map(|status| {
-                let progress = status
-                    .pending_work
-                    .values()
-                    .find(|progress| !progress.is_disk_based_diagnostics_progress)?;
-                Some(match &progress.title {
-                    Some(title) => format!("{}: {title}", status.name).into(),
-                    None => status.name.0.clone(),
-                })
-            })
-            .collect()
-    }
-
     pub fn language_server_for_id(&self, id: LanguageServerId) -> Option<Arc<LanguageServer>> {
         self.as_local()?.language_server_for_id(id)
     }

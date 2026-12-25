@@ -101,7 +101,7 @@ The File tab lists the problems of the current file, and the Project tab those o
 
 ### Language Services
 
-Lists the running [language servers](languages.md) with their status, version and memory use. While a server loads the project, the button in the bar shows a moving indicator and its tooltip says what the server does; completion and navigation may find nothing until then. You can restart or stop each one and open its logs.
+Lists the running [language servers](languages.md) with their status, version and memory use. You can restart or stop each one and open its logs.
 
 ### Project
 

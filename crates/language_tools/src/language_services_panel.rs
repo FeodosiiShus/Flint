@@ -8,7 +8,7 @@ use gpui::{
     WeakEntity,
 };
 use project::{
-    LspStore, LspStoreEvent,
+    LspStoreEvent,
     trusted_worktrees::{TrustedWorktrees, TrustedWorktreesEvent},
 };
 use settings::{IntoGpui, RegisterSetting, Settings};
@@ -106,23 +106,12 @@ fn format_memory(bytes: u64) -> String {
     }
 }
 
-const ACTIVITY_SHOW_DELAY: Duration = Duration::from_millis(300);
-const ACTIVITY_HIDE_DELAY: Duration = Duration::from_millis(700);
-
-struct ActivityUpdate {
-    is_loading: bool,
-    _task: Task<()>,
-}
-
 pub struct LanguageServicesPanel {
     focus_handle: FocusHandle,
     fs: Arc<dyn Fs>,
     pub(crate) server_state: Entity<LanguageServerState>,
     refresh_task: Task<()>,
     memory_refresh_task: Option<Task<()>>,
-    /// What the button shows, which follows the servers with a delay.
-    activity: Option<SharedString>,
-    activity_update: Option<ActivityUpdate>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -151,9 +140,6 @@ impl LanguageServicesPanel {
                     }
                 }),
             ];
-        subscriptions.push(cx.observe(&lsp_store, |this, lsp_store, cx| {
-            this.follow_activity(&lsp_store, cx);
-        }));
         if let Some(workspace_entity) = workspace.weak_handle().upgrade() {
             subscriptions.push(cx.subscribe_in(
                 &workspace_entity,
@@ -180,61 +166,11 @@ impl LanguageServicesPanel {
             server_state,
             refresh_task: Task::ready(()),
             memory_refresh_task: None,
-            activity: None,
-            activity_update: None,
             _subscriptions: subscriptions,
         };
         panel.set_active_item(workspace.active_item(cx), cx);
         panel.refresh_items(cx);
         panel
-    }
-
-    /// Servers report many short steps while they load a project. The button changes only when
-    /// they have started or finished for a moment, so that it doesn't flash.
-    fn follow_activity(&mut self, lsp_store: &Entity<LspStore>, cx: &mut Context<Self>) {
-        let is_loading = !lsp_store.read(cx).loading_language_servers().is_empty();
-        if is_loading == self.activity.is_some() {
-            if is_loading {
-                self.activity_update = None;
-                self.show_activity(lsp_store, cx);
-            } else {
-                self.activity_update = None;
-            }
-            return;
-        }
-        if self
-            .activity_update
-            .as_ref()
-            .is_some_and(|update| update.is_loading == is_loading)
-        {
-            return;
-        }
-        let delay = if is_loading {
-            ACTIVITY_SHOW_DELAY
-        } else {
-            ACTIVITY_HIDE_DELAY
-        };
-        let lsp_store = lsp_store.clone();
-        self.activity_update = Some(ActivityUpdate {
-            is_loading,
-            _task: cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(delay).await;
-                this.update(cx, |this, cx| {
-                    this.activity_update = None;
-                    this.show_activity(&lsp_store, cx);
-                })
-                .ok();
-            }),
-        });
-    }
-
-    fn show_activity(&mut self, lsp_store: &Entity<LspStore>, cx: &mut Context<Self>) {
-        let loading = lsp_store.read(cx).loading_language_servers();
-        let activity = (!loading.is_empty()).then(|| SharedString::from(loading.join("\n")));
-        if self.activity != activity {
-            self.activity = activity;
-            cx.notify();
-        }
     }
 
     pub(crate) fn rows(&self, cx: &App) -> Vec<PanelRow> {
@@ -648,10 +584,6 @@ impl Panel for LanguageServicesPanel {
     fn icon_label(&self, _: &Window, cx: &App) -> Option<String> {
         let servers_needing_attention = self.server_state.read(cx).servers_needing_attention();
         (servers_needing_attention > 0).then(|| servers_needing_attention.to_string())
-    }
-
-    fn activity(&self, _: &App) -> Option<SharedString> {
-        self.activity.clone()
     }
 
     fn activation_priority(&self) -> u32 {

@@ -112,10 +112,6 @@ pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
     fn icon_label(&self, _window: &Window, _: &App) -> Option<String> {
         None
     }
-    /// What the panel's subject is busy with. Its button shows an activity indicator meanwhile.
-    fn activity(&self, _: &App) -> Option<SharedString> {
-        None
-    }
     fn is_zoomed(&self, _window: &Window, _cx: &App) -> bool {
         false
     }
@@ -171,7 +167,6 @@ pub trait PanelHandle: Send + Sync {
     fn icon_tooltip(&self, window: &Window, cx: &App) -> Option<&'static str>;
     fn toggle_action(&self, window: &Window, cx: &App) -> Box<dyn Action>;
     fn icon_label(&self, window: &Window, cx: &App) -> Option<String>;
-    fn activity(&self, cx: &App) -> Option<SharedString>;
     fn panel_focus_handle(&self, cx: &App) -> FocusHandle;
     /// See `Panel::activation_focus_handle`.
     fn activation_focus_handle(&self, cx: &App) -> FocusHandle;
@@ -288,10 +283,6 @@ where
 
     fn icon_label(&self, window: &Window, cx: &App) -> Option<String> {
         self.read(cx).icon_label(window, cx)
-    }
-
-    fn activity(&self, cx: &App) -> Option<SharedString> {
-        self.read(cx).activity(cx)
     }
 
     fn to_any(&self) -> AnyView {
