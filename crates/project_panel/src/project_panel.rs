@@ -34,8 +34,8 @@ use language::DiagnosticSeverity;
 use menu::{Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use notifications::status_toast::StatusToast;
 use project::{
-    Entry, EntryKind, Fs, GitEntry, GitEntryRef, GitTraversal, Project, ProjectEntryId,
-    ProjectPath, Worktree, WorktreeId,
+    Entry, EntryKind, Fs, GitEntry, GitEntryRef, GitTraversal, PathChange, Project, ProjectEntryId,
+    ProjectPath, UpdatedEntriesSet, Worktree, WorktreeId,
     git_store::{GitStoreEvent, RepositoryEvent, git_traversal::ChildEntriesGitIter},
     project_settings::GoToDiagnosticSeverityFilter,
 };
@@ -222,6 +222,7 @@ pub struct ProjectPanel {
 
 struct UpdateVisibleEntriesTask {
     _visible_entries_task: Task<()>,
+    is_running: bool,
     focus_filename_editor: bool,
     autoscroll: bool,
 }
@@ -236,6 +237,7 @@ impl Default for UpdateVisibleEntriesTask {
     fn default() -> Self {
         UpdateVisibleEntriesTask {
             _visible_entries_task: Task::ready(()),
+            is_running: false,
             focus_filename_editor: Default::default(),
             autoscroll: Default::default(),
         }
@@ -1065,9 +1067,13 @@ impl ProjectPanel {
                         this.update_visible_entries(None, false, false, window, cx);
                         cx.notify();
                     }
-                    project::Event::WorktreeUpdatedEntries(_, _)
-                    | project::Event::WorktreeAdded(_)
-                    | project::Event::WorktreeOrderChanged => {
+                    project::Event::WorktreeUpdatedEntries(worktree_id, changes) => {
+                        if this.changes_visible_entries(*worktree_id, changes, cx) {
+                            this.update_visible_entries(None, false, false, window, cx);
+                            cx.notify();
+                        }
+                    }
+                    project::Event::WorktreeAdded(_) | project::Event::WorktreeOrderChanged => {
                         this.update_visible_entries(None, false, false, window, cx);
                         cx.notify();
                     }
@@ -4726,6 +4732,72 @@ impl ProjectPanel {
         }
     }
 
+    /// Whether the tree has to be built again. Writing to existing files, which is most of what
+    /// editors, agents and builds do, changes nothing that the tree shows except Git statuses,
+    /// and those are reported on their own.
+    fn changes_visible_entries(
+        &self,
+        worktree_id: WorktreeId,
+        changes: &UpdatedEntriesSet,
+        cx: &App,
+    ) -> bool {
+        // The running update may have read an older state of the worktree.
+        if self.update_visible_entries_task.is_running {
+            return true;
+        }
+        let Some(worktree) = self.project.read(cx).worktree_for_id(worktree_id, cx) else {
+            return true;
+        };
+        let worktree = worktree.read(cx);
+        let Some(visible) = self
+            .state
+            .visible_entries
+            .iter()
+            .find(|visible| visible.worktree_id == worktree_id)
+        else {
+            return true;
+        };
+        let visible_entry = |path: &RelPath| {
+            let ix = visible.index.by_path.get(path)?;
+            visible.entries.get(*ix)
+        };
+        let is_expanded = |entry: &GitEntry| {
+            self.state
+                .expanded_dir_ids
+                .get(&worktree_id)
+                .is_some_and(|ids| ids.binary_search(&entry.id).is_ok())
+        };
+        changes.iter().any(|(path, _, change)| match change {
+            PathChange::Added
+            | PathChange::Removed
+            | PathChange::AddedOrUpdated
+            | PathChange::Loaded => true,
+            PathChange::Updated => {
+                let Some(entry) = worktree.entry_for_path(path) else {
+                    return true;
+                };
+                match visible_entry(path) {
+                    Some(shown) => {
+                        let mut shown = shown.entry.clone();
+                        shown.inode = entry.inode;
+                        shown.mtime = entry.mtime;
+                        shown.size = entry.size;
+                        shown != *entry
+                    }
+                    // A directory can change how its parents are folded, and an entry that was
+                    // filtered out of an expanded directory may have to appear.
+                    None => {
+                        entry.is_dir()
+                            || path
+                                .parent()
+                                .and_then(visible_entry)
+                                .is_some_and(is_expanded)
+                    }
+                }
+            }
+        })
+    }
+
     fn update_visible_entries(
         &mut self,
         new_selected_entry: Option<(WorktreeId, ProjectEntryId)>,
@@ -5005,6 +5077,7 @@ impl ProjectPanel {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
+                this.update_visible_entries_task.is_running = false;
                 // Freeing the entries of a large expanded tree takes longer than a frame.
                 let old_state = std::mem::replace(&mut this.state, new_state);
                 cx.background_spawn(async move { drop(old_state) }).detach();
@@ -5031,6 +5104,7 @@ impl ProjectPanel {
 
         self.update_visible_entries_task = UpdateVisibleEntriesTask {
             _visible_entries_task: visible_entries_task,
+            is_running: true,
             focus_filename_editor: focus_filename_editor
                 || self.update_visible_entries_task.focus_filename_editor,
             autoscroll: autoscroll || self.update_visible_entries_task.autoscroll,
