@@ -31,12 +31,13 @@ jobs:
       check-app: ${{ steps.plan.outputs.check-app }}
       clippy: ${{ steps.plan.outputs.clippy }}
       dylint: ${{ steps.plan.outputs.dylint }}
-      memory: ${{ steps.plan.outputs.memory }}
       performance: ${{ steps.plan.outputs.performance }}
+      measured-code: ${{ steps.plan.outputs.measured-code }}
+      measured-base-code: ${{ steps.plan.outputs.measured-base-code }}
       shards: ${{ steps.plan.outputs.shards }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -47,7 +48,7 @@ jobs:
       # Caches written by a pull request can only be read by the same pull request.
       - name: Restore what already passed in this pull request
         if: github.event_name == 'pull_request'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/passed-checks.json
           key: passed-checks-${{ github.run_id }}-${{ github.run_attempt }}
@@ -87,7 +88,7 @@ jobs:
           script/ci-plan "${arguments[@]}" >> "$GITHUB_OUTPUT"
 
       - name: Keep the plan for the result
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: plan
           path: ${{ runner.temp }}/plan
@@ -102,7 +103,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -119,7 +120,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -139,7 +140,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -162,7 +163,7 @@ jobs:
       CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -203,42 +204,23 @@ jobs:
           SUMMARY_LOG_NAME: dylint.log
         run: python3 script/ci-failure-summary.py
 
-  memory:
-    name: Memory
+  performance:
+    name: Memory and performance
     needs: plan
-    if: needs.plan.outputs.memory == 'true'
+    if: needs.plan.outputs.performance == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     env:
       CARGO_PROFILE_RELEASE_FAST_DEBUG: line-tables-only
+      GH_TOKEN: ${{ github.token }}
+      MEASURED_CODE: ${{ needs.plan.outputs.measured-code }}
+      MEASURED_BASE_CODE: ${{ needs.plan.outputs.measured-base-code }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Rust
-        uses: ./.github/actions/setup-rust
-        with:
-          cache-key: linux-performance
-
-      - name: Check that closing editors and agent sessions frees their memory
-        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test memory
-
-  benchmarks:
-    name: Build benchmarks (${{ matrix.revision }})
-    needs: plan
-    if: needs.plan.outputs.performance != '[]'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      matrix:
-        revision: ${{ fromJSON(github.event_name == 'pull_request' && '["base","head"]' || '["head"]') }}
-    env:
-      CARGO_PROFILE_RELEASE_FAST_DEBUG: line-tables-only
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -248,87 +230,73 @@ jobs:
         with:
           cache-key: linux-performance
 
-      - name: Check out the base branch
-        if: matrix.revision == 'base'
-        run: git checkout --quiet HEAD^1
+      - name: Build the scenarios
+        id: build
+        run: script/ci-performance build "${RUNNER_TEMP}/head"
 
-      - name: Build the benchmarks
-        env:
-          REVISION: ${{ matrix.revision }}
-        run: |
-          set -o pipefail
-          executable="$(cargo bench --locked --package performance_checks --features bench-support --profile release-fast \
-            --bench foreground --no-run --message-format=json-render-diagnostics |
-            jq -r 'select(.reason == "compiler-artifact" and .target.name == "foreground") | .executable')"
-          cp "$executable" "${RUNNER_TEMP}/foreground-${REVISION}"
-
-      - name: Upload the benchmarks
-        uses: actions/upload-artifact@v7
-        with:
-          name: benchmarks-${{ matrix.revision }}
-          path: ${{ runner.temp }}/foreground-${{ matrix.revision }}
-          if-no-files-found: error
-          compression-level: 1
-          retention-days: 1
-          overwrite: true
-
-  performance:
-    name: Performance (${{ matrix.scenario }})
-    needs: [plan, benchmarks]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        scenario: ${{ fromJSON(needs.plan.outputs.performance) }}
-    env:
-      RUSTUP_TOOLCHAIN: stable
-      GUNGRAUN_COLOR: never
-      GUNGRAUN_FILTER: foreground::${{ matrix.scenario }}::*
-      GUNGRAUN_HOME: ${{ github.workspace }}/target/gungraun
-      GUNGRAUN_WORKSPACE_ROOT: ${{ github.workspace }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - name: Check that closing editors and agent sessions frees their memory
+        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test memory
 
       - name: Install gungraun-runner and Valgrind
-        uses: gungraun/setup-gungraun@v1
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: gungraun/setup-gungraun@c4b0ee72531e780f10f46002e9fbca5d2e31558b
 
-      - name: Install the libraries the benchmarks load
+      - name: Measure this branch
+        id: head
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y libfontconfig1 libxkbcommon-x11-0
+          environment="$(script/ci-performance environment "${RUNNER_TEMP}/head")"
+          echo "environment=${environment}" >> "$GITHUB_OUTPUT"
+          script/ci-performance measure "${RUNNER_TEMP}/head" --numbers "${RUNNER_TEMP}/numbers/head"
 
-      - name: Download the benchmarks
-        uses: actions/download-artifact@v8
+      # Once this is merged, these are the numbers of the base of the next pull request.
+      - name: Keep the numbers of this branch
+        if: ${{ !cancelled() && steps.head.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          pattern: benchmarks-*
-          path: ${{ runner.temp }}
-          merge-multiple: true
+          name: performance-${{ needs.plan.outputs.measured-code }}-${{ steps.head.outputs.environment }}
+          path: ${{ runner.temp }}/numbers/head
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      - name: Find the numbers of the base branch
+        id: base
+        if: ${{ !cancelled() && steps.head.outcome == 'success' && needs.plan.outputs.measured-base-code != '' }}
+        env:
+          MEASURED_ENVIRONMENT: ${{ steps.head.outputs.environment }}
+        run: |
+          if [ "$MEASURED_BASE_CODE" = "$MEASURED_CODE" ]; then
+            echo "This branch doesn't change the code that is measured."
+            cp -R "${RUNNER_TEMP}/numbers/head" "${RUNNER_TEMP}/numbers/base"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            script/ci-performance find "performance-${MEASURED_BASE_CODE}-${MEASURED_ENVIRONMENT}" \
+              --numbers "${RUNNER_TEMP}/numbers/base"
+          fi
+
+      - name: Measure the base branch
+        id: measure-base
+        if: ${{ !cancelled() && steps.base.outputs.found == 'false' }}
+        run: |
+          script/ci-performance build-base "${RUNNER_TEMP}/base" --revision HEAD^1
+          script/ci-performance measure "${RUNNER_TEMP}/base" --numbers "${RUNNER_TEMP}/numbers/base"
+
+      - name: Keep the numbers of the base branch
+        if: ${{ !cancelled() && steps.measure-base.outcome == 'success' && steps.measure-base.outputs.scenarios == 'head' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: performance-${{ needs.plan.outputs.measured-base-code }}-${{ steps.head.outputs.environment }}
+          path: ${{ runner.temp }}/numbers/base
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
 
       - name: Compare this branch with the base branch
-        id: compare
-        working-directory: crates/performance_checks
-        run: |
-          set -o pipefail
-          chmod +x "${RUNNER_TEMP}"/foreground-*
-          arguments=(--bench)
-          if [ -f "${RUNNER_TEMP}/foreground-base" ]; then
-            "${RUNNER_TEMP}/foreground-base" --bench --save-baseline=base
-            arguments+=(--baseline=base)
-          fi
-          "${RUNNER_TEMP}/foreground-head" "${arguments[@]}" | tee "${RUNNER_TEMP}/performance.log"
-
-      - name: Show the results
-        if: ${{ !cancelled() && steps.compare.outcome != 'skipped' }}
-        run: |
-          {
-            echo '```'
-            cat "${RUNNER_TEMP}/performance.log"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+        if: ${{ !cancelled() && (steps.base.outputs.found == 'true' || steps.measure-base.outcome == 'success') }}
+        run: >-
+          script/ci-performance compare "${RUNNER_TEMP}/head"
+          --head "${RUNNER_TEMP}/numbers/head" --base "${RUNNER_TEMP}/numbers/base"
 
   audit:
     name: Security advisories
@@ -336,10 +304,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
         with:
           tool: cargo-audit
 
@@ -360,7 +328,7 @@ jobs:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -436,7 +404,7 @@ jobs:
 
       - name: Upload test report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: junit-${{ strategy.job-index }}
           path: ${{ runner.temp }}/report
@@ -451,8 +419,6 @@ jobs:
       - check-app
       - clippy
       - dylint
-      - memory
-      - benchmarks
       - performance
       - audit
       - test
@@ -474,8 +440,6 @@ jobs:
       - check-app
       - clippy
       - dylint
-      - memory
-      - benchmarks
       - performance
       - audit
       - test
@@ -486,27 +450,27 @@ jobs:
     steps:
       - name: Check out repository
         if: always()
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Download the plan
         if: always()
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: plan
           path: ${{ runner.temp }}/plan
 
       - name: Download test reports
         if: always()
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: junit-*
           path: ${{ runner.temp }}/reports
 
       - name: Restore what already passed in this pull request
         if: always() && github.event_name == 'pull_request'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/passed-checks.json
           key: passed-checks-${{ github.run_id }}-${{ github.run_attempt }}
@@ -527,7 +491,7 @@ jobs:
 
       - name: Save what passed
         if: always() && steps.record.outcome == 'success'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/passed-checks.json
           key: passed-checks-${{ github.run_id }}-${{ github.run_attempt }}
@@ -542,7 +506,7 @@ jobs:
 
       - name: Upload test timings
         if: ${{ !cancelled() && needs.test.result == 'success' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: test-timings
           path: ${{ runner.temp }}/test-timings.json

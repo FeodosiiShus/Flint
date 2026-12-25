@@ -289,6 +289,79 @@ class PassedKeysTest(PlanTest):
         self.assertEqual(set(everything.tests), set(MEMBERS))
 
 
+class ShardTest(PlanTest):
+    def shards(self, **test_seconds):
+        head = self.snapshot()
+        timings = {name: seconds * ci_plan.TESTS_AT_ONCE for name, seconds in test_seconds.items()}
+        return ci_plan.build_shards(ci_plan.package_costs(head, head.packages, timings))
+
+    def test_short_tests_share_one_machine(self):
+        budget = ci_plan.MINIMUM_SHARD_BUDGET_SECONDS
+        self.assertEqual(len(self.shards(engine=budget / 3, panel=budget / 3)), 1)
+
+    def test_long_tests_are_spread_over_a_limited_number_of_machines(self):
+        budget = ci_plan.MINIMUM_SHARD_BUDGET_SECONDS
+        shards = self.shards(engine=100 * budget, panel=budget, zed=budget)
+        self.assertEqual(len(shards), ci_plan.MAXIMUM_SHARDS)
+        self.assertEqual({name for shard in shards for name in shard.packages}, set(MEMBERS))
+        engine = sorted(shard.partition for shard in shards if shard.packages == ["engine"])
+        self.assertEqual(engine, [f"slice:{index}/{len(engine)}" for index in range(1, len(engine) + 1)])
+        self.assertGreater(len(engine), 1)
+
+
+class MeasuredCodeTest(PlanTest):
+    def setUp(self):
+        super().setUp()
+        self.write(
+            "crates/performance_checks/Cargo.toml",
+            manifest(
+                "performance_checks", dependencies='[dependencies]\npanel = { path = "../panel" }\n'
+            ),
+        )
+        self.write("crates/performance_checks/src/performance_checks.rs", "")
+        self.append(
+            "Cargo.lock",
+            '\n[[package]]\nname = "performance_checks"\nversion = "0.1.0"\n'
+            'dependencies = ["panel"]\n',
+        )
+        self.write("script/ci-performance", "one")
+        self.base = self.snapshot()
+
+    def codes(self):
+        head = self.snapshot()
+        return head.measured_code(head), self.base.measured_code(head)
+
+    def test_a_merged_pull_request_was_already_measured(self):
+        self.append("crates/engine/src/gears.rs")
+        code, base_code = self.codes()
+        self.assertNotEqual(code, base_code)
+        merged = self.snapshot()
+        self.append("crates/panel/src/panel.rs")
+        self.assertEqual(merged.measured_code(self.snapshot()), code)
+
+    def test_code_that_is_not_measured_changes_nothing(self):
+        self.append("crates/zed/src/zed.rs")
+        self.append("crates/engine/src/engine_tests.rs")
+        code, base_code = self.codes()
+        self.assertEqual(code, base_code)
+
+    def test_another_way_to_measure_needs_new_numbers_of_the_base(self):
+        before = self.base.measured_code(self.base)
+        for path in (
+            "script/ci-performance",
+            ".github/workflows/checks.yml",
+            "crates/performance_checks/src/performance_checks.rs",
+        ):
+            self.append(path)
+            code, base_code = self.codes()
+            self.assertEqual(code, base_code)
+            self.assertNotEqual(code, before)
+            before = code
+            self.assertIn(
+                "performance", ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).jobs
+            )
+
+
 JUNIT = """<testsuites>
 <testsuite name="engine"><testcase classname="engine" name="a" time="1"/></testsuite>
 <testsuite name="panel::it"><testcase classname="panel::it" name="b" time="1">{panel}</testcase></testsuite>
@@ -370,9 +443,9 @@ class RepositoryTest(unittest.TestCase):
         planned = {name for shard in plan["shards"] for name in shard["packages"].split()}
         self.assertEqual(planned, set(plan["tests"]))
         self.assertIn("zed", planned)
-        scenarios = json.loads(outputs["performance"])
-        self.assertIn("file::open_file", scenarios)
-        self.assertEqual(scenarios, ci_plan.benchmark_scenarios())
+        self.assertEqual(json.loads(outputs["performance"]), True)
+        self.assertTrue(outputs["measured-code"])
+        self.assertEqual(outputs["measured-base-code"], "")
 
 
 if __name__ == "__main__":
