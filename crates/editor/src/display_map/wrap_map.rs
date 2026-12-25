@@ -1982,16 +1982,15 @@ mod tests {
         wrap_map.update(cx, |map, _| map.wrap_passes = 0);
 
         for letter_count in 1..=20 {
-            let edits = buffer.update(cx, |buffer, cx| {
+            let (buffer_snapshot, edits) = buffer.update(cx, |buffer, cx| {
                 let subscription = buffer.subscribe();
                 buffer.edit(
                     [(MultiBufferOffset(1_000)..MultiBufferOffset(1_000), "x")],
                     None,
                     cx,
                 );
-                subscription.consume().into_inner()
+                (buffer.snapshot(cx), subscription.consume().into_inner())
             });
-            let buffer_snapshot = buffer.read_with(cx, |buffer, cx| buffer.snapshot(cx));
             let (inlay_snapshot, edits) = inlay_map.sync(buffer_snapshot, edits);
             let (fold_snapshot, edits) = fold_map.read(inlay_snapshot, edits);
             let (tab_snapshot, edits) = tab_map.sync(fold_snapshot, edits, tab_size);
@@ -2044,16 +2043,15 @@ mod tests {
 
         let mut last_snapshot = initial_snapshot;
         for _ in 0..200 {
-            let edits = buffer.update(cx, |buffer, cx| {
+            let (buffer_snapshot, edits) = buffer.update(cx, |buffer, cx| {
                 let subscription = buffer.subscribe();
                 buffer.edit(
                     [(MultiBufferOffset(10)..MultiBufferOffset(10), "x")],
                     None,
                     cx,
                 );
-                subscription.consume().into_inner()
+                (buffer.snapshot(cx), subscription.consume().into_inner())
             });
-            let buffer_snapshot = buffer.read_with(cx, |buffer, cx| buffer.snapshot(cx));
             let (inlay_snapshot, edits) = inlay_map.sync(buffer_snapshot, edits);
             let (fold_snapshot, edits) = fold_map.read(inlay_snapshot, edits);
             let (tab_snapshot, edits) = tab_map.sync(fold_snapshot, edits, tab_size);
