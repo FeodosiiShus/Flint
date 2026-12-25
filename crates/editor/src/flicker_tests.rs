@@ -78,9 +78,6 @@ fn capture(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Frame {
             if quad.background.is_transparent() && quad.border_color.is_transparent() {
                 continue;
             }
-            if is_unsaved_mark_on_the_tab(&quad) {
-                continue;
-            }
             others.insert(
                 Element::Shape(format!(
                     "quad {:?} {:?} {:?} {:?}",
@@ -136,13 +133,6 @@ fn capture(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Frame {
             others,
         }
     })
-}
-
-/// The mark comes and goes with every autosave. The pane draws it, and it is fixed separately.
-fn is_unsaved_mark_on_the_tab(quad: &gpui::Quad) -> bool {
-    let bounds = &quad.bounds;
-    bounds.size == gpui::size(gpui::ScaledPixels(12.), gpui::ScaledPixels(12.))
-        && bounds.origin == gpui::point(gpui::ScaledPixels(278.), gpui::ScaledPixels(42.))
 }
 
 /// The offset in `new_text` of the text at `offset` in `old_text`, if the edit kept it.
