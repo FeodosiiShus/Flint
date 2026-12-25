@@ -89,6 +89,14 @@ impl ModelResponse {
 struct StepTool {
     input_tokens: f64,
     is_open: bool,
+    /// The agent wrote while it ran, so it is no part of the current response's step.
+    is_set_aside: bool,
+}
+
+impl StepTool {
+    fn holds_step(&self) -> bool {
+        self.is_open && !self.is_set_aside
+    }
 }
 
 #[derive(Default)]
@@ -96,6 +104,8 @@ pub(super) struct Generation {
     began: Option<Instant>,
     response: Option<ModelResponse>,
     tools: HashMap<SharedString, StepTool>,
+    /// When the agent took the last steering message of the step.
+    steered: Option<Instant>,
     first_response: Option<u64>,
     tokens: f64,
     time: Duration,
@@ -139,6 +149,33 @@ impl Generation {
         response.id
     }
 
+    pub(super) fn note_steered(&mut self, now: Instant) {
+        self.steered = Some(now);
+    }
+
+    pub(super) fn add_thought(
+        &mut self,
+        tokens: f64,
+        now: Instant,
+        transcript: &mut Transcript,
+    ) -> u64 {
+        self.leave_running_tools(now, transcript);
+        self.add_output(tokens, now, transcript)
+    }
+
+    /// What is written while a tool of the step still runs, such as an answer beside a command
+    /// that goes on, belongs to a new response: the tool's time is not writing time.
+    fn leave_running_tools(&mut self, now: Instant, transcript: &mut Transcript) {
+        if !self.tools.values().any(StepTool::holds_step) {
+            return;
+        }
+        self.close_response(transcript);
+        self.began = Some(self.steered.take().unwrap_or(now));
+        for tool in self.tools.values_mut() {
+            tool.is_set_aside |= tool.is_open;
+        }
+    }
+
     pub(super) fn add_message(
         &mut self,
         tokens: f64,
@@ -147,6 +184,7 @@ impl Generation {
         now: Instant,
         transcript: &mut Transcript,
     ) {
+        self.leave_running_tools(now, transcript);
         if starts_message
             && self
                 .response
@@ -174,11 +212,11 @@ impl Generation {
         let known = self
             .tools
             .get(id)
-            .map(|tool| (tool.input_tokens, tool.is_open));
+            .map(|tool| (tool.input_tokens, tool.is_open, tool.is_set_aside));
         if known.is_none() && !is_new_call {
             return;
         }
-        let (counted, was_open) = known.unwrap_or((0., true));
+        let (counted, was_open, is_set_aside) = known.unwrap_or((0., true, false));
         let added = (input_tokens - counted).max(0.);
         let is_finished = matches!(
             status,
@@ -187,6 +225,7 @@ impl Generation {
         let tool = StepTool {
             input_tokens: counted + added,
             is_open: was_open && !is_finished,
+            is_set_aside,
         };
         let has_ended = was_open && !tool.is_open;
         match self.tools.get_mut(id) {
@@ -199,7 +238,7 @@ impl Generation {
             self.add_output(added, now, transcript);
             self.publish(transcript);
         }
-        if has_ended && !self.tools.values().any(|tool| tool.is_open) {
+        if has_ended && !is_set_aside && !self.tools.values().any(StepTool::holds_step) {
             self.end_step(now, transcript);
         }
     }
@@ -230,6 +269,7 @@ impl Generation {
     fn end_step(&mut self, now: Instant, transcript: &mut Transcript) {
         self.close_response(transcript);
         self.began = Some(now);
+        self.steered = None;
     }
 
     pub(super) fn finish(
@@ -264,6 +304,8 @@ pub(super) struct RunningTurn {
     /// What messages sent during the turn do.
     pub messages: MidTurnMessages,
     pub message: Option<UserMessage>,
+    /// Its message goes to a session that was loaded again for it, which is tried once.
+    pub resent: bool,
     pub asked_before: Vec<Value>,
     pub waiting: Duration,
     pub waiting_since: Option<Instant>,
@@ -309,6 +351,7 @@ impl RunningTurn {
             cost_before: cost.map(|cost| cost.amount),
             messages,
             message: None,
+            resent: false,
             asked_before: Vec::new(),
             waiting: Duration::ZERO,
             waiting_since: None,
@@ -523,6 +566,23 @@ impl AgentThread {
             && (self.supports_steering || self.kiro.is_some() && message.images.is_empty())
     }
 
+    /// Whether `message` waits for the running turn to end when it is sent now, for which
+    /// [`Self::send`] decides the same way.
+    pub(crate) fn would_queue(&self, message: &UserMessage) -> bool {
+        self.status.is_running()
+            && !self.can_start_turn()
+            && !(self.queue.is_empty() && self.turn_can_take(message))
+            && !self.awaits_opening_prompt()
+            && !self.runs_command_itself(&message.text)
+    }
+
+    /// Whether `text` is a command that Flint runs, for which no turn has to end.
+    fn runs_command_itself(&self, text: &str) -> bool {
+        self.flint_command(text).is_some()
+            || self.runs_kiro_command_now(text)
+            || self.is_omp_local_command(text)
+    }
+
     fn is_command(&self, text: &str) -> bool {
         text.strip_prefix('/')
             .and_then(|text| text.split_whitespace().next())
@@ -589,6 +649,7 @@ impl AgentThread {
     /// Notes a message handed to the agent, to know it again when the agent
     /// echoes it.
     pub(super) fn note_sent_message(&mut self, text: &str) {
+        self.sent_model_command = text.split_whitespace().next() == Some("/model");
         let entry = self
             .entries
             .iter()
@@ -1144,12 +1205,11 @@ impl AgentThread {
         }
         self.loading_id += 1;
         let was_working = self.turn.as_ref().is_some_and(|turn| !turn.is_stopping());
+        let had_lost_prompt = self.lost_prompt.take().is_some();
         self.cut_off_at = if was_working {
             self.sent_messages.first().and_then(|sent| sent.entry)
-        } else if self.opening_prompt.is_some() {
-            self.entries
-                .iter()
-                .rposition(|entry| matches!(entry, ThreadEntry::User { .. }))
+        } else if had_lost_prompt || self.opening_prompt.is_some() {
+            self.last_user_entry()
         } else {
             None
         };
@@ -1309,6 +1369,9 @@ impl AgentThread {
             self.start_kiro_checkpoints(replayed_messages, cx);
         } else {
             self.finish_kiro_switch(succeeded, cx);
+        }
+        if let Some(message) = self.lost_prompt.take() {
+            self.send_lost_prompt(message, &end, cx);
         }
         self.run_waiting_work(cx);
         if self.status == settled {

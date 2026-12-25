@@ -491,10 +491,10 @@ pub fn open_agents_window(
 /// Every change of the activity redraws the title bars of all code windows, so a session with
 /// nothing to clear leaves it alone.
 fn mark_visited(id: AgentActivityId, cx: &mut App) {
-    let has_completed = cx.try_global::<AgentActivity>().is_some_and(|activity| {
-        activity.session_activity(id) == Some(ActivityIndicatorKind::Completed)
-    });
-    if has_completed {
+    let has_unseen_result = cx
+        .try_global::<AgentActivity>()
+        .is_some_and(|activity| activity.has_unseen_result(id));
+    if has_unseen_result {
         cx.update_global::<AgentActivity, _>(|activity, _| activity.visit_session(id));
     }
 }
@@ -539,6 +539,10 @@ struct AgentSession {
     /// The stored session the agent opened last.
     opened_session: Option<SharedString>,
     checkout_read: Option<CheckoutRead>,
+    checkout_read_is_queued: bool,
+    /// The last of the Git calls in the background, which waits for those before it.
+    git_work: Task<()>,
+    followed_turn: Option<std::time::Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -624,7 +628,6 @@ struct SessionLoad {
     waits_for_harness: bool,
     /// Whether the user may only pass this session on the way to another one.
     waits_for_rest: bool,
-    problem: Option<SharedString>,
     _task: Task<()>,
 }
 
@@ -806,7 +809,7 @@ pub struct AgentsWindow {
     sidebar_width: Option<Pixels>,
     sidebar_hidden: bool,
     sidebar_presence: SurfacePresence,
-    /// Whether the hidden sidebar has a session that finished or waits for the user.
+    /// Whether the hidden sidebar has a session that finished, failed or waits for the user.
     hidden_sidebar_wants_attention: bool,
     traffic_light_y: Option<Pixels>,
     store: Entity<ThreadStore>,
@@ -1210,11 +1213,7 @@ impl AgentsWindow {
     }
 
     fn is_restored(&self) -> bool {
-        self.state_restored
-            && self
-                .session_load
-                .as_ref()
-                .is_none_or(|load| load.problem.is_some())
+        self.state_restored && self.session_load.is_none()
     }
 
     /// Shows what the user left when the window was closed: the session or the page that starts
@@ -1303,8 +1302,9 @@ impl AgentsWindow {
         });
     }
 
-    /// Chooses another folder if the chosen one was deleted.
-    fn leave_deleted_folder(&mut self, cx: &mut Context<Self>) {
+    /// Leaves the chosen folder if it was deleted: for another one, or for none if the user
+    /// `named` it for this session, so that the agent does not work in a folder nobody chose.
+    fn leave_deleted_folder(&mut self, named: bool, cx: &mut Context<Self>) {
         let Some(folder) = self.selected_folder.clone() else {
             self.fill_folder(cx);
             return;
@@ -1323,13 +1323,19 @@ impl AgentsWindow {
                     this.selected_worktree = None;
                     this.checkouts = FolderCheckouts::default();
                     this.checkouts_folder = None;
-                    let code_window = this
-                        .code_window
-                        .filter(|code_window| cx.windows().contains(code_window));
-                    if let Some(code_window) = code_window {
-                        this.add_folders(folders_of_window(code_window, cx), cx);
+                    if named {
+                        this.error = Some(
+                            format!("{} is gone. Choose another folder.", folder.display()).into(),
+                        );
+                    } else {
+                        let code_window = this
+                            .code_window
+                            .filter(|code_window| cx.windows().contains(code_window));
+                        if let Some(code_window) = code_window {
+                            this.add_folders(folders_of_window(code_window, cx), cx);
+                        }
+                        this.fill_folder(cx);
                     }
-                    this.fill_folder(cx);
                 }
                 cx.notify();
             })
@@ -1367,10 +1373,13 @@ impl AgentsWindow {
             return;
         }
         let mut drafts = Vec::new();
-        let mut start_page_draft = ComposerDraft::from(self.prompt_editor.read(cx).text(cx));
+        let mut start_page_draft = ComposerDraft::new(
+            self.prompt_editor.read(cx).text(cx),
+            self.prompt_images.clone(),
+        );
         for session in self.sessions.iter().rev() {
             if self.store.read(cx).entry(session.id).is_some() {
-                drafts.push((session.id, session.unsent(cx).text));
+                drafts.push((session.id, session.unsent(cx).text_without_images()));
             } else {
                 // The session is gone with the window, but not what the user wrote there.
                 start_page_draft.append(session.unsent(cx));
@@ -1390,7 +1399,7 @@ impl AgentsWindow {
                 let state = self.store.read(cx).window_state()?;
                 state.folder.clone()
             }),
-            draft: start_page_draft.text,
+            draft: start_page_draft.text_without_images(),
             collapsed_projects,
         };
         self.store.update(cx, |store, cx| {
@@ -1450,7 +1459,9 @@ impl AgentsWindow {
         // Reading the same folder again, as after each start, keeps what the composer shows
         // until the new listing arrives.
         if self.selected_folder.as_ref() != Some(&folder) {
-            self.forget_failed_fetch();
+            self.error = None;
+            self.failed_fetch = None;
+            self.refused_worktree = None;
             if self.checkout_mode == CheckoutMode::ExistingWorktree {
                 self.checkout_mode = CheckoutMode::Local;
             }
@@ -1720,6 +1731,12 @@ impl AgentsWindow {
                     if installed_changed || selected_changed {
                         cx.notify();
                     }
+                    if this.is_installed(this.selected_harness)
+                        && this.error == Some(missing_harness_message(previous_harness))
+                    {
+                        this.error = None;
+                        cx.notify();
+                    }
                     this.start_waiting_agent(cx);
                     let starts = std::mem::take(&mut this.start_when_detected);
                     let loads = this
@@ -1735,7 +1752,8 @@ impl AgentsWindow {
                 cx.update_window(window_handle, |_, window, cx| {
                     this.update(cx, |this, cx| {
                         if starts {
-                            this.start_session(&StartSession, window, cx);
+                            // The user may have gone on to another session meanwhile.
+                            this.start_composed_session(BaseFetch::FromRemote, window, cx);
                         }
                         if let Some(id) = loads {
                             this.load_session(id, window, cx);
@@ -2546,7 +2564,7 @@ impl AgentsWindow {
         let is_opened = thread.session_id() == session.opened_session.as_deref();
         let option = thread.option(OptionCategory::Model).cloned();
         let offered_effort = thread.offered_effort();
-        let model = option.as_ref().map(|option| option.current.clone());
+        let model = thread.chosen_model();
         let previous = if model == session.model {
             None
         } else {
@@ -2716,6 +2734,7 @@ impl AgentsWindow {
                         session.activity,
                         Some(
                             ActivityIndicatorKind::Completed
+                                | ActivityIndicatorKind::Failed
                                 | ActivityIndicatorKind::NeedsAttention
                         )
                     )
@@ -2784,11 +2803,15 @@ impl AgentsWindow {
             AgentsSidebarEvent::Delete(id) => self.delete_session(*id, window, cx),
             AgentsSidebarEvent::Rename { id, title } => self.rename_session(*id, title.clone(), cx),
             AgentsSidebarEvent::OpenFolder(id) => self.open_session_folder_for(*id, window, cx),
-            AgentsSidebarEvent::NewSession { project } => {
-                if let Some(project) = project {
-                    self.select_folder(project.to_path_buf(), cx);
-                }
-                self.new_session(&NewSession, window, cx);
+            AgentsSidebarEvent::NewSession {
+                project: Some(project),
+            } => {
+                self.select_folder(project.to_path_buf(), cx);
+                self.leave_deleted_folder(true, cx);
+                self.activate_session(None, window, cx);
+            }
+            AgentsSidebarEvent::NewSession { project: None } => {
+                self.new_session(&NewSession, window, cx)
             }
             AgentsSidebarEvent::CollapsedProjectsChanged => self.schedule_state_save(cx),
             AgentsSidebarEvent::ToggleHistory => self.toggle_history(&ToggleHistory, window, cx),
@@ -2926,19 +2949,44 @@ impl AgentsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(id) = id {
+            self.forget_unstarted_session(id, cx);
+        }
         let previous = self.content_on_screen();
         self.visit_session(id, window, cx);
         if let Some(id) = id {
             self.load_session(id, window, cx);
             self.read_checkout(id, CHECKOUT_MAX_AGE, cx);
+            if let Some(view) = self.session(id).map(|session| session.view.clone()) {
+                view.update(cx, |view, cx| view.read_review_again(window, cx));
+            }
             self.hold_content_of(previous, CONTENT_HOLD, cx);
         }
+    }
+
+    /// Lets a stored session that has failed before its agent ran be read again, because the user
+    /// may have brought back the agent or the folder since. What was typed there is kept.
+    fn forget_unstarted_session(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        let thread = session.thread.read(cx);
+        if thread.has_agent_command() || is_alive(&thread.status) {
+            return;
+        }
+        let draft = session.view.read(cx).composer_area.read(cx).draft(cx);
+        self.stop_agent(id, cx);
+        if !draft.images.is_empty() {
+            self.early_images.insert(id, draft.images);
+        }
+        self.store
+            .update(cx, |store, cx| store.set_draft(id, draft.text, cx));
     }
 
     /// The session whose conversation is on screen, `Some(None)` for the start page. It is not the
     /// active one while that is read.
     fn content_on_screen(&self) -> Option<Option<ThreadId>> {
-        let shown = match self.content_held() {
+        let shown = match &self.held_content {
             Some(held) => held.session,
             None => self.active_session,
         };
@@ -2946,14 +2994,6 @@ impl AgentsWindow {
             Some(id) => self.session(id).map(|session| Some(session.id)),
             None => Some(None),
         }
-    }
-
-    fn content_held(&self) -> Option<&HeldContent> {
-        let has_problem = self
-            .session_load
-            .as_ref()
-            .is_some_and(|load| load.problem.is_some());
-        self.held_content.as_ref().filter(|_| !has_problem)
     }
 
     /// The session whose conversation is drawn.
@@ -2974,7 +3014,7 @@ impl AgentsWindow {
         let is_read = self
             .session_load
             .as_ref()
-            .is_some_and(|load| load.problem.is_none() && !load.waits_for_harness);
+            .is_some_and(|load| !load.waits_for_harness);
         let Some(previous) = previous.filter(|_| is_read) else {
             return;
         };
@@ -3040,35 +3080,45 @@ impl AgentsWindow {
         }
         let command = self.agent_command(stored.harness).cloned();
         let waits_for_harness = command.is_none() && !self.harnesses_detected;
-        let problem = (command.is_none() && !waits_for_harness)
-            .then(|| missing_harness_message(stored.harness));
-        let task = match command {
-            Some(command) => {
-                let fs = self.app_state.fs.clone();
-                let tail = self.store.read(cx).transcript(id, cx);
-                cx.spawn_in(window, async move |this, cx| {
-                    let (has_folder, tail) = futures::join!(fs.is_dir(&stored.directory), tail);
-                    this.update_in(cx, |this, window, cx| {
-                        this.mark_opening("conversation read");
-                        if has_folder {
-                            this.show_stored_session(stored, tail, window, cx);
-                            this.start_stored_agent(id, Some(command), cx);
-                            this.mark_opening("session built");
-                        } else if let Some(load) = &mut this.session_load {
-                            load.problem = Some(thread::folder_is_gone(&stored.directory).into());
-                            cx.notify();
+        let task = if waits_for_harness {
+            Task::ready(())
+        } else {
+            let fs = self.app_state.fs.clone();
+            let tail = self.store.read(cx).transcript(id, cx);
+            cx.spawn_in(window, async move |this, cx| {
+                let (has_folder, tail) = futures::join!(fs.is_dir(&stored.directory), tail);
+                this.update_in(cx, |this, window, cx| {
+                    this.mark_opening("conversation read");
+                    let problem = if command.is_none() {
+                        Some(missing_harness_message(stored.harness).to_string())
+                    } else if !has_folder {
+                        Some(thread::folder_is_gone(&stored.directory))
+                    } else {
+                        None
+                    };
+                    if problem.is_some() {
+                        // No agent takes what was sent by now, so it stays in the composer.
+                        this.keep_early_enter(cx);
+                    }
+                    this.show_stored_session(stored, tail, window, cx);
+                    match problem {
+                        Some(problem) => {
+                            if let Some(session) = this.session(id) {
+                                let thread = session.thread.clone();
+                                thread.update(cx, |thread, cx| thread.fail(problem, cx));
+                            }
                         }
-                    })
-                    .ok();
+                        None => this.start_stored_agent(id, command, cx),
+                    }
+                    this.mark_opening("session built");
                 })
-            }
-            None => Task::ready(()),
+                .ok();
+            })
         };
         self.session_load = Some(SessionLoad {
             id,
             waits_for_harness,
             waits_for_rest: false,
-            problem,
             _task: task,
         });
         cx.notify();
@@ -3301,10 +3351,7 @@ impl AgentsWindow {
     /// The shown session if the keyboard is there but it is still being read.
     fn session_without_composer(&self, window: &Window) -> Option<ThreadId> {
         let load = self.session_load.as_ref()?;
-        (load.problem.is_none()
-            && self.session(load.id).is_none()
-            && self.focus_handle.is_focused(window))
-        .then_some(load.id)
+        (self.session(load.id).is_none() && self.focus_handle.is_focused(window)).then_some(load.id)
     }
 
     fn write_ahead(
@@ -3509,7 +3556,7 @@ impl AgentsWindow {
         if self.prompt_editor.read(cx).text(cx).trim().is_empty() {
             self.choose_as_in_last_session(cx);
         }
-        self.leave_deleted_folder(cx);
+        self.leave_deleted_folder(false, cx);
         self.activate_session(None, window, cx);
     }
 
@@ -3554,6 +3601,7 @@ impl AgentsWindow {
         let Some(id) = order.get(next).copied() else {
             return;
         };
+        self.forget_unstarted_session(id, cx);
         let previous = self.content_on_screen();
         self.visit_session(Some(id), window, cx);
         if self.session(id).is_none() {
@@ -3567,7 +3615,6 @@ impl AgentsWindow {
                 id,
                 waits_for_harness: false,
                 waits_for_rest: true,
-                problem: None,
                 _task: task,
             });
             self.hold_content_of(previous, STEP_LOAD_DELAY + CONTENT_HOLD, cx);
@@ -4120,8 +4167,9 @@ impl AgentsWindow {
         }
         // What the user is writing goes along to the session that is shown now, and what waited to
         // be sent stays with the one it was written for.
-        self.store
-            .update(cx, |store, cx| store.set_draft(id, left.text, cx));
+        self.store.update(cx, |store, cx| {
+            store.set_draft(id, left.text_without_images(), cx)
+        });
         if let Some(draft) = stored.and_then(|stored| stored.draft) {
             let mut draft = ComposerDraft::from(draft);
             draft.append(typed);
@@ -4337,7 +4385,7 @@ impl AgentsWindow {
                 Some(stored.directory.clone())
             });
         if let Some(directory) = directory {
-            open_in_editor::show_in_editor(directory, window, cx);
+            open_in_editor::show_folder_in_editor(directory, window, cx);
         }
     }
 
@@ -4369,7 +4417,7 @@ impl AgentsWindow {
                     .map(|session| session.directory.clone())
                     .or_else(|| self.selected_folder.clone());
                 if let Some(folder) = folder {
-                    open_in_editor::show_in_editor(folder, window, cx);
+                    open_in_editor::show_folder_in_editor(folder, window, cx);
                     return;
                 }
                 workspace::open_new(
@@ -4445,7 +4493,19 @@ impl AgentsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.starting || self.active_session.is_some() {
+        if self.active_session.is_none() {
+            self.start_composed_session(base_fetch, window, cx);
+        }
+    }
+
+    /// Starts what the start page says, whether or not it is shown.
+    fn start_composed_session(
+        &mut self,
+        base_fetch: BaseFetch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.starting {
             return;
         }
         if !self.harnesses_detected && self.agent_command(self.selected_harness).is_none() {
@@ -4760,8 +4820,7 @@ impl AgentsWindow {
                         return;
                     }
                     ThreadEvent::SessionChanged { session_id, change } => {
-                        let model = thread.read(cx).option(OptionCategory::Model);
-                        let model = model.map(|option| option.current.clone());
+                        let model = thread.read(cx).chosen_model();
                         if let Some(session) = this.session_mut(id) {
                             session.opened_session = Some(session_id.clone());
                             session.model = model;
@@ -4787,9 +4846,13 @@ impl AgentsWindow {
                     this.log_agent_ready(matches!(status, Some(ThreadStatus::Failed(_))));
                 }
                 if let Some(status) = &status {
+                    let turn_failed = thread.read(cx).last_turn_failed();
                     cx.update_default_global::<AgentActivity, _>(|activity, _| match status {
                         ThreadStatus::Starting => activity.session_starting(activity_id),
                         ThreadStatus::Working { .. } => activity.session_working(activity_id),
+                        ThreadStatus::Idle if turn_failed => {
+                            activity.session_turn_failed(activity_id)
+                        }
                         ThreadStatus::Idle => activity.session_idle(activity_id),
                         ThreadStatus::NeedsApproval => activity.session_needs_approval(activity_id),
                         ThreadStatus::Failed(_) => activity.session_failed(activity_id),
@@ -4802,6 +4865,7 @@ impl AgentsWindow {
                     });
                     this.read_checkout(id, Duration::ZERO, cx);
                 }
+                this.follow_turn(id, cx);
                 if this.active_session == Some(id) {
                     this.visit_watched_session(window, cx);
                 }
@@ -4847,6 +4911,7 @@ impl AgentsWindow {
             // is compared before anything else is redrawn.
             cx.observe(&thread, {
                 let mut changed_files = thread.read(cx).changed_file_count();
+                let mut has_loaded_changes = false;
                 move |this, thread, cx| {
                     if let Some(id) = this.session_of(&thread) {
                         this.sync_changed_session(id, cx);
@@ -4856,8 +4921,14 @@ impl AgentsWindow {
                     if changed_files != previous {
                         cx.notify();
                     }
-                    if changed_files > previous
-                        && !thread.read(cx).status.is_running()
+                    let status = &thread.read(cx).status;
+                    has_loaded_changes |= changed_files > previous;
+                    if matches!(status, ThreadStatus::Working { .. }) {
+                        // The end of the turn asks for all of its changes.
+                        has_loaded_changes = false;
+                    }
+                    if !status.is_running()
+                        && std::mem::take(&mut has_loaded_changes)
                         && let Some(id) = this.session_of(&thread)
                     {
                         this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
@@ -4900,9 +4971,13 @@ impl AgentsWindow {
                 model: None,
                 opened_session: None,
                 checkout_read: None,
+                checkout_read_is_queued: false,
+                git_work: Task::ready(()),
+                followed_turn: None,
                 _subscriptions: subscriptions,
             },
         );
+        self.follow_turn(id, cx);
         self.watch_usage_of_live_sessions(cx);
     }
 
@@ -4920,14 +4995,42 @@ impl AgentsWindow {
             }
             Some(_) | None => Duration::ZERO,
         };
+        let task = if wait.is_zero() {
+            self.queue_checkout_read(id, cx);
+            Task::ready(())
+        } else {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |this, cx| this.queue_checkout_read(id, cx))
+                    .ok();
+            })
+        };
+        if let Some(session) = self.session_mut(id) {
+            session.checkout_read = Some(CheckoutRead {
+                due: now + wait,
+                _task: task,
+            });
+        }
+    }
+
+    fn queue_checkout_read(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        if std::mem::replace(&mut session.checkout_read_is_queued, true) {
+            return;
+        }
         let directory = session.directory.clone();
         let thread = session.thread.downgrade();
         let fs = self.app_state.fs.clone();
         let git_binary = self.services.git_binary.clone();
-        let task = cx.spawn(async move |this, cx| {
-            if !wait.is_zero() {
-                cx.background_executor().timer(wait).await;
-            }
+        self.queue_git_work(id, cx, async move |this, cx| {
+            this.update(cx, |this, _| {
+                if let Some(session) = this.session_mut(id) {
+                    session.checkout_read_is_queued = false;
+                }
+            })
+            .ok();
             let Ok(files) = thread.read_with(cx, |thread, _| thread.uncommitted_files()) else {
                 return;
             };
@@ -4937,10 +5040,17 @@ impl AgentsWindow {
                 .collect::<Vec<_>>();
             match checked_out(fs.as_ref(), &directory, git_binary.as_deref(), &paths).await {
                 Ok(Some(checked_out)) => {
-                    let committed = files
-                        .into_iter()
-                        .filter(|file| checked_out.committed.contains(&file.path))
-                        .collect::<Vec<_>>();
+                    let committed = cx
+                        .background_spawn(async move {
+                            files
+                                .into_iter()
+                                .filter_map(|file| match checked_out.committed.get(&file.path)? {
+                                    worktree::Committed::Whole => Some(file),
+                                    worktree::Committed::Text(text) => file.committed_in(text),
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .await;
                     if !committed.is_empty() {
                         thread
                             .update(cx, |thread, cx| thread.note_committed(committed, cx))
@@ -4954,13 +5064,96 @@ impl AgentsWindow {
                     log::debug!("reading the checkout of {}: {error:#}", directory.display())
                 }
             }
+            let Ok(Some(check)) = thread.read_with(cx, |thread, _| thread.command_check()) else {
+                return;
+            };
+            let found = cx
+                .background_spawn({
+                    let directory = directory.clone();
+                    async move {
+                        check
+                            .run(fs.as_ref(), &directory, git_binary.as_deref())
+                            .await
+                    }
+                })
+                .await;
+            match found {
+                Ok(found) => {
+                    thread
+                        .update(cx, |thread, cx| thread.note_command_changes(found, cx))
+                        .ok();
+                }
+                Err(error) => log::warn!(
+                    "looking for what commands changed in {}: {error:#}",
+                    directory.display()
+                ),
+            }
         });
-        if let Some(session) = self.session_mut(id) {
-            session.checkout_read = Some(CheckoutRead {
-                due: now + wait,
-                _task: task,
-            });
+    }
+
+    /// Runs `work` after the Git calls that the session already waits for, never beside them.
+    fn queue_git_work(
+        &mut self,
+        id: ThreadId,
+        cx: &mut Context<Self>,
+        work: impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncApp) + 'static,
+    ) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        let previous = std::mem::replace(&mut session.git_work, Task::ready(()));
+        session.git_work = cx.spawn(async move |this, cx| {
+            previous.await;
+            work(this, cx).await;
+        });
+    }
+
+    /// Reads the checkout when a turn has ended, and remembers how it is when one starts.
+    fn follow_turn(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        let turn = session.thread.read(cx).turn_started();
+        let previous = std::mem::replace(&mut session.followed_turn, turn);
+        if previous == turn {
+            return;
         }
+        if previous.is_some() {
+            self.read_checkout(id, Duration::ZERO, cx);
+        }
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        let Some(turn) = session.thread.read(cx).turn_to_compare() else {
+            return;
+        };
+        let directory = session.directory.clone();
+        let thread = session.thread.downgrade();
+        let fs = self.app_state.fs.clone();
+        let git_binary = self.services.git_binary.clone();
+        self.queue_git_work(id, cx, async move |_, cx| {
+            let start = cx
+                .background_spawn({
+                    let directory = directory.clone();
+                    async move {
+                        turn.read_checkout(fs.as_ref(), &directory, git_binary.as_deref())
+                            .await
+                    }
+                })
+                .await;
+            match start {
+                Ok(Some(start)) => {
+                    thread
+                        .update(cx, |thread, _| thread.remember_turn_start(start))
+                        .ok();
+                }
+                Ok(None) => {}
+                Err(error) => log::warn!(
+                    "looking for changes in {} before a turn: {error:#}",
+                    directory.display()
+                ),
+            }
+        });
     }
 
     fn set_branch(&mut self, id: ThreadId, branch: Option<SharedString>, cx: &mut Context<Self>) {
@@ -5476,13 +5669,6 @@ impl AgentsWindow {
 
     fn render_session_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.active_session?;
-        let has_problem = self
-            .session_load
-            .as_ref()
-            .is_some_and(|load| load.problem.is_some());
-        if self.active_session().is_none() && has_problem {
-            return Some(Self::render_close_session_button(cx).into_any_element());
-        }
         // While a session is read, the buttons look as they did, but do nothing: what is on screen
         // is another session.
         let session = self.content_session();
@@ -6103,39 +6289,6 @@ impl AgentsWindow {
                 cx.listener(|this, _, window, cx| this.close_session(&CloseSession, window, cx)),
             )
     }
-
-    /// A stored session whose agent does not run yet, or could not be started.
-    fn render_unloaded_session(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let problem = self
-            .session_load
-            .as_ref()
-            .and_then(|load| load.problem.clone())
-            .map(|problem| {
-                v_flex()
-                    .debug_selector(|| "agents-session-problem".into())
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .p_6()
-                    .gap_3()
-                    .child(
-                        div()
-                            .max_w(rems(32.))
-                            .text_center()
-                            .child(Label::new(problem).color(Color::Muted)),
-                    )
-                    .child(
-                        div().debug_selector(|| "retry-session-load".into()).child(
-                            Button::new("retry-session-load", "Try Again")
-                                .style(ButtonStyle::Outlined)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.retry_session(&RetrySession, window, cx)
-                                })),
-                        ),
-                    )
-            });
-        v_flex().size_full().children(problem)
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -6189,7 +6342,7 @@ async fn local_branch(
 
 struct CheckedOut {
     branch: Option<SharedString>,
-    committed: HashSet<PathBuf>,
+    committed: HashMap<PathBuf, worktree::Committed>,
 }
 
 async fn checked_out(
@@ -6202,9 +6355,9 @@ async fn checked_out(
         return Ok(None);
     };
     let committed = if changed_paths.is_empty() {
-        HashSet::default()
+        HashMap::default()
     } else {
-        worktree::committed_paths(fs, &repository, changed_paths).await?
+        worktree::committed_files(fs, &repository, changed_paths).await?
     };
     let work_directory = fs.canonicalize(&repository.work_directory).await?;
     Ok(worktree::list_worktrees(repository.repository.as_ref())
@@ -6306,7 +6459,7 @@ impl AgentsWindow {
     /// The active session, or the page that starts one.
     fn render_content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let content = self.render_content_on_screen(window, cx);
-        if self.content_held().is_none() {
+        if self.held_content.is_none() {
             return content;
         }
         // The title is that of the session being read, so nothing may be sent to or answered in
@@ -6342,7 +6495,8 @@ impl AgentsWindow {
             .active_session
             .is_some_and(|id| self.store.read(cx).entry(id).is_some());
         if is_stored && self.content_on_screen().is_none() {
-            let page = self.render_unloaded_session(cx).into_any_element();
+            // Its conversation is still being read.
+            let page = v_flex().size_full().into_any_element();
             return ui::island(page, cx).into_any_element();
         }
         let start_page = self.render_composer(cx).into_any_element();
@@ -6722,6 +6876,8 @@ pub mod bench_support;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod command_changes_tests;
 #[cfg(test)]
 mod flicker_tests;
 #[cfg(test)]

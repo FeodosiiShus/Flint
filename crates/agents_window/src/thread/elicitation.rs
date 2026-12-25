@@ -389,6 +389,15 @@ fn format_number(number: f64) -> String {
     }
 }
 
+/// The question that Codex's note field adds to or answers instead.
+fn codex_note_question(property: &Value) -> Option<&str> {
+    let meta = property.get("_meta")?.get("codex")?;
+    if meta.get("role")?.as_str()? != "user_note" {
+        return None;
+    }
+    meta.get("questionId")?.as_str()
+}
+
 fn parse_fields(schema: &Value) -> Result<Vec<ElicitationField>, String> {
     let properties = schema
         .get("properties")
@@ -472,6 +481,7 @@ fn parse_fields(schema: &Value) -> Result<Vec<ElicitationField>, String> {
                 .and_then(|meta| meta.get(CUSTOM_ANSWER_META))
                 .and_then(|answer| answer.get("questionId"))
                 .and_then(Value::as_str)
+                .or_else(|| codex_note_question(property))
                 .or_else(|| key.strip_suffix(OTHER_SUFFIX))
                 .or_else(|| key.strip_suffix(CUSTOM_ANSWER_SUFFIX))
                 .filter(|_| matches!(input, FieldInput::Text { .. }))
@@ -2704,5 +2714,40 @@ mod tests {
         );
         assert_eq!(parsed.fields()[0].other_key.as_deref(), Some("pick__other"));
         assert_eq!(parsed.fields()[2].title.as_ref(), "Loose");
+    }
+
+    #[test]
+    fn codexs_note_answers_its_question_instead_of_or_beside_a_choice() {
+        let params = json!({
+            "toolCallId": "exec-1",
+            "mode": "form",
+            "message": "Codex needs your input to continue.",
+            "requestedSchema": {"type": "object", "properties": {
+                "color": {"title": "Which color?", "type": "string",
+                    "_meta": {"codex": {"isOther": true, "isSecret": false}},
+                    "oneOf": [
+                        {"const": "Red", "title": "Red"},
+                        {"const": "None of the above", "title": "None of the above"}
+                    ]},
+                "color_note": {"type": "string", "title": "Additional answer or note",
+                    "_meta": {"codex": {"questionId": "color", "role": "user_note",
+                        "isSecret": false}}}
+            }, "required": ["color"]}
+        });
+        let form = Elicitation::parse(json!("r1"), &params).unwrap();
+        let fields = form.fields();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].other_key.as_deref(), Some("color_note"));
+        let note_alone = form
+            .content(&[FieldValue::Choice(None)], &["Blue".into()])
+            .unwrap();
+        assert_eq!(Value::Object(note_alone), json!({"color_note": "Blue"}));
+        let both = form
+            .content(&[FieldValue::Choice(Some("Red".into()))], &["dark".into()])
+            .unwrap();
+        assert_eq!(
+            Value::Object(both),
+            json!({"color": "Red", "color_note": "dark"})
+        );
     }
 }

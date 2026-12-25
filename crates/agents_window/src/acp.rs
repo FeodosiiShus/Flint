@@ -36,6 +36,12 @@ use util::ResultExt as _;
 /// The code of the error for something the agent does not have, such as a deleted session.
 pub(crate) const RESOURCE_NOT_FOUND: i64 = -32002;
 
+pub(crate) fn is_resource_not_found(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<RpcError>()
+        .is_some_and(|error| error.code == RESOURCE_NOT_FOUND)
+}
+
 /// How many lines of the agent's stderr are kept to explain why it stopped.
 const STDERR_LINES_KEPT: usize = 40;
 
@@ -606,6 +612,7 @@ fn error_message(error: &Value) -> String {
         Some(details) => format!("{message}: {details}"),
         None => message.to_string(),
     };
+    let message = crate::thread::printed(&message).unwrap_or(message);
     if is_kiro_signed_out(error) {
         format!("Authentication required: {message}")
     } else {
@@ -861,7 +868,14 @@ impl AgentLauncher for ProcessLauncher {
             std::process::Stdio::piped(),
             std::process::Stdio::piped(),
         )
-        .with_context(|| format!("starting {}", command.program.display()))?;
+        .map_err(|error| {
+            // The system reports a missing folder as if the program was missing.
+            if directory.is_dir() {
+                error.context(format!("starting {}", command.program.display()))
+            } else {
+                anyhow!(crate::thread::folder_is_gone(directory))
+            }
+        })?;
         let stdin = child.stdin.take().context("the agent has no stdin")?;
         let stdout = child.stdout.take().context("the agent has no stdout")?;
         let stderr_pipe = child.stderr.take().context("the agent has no stderr")?;

@@ -225,7 +225,7 @@ pub(super) fn message_speed_label(speed: MessageSpeed) -> Option<String> {
     } else {
         live_rate_label(rate)
     };
-    Some(format!("{rate} · {:.1}s", speed.generating.as_secs_f64()))
+    Some(format!("{rate} · {}", exact_duration(speed.generating)))
 }
 
 /// Token counts the way omp prints them: `70`, `3.1K`, `18K`, `1.2M`.
@@ -289,7 +289,7 @@ pub(crate) fn subagent_stats(subagent: &Subagent) -> String {
 /// One turn, like omp's line under it: `18.8s · ↓18K ↑70 · 18K cached ·
 /// 21.4 tok/s · $0.21`.
 pub(crate) fn turn_summary(stats: &TurnStats) -> String {
-    let mut parts = vec![format!("{:.1}s", stats.duration.as_secs_f64())];
+    let mut parts = vec![exact_duration(stats.duration)];
     if let (Some(input), Some(output)) = (stats.input_tokens, stats.output_tokens) {
         parts.push(format!(
             "↓{} ↑{}",
@@ -335,6 +335,15 @@ pub(crate) fn subagent_model_line(subagent: &Subagent) -> Option<String> {
         parts.push("fallback".to_string());
     }
     Some(parts.join(" · "))
+}
+
+/// [`format_duration`] with tenths of a second while they say something.
+fn exact_duration(duration: Duration) -> String {
+    if duration < Duration::from_secs(60) {
+        format!("{:.1}s", duration.as_secs_f64())
+    } else {
+        format_duration(duration)
+    }
 }
 
 pub(super) fn format_duration(duration: Duration) -> String {
