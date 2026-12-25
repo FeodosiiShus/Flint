@@ -2555,12 +2555,7 @@ async fn test_removing_a_folder_removes_the_repositories_in_it(cx: &mut TestAppC
             tree.entries(true, 0)
                 .map(|entry| entry.path.as_ref())
                 .collect::<Vec<_>>(),
-            [
-                rel_path(""),
-                rel_path(".git"),
-                rel_path("src"),
-                rel_path("src/main.rs"),
-            ]
+            [rel_path(""), rel_path("src"), rel_path("src/main.rs")]
         );
         assert_eq!(tree.as_local().unwrap().repositories().len(), 1);
     });
