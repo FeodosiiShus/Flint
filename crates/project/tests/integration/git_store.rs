@@ -1419,6 +1419,63 @@ mod git_traversal {
         );
     }
 
+    #[gpui::test]
+    async fn test_git_traversal_inside_a_subfolder_of_a_repo(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/repo"),
+            json!({
+                ".git": {},
+                "a.txt": "outside of the project",
+                "packages": {
+                    "app": {
+                        "a.txt": "",
+                        "b.txt": "",
+                        "vendor": { ".git": {}, "a.txt": "", "b.txt": "" },
+                        "vendored.txt": "",
+                    },
+                },
+            }),
+        )
+        .await;
+        fs.set_status_for_repo(
+            Path::new(path!("/repo/.git")),
+            &[
+                ("a.txt", CONFLICT),
+                ("packages/app/b.txt", StatusCode::Modified.index()),
+                ("packages/app/vendored.txt", StatusCode::Added.index()),
+            ],
+        );
+        fs.set_status_for_repo(
+            Path::new(path!("/repo/packages/app/vendor/.git")),
+            &[("a.txt", StatusCode::Added.index())],
+        );
+
+        let project = Project::test(fs, [path!("/repo/packages/app").as_ref()], cx).await;
+        cx.executor().run_until_parked();
+
+        let (repo_snapshots, worktree_snapshot) = project.read_with(cx, |project, cx| {
+            (
+                project.git_store().read(cx).repo_snapshots(cx),
+                project.worktrees(cx).next().unwrap().read(cx).snapshot(),
+            )
+        });
+        check_git_statuses(
+            &repo_snapshots,
+            &worktree_snapshot,
+            &[
+                ("", MODIFIED + ADDED),
+                ("a.txt", GitSummary::UNCHANGED),
+                ("b.txt", MODIFIED),
+                ("vendor", ADDED),
+                ("vendor/a.txt", ADDED),
+                ("vendor/b.txt", GitSummary::UNCHANGED),
+                ("vendored.txt", ADDED),
+            ],
+        );
+    }
+
     #[track_caller]
     fn check_git_statuses(
         repo_snapshots: &HashMap<RepositoryId, RepositorySnapshot>,

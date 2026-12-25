@@ -8,8 +8,8 @@ pub use crate::{
     diagnostic_set::DiagnosticSet, proto,
 };
 use crate::{
-    DebuggerTextObject, LanguageScope, ModelineSettings, Outline, OutlineConfig, PLAIN_TEXT,
-    TextObject, TreeSitterOptions,
+    DebuggerTextObject, IndentConfig, LanguageScope, ModelineSettings, Outline, OutlineConfig,
+    PLAIN_TEXT, TextObject, TreeSitterOptions,
     diagnostic_set::{DiagnosticEntry, DiagnosticEntryRef, DiagnosticGroup},
     language_settings::{AutoIndentMode, LanguageSettings},
     outline::OutlineItem,
@@ -28,7 +28,7 @@ use clock::Lamport;
 pub use clock::ReplicaId;
 use collections::{HashMap, hash_map::Entry};
 use encoding_rs::Encoding;
-use file_content::{ByteContent, decode_byte_header};
+use file_content::{ByteContent, DecodedText, decode_byte_header, decode_text};
 use fs::{ContentDigest, MTime};
 use futures::{FutureExt as _, channel::oneshot, future::Shared};
 use futures_lite::future::yield_now;
@@ -98,6 +98,10 @@ impl Capability {
 
 pub type BufferRow = u32;
 
+/// The indentation of a new line depends on the syntax tree. Waiting a little longer for it than
+/// for other edits spares a frame in which the cursor is at the wrong column.
+const NEW_LINE_PARSE_TIMEOUT: Duration = Duration::from_millis(8);
+
 struct Reparse {
     parse_task: Shared<Task<SyntaxSnapshot>>,
     language: Arc<Language>,
@@ -158,7 +162,15 @@ pub struct Buffer {
     tree_sitter_data: Arc<TreeSitterData>,
     encoding: &'static Encoding,
     has_bom: bool,
-    reload_with_encoding_txns: HashMap<TransactionId, (&'static Encoding, bool)>,
+    reload_with_encoding_txns: HashMap<TransactionId, EncodingChange>,
+}
+
+/// What undoing a reload that changed the encoding restores.
+struct EncodingChange {
+    encoding: &'static Encoding,
+    has_bom: bool,
+    /// Whether the same bytes were read in another encoding, rather than other bytes.
+    is_same_file: bool,
 }
 
 #[derive(Debug)]
@@ -989,6 +1001,71 @@ pub enum AutoIndentExclusion {
     FollowingLine,
 }
 
+struct CurrentText {
+    rope: Rope,
+    encoding: &'static Encoding,
+    has_bom: bool,
+}
+
+/// Decodes a file that is reloaded: in `forced_encoding`, else in the current encoding, unless the
+/// program that changed the file wrote it in another one.
+fn decode_changed_file(
+    bytes: Vec<u8>,
+    current: &CurrentText,
+    forced_encoding: Option<&'static Encoding>,
+) -> Result<DecodedText> {
+    let (bom_encoding, byte_content) = decode_byte_header(&bytes);
+    anyhow::ensure!(
+        byte_content != ByteContent::Binary,
+        "Binary files are not supported"
+    );
+
+    let is_utf_16 =
+        |encoding| encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE;
+    if let Some(encoding) = forced_encoding
+        && encoding != encoding_rs::UTF_8
+        && !is_utf_16(encoding)
+    {
+        let (text, _) = encoding.decode_without_bom_handling(&bytes);
+        return Ok(DecodedText {
+            text: text.into_owned(),
+            encoding,
+            has_bom: false,
+        });
+    }
+
+    let target_encoding = forced_encoding.unwrap_or(current.encoding);
+    let (text, encoding, had_errors) = target_encoding.decode(&bytes);
+    let has_bom = bom_encoding == Some(encoding);
+    if forced_encoding.is_none() && !has_bom && !bytes.is_empty() {
+        let is_probably_utf_8 = || {
+            std::str::from_utf8(&bytes).is_ok_and(|text| {
+                if is_utf_16(encoding) {
+                    !text.contains(|character: char| {
+                        character.is_control() && !character.is_ascii_whitespace()
+                    })
+                } else {
+                    encoding != encoding_rs::UTF_8 && !text.is_ascii()
+                }
+            })
+        };
+        let could_read_before = || {
+            !current
+                .rope
+                .chars()
+                .any(|character| character == char::REPLACEMENT_CHARACTER)
+        };
+        if current.has_bom || is_probably_utf_8() || (had_errors && could_read_before()) {
+            return decode_text(bytes);
+        }
+    }
+    Ok(DecodedText {
+        text: text.into_owned(),
+        encoding,
+        has_bom,
+    })
+}
+
 impl Buffer {
     /// Create a new buffer with the given base text.
     pub fn local<T: Into<String>>(base_text: T, cx: &mut Context<Self>) -> Self {
@@ -1719,55 +1796,36 @@ impl Buffer {
         let prev_version = self.text.version();
 
         self.reload_task = Some(cx.spawn(async move |this, cx| {
-            let Some((new_mtime, load_bytes_task, current_encoding)) =
-                this.update(cx, |this, cx| {
-                    let file = this.file.as_ref()?.as_local()?;
-                    Some((
-                        file.disk_state().mtime(),
-                        file.load_bytes(cx),
-                        this.encoding,
-                    ))
-                })?
+            let Some((new_mtime, load_bytes_task, current)) = this.update(cx, |this, cx| {
+                let file = this.file.as_ref()?.as_local()?;
+                Some((
+                    file.disk_state().mtime(),
+                    file.load_bytes(cx),
+                    CurrentText {
+                        rope: this.as_rope().clone(),
+                        encoding: this.encoding,
+                        has_bom: this.has_bom,
+                    },
+                ))
+            })?
             else {
                 return Ok(());
             };
 
-            let target_encoding = force_encoding.unwrap_or(current_encoding);
-
             let bytes = load_bytes_task.await?;
-            let (bytes, digest) = cx
+            let (decoded, digest) = cx
                 .background_spawn(futures::future::lazy(move |_| {
                     let digest = ContentDigest::of_bytes(&bytes);
-                    (bytes, digest)
+                    let decoded = decode_changed_file(bytes, &current, force_encoding)?;
+                    anyhow::Ok((decoded, digest))
                 }))
-                .await;
+                .await?;
 
-            anyhow::ensure!(
-                decode_byte_header(&bytes).1 != ByteContent::Binary,
-                "Binary files are not supported"
-            );
-
-            let is_unicode = target_encoding == encoding_rs::UTF_8
-                || target_encoding == encoding_rs::UTF_16LE
-                || target_encoding == encoding_rs::UTF_16BE;
-
-            let (new_text, has_bom, encoding_used) = if force_encoding.is_some() && !is_unicode {
-                let (cow, _had_errors) = target_encoding.decode_without_bom_handling(&bytes);
-                (cow.into_owned(), false, target_encoding)
-            } else {
-                let (cow, used_enc, _had_errors) = target_encoding.decode(&bytes);
-
-                let actual_has_bom = if used_enc == encoding_rs::UTF_8 {
-                    bytes.starts_with(&[0xEF, 0xBB, 0xBF])
-                } else if used_enc == encoding_rs::UTF_16LE {
-                    bytes.starts_with(&[0xFF, 0xFE])
-                } else if used_enc == encoding_rs::UTF_16BE {
-                    bytes.starts_with(&[0xFE, 0xFF])
-                } else {
-                    false
-                };
-                (cow.into_owned(), actual_has_bom, used_enc)
-            };
+            let DecodedText {
+                text: new_text,
+                encoding: encoding_used,
+                has_bom,
+            } = decoded;
 
             let diff = this.update(cx, |this, cx| this.diff(new_text, cx))?.await;
             this.update(cx, |this, cx| {
@@ -1781,8 +1839,14 @@ impl Buffer {
                     let transaction = this.finalize_last_transaction().cloned();
                     if let Some(ref txn) = transaction {
                         if old_encoding != encoding_used || old_has_bom != has_bom {
-                            this.reload_with_encoding_txns
-                                .insert(txn.id, (old_encoding, old_has_bom));
+                            this.reload_with_encoding_txns.insert(
+                                txn.id,
+                                EncodingChange {
+                                    encoding: old_encoding,
+                                    has_bom: old_has_bom,
+                                    is_same_file: this.saved_digest == Some(digest),
+                                },
+                            );
                         }
                     }
                     tx.send(transaction).ok();
@@ -1998,7 +2062,13 @@ impl Buffer {
         drop(syntax_map);
 
         self.parse_status.0.send(ParseStatus::Parsing).unwrap();
-        if may_block && let Some(sync_parse_timeout) = self.sync_parse_timeout {
+        let sync_parse_timeout = if self.is_new_line_waiting_for_indentation() {
+            self.sync_parse_timeout
+                .map(|timeout| timeout.max(NEW_LINE_PARSE_TIMEOUT))
+        } else {
+            self.sync_parse_timeout
+        };
+        if may_block && let Some(sync_parse_timeout) = sync_parse_timeout {
             if let Ok(()) = syntax_snapshot.reparse_with_timeout(
                 &text,
                 language_registry.clone(),
@@ -2044,6 +2114,13 @@ impl Buffer {
         });
     }
 
+    fn is_new_line_waiting_for_indentation(&self) -> bool {
+        self.autoindent_requests
+            .iter()
+            .flat_map(|request| &request.entries)
+            .any(|entry| entry.old_row.is_none())
+    }
+
     fn apply_reparse(&mut self, new_syntax_map: SyntaxSnapshot, cx: &mut Context<Self>) {
         let Some(reparse) = self.reparse.take() else {
             return;
@@ -2059,6 +2136,11 @@ impl Buffer {
                     registry.version() != new_syntax_map.language_registry_version()
                 })
         };
+        // Layers of the previous language would stay next to the ones of the current language.
+        if self.language.is_some() && grammar_changed() {
+            self.reparse(cx, false);
+            return;
+        }
         let parse_again = self.version.changed_since(&reparse.parsed_version)
             || language_registry_changed()
             || grammar_changed();
@@ -3542,10 +3624,10 @@ impl Buffer {
 
     fn restore_encoding_for_transaction(&mut self, transaction_id: TransactionId, was_dirty: bool) {
         if let Entry::Occupied(mut entry) = self.reload_with_encoding_txns.entry(transaction_id) {
-            let (old_encoding, old_has_bom) = entry.insert((self.encoding, self.has_bom));
-            self.encoding = old_encoding;
-            self.has_bom = old_has_bom;
-            if !was_dirty {
+            let change = entry.get_mut();
+            mem::swap(&mut self.encoding, &mut change.encoding);
+            mem::swap(&mut self.has_bom, &mut change.has_bom);
+            if !was_dirty && change.is_same_file {
                 self.saved_version = self.version.clone();
                 self.has_unsaved_edits
                     .set((self.saved_version.clone(), false));
@@ -3968,45 +4050,65 @@ impl BufferSnapshot {
         let mut indent_ranges = Vec::<Range<Point>>::new();
         let mut start_positions = Vec::<StartPosition>::new();
         let mut outdent_positions = Vec::<Point>::new();
-        while let Some(mat) = matches.peek() {
-            let mut start: Option<Point> = None;
-            let mut end: Option<Point> = None;
+        let mut collect_indents =
+            |language: &Arc<Language>,
+             config: &IndentConfig,
+             captures: &[tree_sitter::QueryCapture]| {
+                let mut start: Option<Point> = None;
+                let mut end: Option<Point> = None;
 
-            let config = indent_configs[mat.grammar_index];
-            for capture in mat.captures {
-                if capture.index == config.indent_capture_ix {
-                    start.get_or_insert(Point::from_ts_point(capture.node.start_position()));
-                    end.get_or_insert(Point::from_ts_point(capture.node.end_position()));
-                } else if Some(capture.index) == config.start_capture_ix {
-                    start = Some(Point::from_ts_point(capture.node.end_position()));
-                } else if Some(capture.index) == config.end_capture_ix {
-                    end = Some(Point::from_ts_point(capture.node.start_position()));
-                } else if Some(capture.index) == config.outdent_capture_ix {
-                    outdent_positions.push(Point::from_ts_point(capture.node.start_position()));
-                } else if let Some(suffix) = config.suffixed_start_captures.get(&capture.index) {
-                    start_positions.push(StartPosition {
-                        start: Point::from_ts_point(capture.node.start_position()),
-                        suffix: suffix.clone(),
-                        language: mat.language.clone(),
-                    });
-                }
-            }
-
-            matches.advance();
-            if let Some((start, end)) = start.zip(end) {
-                if start.row == end.row {
-                    continue;
-                }
-                let range = start..end;
-                match indent_ranges.binary_search_by_key(&range.start, |r| r.start) {
-                    Err(ix) => indent_ranges.insert(ix, range),
-                    Ok(ix) => {
-                        let prev_range = &mut indent_ranges[ix];
-                        prev_range.end = prev_range.end.max(range.end);
+                for capture in captures {
+                    if capture.index == config.indent_capture_ix {
+                        start.get_or_insert(Point::from_ts_point(capture.node.start_position()));
+                        end.get_or_insert(Point::from_ts_point(capture.node.end_position()));
+                    } else if Some(capture.index) == config.start_capture_ix {
+                        start = Some(Point::from_ts_point(capture.node.end_position()));
+                    } else if Some(capture.index) == config.end_capture_ix {
+                        end = Some(Point::from_ts_point(capture.node.start_position()));
+                    } else if Some(capture.index) == config.outdent_capture_ix {
+                        outdent_positions.push(Point::from_ts_point(capture.node.start_position()));
+                    } else if let Some(suffix) = config.suffixed_start_captures.get(&capture.index)
+                    {
+                        start_positions.push(StartPosition {
+                            start: Point::from_ts_point(capture.node.start_position()),
+                            suffix: suffix.clone(),
+                            language: language.clone(),
+                        });
                     }
                 }
-            }
+
+                if let Some((start, end)) = start.zip(end) {
+                    if start.row == end.row {
+                        return;
+                    }
+                    let range = start..end;
+                    match indent_ranges.binary_search_by_key(&range.start, |r| r.start) {
+                        Err(ix) => indent_ranges.insert(ix, range),
+                        Ok(ix) => {
+                            let prev_range = &mut indent_ranges[ix];
+                            prev_range.end = prev_range.end.max(range.end);
+                        }
+                    }
+                }
+            };
+        while let Some(mat) = matches.peek() {
+            collect_indents(
+                &mat.language,
+                indent_configs[mat.grammar_index],
+                mat.captures,
+            );
+            matches.advance();
         }
+        self.syntax.for_each_long_node_match(
+            range.clone(),
+            &self.text,
+            |grammar| Some(&grammar.indents_config.as_ref()?.query),
+            |language, grammar, captures| {
+                if let Some(config) = &grammar.indents_config {
+                    collect_indents(language, config, captures);
+                }
+            },
+        );
 
         let mut error_ranges = Vec::<Range<Point>>::new();
         let mut matches = self

@@ -2886,6 +2886,65 @@ async fn test_a_batch_of_events_notices_added_and_removed_nested_repositories(
 }
 
 #[gpui::test]
+async fn test_removing_a_folder_removes_the_repositories_in_it(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree("/root", json!({ ".git": {}, "src": { "main.rs": "" } }))
+        .await;
+    // Folders are scanned level by level, so the order of the paths is not that of the ids.
+    for index in 0..20 {
+        fs.insert_tree(
+            format!("/root/vendor/{index:02}"),
+            json!({ ".git": {}, "src": { "deep": { "lib.rs": "" } }, "z.rs": "" }),
+        )
+        .await;
+    }
+    let tree = Worktree::local(
+        Path::new("/root"),
+        true,
+        fs.clone(),
+        Default::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    cx.read(|cx| tree.read(cx).as_local().unwrap().scan_complete())
+        .await;
+    cx.run_until_parked();
+    tree.read_with(cx, |tree, _| {
+        assert_eq!(tree.as_local().unwrap().repositories().len(), 21);
+        let ids = tree
+            .entries(true, 0)
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>();
+        assert!(!ids.is_sorted(), "the ids must be out of order: {ids:?}");
+    });
+
+    fs.remove_dir(
+        Path::new("/root/vendor"),
+        RemoveOptions {
+            recursive: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    cx.run_until_parked();
+
+    tree.read_with(cx, |tree, _| {
+        assert_eq!(
+            tree.entries(true, 0)
+                .map(|entry| entry.path.as_ref())
+                .collect::<Vec<_>>(),
+            [rel_path(""), rel_path("src"), rel_path("src/main.rs")]
+        );
+        assert_eq!(tree.as_local().unwrap().repositories().len(), 1);
+    });
+}
+
+#[gpui::test]
 async fn test_dirs_no_longer_ignored(cx: &mut TestAppContext) {
     init_test(cx);
     stop_excluding_node_modules(cx);

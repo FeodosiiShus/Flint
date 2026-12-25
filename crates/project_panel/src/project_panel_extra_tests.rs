@@ -6,8 +6,10 @@ use gpui::{TestAppContext, VisualTestContext};
 use project::{Entry, EntryKind, FakeFs, GitEntry, Project, ProjectEntryId};
 use serde_json::{Value, json};
 use settings::{ProjectPanelSortMode, ProjectPanelSortOrder, SettingsStore};
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use util::path;
 use util::rel_path::{RelPath, rel_path};
 use workspace::MultiWorkspace;
@@ -1382,6 +1384,304 @@ fn simple_tree() -> Value {
         },
         "f.txt": ""
     })
+}
+
+fn shown_paths(panel: &Entity<ProjectPanel>, cx: &mut VisualTestContext) -> Vec<String> {
+    panel.read_with(cx, |panel, _| {
+        panel.state.visible_entries[0]
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_unix_str().to_string())
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn writing_to_existing_files_does_not_build_the_tree_again(cx: &mut TestAppContext) {
+    let (panel, fs, cx) = open_panel_with_tree(simple_tree(), cx).await;
+    let built_tree = |panel: &Entity<ProjectPanel>, cx: &mut VisualTestContext| {
+        panel.read_with(cx, |panel, _| {
+            assert!(!panel.update_visible_entries_task.is_running);
+            panel.state.visible_entries[0].entries.as_ptr()
+        })
+    };
+    let tree_before = built_tree(&panel, cx);
+
+    for (path, content) in [
+        (path!("/root/a.txt"), "shown"),
+        (path!("/root/b/c.txt"), "in a collapsed folder"),
+    ] {
+        // `insert_file` would put another file in its place.
+        fs.write(path.as_ref(), content.as_bytes()).await.unwrap();
+    }
+    cx.run_until_parked();
+    assert_eq!(built_tree(&panel, cx), tree_before);
+
+    fs.insert_file(path!("/root/new.txt"), Vec::new()).await;
+    cx.run_until_parked();
+    assert_eq!(
+        shown_paths(&panel, cx),
+        ["", "b", "d", "a.txt", "f.txt", "new.txt"]
+    );
+}
+
+#[gpui::test]
+async fn files_that_stop_being_ignored_appear_in_the_tree(cx: &mut TestAppContext) {
+    let (panel, fs, cx) = open_panel_with_tree(
+        json!({ ".git": {}, ".gitignore": "", "a.log": "", "b.txt": "" }),
+        cx,
+    )
+    .await;
+    cx.update(|_, cx| {
+        let settings = *ProjectPanelSettings::get_global(cx);
+        ProjectPanelSettings::override_global(
+            ProjectPanelSettings {
+                hide_gitignore: true,
+                ..settings
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    for (gitignore, is_shown) in [("*.log", false), ("", true), ("*.log", false)] {
+        fs.insert_file(path!("/root/.gitignore"), gitignore.into())
+            .await;
+        cx.run_until_parked();
+        let paths = shown_paths(&panel, cx);
+        assert_eq!(paths.iter().any(|path| path == "a.log"), is_shown);
+        assert!(paths.iter().any(|path| path == "b.txt"));
+    }
+}
+
+#[gpui::test]
+async fn a_new_file_draws_the_tree_once(cx: &mut TestAppContext) {
+    let (panel, fs, cx) = open_panel_with_tree(simple_tree(), cx).await;
+    let draws = Rc::new(Cell::new(0));
+    cx.update(|_, cx| {
+        let draws = draws.clone();
+        cx.observe(&panel, move |_, _| draws.set(draws.get() + 1))
+            .detach();
+    });
+
+    fs.insert_file(path!("/root/new.txt"), Vec::new()).await;
+    cx.run_until_parked();
+
+    assert!(shown_paths(&panel, cx).contains(&"new.txt".to_string()));
+    assert_eq!(draws.get(), 1);
+}
+
+/// Runs what is needed for the panel to start building its entries, but not the building.
+fn run_until_tree_is_being_built(panel: &Entity<ProjectPanel>, cx: &mut VisualTestContext) {
+    while !panel.read_with(cx, |panel, _| panel.update_visible_entries_task.is_running) {
+        assert!(cx.executor().tick(), "the tree was never built again");
+    }
+}
+
+#[gpui::test(iterations = 10)]
+async fn the_panel_reacts_while_the_tree_is_being_built(cx: &mut TestAppContext) {
+    let (panel, fs, cx) = open_panel_with_tree(simple_tree(), cx).await;
+    let draws = Rc::new(Cell::new(0));
+    cx.update(|_, cx| {
+        let draws = draws.clone();
+        cx.observe(&panel, move |_, _| draws.set(draws.get() + 1))
+            .detach();
+    });
+    let folder_id = panel.read_with(cx, |panel, _| {
+        panel.state.visible_entries[0]
+            .entries
+            .iter()
+            .find(|entry| entry.path.as_unix_str() == "b")
+            .unwrap()
+            .id
+    });
+
+    fs.insert_file(path!("/root/new_1.txt"), Vec::new()).await;
+    run_until_tree_is_being_built(&panel, cx);
+    draws.set(0);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.select_first(&SelectFirst, window, cx);
+        panel.select_next(&SelectNext, window, cx);
+    });
+    assert_eq!(selected_path(&panel, cx).as_deref(), Some("b"));
+    assert!(draws.get() > 0, "the selection is drawn at once");
+
+    draws.set(0);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.toggle_expanded(folder_id, window, cx);
+    });
+    assert!(draws.get() > 0, "the folder opens at once");
+    cx.run_until_parked();
+    let paths = shown_paths(&panel, cx);
+    for path in ["b/c.txt", "new_1.txt"] {
+        assert!(paths.iter().any(|shown| shown == path), "{path}: {paths:?}");
+    }
+    assert_eq!(selected_path(&panel, cx).as_deref(), Some("b"));
+
+    fs.insert_file(path!("/root/new_2.txt"), Vec::new()).await;
+    run_until_tree_is_being_built(&panel, cx);
+    draws.set(0);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.rename(&Rename, window, cx);
+    });
+    assert!(draws.get() > 0, "the name can be edited at once");
+    cx.run_until_parked();
+
+    fs.insert_file(path!("/root/new_3.txt"), Vec::new()).await;
+    run_until_tree_is_being_built(&panel, cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel
+            .filename_editor
+            .update(cx, |editor, cx| editor.set_text("d", window, cx));
+    });
+    cx.run_until_parked();
+    assert!(shown_paths(&panel, cx).contains(&"new_3.txt".to_string()));
+    panel.read_with(cx, |panel, _| {
+        let edit_state = panel.state.edit_state.as_ref().expect("still editing");
+        assert!(
+            matches!(edit_state.validation_state, ValidationState::Error(_)),
+            "the folder `d` exists already"
+        );
+    });
+}
+
+#[gpui::test(iterations = 10)]
+async fn the_tree_is_updated_while_files_change_without_a_pause(cx: &mut TestAppContext) {
+    let (panel, fs, cx) = open_panel_with_tree(simple_tree(), cx).await;
+    let (worktree_id, root_id, project) = panel.read_with(cx, |panel, _| {
+        let visible = &panel.state.visible_entries[0];
+        (
+            visible.worktree_id,
+            visible.entries[0].id,
+            panel.project.clone(),
+        )
+    });
+    fs.insert_file(path!("/root/new.txt"), Vec::new()).await;
+
+    let is_shown = (0..2_000).any(|_| {
+        project.update(cx, |_, cx| {
+            cx.emit(project::Event::WorktreeUpdatedEntries(
+                worktree_id,
+                Arc::new([(
+                    rel_path("").into(),
+                    root_id,
+                    project::PathChange::AddedOrUpdated,
+                )]),
+            ));
+        });
+        cx.executor().tick();
+        shown_paths(&panel, cx).contains(&"new.txt".to_string())
+    });
+    assert!(
+        is_shown,
+        "a change before the tree is built must not start it over"
+    );
+}
+
+/// Each file is replaced in a batch of events of its own, so that the tree can't be built again
+/// because of another one.
+#[gpui::test]
+async fn files_that_become_something_else_are_shown_as_such(cx: &mut TestAppContext) {
+    let (panel, fs, cx) = open_panel_with_tree(
+        json!({
+            ".git": {},
+            ".gitignore": "",
+            "folded": { "inner": { "x.txt": "" } },
+            "ignored.log": "",
+            "to_folder": "",
+            "to_link.txt": "",
+            "to_upper.txt": "",
+            "target.txt": "",
+        }),
+        cx,
+    )
+    .await;
+    cx.update(|_, cx| {
+        let settings = *ProjectPanelSettings::get_global(cx);
+        ProjectPanelSettings::override_global(
+            ProjectPanelSettings {
+                auto_fold_dirs: true,
+                ..settings
+            },
+            cx,
+        );
+    });
+    panel.update_in(cx, |panel, window, cx| {
+        panel.update_visible_entries(None, false, false, window, cx);
+    });
+    cx.run_until_parked();
+    let shown = |path: &str, cx: &mut VisualTestContext| {
+        panel.read_with(cx, |panel, _| {
+            panel.state.visible_entries[0]
+                .entries
+                .iter()
+                .find(|entry| entry.path.as_unix_str() == path)
+                .map(|entry| entry.entry.clone())
+        })
+    };
+    assert!(shown("folded/inner", cx).is_some());
+
+    fs.pause_events();
+    fs.remove_file(path!("/root/to_link.txt").as_ref(), Default::default())
+        .await
+        .unwrap();
+    fs.insert_symlink(
+        path!("/root/to_link.txt"),
+        PathBuf::from(path!("/root/target.txt")),
+    )
+    .await;
+    fs.unpause_events_and_flush();
+    cx.run_until_parked();
+    let link = shown("to_link.txt", cx).unwrap();
+    assert_eq!(
+        link.canonical_path.as_deref(),
+        Some(Path::new(path!("/root/target.txt")))
+    );
+
+    fs.pause_events();
+    fs.remove_file(path!("/root/to_folder").as_ref(), Default::default())
+        .await
+        .unwrap();
+    fs.create_dir(path!("/root/to_folder").as_ref())
+        .await
+        .unwrap();
+    fs.unpause_events_and_flush();
+    cx.run_until_parked();
+    assert!(shown("to_folder", cx).unwrap().is_dir());
+
+    fs.rename(
+        path!("/root/to_upper.txt").as_ref(),
+        path!("/root/TO_UPPER.txt").as_ref(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    cx.run_until_parked();
+    assert!(shown("to_upper.txt", cx).is_none());
+    assert!(shown("TO_UPPER.txt", cx).is_some());
+
+    assert!(!shown("ignored.log", cx).unwrap().is_ignored);
+    fs.insert_file(path!("/root/.gitignore"), "*.log".into())
+        .await;
+    cx.run_until_parked();
+    assert!(shown("ignored.log", cx).unwrap().is_ignored);
+
+    fs.pause_events();
+    fs.remove_dir(
+        path!("/root/folded/inner").as_ref(),
+        project::RemoveOptions {
+            recursive: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    fs.insert_file(path!("/root/folded/inner"), Vec::new())
+        .await;
+    fs.unpause_events_and_flush();
+    cx.run_until_parked();
+    assert!(shown("folded/inner", cx).is_none());
+    assert!(shown("folded", cx).unwrap().is_dir());
 }
 
 fn selected_path(panel: &Entity<ProjectPanel>, cx: &mut VisualTestContext) -> Option<String> {

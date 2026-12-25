@@ -32,8 +32,8 @@ pub mod workspace_error;
 mod workspace_settings;
 
 pub use agent_activity::*;
-pub use autosave::AutosaveTrigger;
 use autosave::IdleAutosave;
+pub use autosave::{AutosaveTrigger, shows_as_unsaved};
 pub use background_image::{
     ClearBackgroundImage, PICTURE_STRENGTH_UNDER_TEXT, SelectBackgroundImage,
     SelectEmptyFrameBackgroundImage, release_background_images_of, show_background_images_of,
@@ -1628,6 +1628,8 @@ pub struct Workspace {
     persisted_recent_navigation_history: Vec<PathBuf>,
     last_active_project_path: Option<ProjectPath>,
     restoring_workspace: bool,
+    /// Changed since the restored items were stored, but before the panes that show them were.
+    items_changed_while_restoring: Vec<Box<dyn SerializableItemHandle>>,
     background_image: background_image::BackgroundImageState,
 }
 
@@ -2096,6 +2098,7 @@ impl Workspace {
             persisted_recent_navigation_history: Vec::new(),
             last_active_project_path: None,
             restoring_workspace: false,
+            items_changed_while_restoring: Vec::new(),
             background_image: Default::default(),
         }
     }
@@ -4453,8 +4456,8 @@ impl Workspace {
         }
 
         if focus_center {
-            self.active_pane
-                .update(cx, |pane, cx| window.focus(&pane.focus_handle(cx), cx))
+            let focus_target = self.active_pane.read(cx).focus_target(cx);
+            window.focus(&focus_target, cx);
         }
 
         cx.notify();
@@ -4647,8 +4650,8 @@ impl Workspace {
                 });
 
                 if focus_center {
-                    self.active_pane
-                        .update(cx, |pane, cx| window.focus(&pane.focus_handle(cx), cx))
+                    let focus_target = self.active_pane.read(cx).focus_target(cx);
+                    window.focus(&focus_target, cx);
                 }
 
                 result_panel = panel;
@@ -4699,7 +4702,8 @@ impl Workspace {
             })
         }
         if focus_center {
-            cx.focus_self(window);
+            let focus_target = self.active_pane.read(cx).focus_target(cx);
+            window.focus(&focus_target, cx);
         }
     }
 
@@ -4758,8 +4762,8 @@ impl Workspace {
         }
 
         if focus_center {
-            self.active_pane
-                .update(cx, |pane, cx| window.focus(&pane.focus_handle(cx), cx))
+            let focus_target = self.active_pane.read(cx).focus_target(cx);
+            window.focus(&focus_target, cx);
         }
 
         if self.zoomed_position != dock_to_reveal {
@@ -6548,7 +6552,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let is_dirty = item.is_dirty(cx);
+        let is_dirty = shows_as_unsaved(item, cx);
         let item_id = item.item_id();
         let was_dirty = self.dirty_items.contains_key(&item_id);
         if is_dirty == was_dirty {
@@ -6814,26 +6818,7 @@ impl Workspace {
         self._serialize_workspace_task.take();
         self.bounds_save_task_queued.take();
 
-        let serializable_items = self
-            .panes
-            .iter()
-            .flat_map(|pane| pane.read(cx).items())
-            .filter_map(|item| item.to_serializable_item_handle(cx))
-            .fold(HashMap::default(), |mut items, item| {
-                items.entry(item.item_id()).or_insert(item);
-                items
-            });
-        let item_tasks = serializable_items
-            .into_values()
-            .filter_map(|item| {
-                let item_id = item.item_id();
-                let task = item.serialize(self, false, cx)?;
-                Some(async move {
-                    task.await
-                        .with_context(|| format!("flushing serialization of item {item_id:?}"))
-                })
-            })
-            .collect::<Vec<_>>();
+        let item_tasks = self.serialize_all_items(cx);
         let bounds_task = self.save_window_bounds(window, cx);
         let serialize_task = self.serialize_workspace_internal(window, cx);
         cx.background_spawn(async move {
@@ -6843,6 +6828,32 @@ impl Workspace {
                 result.log_err();
             }
         })
+    }
+
+    fn serialize_all_items(
+        &mut self,
+        cx: &mut App,
+    ) -> Vec<impl Future<Output = Result<()>> + Send + 'static + use<>> {
+        let serializable_items = self
+            .panes
+            .iter()
+            .flat_map(|pane| pane.read(cx).items())
+            .filter_map(|item| item.to_serializable_item_handle(cx))
+            .fold(HashMap::default(), |mut items, item| {
+                items.entry(item.item_id()).or_insert(item);
+                items
+            });
+        serializable_items
+            .into_values()
+            .filter_map(|item| {
+                let item_id = item.item_id();
+                let task = item.serialize(self, false, cx)?;
+                Some(async move {
+                    task.await
+                        .with_context(|| format!("flushing serialization of item {item_id:?}"))
+                })
+            })
+            .collect()
     }
 
     pub fn root_paths(&self, cx: &App) -> Vec<Arc<Path>> {
@@ -7083,9 +7094,13 @@ impl Workspace {
             // We use into_iter() here so that the references to the items are moved into
             // the tasks and not kept alive while we're sleeping.
             for (_, item) in unique_items.into_iter() {
-                if let Ok(Some(task)) =
-                    this.update(cx, |workspace, cx| item.serialize(workspace, false, cx))
-                {
+                if let Ok(Some(task)) = this.update(cx, |workspace, cx| {
+                    if workspace.restoring_workspace {
+                        workspace.items_changed_while_restoring.push(item);
+                        return None;
+                    }
+                    item.serialize(workspace, false, cx)
+                }) {
                     cx.background_spawn(async move { task.await.log_err() })
                         .detach();
                 }
@@ -7194,8 +7209,23 @@ impl Workspace {
                     });
                 }
 
-                workspace.restoring_workspace = false;
                 cx.notify();
+            })?;
+
+            // The loaded items have new IDs. The stored panes keep the old ones until everything
+            // is stored under the new ones, so that a crash in between loses nothing.
+            let stored_items = workspace.update(cx, |workspace, cx| {
+                workspace.items_changed_while_restoring.clear();
+                workspace.serialize_all_items(cx)
+            })?;
+            for result in futures::future::join_all(stored_items).await {
+                result.log_err();
+            }
+            workspace.update(cx, |workspace, _| {
+                workspace.restoring_workspace = false;
+                for item in std::mem::take(&mut workspace.items_changed_while_restoring) {
+                    workspace.enqueue_item_serialization(item).log_err();
+                }
             })?;
 
             project
@@ -7218,11 +7248,18 @@ impl Workspace {
                 })
                 .await;
 
+            // Serialize ourself to make sure our timestamps and any pane / item changes are replicated
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.serialize_workspace_internal(window, cx)
+                })?
+                .await;
+
             // Clean up all the items that have _not_ been loaded. Our ItemIds aren't stable. That means
             // after loading the items, we might have different items and in order to avoid
             // the database filling up, we delete items that haven't been loaded now.
             //
-            // The items that have been loaded, have been saved after they've been added to the workspace.
+            // The items that have been loaded are stored by now, and so are the panes that show them.
             let clean_up_tasks = workspace.update_in(cx, |_, window, cx| {
                 item_ids_by_kind
                     .into_iter()
@@ -7242,10 +7279,7 @@ impl Workspace {
             futures::future::join_all(clean_up_tasks).await;
 
             workspace
-                .update_in(cx, |workspace, window, cx| {
-                    // Serialize ourself to make sure our timestamps and any pane / item changes are replicated
-                    workspace.serialize_workspace_internal(window, cx).detach();
-
+                .update_in(cx, |workspace, window, _| {
                     // Ensure that we mark the window as edited if we did load dirty items
                     workspace.update_window_edited(window);
                 })
@@ -13028,6 +13062,128 @@ mod tests {
     fn advance_clock_by_seconds(seconds: u64, cx: &mut VisualTestContext) {
         cx.executor().advance_clock(Duration::from_secs(seconds));
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_unsaved_mark_is_hidden_only_while_a_timed_autosave_is_due(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |windows, _| windows.workspace().clone());
+        let set_autosave = |autosave: settings::AutosaveSetting, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings.workspace.autosave = Some(autosave);
+                    })
+                });
+            });
+        };
+        let shows_mark = |item: &Entity<TestItem>, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| item_indicator_color(item, cx).is_some())
+        };
+        let after_delay = settings::AutosaveSetting::AfterDelay {
+            milliseconds: 500.into(),
+        };
+        set_autosave(after_delay, cx);
+
+        let item = add_modified_item(&workspace, 1, cx, TestItem::new);
+        assert!(!shows_mark(&item, cx), "the file is saved in half a second");
+        workspace.read_with(cx, |workspace, _| assert!(!workspace.is_window_edited()));
+        item.read_with(cx, |item, cx| {
+            assert!(
+                item.is_dirty(cx),
+                "it still counts as unsaved everywhere else"
+            )
+        });
+        advance_clock_by_seconds(1, cx);
+        item.read_with(cx, |item, _| assert_eq!(item.save_count, 1));
+        assert!(!shows_mark(&item, cx));
+
+        let conflict = add_modified_item(&workspace, 2, cx, |cx| {
+            TestItem::new(cx).with_conflict(true)
+        });
+        assert!(
+            shows_mark(&conflict, cx),
+            "another program changed the file"
+        );
+
+        let deleted = add_modified_item(&workspace, 3, cx, TestItem::new);
+        deleted.update(cx, |item, cx| {
+            item.has_deleted_file = true;
+            cx.emit(ItemEvent::UpdateTab);
+        });
+        assert!(shows_mark(&deleted, cx), "the file was deleted");
+
+        let untitled = cx.new(|cx| TestItem::new(cx).with_dirty(true));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(untitled.clone()), None, true, window, cx);
+        });
+        untitled.update(cx, |_, cx| cx.emit(ItemEvent::Edit));
+        assert!(shows_mark(&untitled, cx), "the file has no name yet");
+
+        let failing = add_modified_item(&workspace, 4, cx, |cx| {
+            let mut item = TestItem::new(cx);
+            item.save_error = Some("the disk is full".into());
+            item
+        });
+        assert!(!shows_mark(&failing, cx));
+        advance_clock_by_seconds(1, cx);
+        assert!(shows_mark(&failing, cx), "the file could not be saved");
+        advance_clock_by_seconds(60, cx);
+        assert!(shows_mark(&failing, cx), "the mark stays");
+        workspace.read_with(cx, |workspace, _| assert!(workspace.is_window_edited()));
+
+        let slow = add_modified_item(&workspace, 5, cx, TestItem::new);
+        set_autosave(settings::AutosaveSetting::Off, cx);
+        slow.update(cx, |item, _| item.vetoes_implicit_save = true);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.autosave_scheduled(&slow, Duration::from_millis(500), window, cx);
+        });
+        slow.update(cx, |item, _| item.is_dirty = true);
+        assert!(!shows_mark(&slow, cx));
+        advance_clock_by_seconds(3, cx);
+        slow.update(cx, |item, _| item.is_dirty = true);
+        assert!(shows_mark(&slow, cx), "the save takes too long");
+
+        let manual = add_modified_item(&workspace, 6, cx, TestItem::new);
+        assert!(shows_mark(&manual, cx), "nothing saves the file by itself");
+        advance_clock_by_seconds(60, cx);
+        assert!(shows_mark(&manual, cx), "the mark stays");
+    }
+
+    #[gpui::test]
+    async fn test_opening_and_closing_a_dock_moves_the_focus_at_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let item = cx.new(TestItem::new);
+        let panel = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel.clone(), window, cx);
+            panel
+        });
+        cx.run_until_parked();
+
+        // A key that is pressed now goes to the focused element, without waiting for a frame.
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_dock(DockPosition::Left, window, cx);
+            assert!(panel.read(cx).focus_handle(cx).is_focused(window));
+        });
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_dock(DockPosition::Left, window, cx);
+            assert!(item.read(cx).focus_handle(cx).is_focused(window));
+        });
     }
 
     #[gpui::test]

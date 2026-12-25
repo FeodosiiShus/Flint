@@ -186,6 +186,7 @@ fn test_highlighted_display_rows_in_range(cx: &mut TestAppContext) {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod property_test;
+mod typing_tests;
 
 #[gpui::test]
 fn test_edit_events(cx: &mut TestAppContext) {
@@ -22589,6 +22590,58 @@ async fn test_external_formatter_with_no_output_leaves_buffer_unchanged(cx: &mut
     );
 }
 
+#[cfg(not(windows))]
+#[gpui::test]
+async fn test_external_formatter_keeps_windows_line_endings(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.formatter = Some(FormatterList::Single(Formatter::External {
+            command: "sed".into(),
+            arguments: Some(vec!["s/one/1/".to_string()]),
+        }));
+    });
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_file(path!("/file.rs"), "one\r\ntwo\r\n".into())
+        .await;
+    let project = Project::test(fs.clone(), [path!("/").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/file.rs"), cx)
+        })
+        .await
+        .unwrap();
+    let multi_buffer = cx.new(|cx| MultiBuffer::singleton(buffer.clone(), cx));
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        build_editor_with_project(project.clone(), multi_buffer, window, cx)
+    });
+
+    // The formatter is a real process, which the scheduler of the test doesn't know.
+    cx.executor().allow_parking();
+    editor
+        .update_in(cx, |editor, window, cx| {
+            editor.perform_format(
+                project.clone(),
+                FormatTrigger::Manual,
+                FormatTarget::Buffers(editor.buffer().read(cx).all_buffers()),
+                window,
+                cx,
+            )
+        })
+        .unwrap()
+        .await;
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer, cx))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fs.load(path!("/file.rs").as_ref()).await.unwrap(),
+        "1\r\ntwo\r\n"
+    );
+}
+
 #[gpui::test]
 async fn test_concurrent_format_requests(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
@@ -29252,7 +29305,9 @@ async fn test_on_type_formatting_preserves_cursor_position(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-async fn test_on_type_formatting_does_not_rewind_over_intervening_edits(cx: &mut TestAppContext) {
+async fn test_on_type_formatting_is_dropped_when_the_text_changed_meanwhile(
+    cx: &mut TestAppContext,
+) {
     init_test(cx, |_| {});
 
     let mut cx = EditorLspTestContext::new_rust(
@@ -29292,7 +29347,7 @@ async fn test_on_type_formatting_does_not_rewind_over_intervening_edits(cx: &mut
     respond_tx.send(()).unwrap();
     cx.run_until_parked();
 
-    cx.assert_editor_state("let a = b.cxˇ;\n");
+    cx.assert_editor_state("let a = b.xˇ;\n");
 }
 
 #[gpui::test]
@@ -40736,7 +40791,7 @@ async fn test_linked_edits_on_typing_punctuation(cx: &mut TestAppContext) {
     cx.update_editor(|editor, _, cx| {
         set_linked_edit_ranges(
             (Point::new(0, 1), Point::new(0, 10)),
-            (Point::new(0, 13), Point::new(0, 21)),
+            (Point::new(0, 13), Point::new(0, 22)),
             editor,
             cx,
         );

@@ -6048,6 +6048,173 @@ fn test_language_change_invalidates_cached_chunk_highlights(cx: &mut TestAppCont
     );
 }
 
+#[gpui::test]
+fn test_changing_the_language_during_a_parse_leaves_only_the_new_language(cx: &mut TestAppContext) {
+    cx.update(|cx| init_settings(cx, |_| {}));
+    let (first, second) = (rust_lang(), json_lang());
+
+    for (old_language, new_language) in [(&first, &second), (&second, &first)] {
+        let buffer = cx.new(|cx| {
+            let mut buffer = Buffer::local("[1, 2]", cx);
+            buffer.set_sync_parse_timeout(None);
+            buffer.set_language(Some(old_language.clone()), cx);
+            assert!(buffer.is_parsing());
+            buffer.set_language(Some(new_language.clone()), cx);
+            buffer
+        });
+        cx.run_until_parked();
+
+        let layer_languages = |cx: &mut TestAppContext| {
+            buffer.read_with(cx, |buffer, _| {
+                assert!(!buffer.is_parsing());
+                buffer
+                    .snapshot()
+                    .syntax_layers()
+                    .map(|layer| layer.language.name())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(layer_languages(cx), [new_language.name()]);
+
+        buffer.update(cx, |buffer, cx| buffer.set_text("{}", cx));
+        cx.run_until_parked();
+        assert_eq!(
+            layer_languages(cx),
+            [new_language.name()],
+            "after replacing the whole text"
+        );
+    }
+}
+
+#[gpui::test]
+fn test_changing_the_language_and_the_text_during_a_parse(cx: &mut TestAppContext) {
+    cx.update(|cx| init_settings(cx, |_| {}));
+    let (rust, json) = (rust_lang(), json_lang());
+
+    for languages in [vec![&rust, &json], vec![&rust, &json, &rust]] {
+        let buffer = cx.new(|cx| {
+            let mut buffer = Buffer::local("fn a() {}", cx);
+            buffer.set_sync_parse_timeout(None);
+            for language in &languages {
+                buffer.set_language(Some((*language).clone()), cx);
+                buffer.set_text("[1, 2]", cx);
+            }
+            assert!(buffer.is_parsing());
+            buffer
+        });
+        cx.run_until_parked();
+
+        let expected = cx.new(|cx| {
+            Buffer::local("[1, 2]", cx).with_language((*languages.last().unwrap()).clone(), cx)
+        });
+        cx.run_until_parked();
+        let layers = |buffer: &Entity<Buffer>, cx: &mut TestAppContext| {
+            buffer.read_with(cx, |buffer, _| {
+                buffer
+                    .snapshot()
+                    .syntax_layers()
+                    .map(|layer| (layer.language.name(), layer.node().to_sexp()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(layers(&buffer, cx), layers(&expected, cx));
+    }
+}
+
+#[gpui::test]
+fn test_removing_the_language_during_a_parse_ends_the_parse(cx: &mut TestAppContext) {
+    cx.update(|cx| init_settings(cx, |_| {}));
+    let buffer = cx.new(|cx| {
+        let mut buffer = Buffer::local("[1, 2]", cx);
+        buffer.set_sync_parse_timeout(None);
+        buffer.set_language(Some(json_lang()), cx);
+        buffer.set_language(None, cx);
+        buffer
+    });
+    cx.run_until_parked();
+
+    buffer.read_with(cx, |buffer, _| {
+        assert_eq!(*buffer.parse_status().borrow(), ParseStatus::Idle);
+        assert_eq!(buffer.snapshot().syntax_layers().count(), 0);
+    });
+}
+
+#[gpui::test]
+fn test_adding_a_line_keeps_nested_injections_of_the_line_above(cx: &mut TestAppContext) {
+    cx.update(|cx| init_settings(cx, |_| {}));
+    let language = rust_lang();
+    let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+    registry.add(language.clone());
+
+    let line = "    println!(\"{:?}\", vec![compute(1)]);\n";
+    let text = format!("fn main() {{\n{line}}}\n");
+    let buffer = cx.new(|cx| {
+        let mut buffer = Buffer::local(text.clone(), cx);
+        buffer.set_language_registry(registry);
+        buffer.set_language(Some(language), cx);
+        buffer
+    });
+    cx.run_until_parked();
+
+    let calls = |cx: &mut TestAppContext| {
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+        let mut captures = snapshot.captures(0..snapshot.len(), |grammar| {
+            grammar
+                .highlights_config
+                .as_ref()
+                .map(|config| &config.query)
+        });
+        let mut calls = Vec::new();
+        while let Some(capture) = captures.peek() {
+            let query = &captures.grammars()[capture.grammar_index]
+                .highlights_config
+                .as_ref()
+                .unwrap()
+                .query;
+            let range = capture.node.byte_range();
+            if query.capture_names()[capture.index as usize] == "function"
+                && snapshot.text_for_range(range).collect::<String>() == "compute"
+            {
+                calls.push(capture.node.start_position().row);
+            }
+            captures.advance();
+        }
+        calls
+    };
+    assert_eq!(calls(cx), [1]);
+
+    let end_of_line = text.len() - "}\n".len();
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(end_of_line..end_of_line, line)], None, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(calls(cx), [1, 2]);
+}
+
+#[gpui::test]
+fn test_the_language_of_repeated_injections_is_looked_up_once(cx: &mut TestAppContext) {
+    cx.update(|cx| init_settings(cx, |_| {}));
+    let language = rust_lang();
+    let registry = Arc::new(LanguageRegistry::test(cx.executor()));
+    registry.add(language.clone());
+
+    let lookups = [10, 200].map(|comments| {
+        let lookups_before = registry.name_or_extension_lookups();
+        let _buffer = cx.new(|cx| {
+            let mut buffer = Buffer::local("// Note\nconst A: u32 = 1;\n".repeat(comments), cx);
+            buffer.set_language_registry(registry.clone());
+            buffer.set_sync_parse_timeout(None);
+            buffer.set_language(Some(language.clone()), cx);
+            buffer
+        });
+        cx.run_until_parked();
+        registry.name_or_extension_lookups() - lookups_before
+    });
+
+    assert!(lookups[0] > 0);
+    assert_eq!(lookups[0], lookups[1]);
+}
+
 #[gpui::test(iterations = 100)]
 fn test_random_chunk_bitmaps(cx: &mut App, mut rng: StdRng) {
     use util::RandomCharIter;

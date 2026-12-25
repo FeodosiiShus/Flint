@@ -14580,12 +14580,14 @@ mod tests {
                 .max()
         };
 
-        assert_eq!(most_paths(5).await, Some(4));
-        for path_count in [100, 1_000] {
-            let most_paths = most_paths(path_count).await;
-            assert!(
-                most_paths.is_some_and(|count| count < 100),
-                "git was given {most_paths:?} of {path_count} paths"
+        for path_count in [5, 50] {
+            assert_eq!(most_paths(path_count).await, Some(path_count - 1));
+        }
+        for path_count in [51, 100, 1_000] {
+            assert_eq!(
+                most_paths(path_count).await,
+                Some(0),
+                "git must read the whole repository instead of {path_count} paths"
             );
         }
     }
