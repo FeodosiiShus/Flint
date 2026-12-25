@@ -1,6 +1,5 @@
 use std::io::{self, Read, Seek, SeekFrom};
 
-use anyhow::Context as _;
 use rope::Rope;
 use text::LineEnding;
 use xxhash_rust::xxh3::Xxh3Default;
@@ -14,27 +13,6 @@ use xxhash_rust::xxh3::Xxh3Default;
 pub struct ContentDigest {
     len: u64,
     hash: u128,
-}
-
-/// The form that is stored in the database.
-impl std::fmt::Display for ContentDigest {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}:{:032x}", self.len, self.hash)
-    }
-}
-
-impl std::str::FromStr for ContentDigest {
-    type Err = anyhow::Error;
-
-    fn from_str(text: &str) -> anyhow::Result<Self> {
-        let (len, hash) = text
-            .split_once(':')
-            .with_context(|| format!("{text:?} is not a digest"))?;
-        Ok(Self {
-            len: len.parse()?,
-            hash: u128::from_str_radix(hash, 16)?,
-        })
-    }
 }
 
 impl ContentDigest {

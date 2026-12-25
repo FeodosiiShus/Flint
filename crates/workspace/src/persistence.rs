@@ -1743,26 +1743,6 @@ impl WorkspaceDb {
         }
     }
 
-    /// The workspaces with a tab whose edits are only stored here.
-    fn workspaces_with_unsaved_files(&self) -> Result<HashSet<WorkspaceId>> {
-        // The table belongs to the editor, which not every user of this database has.
-        let has_editors =
-            self.select_row::<i64>("SELECT 1 FROM sqlite_master WHERE name = 'editors'")?()?
-                .is_some();
-        if !has_editors {
-            return Ok(HashSet::default());
-        }
-        let workspace_ids = self.select::<WorkspaceId>(
-            "SELECT DISTINCT editors.workspace_id
-             FROM editors
-             JOIN items ON
-                items.item_id = editors.item_id AND
-                items.workspace_id = editors.workspace_id
-             WHERE items.kind = 'Editor' AND editors.contents IS NOT NULL",
-        )?()?;
-        Ok(workspace_ids.into_iter().collect())
-    }
-
     async fn all_paths_exist_with_a_directory(paths: &[PathBuf], fs: &dyn Fs) -> bool {
         let mut any_dir = false;
         for path in paths {
@@ -1852,7 +1832,6 @@ impl WorkspaceDb {
         last_session_id: Option<&str>,
     ) -> Result<()> {
         let now = Utc::now();
-        let workspaces_with_unsaved_files = self.workspaces_with_unsaved_files()?;
         let mut workspaces_to_delete = Vec::new();
         for (id, paths, _identity_paths_hint, session_id, timestamp) in self.recent_workspaces()? {
             if let Some(session_id) = session_id.as_deref() {
@@ -1861,8 +1840,7 @@ impl WorkspaceDb {
                 }
             }
 
-            if !workspaces_with_unsaved_files.contains(&id)
-                && !Self::all_paths_exist_with_a_directory(paths.paths(), fs).await
+            if !Self::all_paths_exist_with_a_directory(paths.paths(), fs).await
                 && now - timestamp >= chrono::Duration::days(7)
             {
                 workspaces_to_delete.push(id);
@@ -1892,10 +1870,6 @@ impl WorkspaceDb {
         last_session_window_stack: Option<Vec<WindowId>>,
         fs: &dyn Fs,
     ) -> Result<Vec<SessionWorkspace>> {
-        let workspaces_with_unsaved_files = self
-            .workspaces_with_unsaved_files()
-            .log_err()
-            .unwrap_or_default();
         let mut workspaces = Vec::new();
 
         for (workspace_id, paths, window_id) in
@@ -1903,11 +1877,7 @@ impl WorkspaceDb {
         {
             let window_id = window_id.map(WindowId::from);
 
-            // A folder can be gone or not mounted, but the edits of its files are still here.
-            if paths.is_empty()
-                || workspaces_with_unsaved_files.contains(&workspace_id)
-                || Self::all_paths_exist_with_a_directory(paths.paths(), fs).await
-            {
+            if paths.is_empty() || Self::all_paths_exist_with_a_directory(paths.paths(), fs).await {
                 workspaces.push(SessionWorkspace {
                     workspace_id,
                     location: SerializedWorkspaceLocation::Local,

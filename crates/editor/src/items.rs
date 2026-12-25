@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
 use file_icons::FileIcons;
-use fs::{ContentDigest, MTime};
+use fs::MTime;
 use futures::{channel::oneshot, future::try_join_all};
 use git::status::GitSummary;
 use gpui::{
@@ -18,8 +18,8 @@ use gpui::{
     IntoElement, ParentElement, Pixels, SharedString, Styled, Task, WeakEntity, Window, point,
 };
 use language::{
-    Bias, Buffer, BufferRow, CharKind, CharScopeContext, DiskState, HighlightedText, LocalFile,
-    PLAIN_TEXT, Point, SelectionGoal,
+    Bias, Buffer, BufferRow, CharKind, CharScopeContext, HighlightedText, LocalFile, PLAIN_TEXT,
+    Point, SelectionGoal,
     language_settings::{FormatOnSave, LanguageSettings},
     proto::serialize_anchor as serialize_text_anchor,
 };
@@ -71,7 +71,6 @@ use workspace::{
     item::{FollowEvent, ProjectItemKind},
     notifications::NotificationId,
     searchable::SearchOptions,
-    workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError},
 };
 
 /// How long opening a file may wait for its syntax tree. Without it the first frame has no syntax
@@ -714,9 +713,6 @@ impl Item for Editor {
                     .into_owned()
                     .into(),
             )
-        } else if let Some(file) = self.unopened_file(cx) {
-            let path = file.abs_path.compact();
-            Some(format!("{} (could not be opened)", path.to_string_lossy()).into())
         } else {
             let title = multi_buffer.title(cx);
             (!title.is_empty()).then(|| title.to_string().into())
@@ -728,14 +724,11 @@ impl Item for Editor {
             path.to_string().into()
         } else {
             // Use the same logic as the displayed title for consistency
-            self.title(cx).to_string().into()
+            self.buffer.read(cx).title(cx).to_string().into()
         }
     }
 
     fn suggested_filename(&self, cx: &App) -> SharedString {
-        if let Some(file) = self.unopened_file(cx) {
-            return file.name().into_owned().into();
-        }
         let multi_buffer = self.buffer.read(cx);
         let title = multi_buffer.title(cx);
         if let Some(buffer) = multi_buffer.as_singleton() {
@@ -752,10 +745,6 @@ impl Item for Editor {
         }
 
         title.to_string().into()
-    }
-
-    fn suggested_folder(&self, cx: &App) -> Option<PathBuf> {
-        Some(self.unopened_file(cx)?.abs_path.parent()?.to_path_buf())
     }
 
     fn tab_icon(&self, _: &Window, cx: &App) -> Option<Icon> {
@@ -1305,7 +1294,7 @@ impl SerializableItem for Editor {
 
     fn deserialize(
         project: Entity<Project>,
-        workspace: WeakEntity<Workspace>,
+        _workspace: WeakEntity<Workspace>,
         workspace_id: workspace::WorkspaceId,
         item_id: ItemId,
         window: &mut Window,
@@ -1327,7 +1316,6 @@ impl SerializableItem for Editor {
                         contents: None,
                         language: None,
                         mtime: None,
-                        saved_digest: None,
                     }
                 }
             }
@@ -1353,7 +1341,38 @@ impl SerializableItem for Editor {
             } => window.spawn(cx, {
                 let project = project.clone();
                 async move |cx| {
-                    let buffer = create_untitled_buffer(&project, contents, language, cx).await?;
+                    let content_language_detection_enabled = language.is_none();
+                    let language_registry =
+                        project.read_with(cx, |project, _| project.languages().clone());
+
+                    let language = if let Some(language_name) = language {
+                        // We don't fail here, because we'd rather not set the language if the name changed
+                        // than fail to restore the buffer.
+                        language_registry
+                            .language_for_name(&language_name)
+                            .await
+                            .ok()
+                    } else {
+                        None
+                    };
+
+                    // First create the empty buffer
+                    let buffer = project
+                        .update(cx, |project, cx| project.create_buffer(language, true, cx))
+                        .await
+                        .context("Failed to create buffer while deserializing editor")?;
+
+                    // Then set the text so that the dirty bit is set correctly
+                    buffer.update(cx, |buffer, cx| {
+                        if content_language_detection_enabled {
+                            buffer.set_content_language_detection_enabled(true);
+                        }
+                        buffer.set_language_registry(language_registry);
+                        buffer.set_text(contents, cx);
+                        if let Some(entry) = buffer.peek_undo_stack() {
+                            buffer.forget_transaction(entry.transaction_id());
+                        }
+                    });
 
                     cx.update(|window, cx| {
                         cx.new(|cx| {
@@ -1368,79 +1387,71 @@ impl SerializableItem for Editor {
             SerializedEditor {
                 abs_path: Some(abs_path),
                 contents,
-                language,
                 mtime,
-                saved_digest,
+                ..
             } => {
                 let opened_buffer = project.update(cx, |project, cx| {
                     let (worktree, path) = project.find_worktree(&abs_path, cx)?;
                     let project_path = ProjectPath {
                         worktree_id: worktree.read(cx).id(),
-                        path,
+                        path: path,
                     };
                     Some(project.open_path(project_path, cx))
                 });
 
-                window.spawn(cx, async move |cx| {
-                    let mut unopened_file = None;
-                    let buffer = match opened_buffer {
-                        Some(opened_buffer) => opened_buffer
+                match opened_buffer {
+                    Some(opened_buffer) => window.spawn(cx, async move |cx| {
+                        let (_, buffer) = opened_buffer
                             .await
-                            .map(|(_, buffer)| buffer)
-                            .context("Failed to open path in project"),
+                            .context("Failed to open path in project")?;
+
+                        if let Some(contents) = contents {
+                            buffer.update(cx, |buffer, cx| {
+                                restore_serialized_buffer_contents(buffer, contents, mtime, cx);
+                            });
+                        }
+
+                        cx.update(|window, cx| {
+                            cx.new(|cx| {
+                                let mut editor =
+                                    Editor::for_buffer(buffer, Some(project), window, cx);
+
+                                editor.read_metadata_from_db(item_id, workspace_id, window, cx);
+                                editor
+                            })
+                        })
+                    }),
+                    None => {
                         // File is not in any worktree (e.g., opened as a standalone file).
                         // Open the buffer directly via the project rather than through
                         // workspace.open_abs_path(), which has the side effect of adding
                         // the item to a pane. The caller (deserialize_to) will add the
                         // returned item to the correct pane.
-                        None => project
-                            .update(cx, |project, cx| project.open_local_buffer(&abs_path, cx))
-                            .await
-                            .with_context(|| format!("Failed to open buffer for {abs_path:?}")),
-                    };
-                    let buffer = match (buffer, contents) {
-                        (Ok(buffer), Some(contents)) => {
-                            buffer.update(cx, |buffer, cx| {
-                                restore_serialized_buffer_contents(
-                                    buffer,
-                                    contents,
-                                    mtime,
-                                    saved_digest,
-                                    cx,
-                                );
-                            });
-                            buffer
-                        }
-                        (Err(error), Some(contents)) => {
-                            log::error!("Showing unsaved edits without their file: {error:#}");
-                            let buffer =
-                                create_untitled_buffer(&project, contents, language, cx).await?;
-                            let file = UnopenedFile {
-                                abs_path,
-                                mtime,
-                                saved_digest,
-                            };
-                            unopened_file = Some(file.clone());
-                            workspace
-                                .update(cx, |workspace, cx| {
-                                    workspace
-                                        .show_error(UnsavedEditsWithoutFile { file, error }, cx)
-                                })
-                                .log_err();
-                            buffer
-                        }
-                        (buffer, None) => buffer?,
-                    };
+                        window.spawn(cx, async move |cx| {
+                            let buffer = project
+                                .update(cx, |project, cx| project.open_local_buffer(&abs_path, cx))
+                                .await
+                                .with_context(|| {
+                                    format!("Failed to open buffer for {abs_path:?}")
+                                })?;
 
-                    cx.update(|window, cx| {
-                        cx.new(|cx| {
-                            let mut editor = Editor::for_buffer(buffer, Some(project), window, cx);
-                            editor.unopened_file = unopened_file;
-                            editor.read_metadata_from_db(item_id, workspace_id, window, cx);
-                            editor
+                            if let Some(contents) = contents {
+                                buffer.update(cx, |buffer, cx| {
+                                    restore_serialized_buffer_contents(buffer, contents, mtime, cx);
+                                });
+                            }
+
+                            cx.update(|window, cx| {
+                                cx.new(|cx| {
+                                    let mut editor =
+                                        Editor::for_buffer(buffer, Some(project), window, cx);
+                                    editor.read_metadata_from_db(item_id, workspace_id, window, cx);
+                                    editor
+                                })
+                            })
                         })
-                    })
-                })
+                    }
+                }
             }
             SerializedEditor {
                 abs_path: None,
@@ -1509,20 +1520,7 @@ impl SerializableItem for Editor {
         });
 
         let is_dirty = buffer.read(cx).is_dirty();
-        // Stored with the path, the edits return to their file once it can be opened again.
-        let UnopenedFile {
-            abs_path,
-            mtime,
-            saved_digest,
-        } = self
-            .unopened_file(cx)
-            .cloned()
-            .unwrap_or_else(|| UnopenedFile {
-                abs_path: abs_path.unwrap_or_default(),
-                mtime: buffer.read(cx).saved_mtime(),
-                saved_digest: buffer.read(cx).saved_digest(),
-            });
-        let abs_path = (!abs_path.as_os_str().is_empty()).then_some(abs_path);
+        let mtime = buffer.read(cx).saved_mtime();
         let content_language_detection_enabled =
             buffer.read(cx).content_language_detection_enabled();
 
@@ -1549,7 +1547,6 @@ impl SerializableItem for Editor {
                 contents,
                 language,
                 mtime,
-                saved_digest,
             };
             log::debug!("Serializing editor {item_id:?} in workspace {workspace_id:?}");
             db.save_serialized_editor(item_id, workspace_id, editor)
@@ -1660,13 +1657,6 @@ fn clip_ranges<'a>(
 impl EventEmitter<SearchEvent> for Editor {}
 
 impl Editor {
-    /// The file whose unsaved edits are shown here without it, until they are saved to a file.
-    pub(crate) fn unopened_file(&self, cx: &App) -> Option<&UnopenedFile> {
-        let file = self.unopened_file.as_ref()?;
-        let buffer = self.buffer().read(cx).as_singleton()?;
-        buffer.read(cx).file().is_none().then_some(file)
-    }
-
     /// The tab shows the file's local changes against HEAD, like IntelliJ's editor tabs, even
     /// when the gutter diffs against the default branch: committed files must not look changed.
     pub(crate) fn tab_git_status_color(&self, selected: bool, cx: &App) -> Option<Color> {
@@ -2403,141 +2393,24 @@ fn path_for_file<'a>(
     }
 }
 
-/// The file of unsaved edits that are shown without it, because it couldn't be opened.
-#[derive(Clone)]
-pub(crate) struct UnopenedFile {
-    abs_path: PathBuf,
-    mtime: Option<MTime>,
-    saved_digest: Option<ContentDigest>,
-}
-
-impl UnopenedFile {
-    pub(crate) fn name(&self) -> Cow<'_, str> {
-        self.abs_path
-            .file_name()
-            .unwrap_or(self.abs_path.as_os_str())
-            .to_string_lossy()
-    }
-}
-
-struct UnsavedEditsWithoutFile {
-    file: UnopenedFile,
-    error: anyhow::Error,
-}
-
-impl WorkspaceError for UnsavedEditsWithoutFile {
-    fn primary_message(&self) -> SharedString {
-        format!("Could not open {}", self.file.name()).into()
-    }
-
-    fn secondary_message(&self) -> Option<SharedString> {
-        Some(
-            format!(
-                "{}: {}\nYour unsaved edits are in a tab without a file. Save it to choose where \
-                 they go.",
-                self.file.abs_path.display(),
-                self.error.root_cause()
-            )
-            .into(),
-        )
-    }
-
-    fn primary_action(&self) -> ErrorAction {
-        ErrorAction::dismiss()
-    }
-
-    fn severity(&self) -> ErrorSeverity {
-        ErrorSeverity::Error
-    }
-}
-
-async fn create_untitled_buffer(
-    project: &Entity<Project>,
-    contents: String,
-    language: Option<String>,
-    cx: &mut AsyncWindowContext,
-) -> Result<Entity<Buffer>> {
-    let content_language_detection_enabled = language.is_none();
-    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
-
-    let language = if let Some(language_name) = language {
-        // We don't fail here, because we'd rather not set the language if the name changed
-        // than fail to restore the buffer.
-        language_registry
-            .language_for_name(&language_name)
-            .await
-            .ok()
-    } else {
-        None
-    };
-
-    // First create the empty buffer
-    let buffer = project
-        .update(cx, |project, cx| project.create_buffer(language, true, cx))
-        .await
-        .context("Failed to create buffer while deserializing editor")?;
-
-    // Then set the text so that the dirty bit is set correctly
-    buffer.update(cx, |buffer, cx| {
-        if content_language_detection_enabled {
-            buffer.set_content_language_detection_enabled(true);
-        }
-        buffer.set_language_registry(language_registry);
-        buffer.set_text(contents, cx);
-        if let Some(entry) = buffer.peek_undo_stack() {
-            buffer.forget_transaction(entry.transaction_id());
-        }
-    });
-    Ok(buffer)
-}
-
 /// Restores serialized buffer contents by overwriting the buffer with saved text.
 /// This is somewhat wasteful since we load the whole buffer from disk then overwrite it,
 /// but keeps implementation simple as we don't need to persist all metadata from loading
 /// (git diff base, etc.).
-///
-/// `mtime` and `saved_digest` describe the file that the edits started from. If the file is
-/// another one now, the buffer conflicts with it.
 fn restore_serialized_buffer_contents(
     buffer: &mut Buffer,
     contents: String,
     mtime: Option<MTime>,
-    saved_digest: Option<ContentDigest>,
     cx: &mut Context<Buffer>,
 ) {
-    // Another editor of the same file restored it already, or the file has the text by now.
-    if buffer.len() == contents.len() && buffer.text() == contents {
-        return;
-    }
-    let (is_same_file, conflicts) = match buffer.file().map(|file| file.disk_state()) {
-        // The modification time says nothing about the content, so it only decides for state that
-        // was stored without a digest. It can be older as well: `cp -p`, archives and backups
-        // bring their own.
-        Some(DiskState::Present {
-            mtime: current_mtime,
-            ..
-        }) => {
-            let is_same_file = match saved_digest {
-                Some(saved_digest) => buffer.saved_digest() == Some(saved_digest),
-                None => mtime == Some(current_mtime),
-            };
-            (is_same_file, !is_same_file)
-        }
-        Some(DiskState::New | DiskState::Deleted | DiskState::Historic { .. }) | None => {
-            (false, false)
-        }
-    };
-    if !is_same_file {
+    // If we did restore an mtime, store it on the buffer so that
+    // the next edit will mark the buffer as dirty/conflicted.
+    if mtime.is_some() {
         buffer.did_reload(buffer.version(), buffer.line_ending(), mtime, cx);
-        // Stored again with the edits, so that later restarts compare with the same file.
-        buffer.set_saved_digest(saved_digest);
     }
     buffer.set_text(contents, cx);
     if let Some(entry) = buffer.peek_undo_stack() {
         buffer.forget_transaction(entry.transaction_id());
-    }
-    if conflicts {
-        buffer.conflict_found(cx);
     }
 }
 
@@ -3054,7 +2927,6 @@ mod tests {
                 contents: Some("fn main() {}".to_string()),
                 language: Some("Rust".to_string()),
                 mtime: Some(mtime),
-                saved_digest: None,
             };
 
             editor_db
@@ -3092,7 +2964,6 @@ mod tests {
                 contents: None,
                 language: None,
                 mtime: None,
-                saved_digest: None,
             };
 
             editor_db
@@ -3136,7 +3007,6 @@ mod tests {
                 contents: Some("hello".to_string()),
                 language: Some("Rust".to_string()),
                 mtime: None,
-                saved_digest: None,
             };
 
             editor_db
@@ -3180,7 +3050,6 @@ mod tests {
                 contents: Some("fn main() {}".to_string()),
                 language: Some("Rust".to_string()),
                 mtime: Some(old_mtime),
-                saved_digest: None,
             };
 
             editor_db
@@ -3215,7 +3084,6 @@ mod tests {
                 contents: None,
                 language: None,
                 mtime: None,
-                saved_digest: None,
             };
 
             editor_db
@@ -3270,7 +3138,6 @@ mod tests {
                 contents: Some("modified content".to_string()),
                 language: Some("Rust".to_string()),
                 mtime: Some(mtime),
-                saved_digest: None,
             };
 
             editor_db
@@ -3397,7 +3264,6 @@ mod tests {
             contents: None,
             language: None,
             mtime: None,
-            saved_digest: None,
         };
 
         editor_db

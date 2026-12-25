@@ -1015,7 +1015,6 @@ pub struct Editor {
     show_git_blame_inline_delay_task: Option<Task<()>>,
     git_blame_inline_enabled: bool,
     buffer_serialization: Option<BufferSerialization>,
-    unopened_file: Option<items::UnopenedFile>,
     show_selection_menu: Option<bool>,
     blame: Option<Entity<GitBlame>>,
     blame_subscription: Option<Subscription>,
@@ -1795,7 +1794,6 @@ impl Editor {
             .clone_state(&self.scroll_manager, &my_snapshot, &clone_snapshot, cx);
         clone.searchable = self.searchable;
         clone.read_only = self.read_only;
-        clone.unopened_file = self.unopened_file.clone();
         clone.buffers_with_disabled_indent_guides =
             self.buffers_with_disabled_indent_guides.clone();
         clone.enable_mouse_wheel_zoom = self.enable_mouse_wheel_zoom;
@@ -2357,7 +2355,6 @@ impl Editor {
                     .session
                     .restore_unsaved_buffers,
             )),
-            unopened_file: None,
             blame: None,
             blame_subscription: None,
             pending_blame_hover_observation: None,
@@ -2951,9 +2948,6 @@ impl Editor {
     }
 
     pub fn title<'a>(&self, cx: &'a App) -> Cow<'a, str> {
-        if let Some(file) = self.unopened_file(cx) {
-            return format!("{} (unsaved edits)", file.name()).into();
-        }
         self.buffer().read(cx).title(cx)
     }
 

@@ -8,14 +8,13 @@ use db::{
     },
     sqlez_macros::sql,
 };
-use fs::{ContentDigest, MTime};
+use fs::MTime;
 use itertools::Itertools as _;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use util::ResultExt as _;
 use workspace::{ItemId, WorkspaceDb, WorkspaceId};
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -24,13 +23,11 @@ pub(crate) struct SerializedEditor {
     pub(crate) contents: Option<String>,
     pub(crate) language: Option<String>,
     pub(crate) mtime: Option<MTime>,
-    /// The file that the edits started from.
-    pub(crate) saved_digest: Option<ContentDigest>,
 }
 
 impl StaticColumnCount for SerializedEditor {
     fn column_count() -> usize {
-        7
+        6
     }
 }
 
@@ -60,10 +57,7 @@ impl Bind for SerializedEditor {
                 statement.bind::<Option<i32>>(&None, start_index)?
             }
         };
-        let saved_digest = self
-            .saved_digest
-            .and_then(|digest| Some(format!("{}/{digest}", digest_key(self.mtime)?)));
-        statement.bind(&saved_digest, start_index)
+        Ok(start_index)
     }
 }
 
@@ -82,9 +76,6 @@ impl Column for SerializedEditor {
         let (mtime_nanos, start_index): (Option<i32>, i32) =
             Column::column(statement, start_index)?;
 
-        let (saved_digest, start_index): (Option<String>, i32) =
-            Column::column(statement, start_index)?;
-
         let mtime = mtime_seconds
             .zip(mtime_nanos)
             .map(|(seconds, nanos)| MTime::from_seconds_and_nanos(seconds as u64, nanos as u32));
@@ -94,20 +85,9 @@ impl Column for SerializedEditor {
             contents,
             language,
             mtime,
-            saved_digest: saved_digest.and_then(|stored| {
-                let (key, digest) = stored.split_once('/')?;
-                (digest_key(mtime)?.as_str() == key).then(|| digest.parse().log_err())?
-            }),
         };
         Ok((editor, start_index))
     }
-}
-
-/// Stored in front of a digest to tell which save it belongs to. A version of Flint from before
-/// digests writes the other columns of a row and leaves the digest of an earlier save in place.
-fn digest_key(mtime: Option<MTime>) -> Option<String> {
-    let (seconds, nanos) = mtime?.to_seconds_and_nanos_for_persistence()?;
-    Some(format!("{seconds}.{nanos}"))
 }
 
 pub struct EditorDb(db::sqlez::thread_safe_connection::ThreadSafeConnection);
@@ -127,7 +107,6 @@ impl Domain for EditorDb {
     //   language: Option<String>,
     //   mtime_seconds: Option<i64>,
     //   mtime_nanos: Option<i32>,
-    //   saved_digest: Option<String>,
     // )
     //
     // editor_selections(
@@ -244,9 +223,6 @@ impl Domain for EditorDb {
                 PRIMARY KEY(workspace_id, path, start)
             );
         ),
-        sql! (
-            ALTER TABLE editors ADD COLUMN saved_digest TEXT DEFAULT NULL;
-        ),
     ];
 }
 
@@ -260,7 +236,7 @@ const MAX_QUERY_PLACEHOLDERS: usize = 32000;
 impl EditorDb {
     query! {
         pub fn get_serialized_editor(item_id: ItemId, workspace_id: WorkspaceId) -> Result<Option<SerializedEditor>> {
-            SELECT path, buffer_path, contents, language, mtime_seconds, mtime_nanos, saved_digest FROM editors
+            SELECT path, buffer_path, contents, language, mtime_seconds, mtime_nanos FROM editors
             WHERE item_id = ? AND workspace_id = ?
         }
     }
@@ -268,9 +244,9 @@ impl EditorDb {
     query! {
         pub async fn save_serialized_editor(item_id: ItemId, workspace_id: WorkspaceId, serialized_editor: SerializedEditor) -> Result<()> {
             INSERT INTO editors
-                (item_id, workspace_id, path, buffer_path, contents, language, mtime_seconds, mtime_nanos, saved_digest)
+                (item_id, workspace_id, path, buffer_path, contents, language, mtime_seconds, mtime_nanos)
             VALUES
-                (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             ON CONFLICT DO UPDATE SET
                 item_id = ?1,
                 workspace_id = ?2,
@@ -279,8 +255,7 @@ impl EditorDb {
                 contents = ?5,
                 language = ?6,
                 mtime_seconds = ?7,
-                mtime_nanos = ?8,
-                saved_digest = ?9
+                mtime_nanos = ?8
         }
     }
 
@@ -470,7 +445,6 @@ mod tests {
             contents: None,
             language: None,
             mtime: None,
-            saved_digest: None,
         };
 
         editor_db
@@ -490,7 +464,6 @@ mod tests {
             contents: Some("Test".to_owned()),
             language: Some("Go".to_owned()),
             mtime: None,
-            saved_digest: None,
         };
 
         editor_db
@@ -510,7 +483,6 @@ mod tests {
             contents: None,
             language: None,
             mtime: None,
-            saved_digest: None,
         };
 
         editor_db
@@ -530,7 +502,6 @@ mod tests {
             contents: None,
             language: None,
             mtime: Some(MTime::from_seconds_and_nanos(100, 42)),
-            saved_digest: None,
         };
 
         editor_db
@@ -543,144 +514,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(have, serialized_editor);
-    }
-
-    #[gpui::test]
-    async fn test_unsaved_edits_survive_the_migration_to_digests(cx: &mut gpui::TestAppContext) {
-        use db::sqlez::connection::Connection;
-
-        const MIGRATIONS_BEFORE_DIGESTS: usize = 9;
-
-        cx.executor().allow_parking();
-        let directory = tempfile::tempdir().unwrap();
-        let path = db::db_path(directory.path(), db::GlobalDbScope);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let connection = Connection::open_file(path.to_str().unwrap());
-        connection
-            .migrate(
-                WorkspaceDb::NAME,
-                WorkspaceDb::MIGRATIONS,
-                &mut |_, _, _| false,
-            )
-            .unwrap();
-        connection
-            .migrate(
-                EditorDb::NAME,
-                &EditorDb::MIGRATIONS[..MIGRATIONS_BEFORE_DIGESTS],
-                &mut |_, _, _| false,
-            )
-            .unwrap();
-        connection
-            .exec("INSERT INTO workspaces(workspace_id) VALUES (1)")
-            .unwrap()()
-        .unwrap();
-        connection
-            .exec(
-                "INSERT INTO editors(item_id, workspace_id, contents, mtime_seconds, mtime_nanos)
-                 VALUES (7, 1, 'unsaved', 100, 42)",
-            )
-            .unwrap()()
-        .unwrap();
-        drop(connection);
-
-        let connection = db::open_db::<db::AppMigrator>(directory.path(), db::GlobalDbScope).await;
-        assert!(connection.persistent());
-        let workspace_id = connection
-            .select_row::<WorkspaceId>("SELECT workspace_id FROM workspaces")
-            .unwrap()()
-        .unwrap()
-        .unwrap();
-        let editor_db = EditorDb(connection);
-        let old_row = SerializedEditor {
-            contents: Some("unsaved".to_string()),
-            mtime: Some(MTime::from_seconds_and_nanos(100, 42)),
-            ..Default::default()
-        };
-        assert_eq!(
-            editor_db.get_serialized_editor(7, workspace_id).unwrap(),
-            Some(old_row.clone())
-        );
-
-        let new_row = SerializedEditor {
-            saved_digest: Some(ContentDigest::of_bytes(b"saved")),
-            ..old_row
-        };
-        editor_db
-            .save_serialized_editor(7, workspace_id, new_row.clone())
-            .await
-            .unwrap();
-        assert_eq!(
-            editor_db.get_serialized_editor(7, workspace_id).unwrap(),
-            Some(new_row)
-        );
-
-        // Going back to the version from before digests: it opens the database and saves another
-        // edit of a newer file.
-        editor_db
-            .write(|connection| {
-                connection.migrate(
-                    EditorDb::NAME,
-                    &EditorDb::MIGRATIONS[..MIGRATIONS_BEFORE_DIGESTS],
-                    &mut |_, _, _| false,
-                )?;
-                connection.exec(
-                    "INSERT INTO editors(item_id, workspace_id, contents, mtime_seconds, mtime_nanos)
-                     VALUES (7, 1, 'edited later', 200, 42)
-                     ON CONFLICT DO UPDATE SET
-                        contents = 'edited later', mtime_seconds = 200, mtime_nanos = 42",
-                )?()
-            })
-            .await
-            .unwrap();
-        assert_eq!(
-            editor_db.get_serialized_editor(7, workspace_id).unwrap(),
-            Some(SerializedEditor {
-                contents: Some("edited later".to_string()),
-                mtime: Some(MTime::from_seconds_and_nanos(200, 42)),
-                saved_digest: None,
-                ..Default::default()
-            }),
-            "the digest of the older file must not be taken for the one of the newer file"
-        );
-    }
-
-    #[gpui::test]
-    async fn test_old_workspaces_with_a_missing_folder_stay_while_they_hold_unsaved_edits(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let connection = db::AppDatabase::test_new().0;
-        for (workspace_id, contents) in [(1, "'unsaved'"), (2, "NULL")] {
-            let insert = format!(
-                "INSERT INTO workspaces(workspace_id, paths, paths_order, timestamp)
-                    VALUES ({workspace_id}, '/missing/{workspace_id}', '0', '2020-01-01 00:00:00');
-                 INSERT INTO panes(pane_id, workspace_id, active) VALUES ({workspace_id}, {workspace_id}, 1);
-                 INSERT INTO items(item_id, workspace_id, pane_id, kind, position, active)
-                    VALUES (7, {workspace_id}, {workspace_id}, 'Editor', 0, 1);
-                 INSERT INTO editors(item_id, workspace_id, contents)
-                    VALUES (7, {workspace_id}, {contents});"
-            );
-            connection
-                .write(move |connection| connection.exec(&insert).unwrap()())
-                .await
-                .unwrap();
-        }
-        cx.update(|cx| cx.set_global(db::AppDatabase(connection.clone())));
-
-        cx.update(|cx| WorkspaceDb::global(cx))
-            .garbage_collect_workspaces(
-                fs::FakeFs::new(cx.executor()).as_ref(),
-                "current session",
-                None,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            connection
-                .select::<i64>("SELECT workspace_id FROM workspaces")
-                .unwrap()()
-            .unwrap(),
-            [1]
-        );
     }
 
     // NOTE: The fingerprint search logic (finding content at new offsets when file

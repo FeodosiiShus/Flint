@@ -3273,7 +3273,6 @@ dependencies = [
  "smallvec",
  "snippet",
  "sum_tree",
- "tempfile",
  "text",
  "theme",
  "theme_settings",
