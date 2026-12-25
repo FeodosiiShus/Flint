@@ -1039,6 +1039,8 @@ impl<D: PickerDelegate> Picker<D> {
     }
 
     pub fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        // A dismissed picker can stay alive for `ReopenLastPicker` and still receives its matches.
+        self.confirm_on_update = None;
         if self.delegate.should_dismiss() {
             self.select_instead_of_open = false;
             self.delegate.clear_selection(cx);
@@ -1246,8 +1248,11 @@ impl<D: PickerDelegate> Picker<D> {
                 let menu_focused = self.actions_menu_handle.is_focused(window, cx)
                     || self.actions_menu_handle.is_deployed()
                     || self.delegate.has_another_open_menu(window, cx);
-                if self.draws_own_container() && window.is_window_active() && !menu_focused {
-                    self.cancel(&menu::Cancel, window, cx);
+                if window.is_window_active() && !menu_focused {
+                    self.confirm_on_update = None;
+                    if self.draws_own_container() {
+                        self.cancel(&menu::Cancel, window, cx);
+                    }
                 }
             }
         }
