@@ -260,6 +260,10 @@ jobs:
           retention-days: 30
           overwrite: true
 
+      - name: Check that the comparison fails for slower numbers
+        if: ${{ !cancelled() && steps.head.outcome == 'success' }}
+        run: script/ci-performance check-comparison "${RUNNER_TEMP}/head" --numbers "${RUNNER_TEMP}/numbers/head"
+
       - name: Find the numbers of the base branch
         id: base
         if: ${{ !cancelled() && steps.head.outcome == 'success' && needs.plan.outputs.measured-base-code != '' }}

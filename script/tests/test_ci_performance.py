@@ -201,6 +201,51 @@ class FindTest(PerformanceTest):
         self.assertIn("found=false", output)
 
 
+class CheckComparisonTest(PerformanceTest):
+    # Compares like gungraun: over 10% more than the base is a regression.
+    COMPARISON = f"""
+        count() {{ sed -n 's/^totals: //p' "$GUNGRAUN_HOME/{NUMBERS}.out.base@$1"; }}
+        head="$(count head)" base="$(count base)"
+        if [ $((head * 100)) -gt $((base * LIMIT)) ]; then
+            printf '  foreground::file::open_file lines_1k:\n    Callgrind: slower\n'
+            exit 3
+        fi
+    """
+
+    def check(self, body, content="summary: 1000\n\ntotals: 1000\n"):
+        numbers = self.numbers("numbers", content)
+        # Callgrind writes a file for every thread.
+        other_thread = NUMBERS.replace("callgrind.", "callgrind.t2.")
+        self.assertNotEqual(other_thread, NUMBERS)
+        self.numbers("numbers", content, other_thread)
+        result = self.run_script("check-comparison", self.program(body), "--numbers", numbers)
+        self.assertEqual((numbers / f"{NUMBERS}.out.base@measured").read_text(), content)
+        return result
+
+    def test_a_comparison_that_finds_slower_scenarios_passes(self):
+        status, output = self.check(self.COMPARISON.replace("LIMIT", "110"))
+        self.assertEqual(status, 0, output)
+        self.assertIn("5% slower: 0 of 1 scenarios fail", output)
+        self.assertIn("15% slower: 1 of 1 scenarios fail", output)
+
+    def test_a_comparison_that_never_fails_is_an_error(self):
+        status, output = self.check("true")
+        self.assertEqual(status, 1)
+        self.assertIn("::error::The comparison is broken: with numbers that are 15% higher", output)
+
+    def test_a_comparison_that_always_fails_is_an_error(self):
+        status, output = self.check(self.COMPARISON.replace("LIMIT", "100"))
+        self.assertEqual(status, 1)
+        self.assertIn("::error::The comparison is broken: with numbers that are 5% higher", output)
+
+    def test_missing_numbers_are_an_error(self):
+        (self.directory / "empty").mkdir()
+        status, _ = self.run_script(
+            "check-comparison", self.program("true"), "--numbers", self.directory / "empty"
+        )
+        self.assertEqual(status, 1)
+
+
 class BuildBaseTest(PerformanceTest):
     def setUp(self):
         super().setUp()
