@@ -4,9 +4,6 @@ ignore-hidden = false
 extend-exclude = [
     ".git/",
 
-    # Contributor names aren't typos.
-    ".mailmap",
-
     # File suffixes aren't typos.
     "crates/theme/src/icon_theme.rs",
     "crates/grammars/src/*/config.toml",
