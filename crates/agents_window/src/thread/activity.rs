@@ -781,9 +781,6 @@ impl AgentThread {
     /// Kiro can drop a cancel that comes right after the prompt, and then runs
     /// the turn to its end.
     fn holds_cancel(&self) -> bool {
-        if true {
-            return false;
-        }
         self.kiro
             .as_ref()
             .is_some_and(super::kiro::KiroState::tells_turn_start)
