@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::{
     acp::tests::{FakeAgentHandle, FakeLauncher, method},
     harness::Harness,
-    saved_sessions_tests::{agent, app, open, restart, row, say},
+    saved_sessions_tests::{agent, app, open, requests, restart, row, say},
     sidebar::tests::{TestWindow, end_turn, scroll_list, silent_agent},
     tests::window::{add_session, init},
     thread_store::{ThreadId, ThreadMetadata},
@@ -762,6 +762,62 @@ fn stepping_to_a_stored_session_shows_no_empty_page() {
                 .contains("Thecachewasstale."),
             "the session the user rests on is read"
         );
+    });
+}
+
+#[test]
+fn the_conversation_left_on_screen_takes_no_input() {
+    run(0..1, async |cx| {
+        let loads = Arc::default();
+        let (mut window, id) = with_stored_session(&loads, cx).await;
+        let previous = window.active().expect("a session");
+        let old_agent = window.launcher.agent();
+        let session_id = requests(&window.launcher, "session/prompt")
+            .last()
+            .map(|prompt| prompt["sessionId"].clone())
+            .expect("the session was prompted");
+        old_agent.ask(
+            "ask-1",
+            "session/request_permission",
+            json!({"sessionId": session_id, "toolCall": {"toolCallId": "edit"}, "options": [
+                {"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}),
+        );
+        settle(&mut window);
+        let received = old_agent.received.lock().len();
+
+        window.press("cmd-}");
+        assert_eq!(window.active(), Some(id));
+        let is_held = |window: &mut TestWindow| {
+            Frame::take(&mut window.cx)
+                .place("permission-option-0-0")
+                .is_some()
+        };
+        assert!(is_held(&mut window), "the last conversation is on screen");
+        for keystrokes in ["cmd-y", "cmd-.", "escape", "h i enter"] {
+            window.press(keystrokes);
+        }
+        for button in [
+            "permission-option-0-0",
+            "toggle-review",
+            "browse-session-files",
+            "thread-composer",
+        ] {
+            click(&mut window.cx, button);
+            window.draw();
+        }
+        window.press("h i enter");
+        assert!(is_held(&mut window), "all of it came before the session");
+
+        assert_eq!(
+            old_agent.received.lock().len(),
+            received,
+            "nothing reached the agent of the last session"
+        );
+        window.view.read_with(&window.cx, |this, cx| {
+            let view = this.session(previous).expect("it still runs").view.read(cx);
+            assert!(!view.review_open);
+            assert_eq!(view.composer().read(cx).text(cx), "");
+        });
     });
 }
 

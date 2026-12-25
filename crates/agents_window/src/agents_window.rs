@@ -4088,10 +4088,12 @@ impl AgentsWindow {
         if self.active_session().is_none() && has_problem {
             return Some(Self::render_close_session_button(cx).into_any_element());
         }
-        // While a session is read, the buttons stay as they are and go with the conversation that
-        // is still on screen.
+        // While a session is read, the buttons look as they did, but do nothing: what is on screen
+        // is another session.
         let session = self.content_session();
-        let view = session.map(|session| session.view.downgrade());
+        let view = self
+            .active_session()
+            .map(|session| session.view.downgrade());
         let changed_files =
             session.map_or(0, |session| session.thread.read(cx).changed_file_count());
         let review_open = session.is_some_and(|session| session.view.read(cx).review_open);
@@ -4804,6 +4806,27 @@ async fn resolve_checkout(
 impl AgentsWindow {
     /// The active session, or the page that starts one.
     fn render_content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let content = self.render_content_on_screen(window, cx);
+        if self.content_held().is_none() {
+            return content;
+        }
+        // The title is that of the session being read, so nothing may be sent to or answered in
+        // the one that is still on screen. The keyboard has left it already.
+        div()
+            .relative()
+            .size_full()
+            .child(content)
+            .child(
+                div()
+                    .id("held-agents-content")
+                    .absolute()
+                    .inset_0()
+                    .occlude(),
+            )
+            .into_any_element()
+    }
+
+    fn render_content_on_screen(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(session) = self.content_session() {
             session
                 .view

@@ -172,7 +172,7 @@ fn status(window: &TestWindow) -> Option<ThreadStatus> {
 }
 
 /// The parameters of every `method` the agents were sent, the oldest first.
-fn requests(launcher: &FakeLauncher, name: &str) -> Vec<Value> {
+pub(crate) fn requests(launcher: &FakeLauncher, name: &str) -> Vec<Value> {
     launcher
         .agents
         .lock()
