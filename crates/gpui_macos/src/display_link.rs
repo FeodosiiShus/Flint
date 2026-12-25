@@ -50,19 +50,19 @@
 //! is a std implementation detail, not a guarantee; if it changes, the cost
 //! is added latency under contention, not incorrectness.)
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use core_graphics::display::CGDirectDisplayID;
 use core_video::host_time;
 use dispatch2::{
     _dispatch_source_type_data_add, DispatchObject, DispatchQueue, DispatchRetained, DispatchSource,
 };
-use gpui::{FrameRequestSource, PlatformFrameSignal};
+use gpui::{FramePacer, FrameRequestAnswer, FrameRequestSource, PlatformFrameSignal};
 use gpui_util::ResultExt;
 use scheduler::Instant;
 use std::{
     collections::{BTreeMap, btree_map},
     ffi::c_void,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -299,8 +299,21 @@ fn unsubscribe(display_id: CGDirectDisplayID, subscriber_id: SubscriberId) {
 /// io thread and invokes `callback(data)` on the main queue.
 pub struct WindowFrameSource {
     frame_requests: DispatchRetained<DispatchSource>,
+    display_id: Option<CGDirectDisplayID>,
     registration: Option<(CGDirectDisplayID, SubscriberId)>,
     signal: Arc<PlatformFrameSignal>,
+    pacer: FramePacer,
+}
+
+/// Set to `1`, keeps the display link of every visible window running, whether it draws or not.
+/// It is there for windows that stop updating because of a mistake in [`FramePacer`].
+const DISPLAY_LINK_ALWAYS_ON_VARIABLE: &str = "FLINT_DISPLAY_LINK_ALWAYS_ON";
+
+fn display_link_is_always_on() -> bool {
+    static ALWAYS_ON: LazyLock<bool> = LazyLock::new(|| {
+        std::env::var(DISPLAY_LINK_ALWAYS_ON_VARIABLE).is_ok_and(|value| value == "1")
+    });
+    *ALWAYS_ON
 }
 
 impl WindowFrameSource {
@@ -321,24 +334,79 @@ impl WindowFrameSource {
         };
         Self {
             frame_requests,
+            display_id: None,
             registration: None,
             signal: Arc::new(PlatformFrameSignal::new()),
+            pacer: FramePacer::new(display_link_is_always_on()),
         }
     }
 
+    /// Starts requesting frames for a window that is visible on this display. Whenever the window
+    /// needs no frames for a while, the display link stops until [`Self::request_frame`].
     pub fn start(&mut self, display_id: CGDirectDisplayID) -> Result<()> {
         self.stop();
+        self.display_id = Some(display_id);
+        let result = self.subscribe();
+        if result.is_ok() {
+            self.pacer.link_started(Instant::now());
+        } else {
+            self.pacer.link_failed();
+            self.deliver_frame();
+        }
+        result
+    }
+
+    /// Stops requesting frames, also those that the window asks for.
+    pub fn stop(&mut self) {
+        self.pacer.link_stopped();
+        self.unsubscribe();
+    }
+
+    /// Makes sure that the window gets a frame, unless its frames are stopped.
+    pub fn request_frame(&mut self) {
+        match self.pacer.frame_requested(Instant::now()) {
+            FrameRequestAnswer::Nothing => {}
+            FrameRequestAnswer::DeliverFrame => self.deliver_frame(),
+            FrameRequestAnswer::StartLinkAndDeliverFrame => {
+                if self.subscribe().log_err().is_none() {
+                    // Without a link the window goes on with single frames.
+                    self.pacer.link_failed();
+                }
+                self.deliver_frame();
+            }
+        }
+    }
+
+    /// Has to be called before the window draws.
+    pub fn frame_started(&mut self) -> Option<(Instant, FrameRequestSource)> {
+        self.pacer.frame_started();
+        self.signal.take()
+    }
+
+    /// Has to be called after the window drew.
+    pub fn frame_finished(&mut self) {
+        if self.pacer.frame_finished(Instant::now()) {
+            self.unsubscribe();
+        }
+    }
+
+    /// The callback runs on the main queue once the current turn of the main thread is over.
+    fn deliver_frame(&self) {
+        if let Some(now) = PlatformFrameSignal::capture(Instant::now) {
+            self.signal.record(now, FrameRequestSource::LocalSchedule);
+        }
+        self.frame_requests.merge_data(1);
+    }
+
+    fn subscribe(&mut self) -> Result<()> {
+        let display_id = self.display_id.context("the window has no display")?;
         let subscriber_id =
             subscribe(display_id, self.frame_requests.clone(), self.signal.clone())?;
         self.registration = Some((display_id, subscriber_id));
         Ok(())
     }
 
-    pub fn take_signal(&self) -> Option<(Instant, FrameRequestSource)> {
-        self.signal.take()
-    }
-
-    pub fn stop(&mut self) {
+    fn unsubscribe(&mut self) {
         if let Some((display_id, subscriber_id)) = self.registration.take() {
             unsubscribe(display_id, subscriber_id);
         }

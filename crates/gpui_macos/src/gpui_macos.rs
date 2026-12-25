@@ -59,6 +59,8 @@ pub(crate) use window::*;
 pub use platform::MacPlatform;
 #[cfg(feature = "font-kit")]
 pub use text_system::MacTextSystem;
+#[cfg(feature = "test-support")]
+pub use window::frame_requests_received;
 
 trait BoolExt {
     fn to_objc(self) -> BOOL;

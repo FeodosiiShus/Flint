@@ -775,7 +775,8 @@ struct MacWindowState {
     background_appearance: WindowBackgroundAppearance,
     cursor_style: CursorStyle,
     cursor_visible: Arc<AtomicBool>,
-    frame_source: Option<WindowFrameSource>,
+    /// Has a lock of its own, because GPUI may ask for a frame while the state is locked.
+    frame_source: Arc<Mutex<Option<WindowFrameSource>>>,
     renderer: renderer::Renderer,
     orbit_layers: OrbitLayers,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
@@ -1016,13 +1017,14 @@ impl MacWindowState {
         };
         let data = self.native_view.as_ptr() as *mut c_void;
         self.frame_source
+            .lock()
             .get_or_insert_with(|| WindowFrameSource::new(data, step))
             .start(display_id)
             .log_err();
     }
 
     fn stop_display_link(&mut self) {
-        if let Some(frame_source) = self.frame_source.as_mut() {
+        if let Some(frame_source) = self.frame_source.lock().as_mut() {
             frame_source.stop();
         }
     }
@@ -1378,7 +1380,7 @@ impl MacWindow {
                 background_appearance: WindowBackgroundAppearance::Opaque,
                 cursor_style: CursorStyle::Arrow,
                 cursor_visible,
-                frame_source: None,
+                frame_source: Arc::default(),
                 renderer: renderer::new_renderer(
                     renderer_context,
                     native_window as *mut _,
@@ -1698,7 +1700,7 @@ impl Drop for MacWindow {
         this.renderer.destroy();
         let window = this.native_window;
         let sheet_parent = this.sheet_parent.take();
-        this.frame_source.take();
+        this.frame_source.lock().take();
         unsafe {
             this.native_window.setDelegate_(nil);
         }
@@ -1866,10 +1868,15 @@ fn activate_window(window_state: &Arc<Mutex<MacWindowState>>, take_place: Option
         show_behind(&returning, native_window);
     }
 
-    window_state
-        .lock()
-        .windows_to_hide
-        .push((swap.source, swap.id));
+    let frame_source = {
+        let mut lock = window_state.lock();
+        lock.windows_to_hide.push((swap.source, swap.id));
+        lock.frame_source.clone()
+    };
+    // They are hidden after the next frame, which the window doesn't ask for by itself.
+    if let Some(frame_source) = frame_source.lock().as_mut() {
+        frame_source.request_frame();
+    }
     foreground_executor
         .spawn(async move {
             background_executor.timer(HIDE_DISPLACED_WINDOW_AFTER).await;
@@ -2973,6 +2980,17 @@ impl PlatformWindow for MacWindow {
     fn is_fullscreen(&self) -> bool {
         let lock = self.0.lock();
         lock.is_fullscreen() || lock.fullscreen_host().is_some()
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let frame_source = Arc::downgrade(&self.0.lock().frame_source);
+        Some(Rc::new(move || {
+            if let Some(frame_source) = frame_source.upgrade()
+                && let Some(frame_source) = frame_source.lock().as_mut()
+            {
+                frame_source.request_frame();
+            }
+        }))
     }
 
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
@@ -4404,16 +4422,30 @@ fn present_in_transaction(
     }
 }
 
+#[cfg(feature = "test-support")]
+static FRAME_REQUESTS_RECEIVED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// How often the windows of this process were woken up to draw, whether they drew or not.
+#[cfg(feature = "test-support")]
+pub fn frame_requests_received() -> usize {
+    FRAME_REQUESTS_RECEIVED.load(Ordering::Relaxed)
+}
+
 extern "C" fn step(view: *mut c_void) {
+    #[cfg(feature = "test-support")]
+    FRAME_REQUESTS_RECEIVED.fetch_add(1, Ordering::Relaxed);
+
     let view = view as id;
     let window_state = unsafe { get_window_state(&*view) };
     let mut lock = window_state.lock();
+    let frame_source = lock.frame_source.clone();
 
     if let Some(mut callback) = lock.request_frame_callback.take() {
-        let (signal_at, signal_source) = lock
-            .frame_source
-            .as_ref()
-            .and_then(WindowFrameSource::take_signal)
+        let (signal_at, signal_source) = frame_source
+            .lock()
+            .as_mut()
+            .and_then(WindowFrameSource::frame_started)
             .map_or(
                 (None, FrameRequestSource::NativeCallback),
                 |(at, source)| (Some(at), source),
@@ -4439,6 +4471,14 @@ extern "C" fn step(view: *mut c_void) {
                 })
                 .detach();
         }
+        if let Some(frame_source) = frame_source.lock().as_mut() {
+            frame_source.frame_finished();
+        }
+    } else if let Some(frame_source) = frame_source.lock().as_mut() {
+        // The frame that is being drawn right now took the callback. A single request must not
+        // get lost with this call.
+        frame_source.frame_started();
+        frame_source.request_frame();
     }
 }
 

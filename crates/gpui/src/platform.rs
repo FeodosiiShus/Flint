@@ -1,4 +1,5 @@
 mod app_menu;
+mod frame_pacer;
 mod keyboard;
 mod keystroke;
 mod window_places;
@@ -79,6 +80,7 @@ use strum::EnumIter;
 use uuid::Uuid;
 
 pub use app_menu::*;
+pub use frame_pacer::{FramePacer, FrameRequestAnswer};
 pub use keyboard::*;
 pub use keystroke::*;
 pub use window_places::{WindowPlaces, WindowSwap, WindowSwapId};

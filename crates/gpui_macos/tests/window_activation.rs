@@ -112,6 +112,11 @@ mod macos {
             name: "the_close_button_never_leaves_the_place_empty",
             run: |cx| the_close_button_never_leaves_the_place_empty(cx).boxed_local(),
         },
+        #[cfg(feature = "test-support")]
+        Test {
+            name: "a_window_wakes_up_only_for_the_frames_it_needs",
+            run: |cx| a_window_wakes_up_only_for_the_frames_it_needs(cx).boxed_local(),
+        },
     ];
 
     #[derive(Default)]
@@ -576,6 +581,96 @@ mod macos {
             );
         }
         has_key_status
+    }
+
+    #[cfg(feature = "test-support")]
+    struct AnimatedContents {
+        frames_left: usize,
+        frames: Rc<Cell<usize>>,
+    }
+
+    #[cfg(feature = "test-support")]
+    impl Render for AnimatedContents {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.frames.set(self.frames.get() + 1);
+            if self.frames_left > 0 {
+                self.frames_left -= 1;
+                window.request_animation_frame();
+            }
+            div().size_full().bg(gpui::white())
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    async fn a_window_wakes_up_only_for_the_frames_it_needs(cx: &mut AsyncApp) -> Result<()> {
+        const IDLE_TIME: Duration = Duration::from_secs(2);
+        /// Changes of the window's state, which AppKit reports late, may ask for a few frames.
+        const FEW: usize = 5;
+
+        let frames = Rc::new(Cell::new(0));
+        let window = cx.update(|cx| {
+            let bounds = Bounds::new(point(px(120.), px(120.)), size(px(480.), px(320.)));
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|_| AnimatedContents {
+                        frames_left: 0,
+                        frames: frames.clone(),
+                    })
+                },
+            )
+        })?;
+        cx.background_executor().timer(IDLE_TIME).await;
+
+        let received = gpui_macos::frame_requests_received();
+        cx.background_executor().timer(IDLE_TIME).await;
+        let while_idle = gpui_macos::frame_requests_received() - received;
+        ensure!(
+            while_idle <= FEW,
+            "an idle window was woken up {while_idle} times in {IDLE_TIME:?}"
+        );
+
+        let received = gpui_macos::frame_requests_received();
+        for _ in 0..4 {
+            let drawn = frames.get();
+            window.update(cx, |_, _, cx| cx.notify())?;
+            ensure!(
+                wait_until(|| frames.get() > drawn, cx).await,
+                "a change in an idle window was not drawn"
+            );
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+        }
+        let while_blinking = gpui_macos::frame_requests_received() - received;
+        ensure!(
+            while_blinking <= 4 + FEW,
+            "four changes, half a second apart, woke the window up {while_blinking} times"
+        );
+
+        let drawn = frames.get();
+        window.update(cx, |contents, _, cx| {
+            contents.frames_left = 60;
+            cx.notify();
+        })?;
+        ensure!(
+            wait_until(|| frames.get() > drawn + 60, cx).await,
+            "an animation stopped after {} of 61 frames",
+            frames.get() - drawn
+        );
+
+        cx.background_executor().timer(Duration::from_secs(1)).await;
+        let received = gpui_macos::frame_requests_received();
+        cx.background_executor().timer(IDLE_TIME).await;
+        let after_animation = gpui_macos::frame_requests_received() - received;
+        ensure!(
+            after_animation <= FEW,
+            "a window was woken up {after_animation} times in {IDLE_TIME:?} after its animation"
+        );
+        Ok(())
     }
 
     async fn activating_a_window_brings_it_to_the_front(cx: &mut AsyncApp) -> Result<()> {
