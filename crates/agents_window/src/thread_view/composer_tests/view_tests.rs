@@ -1283,6 +1283,35 @@ async fn a_failed_step_says_why_on_its_line(cx: &mut TestAppContext) {
     );
 }
 
+#[test]
+fn a_failed_kiro_command_says_why_without_kiros_own_lines() {
+    use super::super::tool_body::{ToolCache, ToolLook};
+
+    let detail = |printed: &str| {
+        let ThreadEntry::Tool(mut tool) = read_tool(0, ToolCallStatus::Failed) else {
+            panic!("a step");
+        };
+        tool.kind = ToolKind::Execute;
+        tool.raw_input = Some(json!({"command": "ls /nonexistent-dir"}));
+        tool.raw_output = Some(json!(printed));
+        tool.output = Some(printed.to_string().into());
+        ToolCache::default()
+            .prepare(None, ToolLook::Kiro, &tool, false)
+            .summary
+            .detail
+            .clone()
+    };
+    assert_eq!(
+        detail("Output:\nls: /nonexistent-dir: No such file or directory\n\n\nExit Code: 1")
+            .as_deref(),
+        Some("exit 1")
+    );
+    assert_eq!(
+        detail("Output:\nThe user rejected this tool call.\n\nExit Code: -1").as_deref(),
+        Some("The user rejected this tool call.")
+    );
+}
+
 /// What the line of a step says beside its label.
 fn step_detail(view: &Entity<ThreadView>, id: &str, cx: &mut VisualTestContext) -> Option<String> {
     view.read_with(cx, |view, cx| {
