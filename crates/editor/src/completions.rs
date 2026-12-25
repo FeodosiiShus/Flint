@@ -1090,7 +1090,7 @@ impl Editor {
 
         // Undoing the completion also takes back what it still waits for, such as an import. Those
         // edits could not be undone any more, because the transaction they belong to is gone.
-        let (undone_tx, undone_rx) = oneshot::channel::<()>();
+        let (undone_tx, undone_rx) = futures::channel::oneshot::channel::<()>();
         let mut undone_tx = Some(undone_tx);
         let undo_subscription = cx.subscribe(&self.buffer, move |_, _, event, _| {
             if let multi_buffer::Event::TransactionUndone { transaction_id } = event
