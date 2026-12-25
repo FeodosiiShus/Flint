@@ -98,7 +98,7 @@ struct Args {
     /// The paths to open in Flint (space-separated).
     ///
     /// Use `path:line:column` syntax to open a file at the given line and column.
-    #[arg(trailing_var_arg = true, value_hint = clap::ValueHint::AnyPath)]
+    #[arg(value_hint = clap::ValueHint::AnyPath)]
     paths_with_position: Vec<String>,
     /// Print Flint's version and the app path.
     #[arg(short, long)]
