@@ -1075,6 +1075,124 @@ async fn a_file_link_in_an_answer_opens_the_editor_at_its_line(cx: &mut TestAppC
     assert_eq!(row, 2, "the third line");
 }
 
+/// The name of the file the editor shows, and the row of its cursor, counted from 0.
+pub(super) fn opened_editor(cx: &mut VisualTestContext) -> (String, u32) {
+    let editor_window = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<MultiWorkspace>())
+        .expect("an editor window opened");
+    editor_window
+        .update(cx, |multi_workspace, window, cx| {
+            let workspace = multi_workspace.workspace().read(cx);
+            let editor = workspace
+                .active_item_as::<Editor>(cx)
+                .expect("the file is open");
+            let title = editor.read(cx).title(cx).to_string();
+            let row = editor.update(cx, |editor, cx| {
+                let snapshot = editor.snapshot(window, cx);
+                editor
+                    .selections
+                    .newest::<language::Point>(&snapshot.display_snapshot)
+                    .head()
+                    .row
+            });
+            (title, row)
+        })
+        .expect("the window is open")
+}
+
+/// Clicks the first word of a row, which is drawn before and after the files it names were
+/// looked up.
+fn click_first_word(cx: &mut VisualTestContext, row: usize) {
+    draw(cx);
+    draw(cx);
+    let row = assert_bounds(cx, &format!("timeline-row-content-{row}"));
+    let word = gpui::point(row.left() + px(24.), row.center().y);
+    cx.simulate_mouse_move(word, None::<MouseButton>, Modifiers::none());
+    cx.simulate_click(word, Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_file_in_backticks_opens_the_editor_at_its_line(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    cx.update(|cx| workspace::init(app_state.clone(), cx));
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            "/code/app",
+            json!({"src": {"main.rs": "one\ntwo\nthree\nfour\n"}}),
+        )
+        .await;
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let named = answer("`src/main.rs:3` has it.", cx);
+    push_entries(&view, cx, vec![named]);
+    click_first_word(cx, 0);
+    assert_eq!(
+        opened_editor(cx),
+        ("main.rs".to_string(), 2),
+        "the third line"
+    );
+}
+
+#[gpui::test]
+async fn code_that_names_no_file_is_not_a_link(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    cx.update(|cx| workspace::init(app_state.clone(), cx));
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code/app", json!({"src": {"main.rs": ""}, "build": ""}))
+        .await;
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let windows = cx.windows().len();
+    let texts = [
+        "`src/gone.rs:3` is gone.",
+        "`localhost:3000` is up.",
+        "`127.0.0.1:3000` is up.",
+        "`build` is a command here.",
+        "`./src/` is a folder.",
+    ];
+    let answers = texts.map(|text| answer(text, cx));
+    push_entries(&view, cx, answers.into());
+    for (row, text) in texts.iter().enumerate() {
+        click_first_word(cx, row);
+        assert_eq!(cx.windows().len(), windows, "{text}");
+        assert!(!cx.has_pending_prompt(), "{text}");
+        assert_eq!(cx.opened_url(), None, "{text}");
+    }
+}
+
+#[gpui::test]
+async fn a_file_in_backticks_is_a_link_once_the_agent_wrote_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    cx.update(|cx| workspace::init(app_state.clone(), cx));
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree("/code/app", json!({"src": {}})).await;
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let windows = cx.windows().len();
+    let plan = answer("`src/new.rs:2` comes next.", cx);
+    push_entries(&view, cx, vec![plan]);
+    click_first_word(cx, 0);
+    assert_eq!(cx.windows().len(), windows);
+
+    fs.insert_file("/code/app/src/new.rs", b"one\ntwo\n".to_vec())
+        .await;
+    view.update_in(cx, |view, window, cx| {
+        window.focus(&view.focus_handle(cx), cx)
+    });
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    click_first_word(cx, 0);
+    assert_eq!(opened_editor(cx), ("new.rs".to_string(), 1));
+}
+
 #[gpui::test]
 async fn the_model_list_opens_on_the_model_in_use(cx: &mut TestAppContext) {
     let app_state = init(cx);
@@ -1151,9 +1269,365 @@ async fn a_failed_step_says_why_on_its_line(cx: &mut TestAppContext) {
     );
     assert_eq!(reason(step("   ", None)), None);
     assert_eq!(
-        reason(step("Stopped", Some(crate::thread::ToolFailure::Cancelled))),
-        None,
-        "the row already says that it was stopped"
+        reason(step(
+            "The turn was interrupted",
+            Some(crate::thread::ToolFailure::Cancelled)
+        ))
+        .as_deref(),
+        Some("Stopped"),
+        "nothing else on the row says that it was stopped"
+    );
+    assert_eq!(
+        reason(step("No", Some(crate::thread::ToolFailure::Denied))).as_deref(),
+        Some("Denied")
+    );
+}
+
+#[test]
+fn a_failed_kiro_command_says_why_without_kiros_own_lines() {
+    use super::super::tool_body::{ToolCache, ToolLook};
+
+    let detail = |printed: &str| {
+        let ThreadEntry::Tool(mut tool) = read_tool(0, ToolCallStatus::Failed) else {
+            panic!("a step");
+        };
+        tool.kind = ToolKind::Execute;
+        tool.raw_input = Some(json!({"command": "ls /nonexistent-dir"}));
+        tool.raw_output = Some(json!(printed));
+        tool.output = Some(printed.to_string().into());
+        ToolCache::default()
+            .prepare(None, ToolLook::Kiro, &tool, false)
+            .summary
+            .detail
+            .clone()
+    };
+    assert_eq!(
+        detail("Output:\nls: /nonexistent-dir: No such file or directory\n\n\nExit Code: 1")
+            .as_deref(),
+        Some("exit 1")
+    );
+    assert_eq!(
+        detail("Output:\nThe user rejected this tool call.\n\nExit Code: -1").as_deref(),
+        Some("The user rejected this tool call.")
+    );
+}
+
+/// What the line of a step says beside its label.
+fn step_detail(view: &Entity<ThreadView>, id: &str, cx: &mut VisualTestContext) -> Option<String> {
+    view.read_with(cx, |view, cx| {
+        let tool = view.thread.read(cx).tool(id).expect("the step");
+        super::super::tool_body::ToolCache::default()
+            .prepare(None, super::super::tool_body::ToolLook::Plain, tool, false)
+            .summary
+            .detail
+            .as_ref()
+            .map(ToString::to_string)
+    })
+}
+
+#[gpui::test]
+async fn a_step_the_user_stopped_says_so(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.update(
+                "session-1",
+                json!({"sessionUpdate": "tool_call", "toolCallId": "build", "title": "make",
+                    "kind": "execute", "status": "in_progress"}),
+            ),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(step_detail(&view, "build", cx), None, "it runs");
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-tool-detail-1"));
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(step_detail(&view, "build", cx).as_deref(), Some("Stopped"));
+    draw(cx);
+    assert_bounds(cx, "thread-tool-detail-1");
+
+    // The agent has its own words for it, which read like an error.
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "build", "status": "failed",
+            "content": [{"type": "content",
+                "content": {"type": "text", "text": "Exit code 137"}}]}),
+    );
+    cx.run_until_parked();
+    assert_eq!(step_detail(&view, "build", cx).as_deref(), Some("Stopped"));
+}
+
+#[gpui::test]
+async fn a_step_the_user_rejected_says_so(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.ask(
+                "ask-1",
+                "session/request_permission",
+                json!({
+                    "sessionId": "session-1",
+                    "toolCall": {"toolCallId": "danger", "title": "rm -rf target",
+                        "kind": "execute", "status": "pending"},
+                    "options": [
+                        {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "no", "name": "Reject", "kind": "reject_once"}],
+                }),
+            ),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let refused = |text: &str| {
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "danger", "status": "failed",
+            "content": [{"type": "content", "content": {"type": "text", "text": text}}]})
+    };
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    click_at(cx, "permission-option-0-1");
+    launcher
+        .agent()
+        .update("session-1", refused("The user doesn't want to proceed"));
+    cx.run_until_parked();
+    assert_eq!(step_detail(&view, "danger", cx).as_deref(), Some("Denied"));
+}
+
+#[gpui::test]
+async fn a_step_the_user_allowed_fails_with_its_reason(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.ask(
+                "ask-1",
+                "session/request_permission",
+                json!({
+                    "sessionId": "session-1",
+                    "toolCall": {"toolCallId": "danger", "title": "rm -rf target",
+                        "kind": "execute", "status": "pending"},
+                    "options": [
+                        {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "no", "name": "Reject", "kind": "reject_once"}],
+                }),
+            ),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    click_at(cx, "permission-option-0-0");
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "danger", "status": "failed",
+            "content": [{"type": "content",
+                "content": {"type": "text", "text": "No such directory"}}]}),
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        step_detail(&view, "danger", cx).as_deref(),
+        Some("No such directory")
+    );
+}
+
+#[gpui::test]
+async fn a_stopped_edit_says_so_beside_its_line_counts(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let mut stopped = edit_tool("stopped", "/code/app/a.rs", 2);
+    if let ThreadEntry::Tool(tool) = &mut stopped {
+        tool.status = ToolCallStatus::Failed;
+        tool.failure = Some(crate::thread::ToolFailure::Cancelled);
+    }
+    let done = edit_tool("done", "/code/app/b.rs", 2);
+    push_entries(&view, cx, vec![stopped, done]);
+    draw(cx);
+    let word = assert_bounds(cx, "thread-tool-detail-0");
+    assert!(assert_bounds(cx, "thread-tool-header-0").contains(&word.center()));
+    assert!(!has_bounds(cx, "thread-tool-detail-1"));
+}
+
+#[gpui::test]
+async fn coloured_output_reads_and_copies_as_plain_text(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Codex, &launcher, &app_state, cx);
+    for delta in [
+        "10%\r100%\n",
+        "\u{1b}[1;3",
+        "1merror\u{1b}[0m: no such file\n",
+    ] {
+        launcher.agent().update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "cmd", "title": "make",
+                "kind": "execute", "status": "failed",
+                "_meta": {"terminal_output_delta": {"data": delta, "terminal_id": "cmd"}}}),
+        );
+    }
+    cx.run_until_parked();
+    assert_eq!(step_detail(&view, "cmd", cx).as_deref(), Some("100%"));
+    click_at(cx, "thread-tool-header-0");
+    click_copy(cx, "copy-tool-cmd-");
+    assert_eq!(copied(cx).as_deref(), Some("100%\nerror: no such file\n"));
+}
+
+/// A picture of one colour, as agents send it.
+fn picture(width: u32, height: u32) -> Value {
+    use base64::Engine as _;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(width, height)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("a picture can be written");
+    json!({"type": "image", "mimeType": "image/png",
+        "data": base64::engine::general_purpose::STANDARD.encode(png.into_inner())})
+}
+
+fn assert_is_twice_as_wide_as_high(picture: gpui::Bounds<gpui::Pixels>) {
+    let ratio = picture.size.width / picture.size.height;
+    assert!(
+        (ratio - 2.).abs() < 0.05,
+        "it is not distorted: {picture:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_step_shows_the_picture_it_returned(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::Codex, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "shot", "title": "Take a screenshot",
+            "kind": "other", "status": "in_progress"}),
+    );
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "shot", "status": "completed",
+            "content": [{"type": "content", "content": picture(2400, 1200)}]}),
+    );
+    cx.run_until_parked();
+    draw(cx);
+    assert!(!has_bounds(cx, "tool-shot-0-picture-0"));
+
+    click_at(cx, "thread-tool-header-0");
+    draw(cx);
+    let shown = assert_bounds(cx, "tool-shot-0-picture-0");
+    assert!(
+        shown.size.width > px(300.),
+        "it can be recognized: {shown:?}"
+    );
+    assert!(
+        shown.size.height <= px(400.),
+        "it is made smaller: {shown:?}"
+    );
+    assert_is_twice_as_wide_as_high(shown);
+    assert_bounds(cx, "tool-shot-0-picture-0-ready");
+
+    cx.simulate_resize(gpui::size(px(500.), px(900.)));
+    draw(cx);
+    let row = assert_bounds(cx, "timeline-row-content-0");
+    let shown = assert_bounds(cx, "tool-shot-0-picture-0");
+    assert!(shown.right() <= row.right(), "{shown:?} in {row:?}");
+    assert_is_twice_as_wide_as_high(shown);
+
+    click_at(cx, "thread-tool-header-0");
+    draw(cx);
+    assert!(!has_bounds(cx, "tool-shot-0-picture-0"));
+}
+
+#[gpui::test]
+async fn a_picture_that_cannot_be_read_says_so(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::Codex, &launcher, &app_state, cx);
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "shot", "title": "Take a screenshot",
+            "kind": "other", "status": "completed", "content": [
+                {"type": "content",
+                    "content": {"type": "image", "data": "AA==", "mimeType": "image/png"}},
+                {"type": "content", "content": picture(20, 10)}]}),
+    );
+    cx.run_until_parked();
+    click_at(cx, "thread-tool-header-0");
+    draw(cx);
+    assert_bounds(cx, "tool-shot-0-picture-0-unreadable");
+    let small = assert_bounds(cx, "tool-shot-0-picture-1");
+    assert_eq!(
+        small.size,
+        gpui::size(px(20.), px(10.)),
+        "it is not blown up"
+    );
+}
+
+#[gpui::test]
+async fn an_answer_shows_its_picture_between_its_texts(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    for content in [
+        json!({"type": "text", "text": "Here is the chart:"}),
+        picture(400, 200),
+        json!({"type": "text", "text": "It goes up."}),
+    ] {
+        launcher.agent().update(
+            "session-1",
+            json!({"sessionUpdate": "agent_message_chunk", "content": content}),
+        );
+    }
+    cx.run_until_parked();
+    steps_of_time(cx, Duration::from_millis(100), 5);
+    draw(cx);
+    let first = assert_bounds(cx, "timeline-row-content-0");
+    let shown = assert_bounds(cx, "answer-0-picture-0");
+    assert_is_twice_as_wide_as_high(shown);
+    assert!(shown.top() > first.top() + px(15.), "below the first text");
+    let second = assert_bounds(cx, "timeline-row-content-1");
+    assert!(second.top() >= shown.bottom(), "above the second text");
+
+    let copy_first = cx
+        .debug_bounds_with_prefix("copy-answer-")
+        .into_iter()
+        .map(|(_, bounds)| bounds)
+        .min_by_key(|bounds| bounds.top())
+        .expect("the text has a copy button");
+    cx.simulate_mouse_move(copy_first.center(), None::<MouseButton>, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_click(copy_first.center(), Modifiers::none());
+    assert_eq!(copied(cx).as_deref(), Some("Here is the chart:"));
+}
+
+#[gpui::test]
+async fn an_answer_can_be_only_a_picture(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "agent_message_chunk", "content": picture(400, 200)}),
+    );
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "answer-0-picture-0");
+    assert!(
+        cx.debug_bounds_with_prefix("copy-answer-").is_empty(),
+        "there is no text to copy"
     );
 }
 

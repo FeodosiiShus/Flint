@@ -272,6 +272,14 @@ impl AgentsSidebar {
         self.history.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn reported_problem(&self, cx: &App) -> Option<SharedString> {
+        self.history
+            .as_ref()
+            .and_then(|(history, _)| history.read(cx).reported_problem())
+            .or_else(|| self.problem.clone())
+    }
+
     pub(crate) fn rename_session(
         &mut self,
         id: ThreadId,

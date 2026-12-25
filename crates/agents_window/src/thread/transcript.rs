@@ -15,7 +15,7 @@ use std::{
 
 use gpui::{Image, SharedString};
 
-use super::{ThreadEntry, ThreadEvent, ToolEntry};
+use super::{AgentImage, ThreadEntry, ThreadEvent, ToolEntry};
 
 pub(super) const MIN_GENERATING: Duration = Duration::from_millis(250);
 pub(super) const MIN_ESTIMATED_TOKENS: f64 = 8.;
@@ -52,6 +52,7 @@ pub struct Transcript {
     subagents: HashMap<SharedString, usize>,
     subagent_rows: RefCell<SubagentRows>,
     user_images: HashMap<usize, Vec<Arc<Image>>>,
+    answer_images: HashMap<usize, Vec<AgentImage>>,
     message_speeds: HashMap<usize, MeasuredMessage>,
     responses: u64,
     /// How many of the entries, from the first on, the listeners know.
@@ -119,6 +120,37 @@ impl Transcript {
 
     pub fn replace_user_images(&mut self, images: HashMap<usize, Vec<Arc<Image>>>) {
         self.user_images = images;
+    }
+
+    /// Adds a picture to the answer that is the last entry.
+    pub fn add_answer_image(&mut self, image: AgentImage) {
+        let Some(index) = self.entries.len().checked_sub(1) else {
+            return;
+        };
+        self.answer_images.entry(index).or_default().push(image);
+        self.note_update(index);
+    }
+
+    pub fn answer_images(&self, index: usize) -> &[AgentImage] {
+        self.answer_images
+            .get(&index)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    pub fn ends_with_image(&self) -> bool {
+        self.entries
+            .len()
+            .checked_sub(1)
+            .is_some_and(|last| self.answer_images.contains_key(&last))
+    }
+
+    pub fn take_answer_images(&mut self) -> HashMap<usize, Vec<AgentImage>> {
+        std::mem::take(&mut self.answer_images)
+    }
+
+    pub fn replace_answer_images(&mut self, images: HashMap<usize, Vec<AgentImage>>) {
+        self.answer_images = images;
     }
 
     pub fn next_response_id(&mut self) -> u64 {
@@ -308,6 +340,7 @@ impl Transcript {
         self.entries.remove(index);
         self.index_all();
         self.user_images = without_entry(std::mem::take(&mut self.user_images), index);
+        self.answer_images = without_entry(std::mem::take(&mut self.answer_images), index);
         self.message_speeds = without_entry(std::mem::take(&mut self.message_speeds), index);
         if index < self.published {
             self.published -= 1;
@@ -335,6 +368,7 @@ impl Transcript {
         let previous = std::mem::replace(&mut self.entries, entries);
         self.index_all();
         self.user_images.clear();
+        self.answer_images.clear();
         self.message_speeds.clear();
         self.was_replaced |= self.published > 0;
         self.published = 0;
@@ -402,6 +436,8 @@ mod tests {
             raw_input: None,
             tool_name: Some("task".into()),
             failure: None,
+            line: None,
+            images: Vec::new(),
             readings: Default::default(),
         })
     }

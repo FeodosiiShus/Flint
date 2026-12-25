@@ -236,6 +236,8 @@ fn called_tool(id: String, name: &str, arguments: Option<Value>) -> ToolEntry {
         raw_input: arguments,
         tool_name: Some(name.to_string().into()),
         failure: None,
+        line: None,
+        images: Vec::new(),
         readings: ToolReadings::default(),
     }
 }

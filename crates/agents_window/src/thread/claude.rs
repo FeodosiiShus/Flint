@@ -21,7 +21,7 @@ use agent_client_protocol_schema::v1::{self as schema, SessionUpdate};
 use gpui::{Context, SharedString};
 
 use super::{
-    AgentThread, OptionCategory, OptionSource, ThreadOption, keywords,
+    AgentThread, OptionCategory, OptionSource, ThreadOption, ToolFailure, keywords,
     mentions::{mention_text, mentions},
 };
 use crate::harness::Harness;
@@ -302,6 +302,29 @@ impl AgentThread {
                 .map(|option| option.current.clone())
                 .or_else(|| self.startup_effort.clone()),
         }
+    }
+}
+
+/// How Claude Code begins what it tells the model about a tool the user turned down.
+const REFUSAL: &str = "The user doesn't want to proceed with this tool use.";
+
+/// Why a tool did not run, if `text` is what Claude Code tells the model in place of its output.
+pub(super) fn refusal(text: &str) -> Option<ToolFailure> {
+    if !text.trim_start().starts_with(REFUSAL) {
+        return None;
+    }
+    Some(if text.contains("was stopped while running") {
+        ToolFailure::Cancelled
+    } else {
+        ToolFailure::Denied
+    })
+}
+
+pub(super) fn tool_failure(meta: Option<&schema::Meta>) -> Option<ToolFailure> {
+    match meta?.get("claudeCode")?.get("nonExecutionKind")?.as_str()? {
+        "cancelled" | "interrupted" => Some(ToolFailure::Cancelled),
+        "user-rejected" => Some(ToolFailure::Denied),
+        _ => None,
     }
 }
 

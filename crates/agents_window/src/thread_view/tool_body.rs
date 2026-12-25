@@ -21,14 +21,16 @@ use super::{
     },
     format::{one_line, relative_path, tool_label, total_counts_if_known},
     kiro_tools::{
-        KiroToolKind, KiroToolView, kiro_fallback_label, kiro_tool_has_details, kiro_tool_view,
+        KiroToolKind, KiroToolView, clean_kiro_command_output, kiro_fallback_label,
+        kiro_tool_has_details, kiro_tool_view,
     },
     links, omp_tools,
+    pictures::render_pictures,
 };
 use crate::{
     harness::Harness,
     thread::{
-        ComputedDiff, Subagent, SubagentStatus, ToolEntry,
+        AgentImage, ComputedDiff, Subagent, SubagentStatus, ToolEntry, ToolFailure,
         command_summary::{cut_to, untitled_command},
         omp::{Answer, OmpToolBody, Source, TodoPhase},
     },
@@ -66,7 +68,7 @@ pub(super) struct ToolSummary {
     /// Whether there is a body to open.
     pub(super) expandable: bool,
     /// The file the call is about, when it is about a single one.
-    pub(super) location: Option<PathBuf>,
+    pub(super) location: Option<PathWithPosition>,
 }
 
 /// One part of a tool call's body, ready to draw.
@@ -90,18 +92,27 @@ pub(super) enum ToolSection {
     Todo(Vec<TodoPhase>),
     Answers(Vec<Answer>),
     Sources(Vec<Source>),
+    Pictures(Vec<AgentImage>),
 }
 
 fn summarize(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
     let mut summary = summary_in(look, tool);
-    if summary.detail.is_none() && tool.status == ToolCallStatus::Failed && tool.failure.is_none() {
-        summary.detail = failure_reason(tool);
+    if tool.status == ToolCallStatus::Failed {
+        summary.detail = match tool.failure {
+            Some(ToolFailure::Cancelled) => Some("Stopped".into()),
+            Some(ToolFailure::Denied) => Some("Denied".into()),
+            None => summary.detail.or_else(|| failure_reason(look, tool)),
+        };
     }
     summary
 }
 
-fn failure_reason(tool: &ToolEntry) -> Option<SharedString> {
-    let reason = shown_output(tool)?
+fn failure_reason(look: ToolLook, tool: &ToolEntry) -> Option<SharedString> {
+    let output = shown_output(tool)?;
+    let cleaned = (look == ToolLook::Kiro).then(|| clean_kiro_command_output(output));
+    let reason = cleaned
+        .as_deref()
+        .unwrap_or(output)
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty() && !line.starts_with("```"))?;
@@ -114,7 +125,8 @@ fn summary_in(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
     } else {
         total_counts_if_known(&tool.diffs)
     };
-    let has_plain_body = !tool.diffs.is_empty() || shown_output(tool).is_some();
+    let has_plain_body =
+        !tool.diffs.is_empty() || !tool.images.is_empty() || shown_output(tool).is_some();
     let location = single_location(tool);
     let plain = |label: SharedString| ToolSummary {
         label,
@@ -148,7 +160,7 @@ fn summary_in(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
     }
 }
 
-fn single_location(tool: &ToolEntry) -> Option<PathBuf> {
+fn single_location(tool: &ToolEntry) -> Option<PathWithPosition> {
     // A command says where it runs, which is not what its line reads like.
     if tool.kind == ToolKind::Execute {
         return None;
@@ -158,7 +170,11 @@ fn single_location(tool: &ToolEntry) -> Option<PathBuf> {
         .iter()
         .chain(tool.diffs.iter().map(|diff| &diff.file.path));
     let first = paths.next()?;
-    paths.all(|path| path == first).then(|| first.clone())
+    paths.all(|path| path == first).then(|| PathWithPosition {
+        path: first.clone(),
+        row: tool.line,
+        column: None,
+    })
 }
 
 fn shown_output(tool: &ToolEntry) -> Option<&SharedString> {
@@ -192,7 +208,11 @@ pub(super) fn tool_sections(look: ToolLook, tool: &ToolEntry) -> Vec<ToolSection
             .collect(),
         None => diff_sections(tool).chain(output_section(tool)).collect(),
     });
-    without_redundant_edit_output(sections, tool)
+    let mut sections = without_redundant_edit_output(sections, tool);
+    if !tool.images.is_empty() {
+        sections.push(ToolSection::Pictures(tool.images.clone()));
+    }
+    sections
 }
 
 fn command_section(command: &str, tool: &ToolEntry) -> ToolSection {
@@ -452,6 +472,7 @@ pub(super) fn render_sections(
                 ToolSection::Todo(phases) => omp_tools::render_todo(phases, cx),
                 ToolSection::Answers(answers) => omp_tools::render_answers(answers),
                 ToolSection::Sources(sources) => omp_tools::render_sources(&id, sources),
+                ToolSection::Pictures(images) => render_pictures(&id, images),
             }
         })
         .collect()

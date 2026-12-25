@@ -64,6 +64,7 @@ struct TailTool {
     raw_input: Option<Value>,
     tool_name: Option<SharedString>,
     failure: Option<ToolFailure>,
+    line: Option<u32>,
 }
 
 /// A diff whose lines are worked out again where it is read, in the background.
@@ -193,6 +194,8 @@ impl TailEntry {
     fn of(entry: &ThreadEntry) -> Option<Self> {
         Some(match entry {
             ThreadEntry::User { text } => Self::User { text: text.clone() },
+            // It is only pictures, which are not stored.
+            ThreadEntry::Assistant { text, .. } if text.is_empty() => return None,
             ThreadEntry::Assistant { text, .. } => Self::Assistant {
                 text: end_of(text, MAX_BYTES).to_string().into(),
             },
@@ -283,6 +286,7 @@ impl TailTool {
             raw_input: small(&tool.raw_input),
             tool_name: tool.tool_name.clone(),
             failure: tool.failure,
+            line: tool.line,
         }
     }
 
@@ -315,6 +319,8 @@ impl TailTool {
             raw_input: self.raw_input,
             tool_name: self.tool_name,
             failure: self.failure,
+            line: self.line,
+            images: Vec::new(),
             readings: ToolReadings::default(),
         };
         // It ran when the app was quit, and nothing runs it anymore.
@@ -384,6 +390,8 @@ mod tests {
             raw_input: Some(json!({"command": "cargo test"})),
             tool_name: Some("Bash".into()),
             failure: None,
+            line: None,
+            images: Vec::new(),
             readings: ToolReadings::default(),
         }
     }
