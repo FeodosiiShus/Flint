@@ -464,6 +464,7 @@ async fn thread_updates_share_the_threads_diffs_instead_of_copying_them(cx: &mut
             .map(|computed| computed.file.clone())
             .collect::<Vec<_>>()
     });
+    assert!(!thread_diffs.is_empty(), "the agent edits a file");
     inspector.read_with(cx, |inspector, _| {
         assert_eq!(inspector.changes.len(), thread_diffs.len());
         for (change, thread_diff) in inspector.changes.iter().zip(&thread_diffs) {

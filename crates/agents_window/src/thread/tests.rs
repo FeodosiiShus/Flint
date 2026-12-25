@@ -1222,10 +1222,15 @@ async fn an_empty_todo_list_clears_the_plan(cx: &mut TestAppContext) {
                 {"content": "Read", "priority": "high", "status": "completed"},
             ]}),
         );
-        agent.update("session-1", json!({"sessionUpdate": "plan", "entries": []}));
         agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
     });
     let thread = start(&launcher, Some("go"), None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| assert_eq!(thread.plan.len(), 1));
+
+    launcher
+        .agent()
+        .update("session-1", json!({"sessionUpdate": "plan", "entries": []}));
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| assert!(thread.plan.is_empty()));
 }

@@ -3466,6 +3466,10 @@ pub(crate) mod window {
         assert!(before > 0);
         cx.simulate_input("typing");
         cx.run_until_parked();
+        let written = session_view.read_with(&cx, |view, cx| {
+            view.composer().read(cx).text(cx).to_string()
+        });
+        assert_eq!(written, "atyping");
         assert_eq!(drawn(&mut cx), before);
     }
 

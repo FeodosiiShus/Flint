@@ -660,12 +660,14 @@ mod tests {
     #[test]
     fn keyword_letters_come_in_text_order() {
         let letters = keyword_letters(Harness::Omp, "jevify ultrathink chillax");
+        assert!(!letters.is_empty());
         assert!(
             letters
                 .windows(2)
                 .all(|pair| pair[0].range.start < pair[1].range.start)
         );
         let letters = keyword_letters(Harness::ClaudeCode, "ultracode ultrathink");
+        assert!(!letters.is_empty());
         assert!(
             letters
                 .windows(2)

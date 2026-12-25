@@ -933,6 +933,11 @@ async fn an_empty_replayed_user_chunk_adds_no_message(cx: &mut TestAppContext) {
                     "_meta": {"kiro": {"messageId": "steer-1", "source": "steer",
                         "steeringClearedIds": ["steer-1"]}}}),
             );
+            agent.update(
+                "old",
+                json!({"sessionUpdate": "user_message_chunk",
+                    "content": {"type": "text", "text": "hello"}}),
+            );
         }
         false
     });
@@ -943,12 +948,12 @@ async fn an_empty_replayed_user_chunk_adds_no_message(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
-        assert!(
-            !thread
-                .entries
-                .iter()
-                .any(|entry| matches!(entry, ThreadEntry::User { .. }))
-        );
+        let messages = thread
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry, ThreadEntry::User { .. }))
+            .count();
+        assert_eq!(messages, 1, "only the message with text is replayed");
     });
 }
 
@@ -1688,6 +1693,7 @@ async fn only_claude_codes_words_and_tools_start_work_without_a_prompt(cx: &mut 
     }
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.title, "Named", "the reports arrive");
         assert_eq!(thread.status, ThreadStatus::Idle)
     });
 
