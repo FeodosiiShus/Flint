@@ -80,6 +80,8 @@ pub struct BufferSearchBar {
     active_search: Option<Arc<SearchQuery>>,
     searchable_items_with_matches:
         HashMap<Box<dyn WeakSearchableItemHandle>, (AnyVec<dyn Send>, SearchToken)>,
+    /// The searched text changed while the search bar was closed.
+    matches_outdated: bool,
     pending_search: Option<Task<()>>,
     search_options: SearchOptions,
     default_options: SearchOptions,
@@ -805,6 +807,7 @@ impl BufferSearchBar {
             pending_search: None,
             query_error: None,
             dismissed: true,
+            matches_outdated: false,
             search_history: SearchHistory::new(
                 Some(MAX_BUFFER_SEARCH_HISTORY_SIZE),
                 project::search_history::QueryInsertionBehavior::ReplacePreviousIfContains,
@@ -952,6 +955,9 @@ impl BufferSearchBar {
         cx.emit(ToolbarItemEvent::ChangeLocation(
             self.deployed_toolbar_location(cx),
         ));
+        if self.matches_outdated {
+            drop(self.update_matches(false, false, window, cx));
+        }
         true
     }
 
@@ -1323,6 +1329,29 @@ impl BufferSearchBar {
             return;
         }
 
+        if self.matches_outdated {
+            let search = self.update_matches(false, false, window, cx);
+            cx.spawn_in(window, async move |this, cx| {
+                if search.await.is_ok() {
+                    this.update_in(cx, |this, window, cx| {
+                        this.select_known_match(direction, count, window, cx);
+                    })
+                    .log_err();
+                }
+            })
+            .detach();
+        } else {
+            self.select_known_match(direction, count, window, cx);
+        }
+    }
+
+    fn select_known_match(
+        &mut self,
+        direction: Direction,
+        count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(index) = self.active_match_index
             && let Some(searchable_item) = self.active_searchable_item.as_ref()
             && let Some((matches, token)) = self
@@ -1427,6 +1456,9 @@ impl BufferSearchBar {
         cx: &mut Context<Self>,
     ) {
         match event {
+            SearchEvent::MatchesInvalidated if self.dismissed => {
+                self.matches_outdated = !self.query_editor.read(cx).is_empty(cx);
+            }
             SearchEvent::MatchesInvalidated => {
                 drop(self.update_matches(false, false, window, cx));
             }
@@ -1513,6 +1545,7 @@ impl BufferSearchBar {
     ) -> oneshot::Receiver<()> {
         let (done_tx, done_rx) = oneshot::channel();
         let query = self.query(cx);
+        self.matches_outdated = false;
         self.pending_search.take();
         #[cfg(target_os = "macos")]
         self.pending_external_query.take();
