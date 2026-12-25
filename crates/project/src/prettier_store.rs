@@ -655,12 +655,11 @@ impl PrettierStore {
                         })?;
                         if needs_install {
                             log::info!("Initializing default prettier with plugins {new_plugins:?}");
-                            let installed_plugins = new_plugins.clone();
-                            cx.background_spawn(async move {
-                                install_prettier_packages(fs.as_ref(), new_plugins, node).await?;
+                            let installed_plugins = cx.background_spawn(async move {
+                                let installed_plugins = install_prettier_packages(fs.as_ref(), new_plugins, node).await?;
                                 // Save the server file last, so the reinstall need could be determined by the absence of the file.
                                 save_prettier_server_file(fs.as_ref()).await?;
-                                anyhow::Ok(())
+                                anyhow::Ok(installed_plugins)
                             })
                                 .await
                                 .context("prettier & plugins install")
@@ -906,7 +905,7 @@ async fn install_prettier_packages(
     fs: &dyn Fs,
     plugins_to_install: HashSet<Arc<str>>,
     node: NodeRuntime,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<HashSet<Arc<str>>> {
     let packages_to_install = plugins_to_install
         .iter()
         .map(|package_name| package_name.to_string())
@@ -932,10 +931,34 @@ async fn install_prettier_packages(
         .iter()
         .map(|package_name| package_name.as_str())
         .collect::<Vec<_>>();
-    node.npm_install_latest_packages(default_prettier_dir, &borrowed_packages)
+    let Err(error) = node
+        .npm_install_latest_packages(default_prettier_dir, &borrowed_packages)
         .await
-        .context("fetching formatter packages")?;
-    anyhow::Ok(())
+        .context("fetching formatter packages")
+    else {
+        return Ok(plugins_to_install);
+    };
+
+    let is_installed = async |package: &str| {
+        let package_json = default_prettier_dir
+            .join("node_modules")
+            .join(package)
+            .join("package.json");
+        fs.is_file(&package_json).await
+    };
+    if !is_installed("prettier").await {
+        return Err(error);
+    }
+    let mut installed_plugins = HashSet::default();
+    for plugin in plugins_to_install {
+        if is_installed(&plugin).await {
+            installed_plugins.insert(plugin);
+        }
+    }
+    log::error!(
+        "Using the prettier that is already installed, with plugins {installed_plugins:?}: {error:#}"
+    );
+    Ok(installed_plugins)
 }
 
 async fn save_prettier_server_file(fs: &dyn Fs) -> anyhow::Result<()> {
@@ -959,6 +982,9 @@ async fn should_write_prettier_server_file(fs: &dyn Fs) -> bool {
     let prettier_wrapper_path = default_prettier_dir().join(prettier::PRETTIER_SERVER_FILE);
     if !fs.is_file(&prettier_wrapper_path).await {
         return true;
+/// Installs the newest prettier and plugins, and returns the plugins that can be used.
+///
+/// When that fails, for example without a network, whatever an earlier start installed is used.
     }
     let Ok(prettier_server_file_contents) = fs.load(&prettier_wrapper_path).await else {
         return true;
@@ -1203,8 +1229,25 @@ mod tests {
             json!({ "node_modules": { "prettier": { "package.json": "{}" } } }),
         )
         .await;
-        install_prettier_packages(fs.as_ref(), plugins(), NodeRuntime::unavailable())
-            .await
-            .expect("prettier from an earlier start still formats files");
+        let usable_plugins =
+            install_prettier_packages(fs.as_ref(), plugins(), NodeRuntime::unavailable())
+                .await
+                .expect("prettier from an earlier start still formats files");
+        assert_eq!(
+            usable_plugins,
+            HashSet::default(),
+            "a missing plugin is installed at the next opportunity"
+        );
+
+        fs.insert_tree(
+            default_prettier_dir().join("node_modules/@prettier/plugin-php"),
+            json!({ "package.json": "{}" }),
+        )
+        .await;
+        let usable_plugins =
+            install_prettier_packages(fs.as_ref(), plugins(), NodeRuntime::unavailable())
+                .await
+                .unwrap();
+        assert_eq!(usable_plugins, plugins());
     }
 }
