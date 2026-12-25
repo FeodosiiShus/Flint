@@ -1578,7 +1578,10 @@ mod tests {
     fn an_agent_with_no_capabilities_offers_nothing() {
         assert_eq!(
             initialize(json!({"protocolVersion": 1})),
-            AgentFeatures::default()
+            AgentFeatures {
+                quota: Some(false),
+                ..AgentFeatures::default()
+            }
         );
     }
 

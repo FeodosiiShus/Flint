@@ -2945,6 +2945,8 @@ async fn closing_a_session_does_not_wait_for_a_held_stop(cx: &mut TestAppContext
         std::rc::Rc::downgrade(thread.connection.as_ref().unwrap())
     });
     drop(thread);
+    // The app lets go of a dropped entity with its next update.
+    cx.update(|_| {});
     cx.run_until_parked();
     assert!(connection.upgrade().is_none(), "the agent ends at once");
 }
