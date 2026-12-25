@@ -58,7 +58,10 @@ use util::ResultExt;
 use uuid::Uuid;
 use workspace::{
     AppState, MultiWorkspace, SessionWorkspace, Toast, WorkspaceSettings, WorkspaceStore,
-    notifications::NotificationId, restore_multiworkspace,
+    notifications::{
+        NotificationId, show_app_notification, simple_message_notification::MessageNotification,
+    },
+    restore_multiworkspace,
 };
 use zed::{
     OpenListener, OpenRequest, RawOpenRequest, app_menus, build_window_options,
@@ -144,9 +147,22 @@ fn fail_to_open_window_async(e: anyhow::Error, cx: &mut AsyncApp) {
     cx.update(|cx| fail_to_open_window(e, cx));
 }
 
-fn fail_to_open_window(e: anyhow::Error, _cx: &mut App) {
-    eprintln!("Flint failed to open a window: {e:?}.");
-    process::exit(1);
+/// Without any window nobody would notice that Flint runs, so it ends. Otherwise it goes on, because
+/// the open windows can have unsaved files.
+fn fail_to_open_window(e: anyhow::Error, cx: &mut App) {
+    log::error!("Failed to open a window: {e:?}");
+    if cx.windows().is_empty() {
+        eprintln!("Flint failed to open a window: {e:?}.");
+        process::exit(1);
+    }
+
+    struct FailedToOpenWindow;
+    let message = format!("Failed to open: {e:#}");
+    show_app_notification(
+        NotificationId::unique::<FailedToOpenWindow>(),
+        cx,
+        move |cx| cx.new(|cx| MessageNotification::new(message.clone(), cx)),
+    );
 }
 static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
