@@ -50218,3 +50218,56 @@ async fn test_newline_above_from_the_closing_line_of_a_folded_block(cx: &mut Tes
     cx.update_editor(|editor, window, cx| editor.newline_above(&NewlineAbove, window, cx));
     assert_eq!(cx.buffer_text(), "\nfn a() {\n    body();\n}\nnext\n");
 }
+
+#[gpui::test]
+async fn test_typing_on_cancels_a_completion_that_the_server_does_not_answer(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(
+        lsp::ServerCapabilities {
+            completion_provider: Some(lsp::CompletionOptions::default()),
+            ..lsp::ServerCapabilities::default()
+        },
+        cx,
+    )
+    .await;
+    cx.set_state("fn main() { ˇ }");
+    let request_count = Arc::new(AtomicUsize::new(0));
+    cx.lsp
+        .set_request_handler::<lsp::request::Completion, _, _>({
+            let request_count = request_count.clone();
+            move |_, _| {
+                let is_first = request_count.fetch_add(1, atomic::Ordering::SeqCst) == 0;
+                async move {
+                    if is_first {
+                        futures::future::pending::<()>().await;
+                    }
+                    Ok(Some(lsp::CompletionResponse::Array(vec![
+                        lsp::CompletionItem {
+                            label: "abacus".to_string(),
+                            ..lsp::CompletionItem::default()
+                        },
+                    ])))
+                }
+            }
+        });
+
+    cx.simulate_keystroke("a");
+    cx.run_until_parked();
+    assert_eq!(request_count.load(atomic::Ordering::SeqCst), 1);
+
+    cx.simulate_keystroke("b");
+    cx.run_until_parked();
+    cx.assert_editor_state("fn main() { abˇ }");
+    cx.lsp
+        .receive_notification::<lsp::notification::Cancel>()
+        .await;
+    assert_eq!(request_count.load(atomic::Ordering::SeqCst), 2);
+    cx.update_editor(|editor, _, _| {
+        assert!(
+            editor.context_menu_visible(),
+            "the answer to the second letter is shown"
+        );
+    });
+}
