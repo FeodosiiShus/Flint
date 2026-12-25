@@ -795,7 +795,7 @@ async fn diff_secondary_status_partial_overlap(cx: &mut TestAppContext) {
         assert_eq!(hunks.len(), 1);
         assert_eq!(
             hunks[0].secondary_status,
-            DiffHunkSecondaryStatus::HasSecondaryHunk
+            DiffHunkSecondaryStatus::OverlapsWithSecondaryHunk
         );
     });
 }
@@ -1257,68 +1257,6 @@ fn test_diff_operations_support_flags() {
     assert!(TestDiffOperations.supports_staging());
     assert!(TestDiffOperations.supports_unstaging());
     assert!(TestDiffOperations.supports_restore());
-}
-
-#[test]
-fn max_word_diff_line_count_constant() {
-    assert_eq!(MAX_WORD_DIFF_LINE_COUNT, 5);
-}
-
-#[test]
-fn max_word_diff_line_count_is_positive() {
-    assert!(MAX_WORD_DIFF_LINE_COUNT > 0);
-}
-
-#[test]
-fn pending_hunk_new_stores_fields() {
-    let buffer = Buffer::new(
-        ReplicaId::LOCAL,
-        BufferId::new(1).unwrap(),
-        "a\nb\n".to_string(),
-    );
-    let range = buffer.anchor_before(Point::new(0, 0))..buffer.anchor_before(Point::new(1, 0));
-    let version = buffer.version();
-    let pending = PendingHunk::new(range.clone(), 1..3, version.clone(), PendingSense::Suppress);
-    assert_eq!(pending.buffer_range, range);
-    assert_eq!(pending.diff_base_byte_range, 1..3);
-    assert_eq!(pending.buffer_version, version);
-    assert_eq!(pending.sense, PendingSense::Suppress);
-}
-
-#[test]
-fn pending_hunk_new_with_set_secondary_status() {
-    let buffer = Buffer::new(
-        ReplicaId::LOCAL,
-        BufferId::new(1).unwrap(),
-        "a\n".to_string(),
-    );
-    let range = buffer.anchor_before(Point::new(0, 0))..buffer.anchor_before(Point::new(1, 0));
-    let pending = PendingHunk::new(
-        range,
-        0..0,
-        buffer.version(),
-        PendingSense::SetSecondaryStatus { stage: true },
-    );
-    assert_eq!(
-        pending.sense,
-        PendingSense::SetSecondaryStatus { stage: true }
-    );
-    assert_ne!(
-        pending.sense,
-        PendingSense::SetSecondaryStatus { stage: false }
-    );
-}
-
-#[test]
-fn pending_sense_suppress_differs_from_set_status() {
-    assert_ne!(
-        PendingSense::Suppress,
-        PendingSense::SetSecondaryStatus { stage: false }
-    );
-    assert_ne!(
-        PendingSense::Suppress,
-        PendingSense::SetSecondaryStatus { stage: true }
-    );
 }
 
 #[test]

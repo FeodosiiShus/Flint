@@ -34644,6 +34644,74 @@ async fn test_partially_staged_hunk(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_restore_hunk_after_staging_older_version(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let head_text = indoc! {"
+        one
+        two
+        three
+    "};
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text(head_text);
+    cx.set_index_text(indoc! {"
+        one
+        staged
+        three
+    "});
+    cx.set_state(indoc! {"
+        one
+        ˇnewer
+        three
+    "});
+    cx.run_until_parked();
+
+    cx.dispatch_action(::git::Restore);
+    cx.run_until_parked();
+
+    cx.assert_editor_state(indoc! {"
+        one
+        ˇtwo
+        three
+    "});
+    cx.assert_index_text(Some(head_text));
+}
+
+#[gpui::test]
+async fn test_restore_hunk_keeps_other_lines_in_index(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let head_text = indoc! {"
+        one
+        two
+        three
+    "};
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text(head_text);
+    cx.set_index_text(indoc! {"
+        one
+        TWO
+        three
+    "});
+    cx.set_state(indoc! {"
+        ˇONE
+        two
+        three
+    "});
+    cx.run_until_parked();
+
+    cx.dispatch_action(::git::Restore);
+    cx.run_until_parked();
+
+    cx.assert_editor_state(indoc! {"
+        ˇone
+        two
+        three
+    "});
+    cx.assert_index_text(Some(head_text));
+}
+
+#[gpui::test]
 fn test_crease_insertion_and_rendering(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 

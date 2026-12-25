@@ -3014,9 +3014,10 @@ mod tests {
             diff
         });
 
-        uncommitted_diff.update(cx, |diff, cx| {
-            diff.stage_or_unstage_all_hunks(true, &buffer, true, cx);
+        let new_index_text = uncommitted_diff.update(cx, |diff, cx| {
+            diff.stage_or_unstage_all_hunks(true, &buffer, true, cx)
         });
+        assert_eq!(new_index_text.unwrap().to_string(), buffer.text());
     }
 
     #[gpui::test]
@@ -3059,9 +3060,236 @@ mod tests {
         // but not the unstaged hunk end.
         buffer.edit([(9..9, "Z")]);
 
-        uncommitted_diff.update(cx, |diff, cx| {
-            diff.stage_or_unstage_all_hunks(true, &buffer, true, cx);
+        let new_index_text = uncommitted_diff.update(cx, |diff, cx| {
+            diff.stage_or_unstage_all_hunks(true, &buffer, true, cx)
         });
+        assert_eq!(new_index_text.unwrap().to_string(), buffer.text());
+    }
+
+    fn uncommitted_diff(
+        head_text: &str,
+        index_text: &str,
+        buffer: &text::BufferSnapshot,
+        cx: &mut TestAppContext,
+    ) -> Entity<BufferDiff> {
+        let unstaged_diff = cx.new(|cx| BufferDiff::new_with_base_text(index_text, buffer, cx));
+        cx.new(|cx| {
+            let mut diff = BufferDiff::new_with_base_text(head_text, buffer, cx);
+            diff.set_secondary_diff(unstaged_diff);
+            diff
+        })
+    }
+
+    fn unstage_hunks(
+        diff: &Entity<BufferDiff>,
+        rows: &[u32],
+        buffer: &text::BufferSnapshot,
+        cx: &mut TestAppContext,
+    ) -> String {
+        diff.update(cx, |diff, cx| {
+            let hunks = diff
+                .snapshot(cx)
+                .hunks(buffer)
+                .filter(|hunk| rows.contains(&hunk.range.start.row))
+                .collect::<Vec<_>>();
+            assert_eq!(hunks.len(), rows.len());
+            diff.stage_or_unstage_hunks(false, &hunks, buffer, true, cx)
+                .unwrap()
+                .to_string()
+        })
+    }
+
+    #[gpui::test]
+    async fn test_unstage_hunk_inside_larger_unstaged_hunk(cx: &mut TestAppContext) {
+        // "two" was changed and staged, then changed back in the buffer. Together with the change
+        // of "one" that is a single hunk against the index, but only one line against HEAD.
+        let head_text = "one\ntwo\nthree\nfour\n";
+        let buffer = Buffer::new(
+            ReplicaId::LOCAL,
+            BufferId::new(1).unwrap(),
+            "ONE\ntwo\nthree\nfour\n".to_string(),
+        );
+        let diff = uncommitted_diff(head_text, "one\nTWO\nthree\nFOUR\n", &buffer, cx);
+        assert_eq!(
+            unstage_hunks(&diff, &[0], &buffer, cx),
+            "one\ntwo\nthree\nFOUR\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_unstage_several_hunks_inside_one_unstaged_hunk(cx: &mut TestAppContext) {
+        let head_text = "one\ntwo\nthree\nfour\n";
+        let buffer = Buffer::new(
+            ReplicaId::LOCAL,
+            BufferId::new(1).unwrap(),
+            "ONE\ntwo\nTHREE\nfour\n".to_string(),
+        );
+        let diff = uncommitted_diff(head_text, "1\n2\n3\nfour\n", &buffer, cx);
+        assert_eq!(unstage_hunks(&diff, &[0, 2], &buffer, cx), head_text);
+    }
+
+    #[gpui::test]
+    async fn test_unstage_hunk_after_typing_above_it(cx: &mut TestAppContext) {
+        let head_text = "one\ntwo\nthree\nfour\nfive\n";
+        let staged_text = "one\ntwo\nthree\nFOUR\nfive\n";
+        let mut buffer = Buffer::new(
+            ReplicaId::LOCAL,
+            BufferId::new(1).unwrap(),
+            staged_text.to_string(),
+        );
+        let diff = uncommitted_diff(head_text, staged_text, &buffer, cx);
+
+        // The diffs are recalculated in the background, so they don't know this text yet.
+        buffer.edit([(0..0, "typed\n")]);
+        assert_eq!(unstage_hunks(&diff, &[4], &buffer, cx), head_text);
+    }
+
+    #[gpui::test(iterations = 200)]
+    async fn test_unstaging_random_hunk_only_removes_staged_changes(
+        cx: &mut TestAppContext,
+        mut rng: StdRng,
+    ) {
+        fn edit_lines(rng: &mut StdRng, lines: &[String]) -> Vec<String> {
+            let mut result = Vec::new();
+            for line in lines {
+                let new_line = format!("new {}", rng.random_range(0..100_000));
+                match rng.random_range(0..12) {
+                    0 => {}
+                    1 => result.extend([new_line, line.clone()]),
+                    2 => result.push(new_line),
+                    _ => result.push(line.clone()),
+                }
+            }
+            result
+        }
+
+        fn changes(
+            old_text: &str,
+            new_text: &str,
+            cx: &mut TestAppContext,
+        ) -> Vec<(Range<usize>, String)> {
+            let buffer = Buffer::new(
+                ReplicaId::LOCAL,
+                BufferId::new(2).unwrap(),
+                new_text.to_string(),
+            );
+            let diff = BufferDiffSnapshot::new_sync(&buffer, old_text.to_string(), cx);
+            diff.hunks(&buffer)
+                .map(|hunk| {
+                    let new_text = buffer.text_for_range(hunk.range.clone()).collect();
+                    (hunk.diff_base_byte_range, new_text)
+                })
+                .collect()
+        }
+
+        let head_lines = (0..rng.random_range(1..12))
+            .map(|row| format!("line {row}"))
+            .collect::<Vec<_>>();
+        let index_lines = edit_lines(&mut rng, &head_lines);
+        let buffer_lines = if rng.random() {
+            edit_lines(&mut rng, &index_lines)
+        } else {
+            edit_lines(&mut rng, &head_lines)
+        };
+        let join = |lines: &[String]| lines.iter().map(|line| format!("{line}\n")).collect();
+        let head_text: String = join(&head_lines);
+        let index_text: String = join(&index_lines);
+        let buffer = Buffer::new(
+            ReplicaId::LOCAL,
+            BufferId::new(1).unwrap(),
+            join(&buffer_lines),
+        );
+
+        let diff = uncommitted_diff(&head_text, &index_text, &buffer, cx);
+        let hunks = diff.read_with(cx, |diff, cx| {
+            diff.snapshot(cx).hunks(&buffer).collect::<Vec<_>>()
+        });
+        let Some(hunk) = (!hunks.is_empty()).then(|| &hunks[rng.random_range(0..hunks.len())])
+        else {
+            return;
+        };
+        let new_index_text = unstage_hunks(&diff, &[hunk.range.start.row], &buffer, cx);
+
+        let old_changes = changes(&head_text, &index_text, cx);
+        for (head_range, new_text) in changes(&head_text, &new_index_text, cx) {
+            assert!(
+                old_changes.iter().any(|(old_range, old_text)| {
+                    old_range.start <= head_range.start
+                        && old_range.end >= head_range.end
+                        && old_text.contains(&new_text)
+                }),
+                "unstaging changed other lines of the index\nhead: {head_text:?}\n\
+                 old index: {index_text:?}\nnew index: {new_index_text:?}\nbuffer: {:?}",
+                buffer.text()
+            );
+            let unstaged_range = &hunk.diff_base_byte_range;
+            assert!(
+                head_range.end <= unstaged_range.start || head_range.start >= unstaged_range.end,
+                "the hunk is still staged"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_older_version_of_a_hunk_is_staged(cx: &mut TestAppContext) {
+        let head_text = "one\ntwo\nthree\n";
+        let buffer = Buffer::new(
+            ReplicaId::LOCAL,
+            BufferId::new(1).unwrap(),
+            "one\nnewer\nthree\n".to_string(),
+        );
+        let diff = uncommitted_diff(head_text, "one\nstaged\nthree\n", &buffer, cx);
+        diff.read_with(cx, |diff, cx| {
+            assert_hunks(
+                diff.snapshot(cx).hunks(&buffer),
+                &buffer,
+                head_text,
+                &[(
+                    1..2,
+                    "two\n",
+                    "newer\n",
+                    DiffHunkStatus::modified(DiffHunkSecondaryStatus::OverlapsWithSecondaryHunk),
+                )],
+            );
+        });
+        assert_eq!(unstage_hunks(&diff, &[1], &buffer, cx), head_text);
+    }
+
+    #[gpui::test]
+    async fn test_searching_hunks_skips_the_ones_outside_the_range(cx: &mut TestAppContext) {
+        let line_count = 20_000;
+        let head_text = (0..line_count).fold(String::new(), |mut text, row| {
+            writeln!(&mut text, "line {row}").unwrap();
+            text
+        });
+        let buffer_text = (0..line_count).fold(String::new(), |mut text, row| {
+            let kind = if row % 10 == 5 { "changed" } else { "line" };
+            writeln!(&mut text, "{kind} {row}").unwrap();
+            text
+        });
+        let buffer = Buffer::new(ReplicaId::LOCAL, BufferId::new(1).unwrap(), buffer_text);
+        let diff = BufferDiffSnapshot::new_sync(&buffer, head_text, cx);
+        assert_eq!(diff.hunks(&buffer).count(), line_count / 10);
+
+        for row in [0, line_count as u32 / 2, line_count as u32 - 10] {
+            let range = buffer.anchor_before(Point::new(row, 0))
+                ..buffer.anchor_before(Point::new(row + 10, 0));
+            let mut visited_nodes = 0;
+            let found = diff
+                .hunks
+                .filter::<_, DiffHunkSummary>(&buffer, |summary| {
+                    visited_nodes += 1;
+                    summary.buffer_range.end.cmp(&range.start, &buffer).is_ge()
+                        && summary.buffer_range.start.cmp(&range.end, &buffer).is_le()
+                })
+                .count();
+            assert_eq!(found, 1);
+            assert!(
+                visited_nodes < 200,
+                "looked at {visited_nodes} nodes to find one of {} hunks at row {row}",
+                line_count / 10
+            );
+        }
     }
 
     #[gpui::test]
