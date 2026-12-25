@@ -29,7 +29,9 @@ use crate::merge_tool::conflict_resolution::{
     labels::RepositoryFacts,
 };
 use crate::merge_tool::conflicts_dialog::{
-    FileText, messages,
+    FileText,
+    hand_edits::hand_edited_text,
+    messages::{self, Replacement},
     model_loading::{
         ModelContext, PreparedModel, Unsupported, has_mode_conflict, prepare_model,
         read_working_tree_text,
@@ -62,6 +64,7 @@ struct PreparedMerge {
     model: Entity<MergeConflictModel>,
     texts: DialogTexts,
     original_content: String,
+    discardable_edit: Option<String>,
     presence: UnmergedStagePresence,
     reversed: bool,
     mode_conflict: bool,
@@ -205,6 +208,18 @@ async fn prepare_merge(request: &OpenRequest, cx: &mut AsyncApp) -> Result<Optio
             return Ok(None);
         }
     };
+    let Some(discardable_edit) = confirm_discarding_hand_edit(
+        &project,
+        &request.repository,
+        &request.repo_path,
+        None,
+        request.owner_window,
+        cx,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
     let original_content = cx
         .update(|app| read_working_tree_text(&model_context, request.repo_path.clone(), app))
         .await;
@@ -213,6 +228,7 @@ async fn prepare_merge(request: &OpenRequest, cx: &mut AsyncApp) -> Result<Optio
         model,
         texts,
         original_content,
+        discardable_edit,
         presence: entry.stages,
         reversed,
         mode_conflict: has_mode_conflict(&entry),
@@ -280,6 +296,7 @@ fn show_merge_window(request: OpenRequest, prepared: PreparedMerge, cx: &mut App
         model,
         texts,
         original_content,
+        discardable_edit,
         presence,
         reversed,
         mode_conflict,
@@ -316,18 +333,32 @@ fn show_merge_window(request: OpenRequest, prepared: PreparedMerge, cx: &mut App
                     MergeResult::Resolved | MergeResult::Cancel => None,
                 },
             };
-            let applied = AppliedMerge {
-                project,
-                repository,
-                repo_path,
-                presence,
-                reversed,
-                mode_conflict,
-                result,
-                content,
-            };
-            let applying = apply_merge_result(applied, cx);
             cx.spawn(async move |cx| {
+                let applying = async {
+                    let confirmed = confirm_discarding_hand_edit(
+                        &project,
+                        &repository,
+                        &repo_path,
+                        discardable_edit,
+                        owner_window,
+                        cx,
+                    )
+                    .await?;
+                    if confirmed.is_none() {
+                        return Ok(());
+                    }
+                    let applied = AppliedMerge {
+                        project,
+                        repository,
+                        repo_path,
+                        presence,
+                        reversed,
+                        mode_conflict,
+                        result,
+                        content,
+                    };
+                    cx.update(|cx| apply_merge_result(applied, cx)).await
+                };
                 if let Err(error) = applying.await {
                     report_error(
                         owner_window,
@@ -355,6 +386,42 @@ fn show_merge_window(request: OpenRequest, prepared: PreparedMerge, cx: &mut App
             });
         })),
     );
+}
+
+/// Asks before the merge replaces edits made by hand, again and again while they change. Returns
+/// the text that may be overwritten, if there is one, or `None` if the user keeps the edits.
+async fn confirm_discarding_hand_edit(
+    project: &Entity<Project>,
+    repository: &Entity<Repository>,
+    repo_path: &RepoPath,
+    mut discardable: Option<String>,
+    owner_window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Result<Option<Option<String>>> {
+    loop {
+        let edit = hand_edited_text(project, repository, repo_path, true, cx).await?;
+        if edit.is_none() || edit == discardable {
+            return Ok(Some(discardable));
+        }
+        let message =
+            messages::hand_edits_message(&[repo_path.as_unix_str()], &Replacement::MergeResult);
+        let answer = owner_window.update(cx, |_, window, cx| {
+            window.prompt(
+                PromptLevel::Warning,
+                messages::HAND_EDITS_TITLE,
+                Some(&message),
+                &[
+                    messages::hand_edits_yes(&Replacement::MergeResult),
+                    messages::HAND_EDITS_NO,
+                ],
+                cx,
+            )
+        })?;
+        if answer.await != Ok(0) {
+            return Ok(None);
+        }
+        discardable = edit;
+    }
 }
 
 fn conflict_exists(repository: &Entity<Repository>, repo_path: &RepoPath, cx: &App) -> bool {
