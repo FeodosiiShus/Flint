@@ -585,6 +585,9 @@ impl SyntaxSnapshot {
         if let Some(registry) = registry
             && registry.version() != self.language_registry_version
         {
+            // A language that finishes loading from here on is picked up by the next reparse.
+            let registry_version = registry.version();
+            let mut injection_languages = InjectionLanguages::new(&registry);
             let mut resolved_injection_ranges = Vec::new();
             let mut cursor = self
                 .layers
@@ -594,12 +597,7 @@ impl SyntaxSnapshot {
                 let SyntaxLayerContent::Pending { language_name } = &layer.content else {
                     unreachable!()
                 };
-                if registry
-                    .language_for_name_or_extension(language_name)
-                    .now_or_never()
-                    .and_then(|language| language.ok())
-                    .is_some()
-                {
+                if injection_languages.get(language_name).is_some() {
                     let range = layer.range.to_offset(text);
                     log::trace!("reparse range {range:?} for language {language_name:?}");
                     resolved_injection_ranges.push(range);
@@ -618,7 +616,7 @@ impl SyntaxSnapshot {
                     budget,
                 )?;
             }
-            self.language_registry_version = registry.version();
+            self.language_registry_version = registry_version;
         }
 
         self.update_count += 1;
@@ -647,6 +645,7 @@ impl SyntaxSnapshot {
         let mut changed_regions = ChangeRegionSet::default();
         let mut queue = BinaryHeap::new();
         let mut injection_groups = HashMap::default();
+        let mut injection_languages = registry.map(InjectionLanguages::new);
         queue.push(ParseStep {
             depth: 0,
             language: ParseStepLanguage::Loaded {
@@ -901,8 +900,11 @@ impl SyntaxSnapshot {
                         changed_ranges = vec![step_start_byte..step_end_byte];
                     }
 
-                    if let (Some((config, registry)), false) = (
-                        grammar.injection_config.as_ref().zip(registry.as_ref()),
+                    if let (Some((config, injection_languages)), false) = (
+                        grammar
+                            .injection_config
+                            .as_ref()
+                            .zip(injection_languages.as_mut()),
                         changed_ranges.is_empty(),
                     ) {
                         // Handle invalidation and reactivation of injections on comment update
@@ -911,13 +913,13 @@ impl SyntaxSnapshot {
                             .map(|range| {
                                 let start_row = range.start.to_point(text).row.saturating_sub(1);
                                 let end_row = range.end.to_point(text).row.saturating_add(2);
+                                // Only this layer's injections are looked up again, so the
+                                // injections of a neighboring layer must stay valid.
                                 text.point_to_offset(Point::new(start_row, 0))
                                     .max(step_start_byte)
                                     ..text
                                         .point_to_offset(Point::new(end_row, 0))
                                         .min(step_end_byte)
-                                // Only this layer's injections are looked up again, so the
-                                // injections of a neighboring layer must stay valid.
                             })
                             .collect();
                         expanded_ranges.sort_unstable_by_key(|r| r.start);
@@ -947,7 +949,7 @@ impl SyntaxSnapshot {
                                 step_start_byte,
                                 step_start_point.to_ts_point(),
                             ),
-                            registry,
+                            injection_languages,
                             step.depth + 1,
                             &expanded_ranges,
                             &mut injection_groups,
@@ -1118,8 +1120,6 @@ impl SyntaxSnapshot {
         )
     }
 
-    pub fn languages<'a>(
-        &'a self,
     /// Runs a query on the nodes that begin or end in `range` and are too long for a query limited
     /// to [`MAX_BYTES_TO_QUERY`]. Matches that start at a child of such a node can be reported too.
     ///
@@ -1184,6 +1184,8 @@ impl SyntaxSnapshot {
         }
     }
 
+    pub fn languages<'a>(
+        &'a self,
         buffer: &'a BufferSnapshot,
         include_hidden: bool,
     ) -> impl Iterator<Item = &'a Arc<Language>> {
@@ -1741,13 +1743,42 @@ fn parse_text(
     })
 }
 
+/// The languages of the injections found during one parse. A file can have thousands of injections
+/// of the same language, such as its comments, and finding a language goes through all of them.
+struct InjectionLanguages<'a> {
+    registry: &'a Arc<LanguageRegistry>,
+    languages: HashMap<Box<str>, Option<Arc<Language>>>,
+}
+
+impl<'a> InjectionLanguages<'a> {
+    fn new(registry: &'a Arc<LanguageRegistry>) -> Self {
+        Self {
+            registry,
+            languages: HashMap::default(),
+        }
+    }
+
+    fn get(&mut self, name: &str) -> Option<Arc<Language>> {
+        if let Some(language) = self.languages.get(name) {
+            return language.clone();
+        }
+        let language = self
+            .registry
+            .language_for_name_or_extension(name)
+            .now_or_never()
+            .and_then(|language| language.ok());
+        self.languages.insert(name.into(), language.clone());
+        language
+    }
+}
+
 #[ztracing::instrument(skip_all)]
 fn get_injections(
     config: &InjectionConfig,
     text: &BufferSnapshot,
     outer_range: Range<Anchor>,
     node: Node,
-    language_registry: &Arc<LanguageRegistry>,
+    injection_languages: &mut InjectionLanguages,
     depth: usize,
     changed_ranges: &[Range<usize>],
     injection_groups: &mut HashMap<InjectionGroupKey, (Arc<Language>, Vec<tree_sitter::Range>)>,
@@ -1761,10 +1792,7 @@ fn get_injections(
     injection_groups.clear();
     for pattern in &config.patterns {
         if let (Some(language_name), true) = (pattern.language.as_ref(), pattern.combined)
-            && let Some(language) = language_registry
-                .language_for_name_or_extension(language_name)
-                .now_or_never()
-                .and_then(|language| language.ok())
+            && let Some(language) = injection_languages.get(language_name)
         {
             injection_groups.insert(
                 InjectionGroupKey::Combined(language.id),
@@ -1828,10 +1856,7 @@ fn get_injections(
                 };
 
             if let Some(language_name) = language_name {
-                let language = language_registry
-                    .language_for_name_or_extension(&language_name)
-                    .now_or_never()
-                    .and_then(|language| language.ok());
+                let language = injection_languages.get(&language_name);
                 let range = text.anchor_before(step_range.start)..text.anchor_after(step_range.end);
 
                 if let Some(language) = language {
@@ -2357,6 +2382,7 @@ impl Drop for QueryCursorHandle {
         cursor.set_byte_range(0..usize::MAX);
         cursor.set_point_range(Point::zero().to_ts_point()..Point::MAX.to_ts_point());
         cursor.set_containing_byte_range(0..usize::MAX);
+        cursor.set_max_start_depth(None);
         cursor.set_containing_point_range(Point::zero().to_ts_point()..Point::MAX.to_ts_point());
         QUERY_CURSORS.lock().push(cursor)
     }
@@ -2382,7 +2408,6 @@ struct LogPoint(Point);
 struct LogAnchorRange<'a>(&'a Range<Anchor>, &'a text::BufferSnapshot);
 struct LogOffsetRanges<'a>(&'a [Range<usize>], &'a text::BufferSnapshot);
 struct LogChangedRegions<'a>(&'a ChangeRegionSet, &'a text::BufferSnapshot);
-        cursor.set_max_start_depth(None);
 
 impl fmt::Debug for LogIncludedRanges<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
