@@ -80,6 +80,8 @@ pub struct BufferSearchBar {
     active_search: Option<Arc<SearchQuery>>,
     searchable_items_with_matches:
         HashMap<Box<dyn WeakSearchableItemHandle>, (AnyVec<dyn Send>, SearchToken)>,
+    /// The searched text changed while the search bar was closed.
+    matches_outdated: bool,
     pending_search: Option<Task<()>>,
     search_options: SearchOptions,
     default_options: SearchOptions,
@@ -805,6 +807,7 @@ impl BufferSearchBar {
             pending_search: None,
             query_error: None,
             dismissed: true,
+            matches_outdated: false,
             search_history: SearchHistory::new(
                 Some(MAX_BUFFER_SEARCH_HISTORY_SIZE),
                 project::search_history::QueryInsertionBehavior::ReplacePreviousIfContains,
@@ -952,6 +955,9 @@ impl BufferSearchBar {
         cx.emit(ToolbarItemEvent::ChangeLocation(
             self.deployed_toolbar_location(cx),
         ));
+        if self.matches_outdated {
+            drop(self.update_matches(false, false, window, cx));
+        }
         true
     }
 
@@ -1323,6 +1329,29 @@ impl BufferSearchBar {
             return;
         }
 
+        if self.matches_outdated {
+            let search = self.update_matches(false, false, window, cx);
+            cx.spawn_in(window, async move |this, cx| {
+                if search.await.is_ok() {
+                    this.update_in(cx, |this, window, cx| {
+                        this.select_known_match(direction, count, window, cx);
+                    })
+                    .log_err();
+                }
+            })
+            .detach();
+        } else {
+            self.select_known_match(direction, count, window, cx);
+        }
+    }
+
+    fn select_known_match(
+        &mut self,
+        direction: Direction,
+        count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(index) = self.active_match_index
             && let Some(searchable_item) = self.active_searchable_item.as_ref()
             && let Some((matches, token)) = self
@@ -1427,6 +1456,9 @@ impl BufferSearchBar {
         cx: &mut Context<Self>,
     ) {
         match event {
+            SearchEvent::MatchesInvalidated if self.dismissed => {
+                self.matches_outdated = !self.query_editor.read(cx).is_empty(cx);
+            }
             SearchEvent::MatchesInvalidated => {
                 drop(self.update_matches(false, false, window, cx));
             }
@@ -1513,6 +1545,7 @@ impl BufferSearchBar {
     ) -> oneshot::Receiver<()> {
         let (done_tx, done_rx) = oneshot::channel();
         let query = self.query(cx);
+        self.matches_outdated = false;
         self.pending_search.take();
         #[cfg(target_os = "macos")]
         self.pending_external_query.take();
@@ -4020,16 +4053,36 @@ mod tests {
         });
         cx.run_until_parked();
 
-        let is_collapsed = editor.read_with(cx, |editor, cx| editor.has_any_buffer_folded(cx));
-        assert!(is_collapsed);
+        assert_eq!(fold_button_icon(cx), "expand");
 
         editor.update_in(cx, |editor, window, cx| {
             editor.unfold_all(&UnfoldAll, window, cx);
         });
         cx.run_until_parked();
 
-        let is_collapsed = editor.read_with(cx, |editor, cx| editor.has_any_buffer_folded(cx));
-        assert!(!is_collapsed);
+        assert_eq!(fold_button_icon(cx), "collapse");
+
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.dismiss(&Dismiss, window, cx);
+        });
+        let button = cx.debug_bounds("ICON-ChevronDownUp").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        assert!(editor.read_with(cx, |editor, cx| editor.has_any_buffer_folded(cx)));
+        assert_eq!(fold_button_icon(cx), "expand");
+    }
+
+    /// What a click on the button of the search bar would do, as its icon shows it.
+    fn fold_button_icon(cx: &mut VisualTestContext) -> &'static str {
+        cx.run_until_parked();
+        match (
+            cx.debug_bounds("ICON-ChevronUpDown").is_some(),
+            cx.debug_bounds("ICON-ChevronDownUp").is_some(),
+        ) {
+            (true, false) => "expand",
+            (false, true) => "collapse",
+            (true, true) => "both",
+            (false, false) => "none",
+        }
     }
 
     #[perf]
@@ -4047,9 +4100,9 @@ mod tests {
         });
         cx.run_until_parked();
 
-        let has_any_folded = editor.read_with(cx, |editor, cx| editor.has_any_buffer_folded(cx));
-        assert!(
-            has_any_folded,
+        assert_eq!(
+            fold_button_icon(cx),
+            "expand",
             "All buffers should be folded after fold_all"
         );
 
@@ -4070,9 +4123,9 @@ mod tests {
             editor.unfold_buffer(first_buffer_id, cx);
         });
 
-        let has_any_folded = editor.read_with(cx, |editor, cx| editor.has_any_buffer_folded(cx));
-        assert!(
-            has_any_folded,
+        assert_eq!(
+            fold_button_icon(cx),
+            "expand",
             "Should still report folds when only one buffer is unfolded"
         );
 
@@ -4093,9 +4146,9 @@ mod tests {
             editor.unfold_buffer(second_buffer_id, cx);
         });
 
-        let has_any_folded = editor.read_with(cx, |editor, cx| editor.has_any_buffer_folded(cx));
-        assert!(
-            !has_any_folded,
+        assert_eq!(
+            fold_button_icon(cx),
+            "collapse",
             "No folds should remain after unfolding all buffers individually"
         );
 
@@ -4104,10 +4157,87 @@ mod tests {
             editor.fold_buffer(first_buffer_id, cx);
         });
 
-        let has_any_folded = editor.read_with(cx, |editor, cx| editor.has_any_buffer_folded(cx));
-        assert!(
-            has_any_folded,
+        assert_eq!(
+            fold_button_icon(cx),
+            "expand",
             "Should report folds after manually folding one buffer"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_closed_search_bar_searches_only_when_matches_are_needed(cx: &mut TestAppContext) {
+        let (editor, search_bar, cx) = init_test(cx);
+        search_bar
+            .update_in(cx, |search_bar, window, cx| {
+                search_bar.search("expression", None, true, window, cx)
+            })
+            .await
+            .unwrap();
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.dismiss(&Dismiss, window, cx);
+        });
+        cx.run_until_parked();
+
+        // Every search for changed text makes a new query.
+        let mut query = search_bar.read_with(cx, |search_bar, _| search_bar.active_search.clone());
+        let mut search_count = 0;
+        for _ in 0..100 {
+            editor.update_in(cx, |editor, window, cx| {
+                editor.edit(
+                    [(MultiBufferOffset(0)..MultiBufferOffset(0), "expression\n")],
+                    cx,
+                );
+                editor.change_selections(Default::default(), window, cx, |selections| {
+                    selections.select_ranges([MultiBufferOffset(0)..MultiBufferOffset(0)])
+                });
+            });
+            cx.run_until_parked();
+            let new_query =
+                search_bar.read_with(cx, |search_bar, _| search_bar.active_search.clone());
+            if !Arc::ptr_eq(query.as_ref().unwrap(), new_query.as_ref().unwrap()) {
+                search_count += 1;
+                query = new_query;
+            }
+        }
+        assert_eq!(search_count, 0, "searches while nobody sees the matches");
+
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.select_next_match(&SelectNextMatch, window, cx);
+        });
+        cx.run_until_parked();
+        let selected_range = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, cx| {
+                let snapshot = editor.display_snapshot(cx);
+                editor.selections.newest::<Point>(&snapshot).range()
+            })
+        };
+        assert_eq!(
+            selected_range(&editor, cx),
+            Point::new(1, 0)..Point::new(1, 10),
+            "the next match has to be one that was typed after the bar was closed"
+        );
+
+        editor.update_in(cx, |editor, _, cx| {
+            editor.edit(
+                [(MultiBufferOffset(0)..MultiBufferOffset(0), "expression\n")],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.show(window, cx);
+        });
+        cx.run_until_parked();
+        let match_count = search_bar.read_with(cx, |search_bar, _| {
+            search_bar
+                .searchable_items_with_matches
+                .values()
+                .map(|(matches, _)| matches.len())
+                .sum::<usize>()
+        });
+        assert_eq!(
+            match_count, 103,
+            "opening the bar shows the current matches"
         );
     }
 
