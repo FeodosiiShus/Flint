@@ -2988,11 +2988,7 @@ fn omp_losing_its_account(signed_out: Arc<Mutex<bool>>) -> Arc<FakeLauncher> {
 fn prompted_texts(launcher: &FakeLauncher) -> Vec<String> {
     requests(launcher, "session/prompt")
         .iter()
-        .filter_map(|message| {
-            message["params"]["prompt"][0]["text"]
-                .as_str()
-                .map(str::to_string)
-        })
+        .filter_map(|message| message["prompt"][0]["text"].as_str().map(str::to_string))
         .collect()
 }
 
@@ -3033,13 +3029,15 @@ async fn a_message_that_waits_for_a_sign_in_outlives_retry(cx: &mut TestAppConte
     assert!(signs_in(&window));
 
     *signed_out.lock() = false;
+    let sent_before = requests(&launcher, "session/prompt").len();
     window.click("retry-session");
     window.draw();
     assert_eq!(status(&window), Some(ThreadStatus::Idle));
     let prompts = requests(&launcher, "session/prompt");
+    assert_eq!(prompts.len(), sent_before + 1, "the message is sent again");
     let last = prompts.last().unwrap();
-    assert_eq!(last["params"]["prompt"][0]["text"], json!("second"));
-    assert_eq!(last["params"]["prompt"][1]["type"], json!("image"));
+    assert_eq!(last["prompt"][0]["text"], json!("second"));
+    assert_eq!(last["prompt"][1]["type"], json!("image"));
 }
 
 #[gpui::test]
