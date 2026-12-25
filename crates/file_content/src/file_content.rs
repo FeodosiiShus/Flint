@@ -1,7 +1,10 @@
 //! Classifies file contents as text or binary and decodes text of any
 //! supported encoding into UTF-8, both whole and as a stream.
 
-use std::io::{self, Read};
+use std::{
+    io::{self, Read},
+    ops::Range,
+};
 
 use anyhow::Result;
 use chardetng::EncodingDetector;
@@ -172,6 +175,242 @@ fn first_altered_character(text: &str, written: &str) -> Option<char> {
     let mut written = written.chars();
     text.chars()
         .find(|character| written.next() != Some(*character))
+}
+
+/// An edit between the text of a file and the text that replaces it, in UTF-8 offsets into both
+/// after their line endings were normalized to `\n`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextEdit {
+    pub old: Range<usize>,
+    pub new: Range<usize>,
+}
+
+/// Encodes `text` like [`encode_text`], but copies what `edits` leave alone from `old_bytes`, the
+/// current content of the file. Decoding loses invalid bytes, the choice between several codes of
+/// one character and, unless `convert_line_endings` is set, line endings that differ from
+/// `line_ending`.
+///
+/// `edits` lead from `old_text` to `text`, are sorted and don't overlap. Returns `None` if the old
+/// bytes aren't `old_text` in this encoding, for example because another one was chosen since, or
+/// if what they hold next to an edit can't be kept.
+pub fn encode_edited_text(
+    old_bytes: &[u8],
+    old_text: &str,
+    text: &str,
+    edits: &[TextEdit],
+    encoding: &'static Encoding,
+    has_bom: bool,
+    line_ending: &str,
+    convert_line_endings: bool,
+) -> Result<Option<Vec<u8>>, UnrepresentableCharacterError> {
+    // What its bytes mean depends on the escape sequences before them.
+    if encoding == ISO_2022_JP {
+        return Ok(None);
+    }
+    let bom_length = match Encoding::for_bom(old_bytes) {
+        Some((bom_encoding, length)) if has_bom && bom_encoding == encoding => length,
+        Some(_) | None if has_bom => return Ok(None),
+        Some(_) | None => 0,
+    };
+    let (bom, old_bytes) = old_bytes.split_at(bom_length);
+    if decode_with_line_feeds(old_bytes, encoding) != old_text {
+        return Ok(None);
+    }
+
+    // The first byte of an incomplete character can form another character with an edit after it.
+    // Replacing what surrounds the edits too gets rid of that byte.
+    for edits in [
+        edits.to_vec(),
+        widen_edits(edits, old_text, |before, after| {
+            let length = |character: Option<char>| {
+                character
+                    .filter(|character| *character != '\n')
+                    .map_or(0, char::len_utf8)
+            };
+            (
+                length(before.chars().next_back()),
+                length(after.chars().next()),
+            )
+        }),
+        widen_edits(edits, old_text, |before, after| {
+            (
+                before.len() - before.rfind('\n').map_or(0, |index| index + 1),
+                after.find('\n').unwrap_or(after.len()),
+            )
+        }),
+    ] {
+        let mut writer = EditedTextWriter {
+            text,
+            edits: &edits,
+            encoding,
+            line_ending,
+            convert_line_endings,
+            output: Vec::with_capacity(old_bytes.len()),
+            old_offset: 0,
+            length_before_edits: 0,
+            length_after_edits: 0,
+            written: 0,
+            ends_with_carriage_return: false,
+        };
+        if writer.write(old_bytes)? && decode_with_line_feeds(&writer.output, encoding) == text {
+            return Ok(Some([bom, &writer.output].concat()));
+        }
+    }
+    Ok(None)
+}
+
+fn decode_with_line_feeds(bytes: &[u8], encoding: &'static Encoding) -> String {
+    let (text, _) = encoding.decode_without_bom_handling(bytes);
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Extends each edit by as much of the unedited text before and after it as `lengths` returns.
+fn widen_edits(
+    edits: &[TextEdit],
+    old_text: &str,
+    lengths: impl Fn(&str, &str) -> (usize, usize),
+) -> Vec<TextEdit> {
+    let mut widened = Vec::<TextEdit>::with_capacity(edits.len());
+    let mut previous_end = 0;
+    for (index, edit) in edits.iter().enumerate() {
+        let next_start = edits
+            .get(index + 1)
+            .map_or(old_text.len(), |next| next.old.start);
+        let (before, after) = lengths(
+            old_text
+                .get(previous_end..edit.old.start)
+                .unwrap_or_default(),
+            old_text.get(edit.old.end..next_start).unwrap_or_default(),
+        );
+        previous_end = edit.old.end;
+        let edit = TextEdit {
+            old: edit.old.start - before..edit.old.end + after,
+            new: edit.new.start - before..edit.new.end + after,
+        };
+        match widened.last_mut() {
+            Some(last) if edit.old.start <= last.old.end => {
+                last.old.end = edit.old.end;
+                last.new.end = edit.new.end;
+            }
+            Some(_) | None => widened.push(edit),
+        }
+    }
+    widened
+}
+
+struct EditedTextWriter<'a> {
+    text: &'a str,
+    /// The edits that end after `old_offset`.
+    edits: &'a [TextEdit],
+    encoding: &'static Encoding,
+    line_ending: &'a str,
+    convert_line_endings: bool,
+    output: Vec<u8>,
+    old_offset: usize,
+    length_before_edits: usize,
+    length_after_edits: usize,
+    /// How much of `text` is in `output`.
+    written: usize,
+    ends_with_carriage_return: bool,
+}
+
+impl EditedTextWriter<'_> {
+    /// Returns whether the edits fit the text.
+    fn write(&mut self, old_bytes: &[u8]) -> Result<bool, UnrepresentableCharacterError> {
+        // A unit is the smallest run of bytes that can be copied: a character, a sequence of
+        // invalid bytes with whatever character reveals that it is invalid, or a line ending.
+        let mut unit = String::new();
+        let mut unit_bytes = 0..0;
+        let mut decoder = self.encoding.new_decoder_without_bom_handling();
+        let mut decoded = [0; 32];
+        for index in 0..=old_bytes.len() {
+            let byte = old_bytes.get(index..index + 1).unwrap_or_default();
+            let is_last = byte.is_empty();
+            let (_, _, length, _) = decoder.decode_to_utf8(byte, &mut decoded, is_last);
+            let Ok(characters) = std::str::from_utf8(&decoded[..length]) else {
+                return Ok(false);
+            };
+            if characters.is_empty() {
+                continue;
+            }
+            if !(unit.ends_with('\r') && characters.starts_with('\n')) {
+                if !self.write_unit(&unit, &old_bytes[unit_bytes.clone()])? {
+                    return Ok(false);
+                }
+                unit.clear();
+                unit_bytes.start = unit_bytes.end;
+            }
+            unit.push_str(characters);
+            unit_bytes.end = index + byte.len();
+        }
+        if !self.write_unit(&unit, &old_bytes[unit_bytes])? {
+            return Ok(false);
+        }
+        let Some(rest) = self.text.get(self.written..) else {
+            return Ok(false);
+        };
+        self.write_text(rest)?;
+        Ok(true)
+    }
+
+    /// Copies `bytes`, which hold `unit`, if no edit touches them. Returns whether the edits fit
+    /// the text.
+    fn write_unit(
+        &mut self,
+        unit: &str,
+        bytes: &[u8],
+    ) -> Result<bool, UnrepresentableCharacterError> {
+        let length = unit.len() - unit.matches("\r\n").count();
+        let start = self.old_offset;
+        let end = start + length;
+        self.old_offset = end;
+        while let Some((edit, rest)) = self.edits.split_first()
+            && edit.old.end <= start
+        {
+            self.length_before_edits += edit.old.len();
+            self.length_after_edits += edit.new.len();
+            self.edits = rest;
+        }
+        let is_edited = self.edits.first().is_some_and(|edit| edit.old.start < end);
+        let is_converted = self.convert_line_endings && unit.contains(['\r', '\n']);
+        if is_edited || is_converted {
+            return Ok(true);
+        }
+
+        let new_start = start + self.length_after_edits - self.length_before_edits;
+        let Some(text_before) = self.text.get(self.written..new_start) else {
+            return Ok(false);
+        };
+        let joins_carriage_return = self.ends_with_carriage_return
+            && unit.starts_with('\n')
+            && text_before.chars().all(|character| character == '\n');
+        if joins_carriage_return {
+            return Ok(true);
+        }
+        self.write_text(text_before)?;
+        self.output.extend_from_slice(bytes);
+        self.written = new_start + length;
+        self.ends_with_carriage_return = unit.ends_with('\r');
+        Ok(true)
+    }
+
+    fn write_text(&mut self, mut text: &str) -> Result<(), UnrepresentableCharacterError> {
+        // A line feed right after a carriage return would become one line ending with it.
+        if self.ends_with_carriage_return && self.line_ending == "\n" {
+            while let Some(rest) = text.strip_prefix('\n') {
+                self.output
+                    .extend(encode_text("\r".to_owned(), self.encoding, false)?);
+                text = rest;
+            }
+        }
+        if text.is_empty() {
+            return Ok(());
+        }
+        let text = text.replace('\n', self.line_ending);
+        self.output.extend(encode_text(text, self.encoding, false)?);
+        self.ends_with_carriage_return = false;
+        Ok(())
+    }
 }
 
 /// A [`Read`] adapter that transcodes its source into UTF-8 block by block, with bounded memory.
@@ -628,6 +867,144 @@ mod tests {
                 bytes.as_ref()
             );
         }
+    }
+
+    #[test]
+    fn edited_text_keeps_the_bytes_around_the_edits() {
+        let edit = |old, new| TextEdit { old, new };
+        for (old_bytes, old_text, text, edits, line_ending, convert_line_endings, expected) in [
+            (
+                b"a\r\nb\nc\xFF\r".as_slice(),
+                "a\nb\nc\u{FFFD}\n",
+                "a\nB\nc\u{FFFD}\n",
+                vec![edit(2..3, 2..3)],
+                "\r\n",
+                false,
+                b"a\r\nB\nc\xFF\r".as_slice(),
+            ),
+            (
+                b"a\r\nb\nc\xFF\r",
+                "a\nb\nc\u{FFFD}\n",
+                "a\nB\nc\u{FFFD}\n",
+                vec![edit(2..3, 2..3)],
+                "\r\n",
+                true,
+                b"a\r\nB\r\nc\xFF\r\n",
+            ),
+            (
+                b"a\nb\r\n",
+                "a\nb\n",
+                "a\n!\nb\nend",
+                vec![edit(2..2, 2..4), edit(4..4, 6..9)],
+                "\r\n",
+                false,
+                b"a\n!\r\nb\r\nend",
+            ),
+            (
+                b"a\rb\nc",
+                "a\nb\nc",
+                "a\n\nc",
+                vec![edit(2..3, 2..2)],
+                "\n",
+                false,
+                b"a\r\rc",
+            ),
+            (
+                b"a\nb",
+                "a\nb",
+                "",
+                vec![edit(0..3, 0..0)],
+                "\n",
+                false,
+                b"",
+            ),
+        ] {
+            assert_eq!(
+                encode_edited_text(
+                    old_bytes,
+                    old_text,
+                    text,
+                    &edits,
+                    UTF_8,
+                    false,
+                    line_ending,
+                    convert_line_endings
+                )
+                .unwrap(),
+                Some(expected.to_vec()),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn edited_text_is_not_put_together_from_bytes_of_other_text() {
+        let encode = |old_bytes, text, encoding, has_bom| {
+            encode_edited_text(old_bytes, text, text, &[], encoding, has_bom, "\n", false).unwrap()
+        };
+        assert_eq!(encode(b"other", "text", UTF_8, false), None);
+        assert_eq!(encode(b"text", "text", UTF_8, true), None);
+        assert_eq!(encode(b"text", "text", ISO_2022_JP, false), None);
+        assert_eq!(
+            encode("я".as_bytes(), "я", encoding_rs::WINDOWS_1251, false),
+            None
+        );
+    }
+
+    #[test]
+    fn an_edit_replaces_an_incomplete_character_that_it_would_complete() {
+        let edits = [TextEdit {
+            old: 7..7,
+            new: 7..8,
+        }];
+        let encode = |old_bytes: &[u8], encoding| {
+            encode_edited_text(
+                old_bytes,
+                "a\nb\n\u{FFFD}",
+                "a\nb\n\u{FFFD}O",
+                &edits,
+                encoding,
+                false,
+                "\n",
+                false,
+            )
+        };
+
+        assert_eq!(
+            encode(b"a\0\r\0\n\0b\0\n\0\x82", UTF_16LE),
+            Ok(Some(b"a\0\r\0\n\0b\0\n\0\xFD\xFFO\0".to_vec()))
+        );
+        // 0x82 and `O` are one character in Shift-JIS, which has no replacement character.
+        assert_eq!(
+            encode(b"a\r\nb\n\x82", encoding_rs::SHIFT_JIS),
+            Err(UnrepresentableCharacterError {
+                encoding: encoding_rs::SHIFT_JIS,
+                character: '\u{FFFD}'
+            })
+        );
+    }
+
+    #[test]
+    fn edited_text_refuses_characters_the_encoding_cannot_hold() {
+        assert_eq!(
+            encode_edited_text(
+                b"a\r\nb\n",
+                "a\nb\n",
+                "a\nbЖ\n",
+                &[TextEdit {
+                    old: 3..3,
+                    new: 3..5
+                }],
+                encoding_rs::WINDOWS_1252,
+                false,
+                "\n",
+                false
+            ),
+            Err(UnrepresentableCharacterError {
+                encoding: encoding_rs::WINDOWS_1252,
+                character: 'Ж'
+            })
+        );
     }
 
     #[test]

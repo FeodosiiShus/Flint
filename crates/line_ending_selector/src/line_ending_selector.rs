@@ -228,6 +228,14 @@ mod tests {
     }
 
     fn choose_windows_line_ending(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        choose_line_ending(LineEnding::Windows, workspace, cx);
+    }
+
+    fn choose_line_ending(
+        line_ending: LineEnding,
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) {
         cx.dispatch_action(Toggle);
         cx.run_until_parked();
         let selector = workspace.update(cx, |workspace, cx| {
@@ -235,7 +243,12 @@ mod tests {
         });
         let picker = selector.read_with(cx, |selector, _| selector.picker.clone());
         picker.update_in(cx, |picker, window, cx| {
-            picker.delegate.selected_index = 1;
+            picker.delegate.selected_index = picker
+                .delegate
+                .matches
+                .iter()
+                .position(|candidate| *candidate == line_ending)
+                .unwrap();
             picker.delegate.confirm(false, window, cx);
         });
         cx.run_until_parked();
@@ -274,6 +287,31 @@ mod tests {
             fs.load(Path::new("/dir/a.txt")).await.unwrap(),
             "changed on disk\n"
         );
+    }
+
+    #[gpui::test]
+    async fn test_choosing_a_line_ending_converts_a_file_that_mixes_them(cx: &mut TestAppContext) {
+        init_test(cx);
+        for (line_ending, expected) in [
+            (LineEnding::Unix, "one\ntwo\nthree\n"),
+            (LineEnding::Windows, "one\r\ntwo\r\nthree\r\n"),
+        ] {
+            let fs = FakeFs::new(cx.executor());
+            fs.create_dir(Path::new("/dir")).await.unwrap();
+            fs.insert_file("/dir/a.txt", b"one\ntwo\r\nthree\r".to_vec())
+                .await;
+            let (_project, workspace, cx) = open_workspace(fs.clone(), cx).await;
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.open_abs_path("/dir/a.txt".into(), Default::default(), window, cx)
+                })
+                .await
+                .unwrap();
+
+            choose_line_ending(line_ending, &workspace, cx);
+
+            assert_eq!(fs.load(Path::new("/dir/a.txt")).await.unwrap(), expected);
+        }
     }
 
     #[gpui::test]
