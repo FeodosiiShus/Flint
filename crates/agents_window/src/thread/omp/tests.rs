@@ -1153,6 +1153,93 @@ fn count_requests(launcher: &Arc<FakeLauncher>, name: &str) -> usize {
         .count()
 }
 
+#[gpui::test]
+async fn a_woken_omp_uses_its_new_process_for_commands_models_and_extension(
+    cx: &mut TestAppContext,
+) {
+    let config_options = fixture(fixtures::SESSION_NEW)["configOptions"].clone();
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        let config_options = config_options.clone();
+        match method(message) {
+            Some("initialize") => agent.respond(id, fixture(fixtures::INITIALIZE)),
+            Some("session/new") => {
+                agent.respond(id, fixture(fixtures::SESSION_NEW));
+                agent.update(
+                    &session_id(),
+                    json!({
+                        "sessionUpdate": "available_commands_update",
+                        "availableCommands": [
+                            {"name": "server-command", "description": "Before"}
+                        ]
+                    }),
+                );
+            }
+            Some("session/load") => {
+                let session = message["params"]["sessionId"].as_str().unwrap_or_default();
+                agent.update(
+                    session,
+                    json!({
+                        "sessionUpdate": "available_commands_update",
+                        "availableCommands": [
+                            {"name": "new-command", "description": "From the new process"},
+                            {"name": "flint-tree", "description": "tree"},
+                            {"name": "flint-btw", "description": "btw"}
+                        ]
+                    }),
+                );
+                agent.respond(id, json!({"configOptions": config_options}));
+            }
+            Some("session/set_config_option") => {
+                agent.respond(id, json!({"configOptions": config_options}));
+            }
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            Some("_omp/usage") => agent.respond(id, json!({})),
+            Some("session/close") => agent.respond(id, json!({})),
+            _ => {}
+        }
+    }));
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, _| assert!(thread.hibernate()));
+    thread.update(cx, |thread, cx| thread.wake(cx));
+    cx.run_until_parked();
+
+    assert_eq!(launcher.agents.lock().len(), 2);
+    assert_eq!(requests(&launcher, "session/load").len(), 1);
+    assert_eq!(requests(&launcher, "_omp/usage").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(thread.has_flint_extension());
+        assert!(
+            thread
+                .commands
+                .iter()
+                .any(|command| command.name == "new-command")
+        );
+        assert!(
+            !thread
+                .commands
+                .iter()
+                .any(|command| command.name == "server-command")
+        );
+    });
+
+    thread.update(cx, |thread, cx| {
+        thread.set_option("model", "opencode-go/fake-small".into(), cx);
+    });
+    cx.run_until_parked();
+    let changes = requests(&launcher, "session/set_config_option");
+    assert_eq!(
+        changes.last().map(|params| &params["value"]),
+        Some(&json!("opencode-go/fake-small"))
+    );
+    thread.update(cx, |thread, cx| thread.send("/btw why?".into(), cx));
+    cx.run_until_parked();
+    let prompts = prompt_texts(&launcher);
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].starts_with("/flint-btw "));
+}
+
 #[test]
 fn omps_local_commands_are_listed_once_and_apart_from_its_reports() {
     let names = FLINT_RUN_COMMANDS

@@ -1523,6 +1523,8 @@ pub struct AgentThread {
     options_have_changed: bool,
     kiro: Option<kiro::KiroState>,
     connection: Option<Rc<AcpConnection>>,
+    hibernated: bool,
+    reattaching: bool,
     session_id: Option<schema::SessionId>,
     language_registry: Option<Arc<LanguageRegistry>>,
     fs: Option<Arc<dyn Fs>>,
@@ -1750,6 +1752,8 @@ impl AgentThread {
                 )))
             }),
             connection: None,
+            hibernated: false,
+            reattaching: false,
             session_id: None,
             language_registry,
             fs: workspace::AppState::try_global(cx).map(|app_state| app_state.fs.clone()),
@@ -2006,6 +2010,9 @@ impl AgentThread {
                 );
             }
             return;
+        }
+        if self.hibernated {
+            self.wake(cx);
         }
         if self.harness == Harness::Omp {
             self.capture_omp_loop_prompt(&text);
@@ -2981,6 +2988,8 @@ impl AgentThread {
             self.queue.pause_for_agent();
         }
         self.loading = None;
+        self.reattaching = false;
+        self.hibernated = false;
         self.status = ThreadStatus::Failed(message.into());
         cx.emit(ThreadEvent::StatusChanged);
         cx.notify();
@@ -3134,6 +3143,9 @@ impl AgentThread {
     fn handle_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
         match event {
             AgentEvent::Update(notification) => {
+                if self.reattaching && repeats_conversation(&notification.update) {
+                    return;
+                }
                 let session = notification.session_id.0.as_ref();
                 if self.children.contains(session) {
                     self.apply_child_update(session, notification.update, cx);
@@ -4240,6 +4252,27 @@ fn preferred_mode_choice(
 fn live_token_rate(generating: Duration, tokens: f64) -> Option<f64> {
     (generating >= MIN_GENERATING && tokens >= LIVE_RATE_MIN_TOKENS)
         .then(|| tokens / generating.as_secs_f64())
+}
+
+fn repeats_conversation(update: &SessionUpdate) -> bool {
+    match update {
+        SessionUpdate::UserMessageChunk(_)
+        | SessionUpdate::AgentMessageChunk(_)
+        | SessionUpdate::AgentThoughtChunk(_)
+        | SessionUpdate::ToolCall(_)
+        | SessionUpdate::ToolCallUpdate(_)
+        | SessionUpdate::Plan(_)
+        | SessionUpdate::PlanRemoved(_)
+        | SessionUpdate::SubagentUpdate(_)
+        | SessionUpdate::SessionMessage(_) => true,
+        SessionUpdate::AvailableCommandsUpdate(_)
+        | SessionUpdate::CurrentModeUpdate(_)
+        | SessionUpdate::ConfigOptionUpdate(_)
+        | SessionUpdate::SessionInfoUpdate(_)
+        | SessionUpdate::UsageUpdate(_)
+        | SessionUpdate::Notice(_) => false,
+        _ => false,
+    }
 }
 
 fn text_of(content: &ContentBlock) -> Option<String> {

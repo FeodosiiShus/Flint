@@ -822,11 +822,13 @@ impl AgentThread {
                 Some(this.set_up_session(restored, true, cx))
             }
             Err(error) => {
-                this.session_id = None;
-                // What was replayed until then is replayed again by the next
-                // attempt.
-                if this.restored_session.is_some() {
-                    drop(this.reset_transcript());
+                if !this.reattaching {
+                    this.session_id = None;
+                    // What was replayed until then is replayed again by the next
+                    // attempt.
+                    if this.restored_session.is_some() {
+                        drop(this.reset_transcript());
+                    }
                 }
                 this.fail(describe(error), cx);
                 None
@@ -1221,6 +1223,119 @@ impl AgentThread {
         self.entries
             .iter()
             .any(|entry| matches!(entry, ThreadEntry::User { .. }))
+    }
+
+    pub(crate) fn is_hibernated(&self) -> bool {
+        self.hibernated
+    }
+
+    pub(crate) fn can_hibernate(&self) -> bool {
+        self.status == ThreadStatus::Idle
+            && !self.hibernated
+            && self.loading.is_none()
+            && self.turn.is_none()
+            && self.opening_prompt.is_none()
+            && self.joining_messages.is_empty()
+            && self.queue.is_empty()
+            && self.permissions.is_empty()
+            && self.elicitations.is_empty()
+            && self.pending_choices.is_empty()
+            && self.omp.extension.deferred.is_empty()
+            && !self.omp.in_terminal
+            && self.omp.scheduling.scheduled.is_empty()
+            && !(self.omp.scheduling.loop_enabled
+                && !self.omp.scheduling.loop_paused
+                && self.omp.scheduling.loop_prompt.is_some())
+            && self.has_agent_command
+            && self.session_id.is_some()
+            && (self.features.load || self.features.resume)
+            && self.connection.is_some()
+            && !self.is_agent_gone()
+            && !self.children.any_running()
+            && !self.has_unfinished_subagents()
+            && !self.has_open_tools()
+            && !self.has_running_jobs()
+    }
+
+    fn has_open_tools(&self) -> bool {
+        let is_open = |status: schema::ToolCallStatus| {
+            matches!(
+                status,
+                schema::ToolCallStatus::Pending | schema::ToolCallStatus::InProgress
+            )
+        };
+        self.entries.iter().any(|entry| match entry {
+            ThreadEntry::Tool(tool) => is_open(tool.status),
+            _ => false,
+        }) || self
+            .children
+            .iter()
+            .any(|child| child.tools().any(|tool| is_open(tool.status)))
+    }
+
+    fn has_running_jobs(&self) -> bool {
+        self.kiro
+            .as_ref()
+            .is_some_and(|kiro| kiro.jobs.iter().any(|job| job.status.as_ref() == "running"))
+    }
+
+    pub(crate) fn hibernate(&mut self) -> bool {
+        if !self.can_hibernate() {
+            return false;
+        }
+        self.connection = None;
+        self._events = Task::ready(());
+        self._turn = Task::ready(());
+        self._quota_fetch = Task::ready(());
+        self._quota_timer = Task::ready(());
+        self._kiro_models_wait = Task::ready(());
+        self.hibernated = true;
+        true
+    }
+
+    fn reset_for_new_process(&mut self) {
+        self.agent_commands.clear();
+        if let Some(kiro) = self.kiro.as_mut() {
+            kiro.reset_for_new_process();
+        }
+        self.note_kiro_prompts();
+        self.merge_commands();
+        self.sent_messages.clear();
+        self.joining_messages.clear();
+        self.pending_choices.clear();
+        self.assistant_message_id = None;
+        self.reported_message = None;
+        self.echoed_message_id = None;
+        self.quota_unsupported = false;
+        self.omp.extension.deferred.clear();
+        self.omp.extension.tree_loading = false;
+        self.omp.extension.tree_error = None;
+    }
+
+    pub(crate) fn wake(&mut self, cx: &mut Context<Self>) {
+        if !self.hibernated || !self.has_agent_command {
+            return;
+        }
+        let Some(session_id) = self.session_id.clone() else {
+            return;
+        };
+        self.show_held_kiro_text(cx);
+        self.hibernated = false;
+        self.reattaching = true;
+        self.reset_for_new_process();
+        self.session_is_new = false;
+        self.restored_session = Some(PastSession {
+            id: session_id.0.to_string().into(),
+            cwd: self.directory.clone(),
+            title: (self.title != UNTITLED).then(|| self.title.clone()),
+            updated_at: None,
+        });
+        let chosen = self.chosen_options();
+        self.restore_options(chosen);
+        self.loading = Some(Loading::Restored);
+        self.loading_id += 1;
+        let command = self.agent_command.clone();
+        self.start_stored(command, cx);
     }
 
     /// Calls the session `title`, and tells the agent if it keeps titles. The task ends once the

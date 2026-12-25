@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::*;
 use gpui::TestAppContext;
 
@@ -8,6 +10,7 @@ type Script = dyn Fn(&Value, &FakeAgentHandle) + Send + Sync;
 pub(crate) struct FakeAgentHandle {
     to_client: mpsc::UnboundedSender<String>,
     pub(crate) received: Arc<Mutex<Vec<Value>>>,
+    alive: Arc<AtomicBool>,
 }
 
 impl FakeAgentHandle {
@@ -49,6 +52,18 @@ impl FakeAgentHandle {
             .filter_map(|message| message.get("method").and_then(Value::as_str))
             .map(ToOwned::to_owned)
             .collect()
+    }
+
+    pub(crate) fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+}
+
+struct AliveGuard(Arc<AtomicBool>);
+
+impl Drop for AliveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -115,14 +130,18 @@ impl AgentLauncher for FakeLauncher {
             .push((command.clone(), directory.to_path_buf()));
         let (to_client, incoming) = mpsc::unbounded::<String>();
         let (outgoing, mut from_client) = mpsc::unbounded::<String>();
+        let alive = Arc::new(AtomicBool::new(true));
         let handle = FakeAgentHandle {
             to_client,
             received: Arc::new(Mutex::new(Vec::new())),
+            alive: alive.clone(),
         };
         self.agents.lock().push(handle.clone());
         let script = self.script.clone();
         let agent = executor.spawn({
+            let alive = alive.clone();
             async move {
+                let _alive = AliveGuard(alive);
                 while let Some(line) = from_client.next().await {
                     let Ok(message) = serde_json::from_str::<Value>(&line) else {
                         continue;
