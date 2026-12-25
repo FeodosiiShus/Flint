@@ -2100,6 +2100,51 @@ mod tests {
         assert_eq!(text, expected_snapshot.text());
     }
 
+    #[gpui::test]
+    async fn test_a_letter_past_the_edge_wraps_at_once(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        cx.background_executor.set_block_on_ticks(0..=0);
+
+        let tab_size = 4.try_into().unwrap();
+        let wrap_width = Some(px(14.0) * 40.0);
+        let buffer = cx.new(|cx| language::Buffer::local("some words\nlast line", cx));
+        let buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
+        let buffer_snapshot = buffer.read_with(cx, |buffer, cx| buffer.snapshot(cx));
+        let (mut inlay_map, inlay_snapshot) = InlayMap::new(buffer_snapshot);
+        let (mut fold_map, fold_snapshot) = FoldMap::new(inlay_snapshot);
+        let (mut tab_map, tab_snapshot) = TabMap::new(fold_snapshot, tab_size);
+        let (wrap_map, initial_snapshot) =
+            cx.update(|cx| WrapMap::new(tab_snapshot, test_font(), px(14.0), wrap_width, cx));
+        assert_eq!(initial_snapshot.max_point().row(), WrapRow(1));
+
+        let mut last_snapshot = initial_snapshot;
+        for _ in 0..200 {
+            let edits = buffer.update(cx, |buffer, cx| {
+                let subscription = buffer.subscribe();
+                buffer.edit(
+                    [(MultiBufferOffset(10)..MultiBufferOffset(10), "x")],
+                    None,
+                    cx,
+                );
+                subscription.consume().into_inner()
+            });
+            let buffer_snapshot = buffer.read_with(cx, |buffer, cx| buffer.snapshot(cx));
+            let (inlay_snapshot, edits) = inlay_map.sync(buffer_snapshot, edits);
+            let (fold_snapshot, edits) = fold_map.read(inlay_snapshot, edits);
+            let (tab_snapshot, edits) = tab_map.sync(fold_snapshot, edits, tab_size);
+            let (snapshot, _) = wrap_map.update(cx, |map, cx| {
+                let result = map.sync(tab_snapshot.clone(), edits, cx);
+                assert!(!map.is_rewrapping());
+                result
+            });
+            let (_, expected_snapshot) =
+                cx.update(|cx| WrapMap::new(tab_snapshot, test_font(), px(14.0), wrap_width, cx));
+            assert_eq!(snapshot.text(), expected_snapshot.text());
+            last_snapshot = snapshot;
+        }
+        assert!(last_snapshot.max_point().row() > WrapRow(2));
+    }
+
     #[gpui::test(iterations = 100)]
     async fn test_random_wraps(cx: &mut gpui::TestAppContext, mut rng: StdRng) {
         // todo this test is flaky
