@@ -123,6 +123,8 @@ pub(crate) struct Timeline {
     task_style: MarkdownStyle,
     text_metrics: Option<TextMetrics>,
     parsed_texts: HashMap<EntityId, ParsedText>,
+    /// The answer that is still being written.
+    streamed_answer: Option<Entity<Markdown>>,
     /// The status the last row shows.
     shown_status: ThreadStatus,
     #[cfg(test)]
@@ -146,6 +148,7 @@ impl Timeline {
         let subscriptions = vec![
             cx.subscribe(&thread, |this, _, event, cx| this.follow_thread(event, cx)),
             cx.observe(&thread, |this, thread, cx| {
+                this.sync_streamed_answer(cx);
                 let status = &thread.read(cx).status;
                 if this.shown_status != *status {
                     this.shown_status = status.clone();
@@ -176,6 +179,7 @@ impl Timeline {
             task_style: MarkdownStyle::default(),
             text_metrics: None,
             parsed_texts: HashMap::default(),
+            streamed_answer: None,
             shown_status,
             #[cfg(test)]
             renders: 0,
@@ -184,6 +188,7 @@ impl Timeline {
             _subscriptions: subscriptions,
         };
         this.reset_rows(cx);
+        this.sync_streamed_answer(cx);
         this.list.set_follow_mode(FollowMode::Tail);
         this
     }
@@ -231,7 +236,39 @@ impl Timeline {
             | ThreadEvent::TurnFinished
             | ThreadEvent::SpawnSession { .. } => return,
         }
+        self.sync_streamed_answer(cx);
         cx.notify();
+    }
+
+    /// Has the answer the agent is writing read as unfinished text, and every other one as it is.
+    fn sync_streamed_answer(&mut self, cx: &mut Context<Self>) {
+        let thread = self.thread.read(cx);
+        let last_reply = thread
+            .shown_entries()
+            .iter()
+            .rev()
+            .enumerate()
+            .find(|(_, entry)| !matches!(entry, ThreadEntry::User { .. }));
+        let written = match last_reply {
+            Some((messages_after, ThreadEntry::Assistant { markdown, .. }))
+                if thread.status.is_running()
+                    // An answer goes on past the messages that joined its turn, but the one
+                    // before the message that began a turn is finished.
+                    && (messages_after == 0 || self.streamed_answer.as_ref() == Some(markdown)) =>
+            {
+                Some(markdown.clone())
+            }
+            Some(_) | None => None,
+        };
+        if self.streamed_answer == written {
+            return;
+        }
+        if let Some(markdown) = &written {
+            markdown.update(cx, |markdown, cx| markdown.set_streaming(true, cx));
+        }
+        if let Some(markdown) = std::mem::replace(&mut self.streamed_answer, written) {
+            markdown.update(cx, |markdown, cx| markdown.set_streaming(false, cx));
+        }
     }
 
     /// Where the user, who scrolled back in the end of a stored conversation, goes on reading now
