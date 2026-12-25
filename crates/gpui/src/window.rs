@@ -8673,6 +8673,27 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn test_fast_input_keeps_requesting_frames(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| EmptyView);
+        let test_window = cx.test_window(window.into());
+        test_window.simulate_frame_request(RequestFrameOptions::default());
+
+        window
+            .update(cx, |_, window, _| {
+                for _ in 0..10 {
+                    window.input_rate_tracker.borrow_mut().record_input();
+                }
+            })
+            .unwrap();
+        let baseline = test_window.frame_wake_count();
+        test_window.simulate_frame_request(RequestFrameOptions::default());
+        assert!(
+            test_window.frame_wake_count() > baseline,
+            "the window has to keep presenting after fast input, though nothing changes"
+        );
+    }
+
     /// A frame request that arrives while next-frame callbacks are pending
     /// must never strand them: either the frame runs them, or (when the
     /// inactive-window frame-rate throttle defers the frame) the waker fires

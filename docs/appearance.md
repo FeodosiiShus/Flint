@@ -109,3 +109,13 @@ Popups, menus and the window's bars are translucent. Popups, tool windows, sideb
 ```
 
 These show the Search Everywhere field, a button for worktrees, and the state of the repository in the branch icon.
+
+## Windows that stop updating
+
+A window that shows nothing new lets the processor rest, and wakes up when something changes. If a window stops updating until you move or resize it, keep all windows awake by starting Flint from a terminal like this, and please report the problem:
+
+```sh
+FLINT_DISPLAY_LINK_ALWAYS_ON=1 /Applications/Flint.app/Contents/MacOS/flint
+```
+
+This uses more battery.
