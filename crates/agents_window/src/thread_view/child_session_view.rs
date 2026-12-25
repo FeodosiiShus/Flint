@@ -1241,6 +1241,7 @@ mod tests {
 
     fn child(state: ChildState, stop_reason: Option<&str>, tools: usize) -> ChildSession {
         ChildSession {
+            thought_message_id: None,
             id: "c".into(),
             parent: "p".into(),
             title: None,
@@ -1266,6 +1267,8 @@ mod tests {
                         raw_input: None,
                         tool_name: None,
                         failure: None,
+                        line: None,
+                        images: Vec::new(),
                         readings: Default::default(),
                     })
                 })

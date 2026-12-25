@@ -207,6 +207,8 @@ pub(crate) struct AgentsSidebar {
     update_scheduled: bool,
     #[cfg(test)]
     pub(crate) render_count: usize,
+    #[cfg(test)]
+    pub(crate) rebuilds: usize,
 }
 
 impl EventEmitter<AgentsSidebarEvent> for AgentsSidebar {}
@@ -258,6 +260,8 @@ impl AgentsSidebar {
             update_scheduled: false,
             #[cfg(test)]
             render_count: 0,
+            #[cfg(test)]
+            rebuilds: 0,
         }
     }
 
@@ -270,6 +274,14 @@ impl AgentsSidebar {
 
     pub(crate) fn shows_history(&self) -> bool {
         self.history.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reported_problem(&self, cx: &App) -> Option<SharedString> {
+        self.history
+            .as_ref()
+            .and_then(|(history, _)| history.read(cx).reported_problem())
+            .or_else(|| self.problem.clone())
     }
 
     pub(crate) fn rename_session(
@@ -394,6 +406,10 @@ impl AgentsSidebar {
     }
 
     fn update_entries(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.rebuilds += 1;
+        }
         let previous_ids = self.entries.iter().map(ListEntry::id).collect::<Vec<_>>();
         let previous_selection = self.selected_index();
         self.rebuild_entries(cx);
@@ -591,9 +607,13 @@ impl AgentsSidebar {
         projects: &[PathBuf],
         cx: &mut Context<Self>,
     ) {
-        self.collapsed_projects
-            .extend(projects.iter().map(|project| project.as_path().into()));
-        self.update_entries(cx);
+        let mut changed = false;
+        for project in projects {
+            changed |= self.collapsed_projects.insert(project.as_path().into());
+        }
+        if changed {
+            self.update_entries(cx);
+        }
     }
 
     fn has_filter_query(&self, cx: &App) -> bool {

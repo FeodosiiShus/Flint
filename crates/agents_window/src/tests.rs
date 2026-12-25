@@ -20,6 +20,8 @@ fn tool_steps_read_like_a_log_of_what_happened() {
         raw_input: None,
         tool_name: None,
         failure: None,
+        line: None,
+        images: Vec::new(),
         readings: Default::default(),
     };
     let label = |entry: thread::ToolEntry| thread_view::tool_label(&entry).to_string();
@@ -420,6 +422,38 @@ pub(crate) mod window {
             assert!(this.sessions.is_empty());
         });
         assert!(launcher.launched.lock().is_empty());
+    }
+
+    #[gpui::test]
+    async fn a_new_session_is_there_before_its_checkout_is_read(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/code/app", json!({"src": {"main.rs": ""}}))
+            .await;
+        let (view, mut cx) = open(
+            app_state,
+            vec![PathBuf::from("/code/app")],
+            echo_agent(),
+            cx,
+        );
+        cx.run_until_parked();
+        view.update_in(&mut cx, |this, window, cx| {
+            this.installed = vec![(Harness::KiroCli, Some(kiro_command()))];
+            this.selected_harness = Harness::KiroCli;
+            this.prompt_editor.update(cx, |editor, cx| {
+                editor.set_text("fix the build", window, cx)
+            });
+            this.start_session(&StartSession, window, cx);
+            assert_eq!(
+                this.sessions.len(),
+                1,
+                "the new session is shown without waiting for its checkout"
+            );
+            assert!(this.active_session.is_some());
+        });
+        cx.run_until_parked();
     }
 
     #[gpui::test]
@@ -1056,6 +1090,79 @@ pub(crate) mod window {
         shown.sort();
         left.sort();
         assert_eq!(shown, left);
+    }
+
+    #[gpui::test]
+    async fn only_what_is_new_since_a_commit_is_shown(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.clone();
+        let fake_fs = fs.as_fake();
+        let dot_git = Path::new("/code/app/.git");
+        fake_fs
+            .insert_tree(
+                "/code/app",
+                json!({".git": {}, "a.rs": "one\ntwo\nthree\n",
+                    "b.go": "\tone()\n\ttwo()\n\tthree()\n", "c.rs": "one\ntwo\n"}),
+            )
+            .await;
+        fake_fs.set_head_and_index_for_repo(
+            dot_git,
+            &[
+                ("a.rs", "one\ntwo\n".to_string()),
+                ("b.go", "\tone()\n\ttwo()\n".to_string()),
+                ("c.rs", "one\n".to_string()),
+            ],
+        );
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
+        let id = add_session(&view, Harness::ClaudeCode, "edit", &mut cx);
+        let agent = launcher.agent();
+        // Both edits of a.rs and b.go are known before Flint looks at the repository, as in a
+        // conversation that was loaded again. Claude Code shows tabs as spaces.
+        for (call, path, old_text, new_text) in [
+            ("a1", "/code/app/a.rs", "one\n", "one\ntwo\n"),
+            ("a2", "/code/app/a.rs", "two\n", "two\nthree\n"),
+            ("b1", "/code/app/b.go", "  one()", "  one()\n  two()"),
+            ("b2", "/code/app/b.go", "  two()", "  two()\n  three()"),
+            ("c1", "/code/app/c.rs", "one\n", "one\ntwo\n"),
+        ] {
+            agent.update(
+                "s",
+                json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Edit",
+                    "kind": "edit", "status": "completed",
+                    "content": [{"type": "diff", "path": path,
+                        "oldText": old_text, "newText": new_text}]}),
+            );
+        }
+        crate::sidebar::tests::end_turn(&agent);
+        cx.run_until_parked();
+        let shown = view.read_with(&cx, |this, cx| {
+            let session = this.session(id).expect("the session is there");
+            session
+                .thread
+                .read(cx)
+                .changed_diffs()
+                .iter()
+                .map(|diff| {
+                    let added = diff.lines.iter().filter_map(|line| match line {
+                        thread::DiffLine::Added(text) => Some(text.trim().to_string()),
+                        thread::DiffLine::Hunk(_)
+                        | thread::DiffLine::Context(_)
+                        | thread::DiffLine::Removed(_) => None,
+                    });
+                    (diff.path().display().to_string(), added.collect())
+                })
+                .collect::<Vec<(String, Vec<String>)>>()
+        });
+        let file = |path: &str, added: &str| (path.to_string(), vec![added.to_string()]);
+        assert_eq!(
+            shown,
+            [
+                file("/code/app/a.rs", "three"),
+                file("/code/app/b.go", "three()"),
+                file("/code/app/c.rs", "two"),
+            ]
+        );
     }
 
     #[gpui::test]
@@ -2376,6 +2483,43 @@ pub(crate) mod window {
                 Some(PathBuf::from("/code/trees/topic"))
             );
         });
+    }
+
+    #[gpui::test]
+    async fn the_start_page_does_not_build_the_model_list_on_every_frame(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/code/app", json!({"src": {"main.rs": ""}}))
+            .await;
+        let launcher = start_page_models_agent();
+        let (view, mut cx) = open(app_state, vec![PathBuf::from("/code/app")], launcher, cx);
+        cx.run_until_parked();
+        view.update(&mut cx, |this, cx| {
+            this.installed = vec![(Harness::KiroCli, Some(kiro_command()))];
+            this.select_harness(Harness::KiroCli, cx);
+        });
+        cx.run_until_parked();
+        let before = view.read_with(&cx, |this, _| this.model_lists_built.get());
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            view.read_with(&cx, |this, _| this.model_lists_built.get()),
+            before,
+            "drawing the start page leaves the model list as it was"
+        );
+
+        open_start_model_picker(&view, &mut cx);
+        assert!(
+            view.read_with(&cx, |this, _| this.model_lists_built.get()) > before,
+            "the list is built when the menu opens"
+        );
     }
 
     #[gpui::test]
@@ -5755,6 +5899,83 @@ mod keyboard {
         assert_eq!(cx.update(|cx| cx.windows().len()), 2);
     }
 
+    /// Answers the message that `path` is gone.
+    #[track_caller]
+    fn dismiss_missing(
+        agents: WindowHandle<AgentsWindow>,
+        message: &str,
+        path: &str,
+        cx: &mut TestAppContext,
+    ) {
+        let visual = VisualTestContext::from_window(agents.into(), cx);
+        assert_eq!(
+            visual.pending_prompt(),
+            Some((message.to_string(), path.to_string()))
+        );
+        visual.simulate_prompt_answer("OK");
+        visual.run_until_parked();
+        assert_shown(agents.into(), cx);
+    }
+
+    #[gpui::test]
+    async fn open_in_flint_says_that_the_file_is_gone(cx: &mut TestAppContext) {
+        let Setup {
+            app_state,
+            code_window,
+            ..
+        } = setup(cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        start_session_in(agents, "/code/app", Harness::KiroCli, cx);
+        inspect_file(agents, "/code/app/a.rs", cx);
+        app_state
+            .fs
+            .remove_file(Path::new("/code/app/a.rs"), Default::default())
+            .await
+            .expect("the file is there");
+        cx.run_until_parked();
+
+        click(agents.into(), "inspector-open-in-flint", cx);
+        dismiss_missing(agents, "This file does not exist.", "/code/app/a.rs", cx);
+        assert_eq!(open_file(code_window, cx), None);
+    }
+
+    #[gpui::test]
+    async fn opening_the_folder_of_a_session_says_that_it_is_gone(cx: &mut TestAppContext) {
+        let Setup {
+            app_state,
+            code_window,
+            ..
+        } = setup(cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/code/worktree", json!({"b.rs": "b\n"}))
+            .await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        start_session_in(agents, "/code/worktree", Harness::KiroCli, cx);
+        app_state
+            .fs
+            .remove_dir(
+                Path::new("/code/worktree"),
+                fs::RemoveOptions {
+                    recursive: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("the folder is there");
+        cx.run_until_parked();
+
+        click(agents.into(), "open-session-folder", cx);
+        dismiss_missing(agents, "This folder does not exist.", "/code/worktree", cx);
+        press(agents.into(), "cmd-shift-o", cx);
+        dismiss_missing(agents, "This folder does not exist.", "/code/worktree", cx);
+        assert_eq!(open_folders(code_window, cx), [PathBuf::from("/code/app")]);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    }
+
     #[gpui::test]
     async fn files_open_in_the_editor_the_user_came_from(cx: &mut TestAppContext) {
         let Setup {
@@ -7189,6 +7410,8 @@ fn simple_tool() -> thread::ToolEntry {
         raw_input: None,
         tool_name: None,
         failure: None,
+        line: None,
+        images: Vec::new(),
         readings: Default::default(),
     }
 }

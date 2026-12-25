@@ -53,7 +53,10 @@ fn tool_text(tool: &ToolEntry, look: ToolLook) -> Option<String> {
                 let part = lines.text();
                 append_part(&mut text, &part);
             }
-            ToolSection::Todo(_) | ToolSection::Answers(_) | ToolSection::Sources(_) => {}
+            ToolSection::Todo(_)
+            | ToolSection::Answers(_)
+            | ToolSection::Sources(_)
+            | ToolSection::Pictures(_) => {}
         }
     }
     let has_raw_output = sections.iter().any(|section| {

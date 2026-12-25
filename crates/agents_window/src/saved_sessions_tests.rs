@@ -1,9 +1,13 @@
 //! Sessions beyond the life of their agents: restarts, the history, names and deletion, driven
 //! with clicks and keys.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{Context, Modifiers, TestAppContext, VisualTestContext, px, size};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use workspace::AppState;
@@ -20,7 +24,9 @@ use crate::{
         shell::install_every_harness,
         window::{add_session, echo_agent, init},
     },
-    thread::{self, OptionCategory, SessionChange, ThreadEntry, ThreadEvent, ThreadStatus},
+    thread::{
+        self, AgentThread, OptionCategory, SessionChange, ThreadEntry, ThreadEvent, ThreadStatus,
+    },
     thread_store::{self, ThreadId, ThreadMetadata},
 };
 
@@ -1204,6 +1210,37 @@ async fn a_row_chosen_before_the_harnesses_are_known_loads_once_they_are(cx: &mu
 }
 
 #[gpui::test]
+async fn a_session_shows_what_was_said_before_the_harnesses_are_known(cx: &mut TestAppContext) {
+    let launcher = agent(Harness::Codex, |_, _| false);
+    let (mut window, id) = restarted(Harness::Codex, launcher.clone(), cx).await;
+    window.view.update(&mut window.cx, |this, _| {
+        this.harnesses_detected = false;
+        for (_, command) in &mut this.installed {
+            *command = None;
+        }
+    });
+    window.click(&row(id));
+    assert_eq!(
+        shown(&window),
+        ["user: fix the build", "agent: It builds again."],
+        "the end of the conversation is there before any agent is looked for"
+    );
+    assert_eq!(status(&window), Some(ThreadStatus::Starting));
+    assert_eq!(launch_count(&launcher), 0);
+
+    window
+        .view
+        .update(&mut window.cx, |this, cx| this.detect_harnesses(cx));
+    window.draw();
+    window.expect_bounds("thread-failure");
+    assert_eq!(launch_count(&launcher), 0);
+    assert_eq!(
+        shown(&window),
+        ["user: fix the build", "agent: It builds again."]
+    );
+}
+
+#[gpui::test]
 async fn closing_a_working_session_asks_and_moves_it_to_the_history(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
     let launcher = silent_agent();
@@ -1711,6 +1748,117 @@ async fn a_session_that_gets_work_while_another_agent_loads_it_keeps_its_agent(
 }
 
 #[gpui::test]
+async fn a_model_claude_code_switches_to_by_itself_is_not_remembered(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let (_, new_session) = recorded(Harness::ClaudeCode);
+    let options = Mutex::new(new_session["configOptions"].clone());
+    let set = move |id: &str, value: &Value| {
+        let mut options = options.lock();
+        if let Some(option) = options
+            .as_array_mut()
+            .and_then(|options| options.iter_mut().find(|option| option["id"] == id))
+        {
+            option["currentValue"] = value.clone();
+        }
+        options.clone()
+    };
+    let launcher = agent(Harness::ClaudeCode, move |message, agent| {
+        let id = &message["id"];
+        let session_id = message["params"]["sessionId"].as_str().unwrap_or_default();
+        match method(message) {
+            Some("session/set_config_option") => {
+                let config = message["params"]["configId"].as_str().unwrap_or_default();
+                let value = &message["params"]["value"];
+                let mut options = set(config, value);
+                // Claude Code plans with Sonnet, whatever model it was given.
+                if config == "mode" && value == "plan" {
+                    options = set("model", &json!("sonnet"));
+                }
+                agent.respond(id, json!({"configOptions": options}));
+                true
+            }
+            Some("session/prompt") => {
+                let text = message["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default();
+                let model = text.strip_prefix("/model ").unwrap_or("sonnet");
+                agent.update(
+                    session_id,
+                    json!({"sessionUpdate": "config_option_update",
+                        "configOptions": set("model", &json!(model))}),
+                );
+                agent.respond(id, json!({"stopReason": "end_turn"}));
+                true
+            }
+            _ => false,
+        }
+    });
+    let mut window = open(app_state, launcher, cx);
+    let id = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.cx.run_until_parked();
+    let thread = window.view.read_with(&window.cx, |this, _| {
+        this.active_session()
+            .expect("the session is shown")
+            .thread
+            .clone()
+    });
+    let act = |window: &mut TestWindow,
+               act: &dyn Fn(&mut AgentThread, &mut Context<AgentThread>)| {
+        thread.update(&mut window.cx, |thread, cx| act(thread, cx));
+        window.cx.run_until_parked();
+    };
+    // What the footer shows, what new sessions start with, and what this one is restored with.
+    let models = |window: &mut TestWindow| {
+        let shown = thread.read_with(&window.cx, |thread, _| {
+            let option = thread.option(OptionCategory::Model).expect("a model");
+            option.current.to_string()
+        });
+        let remembered = window.stored(&crate::model_key(Harness::ClaudeCode));
+        let restored = stored(window, id).and_then(|stored| {
+            stored
+                .choices
+                .iter()
+                .find(|choice| choice.option.as_ref() == "model")
+                .map(|choice| choice.value.to_string())
+        });
+        (shown, remembered, restored)
+    };
+    let all = |shown: &str, chosen: &str| {
+        (
+            shown.to_string(),
+            Some(chosen.to_string()),
+            Some(chosen.to_string()),
+        )
+    };
+
+    act(&mut window, &|thread, cx| {
+        thread.set_option("model", "haiku".into(), cx)
+    });
+    assert_eq!(models(&mut window), all("haiku", "haiku"));
+
+    act(&mut window, &|thread, cx| thread.send("go on".into(), cx));
+    assert_eq!(models(&mut window), all("sonnet", "haiku"));
+
+    act(&mut window, &|thread, cx| {
+        thread.set_option("model", "haiku".into(), cx)
+    });
+    act(&mut window, &|thread, cx| {
+        thread.set_option("mode", "plan".into(), cx)
+    });
+    assert_eq!(models(&mut window), all("sonnet", "haiku"));
+
+    act(&mut window, &|thread, cx| {
+        thread.send("/model opus".into(), cx)
+    });
+    assert_eq!(models(&mut window), all("opus", "opus"));
+}
+
+#[gpui::test]
 async fn an_old_conversation_does_not_choose_the_model_of_new_ones(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
     let launcher = agent(Harness::Omp, |message, agent| match method(message) {
@@ -2074,6 +2222,67 @@ async fn quitting_keeps_what_was_typed_last(cx: &mut TestAppContext) {
     });
 }
 
+/// The text that would be there after a restart, of the session or of the start page.
+fn saved_draft(window: &mut TestWindow, id: Option<ThreadId>) -> Option<String> {
+    window.cx.executor().advance_clock(STATE_SAVE_DELAY);
+    window.draw();
+    match id {
+        Some(id) => stored(window, id)?.draft,
+        None => window.view.read_with(&window.cx, |this, cx| {
+            Some(this.store.read(cx).window_state()?.draft.clone())
+        }),
+    }
+}
+
+#[gpui::test]
+async fn a_draft_is_kept_without_the_places_of_its_pictures(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |_, _| false);
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(&window.view, Harness::ClaudeCode, "first", &mut window.cx);
+    paste_image(&mut window, b"pixels");
+    window.type_text("fix this, not [Image #7]");
+    assert_eq!(
+        composer_text(&window),
+        "[Image #1] fix this, not [Image #7]"
+    );
+    assert_eq!(
+        saved_draft(&mut window, Some(id)).as_deref(),
+        Some("fix this, not [Image #7]"),
+        "pictures are not kept, but what was typed is"
+    );
+    window.press("enter");
+    assert_eq!(
+        prompts(&launcher).last(),
+        Some(&("[Image #1] fix this, not [Image #7]".to_string(), 1)),
+        "the message itself has its picture"
+    );
+
+    window.press("cmd-n");
+    window.type_text_in_prompt("redo ");
+    paste_image(&mut window, b"pixels");
+    window.type_text("the front page");
+    assert_eq!(prompt_text(&window), "redo [Image #1] the front page");
+    assert_eq!(
+        saved_draft(&mut window, None).as_deref(),
+        Some("redo the front page")
+    );
+}
+
+#[gpui::test]
+async fn a_draft_behind_an_earlier_prompt_is_kept(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
+    let id = add_session(&window.view, Harness::Codex, "first", &mut window.cx);
+    window.type_text("one more thing");
+    window.press("up");
+    assert_eq!(composer_text(&window), "first");
+    assert_eq!(
+        saved_draft(&mut window, Some(id)).as_deref(),
+        Some("one more thing")
+    );
+}
+
 #[gpui::test]
 async fn a_new_session_starts_as_the_one_shown(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
@@ -2266,6 +2475,48 @@ async fn a_stored_session_shows_before_its_agent_has_loaded_it(cx: &mut TestAppC
     assert_eq!(transcript(&window), whole);
     assert_eq!(prompts(&launcher), [("and the tests".to_string(), 0)]);
     assert_eq!(status(&window), Some(ThreadStatus::Idle));
+}
+
+#[gpui::test]
+async fn a_loaded_session_leaves_out_what_is_committed(cx: &mut TestAppContext) {
+    let launcher = slow_agent(Harness::ClaudeCode);
+    let (mut window, id) = restarted(Harness::ClaudeCode, launcher.clone(), cx).await;
+    let fs = window.app_state.fs.clone();
+    fs.as_fake()
+        .insert_tree(
+            "/code/app",
+            json!({".git": {}, "a.rs": "2\n", "b.rs": "2\n"}),
+        )
+        .await;
+    fs.as_fake().set_head_and_index_for_repo(
+        Path::new("/code/app/.git"),
+        &[("a.rs", "2\n".to_string()), ("b.rs", "1\n".to_string())],
+    );
+    window.click(&row(id));
+    let session_id = requests(&launcher, "session/load")[0]["sessionId"]
+        .as_str()
+        .expect("the session has an id")
+        .to_string();
+    for path in ["/code/app/a.rs", "/code/app/b.rs"] {
+        launcher.agent().update(
+            &session_id,
+            json!({"sessionUpdate": "tool_call", "toolCallId": path, "title": "Edit",
+                "kind": "edit", "status": "completed",
+                "content": [{"type": "diff", "path": path, "oldText": "1\n", "newText": "2\n"}]}),
+        );
+    }
+    window.cx.run_until_parked();
+    finish_loading(&mut window, &launcher, &[]);
+    window.cx.executor().advance_clock(Duration::from_secs(4));
+    window.cx.run_until_parked();
+    let changed = window.view.read_with(&window.cx, |this, cx| {
+        let session = this.active_session().expect("the session has an agent");
+        let changed = session.thread.read(cx).changed_diffs().iter();
+        changed
+            .map(|diff| diff.path().display().to_string())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(changed, ["/code/app/b.rs"]);
 }
 
 #[gpui::test]
@@ -3471,6 +3722,23 @@ async fn a_message_that_waits_for_a_sign_in_is_kept_as_a_draft(cx: &mut TestAppC
         stored(&window, id).and_then(|stored| stored.draft),
         Some("and third!".to_string()),
         "a message that was sent is no draft"
+    );
+}
+
+#[gpui::test]
+async fn a_message_that_waits_for_a_sign_in_is_kept_without_its_picture(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let signed_out = Arc::new(Mutex::new(false));
+    let mut window = open(app_state, omp_losing_its_account(signed_out.clone()), cx);
+    let id = add_session(&window.view, Harness::Omp, "first", &mut window.cx);
+    *signed_out.lock() = true;
+    paste_image(&mut window, b"pixels");
+    window.type_text("fix this");
+    window.press("enter");
+    assert!(signs_in(&window));
+    assert_eq!(
+        saved_draft(&mut window, Some(id)).as_deref(),
+        Some("fix this")
     );
 }
 

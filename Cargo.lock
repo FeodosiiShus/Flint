@@ -168,6 +168,7 @@ dependencies = [
  "ui",
  "url",
  "util",
+ "vte",
  "which",
  "workspace",
  "zed_actions",
