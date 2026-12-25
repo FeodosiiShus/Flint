@@ -1,6 +1,8 @@
 //! Looks for the text of one edit in the texts of the others. A long session has hundreds of edits
 //! of one file, and each of them is looked for in all those before it.
 
+use std::borrow::Cow;
+
 use memchr::memmem::{self, Finder};
 
 /// How much of a text is looked for before all of it.
@@ -39,6 +41,48 @@ pub(super) fn only_place_of(finder: &Finder, text: &str) -> Option<usize> {
     let place = finder.find(text.as_bytes())?;
     let rest = text.as_bytes().get(place + length..)?;
     finder.find(rest).is_none().then_some(place)
+}
+
+/// How many bytes at the end of `above` are the start of `below` as well, for each number of whole
+/// lines that are.
+pub(super) fn shared_lines(above: &str, below: &str) -> impl Iterator<Item = usize> {
+    above.match_indices('\n').filter_map(move |(line_end, _)| {
+        let shared = above.get(line_end + 1..).filter(|text| !text.is_empty())?;
+        let rest = below.strip_prefix(shared)?;
+        (shared.ends_with('\n') || rest.starts_with('\n')).then_some(shared.len())
+    })
+}
+
+pub(super) fn common_start(one: &str, other: &str) -> usize {
+    let pairs = one.bytes().zip(other.bytes());
+    pairs.take_while(|(one, other)| one == other).count()
+}
+
+pub(super) fn common_end(one: &str, other: &str) -> usize {
+    let pairs = one.bytes().rev().zip(other.bytes().rev());
+    pairs.take_while(|(one, other)| one == other).count()
+}
+
+/// `text` as Claude Code shows it in its diffs: with two spaces for each tab at the start of a
+/// line, and without the carriage returns of CRLF.
+pub(super) fn as_claude_shows(text: &str) -> Cow<'_, str> {
+    let has = |part: &str| memmem::find(text.as_bytes(), part.as_bytes()).is_some();
+    if !text.starts_with('\t') && !has("\n\t") && !has("\r\n") {
+        return Cow::Borrowed(text);
+    }
+    let mut shown = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let unindented = line.trim_start_matches('\t');
+        shown.push_str(&"  ".repeat(line.len() - unindented.len()));
+        match unindented.strip_suffix("\r\n") {
+            Some(unindented) => {
+                shown.push_str(unindented);
+                shown.push('\n');
+            }
+            None => shown.push_str(unindented),
+        }
+    }
+    Cow::Owned(shown)
 }
 
 #[cfg(test)]

@@ -278,6 +278,44 @@ async fn a_committed_file_comes_back_with_only_what_is_new(cx: &mut TestAppConte
     );
 }
 
+#[gpui::test]
+async fn a_file_changed_after_its_commit_shows_only_what_is_new(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    let mut session = Session::new(&launcher, cx).await;
+    let fs = session.fs.clone();
+    thread.update(cx, |thread, _| thread.fs = Some(fs));
+    let path = "/code/app/a.rs";
+
+    // Both changes are in the log before anyone looks at the repository.
+    session.keep_text("before", "one\n").await;
+    for change in [
+        json!({"base": "before", "edit": [[1, 0, ["two"]]]}),
+        json!({"edit": [[2, 0, ["three"]]]}),
+    ] {
+        session.record(MAIN, "edit", path, change).await;
+    }
+    finish_tool(&launcher, "edits", "edit", json!([]));
+    let shown = |old_text: &str| {
+        [(
+            path.to_string(),
+            Some(old_text.to_string()),
+            "one\ntwo\nthree\n".to_string(),
+        )]
+    };
+    let commit = |text: &str, cx: &mut TestAppContext| {
+        thread.update(cx, |thread, cx| {
+            let files = thread.uncommitted_files().into_iter();
+            let committed = files.filter_map(|file| file.committed_in(text)).collect();
+            thread.note_committed(committed, cx);
+        });
+        changes(&thread, cx)
+    };
+    assert_eq!(commit("one\n", cx), shown("one\n"));
+    assert_eq!(commit("one\ntwo\n", cx), shown("one\ntwo\n"));
+    assert_eq!(commit("one\ntwo\n", cx), shown("one\ntwo\n"));
+}
+
 #[test]
 fn hunks_replace_lines_and_reject_a_text_they_do_not_fit() {
     let hunk = |start, removed, added: &[&str]| {
