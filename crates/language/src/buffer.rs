@@ -159,7 +159,6 @@ pub struct Buffer {
     encoding: &'static Encoding,
     has_bom: bool,
     reload_with_encoding_txns: HashMap<TransactionId, EncodingChange>,
-    converts_line_endings: bool,
 }
 
 /// What undoing a reload that changed the encoding restores.
@@ -1278,7 +1277,6 @@ impl Buffer {
             encoding: encoding_rs::UTF_8,
             has_bom: false,
             reload_with_encoding_txns: HashMap::default(),
-            converts_line_endings: false,
         };
         this.resolved_settings = this.compute_resolved_settings(cx);
         this
@@ -1683,16 +1681,9 @@ impl Buffer {
         self.syntax_map.lock().language_registry()
     }
 
-    /// Whether the next save replaces line endings that differ from [`Self::line_ending`], because
-    /// it was chosen and not just read from the file.
-    pub fn converts_line_endings(&self) -> bool {
-        self.converts_line_endings
-    }
-
     /// Assign the line ending type to the buffer.
     pub fn set_line_ending(&mut self, line_ending: LineEnding, cx: &mut Context<Self>) {
         self.text.set_line_ending(line_ending);
-        self.converts_line_endings = true;
 
         let lamport_timestamp = self.text.lamport_clock.tick();
         self.send_operation(
@@ -1742,7 +1733,6 @@ impl Buffer {
     ) {
         self.saved_version = version.clone();
         self.has_unsaved_edits.set((version, false));
-        self.converts_line_endings = false;
         self.has_conflict = false;
         self.saved_mtime = mtime;
         self.was_changed();
@@ -1890,7 +1880,6 @@ impl Buffer {
         self.has_unsaved_edits
             .set((self.saved_version.clone(), false));
         self.text.set_line_ending(line_ending);
-        self.converts_line_endings = false;
         self.saved_mtime = mtime;
         cx.emit(BufferEvent::Reloaded);
         cx.notify();
@@ -2644,7 +2633,6 @@ impl Buffer {
         });
 
         self.start_transaction();
-        self.converts_line_endings |= diff.line_ending != self.line_ending();
         self.text.set_line_ending(diff.line_ending);
         self.edit(adjusted_edits, None, cx);
         self.end_transaction(cx)
@@ -3497,7 +3485,6 @@ impl Buffer {
                 lamport_timestamp,
             } => {
                 self.text.set_line_ending(line_ending);
-                self.converts_line_endings = true;
                 self.text.lamport_clock.observe(lamport_timestamp);
             }
         }

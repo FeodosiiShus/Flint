@@ -2664,7 +2664,6 @@ async fn test_write_file(cx: &mut TestAppContext) {
                 encoding_rs::UTF_8,
                 false,
                 None,
-                None,
                 cx,
             )
         })
@@ -2678,7 +2677,6 @@ async fn test_write_file(cx: &mut TestAppContext) {
                 Default::default(),
                 encoding_rs::UTF_8,
                 false,
-                None,
                 None,
                 cx,
             )
@@ -5068,7 +5066,6 @@ fn randomly_mutate_worktree(
                     encoding_rs::UTF_8,
                     false,
                     None,
-                    None,
                     cx,
                 );
                 cx.background_spawn(async move {
@@ -7365,7 +7362,6 @@ async fn test_write_file_encoding(cx: &mut gpui::TestAppContext) {
                 text::LineEnding::Unix,
                 case.encoding,
                 case.has_bom,
-                None,
                 None,
                 cx,
             )
