@@ -28,7 +28,7 @@ fn launch(
     cx: &TestAppContext,
 ) -> AgentTransport {
     cx.executor().allow_parking();
-    ProcessLauncher::new(processes)
+    ProcessLauncher::new(processes, None)
         .launch(command, directory, &cx.executor())
         .expect("sh starts")
 }
@@ -266,7 +266,7 @@ async fn a_missing_program_fails_to_start_with_its_name(cx: &mut TestAppContext)
         arguments: Vec::new(),
         environment: Vec::new(),
     };
-    let error = ProcessLauncher::new(AgentProcesses::default())
+    let error = ProcessLauncher::new(AgentProcesses::default(), None)
         .launch(&command, Path::new("/"), &cx.executor())
         .err()
         .expect("a missing program does not start");

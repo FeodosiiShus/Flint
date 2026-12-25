@@ -27,7 +27,9 @@ use serde_json::Value;
 use util::ResultExt as _;
 
 use crate::{
-    acp::{self, AcpConnection, AgentCommand, AgentEvent, AgentEvents, AgentLauncher},
+    acp::{
+        self, AcpConnection, AgentCommand, AgentEvent, AgentEvents, AgentLauncher, StartOutcome,
+    },
     harness::Harness,
 };
 
@@ -978,7 +980,8 @@ async fn start_brief_agent(
     launcher: &dyn AgentLauncher,
     executor: &gpui::BackgroundExecutor,
 ) -> Result<BriefAgent> {
-    let transport = launcher.launch(&options.command, &options.directory, executor)?;
+    let command = launcher.resolve(options.command.clone(), executor).await?;
+    let transport = launcher.launch(&command, &options.directory, executor)?;
     let (connection, events) = AcpConnection::new(transport, executor);
     let initialize = connection
         .initialize(
@@ -1587,7 +1590,12 @@ impl AgentThread {
                         Some(fs) if !fs.is_dir(&directory).await => {
                             Err(anyhow!(folder_is_gone(&directory)))
                         }
-                        _ => launcher.launch(&command, &directory, &executor),
+                        _ => match launcher.resolve(command.clone(), &executor).await {
+                            Ok(launched) => launcher
+                                .launch(&launched, &directory, &executor)
+                                .map(|transport| (launched.program, transport)),
+                            Err(error) => Err(error),
+                        },
                     };
                     (command, transport)
                 })
@@ -1622,19 +1630,29 @@ impl AgentThread {
     /// Starts the agent's process, in the place of the one before it, and opens the thread's
     /// first session with it.
     fn start_agent(&mut self, cx: &mut Context<Self>) {
+        if self.launcher.resolves(&self.agent_command) {
+            self.start_stored(self.agent_command.clone(), cx);
+            return;
+        }
         let transport = self.launcher.launch(
             &self.agent_command,
             &self.directory,
             cx.background_executor(),
         );
-        self.connect(transport, cx);
+        let program = self.agent_command.program.clone();
+        self.connect(transport.map(|transport| (program, transport)), cx);
     }
 
-    fn connect(&mut self, transport: Result<acp::AgentTransport>, cx: &mut Context<Self>) {
+    /// `launched` is the agent and the program it runs.
+    fn connect(
+        &mut self,
+        launched: Result<(PathBuf, acp::AgentTransport)>,
+        cx: &mut Context<Self>,
+    ) {
         let harness = self.harness;
         let executor = cx.background_executor().clone();
-        let transport = match transport {
-            Ok(transport) => transport,
+        let (launched_program, transport) = match launched {
+            Ok(launched) => launched,
             Err(error) => {
                 self.fail(format!("{error:#}"), cx);
                 return;
@@ -1663,12 +1681,40 @@ impl AgentThread {
         }
         let program = self.agent_command.program.clone();
         let client_version = self.client_version.clone();
+        let note = {
+            let launcher = self.launcher.clone();
+            let command = self.agent_command.clone();
+            let launched_program = launched_program.clone();
+            move |outcome| {
+                let launcher = launcher.clone();
+                let command = command.clone();
+                let launched_program = launched_program.clone();
+                executor
+                    .spawn({
+                        let executor = executor.clone();
+                        async move {
+                            launcher
+                                .note_start(command, launched_program, outcome, &executor)
+                                .await
+                        }
+                    })
+                    .detach();
+            }
+        };
         let started = Instant::now();
-        let is_npx = program.file_name().is_some_and(|name| name == "npx");
+        let is_npx = launched_program
+            .file_name()
+            .is_some_and(|name| name == "npx");
         let through = if is_npx { "npx" } else { "its own program" };
         self._turn = cx.spawn(async move |this, cx| {
             let opened = async {
-                let initialize = connection.initialize(client_version, client_meta).await?;
+                let initialize = connection.initialize(client_version, client_meta).await;
+                note(if initialize.is_ok() {
+                    StartOutcome::Answered
+                } else {
+                    StartOutcome::Failed
+                });
+                let initialize = initialize?;
                 log::info!(
                     "{} answered {} ms after it was started through {through}",
                     harness.name(),
@@ -1703,6 +1749,9 @@ impl AgentThread {
                 .await
             }
             .await;
+            if opened.is_ok() {
+                note(StartOutcome::OpenedSession);
+            }
             log::info!(
                 "{} {} its session {} ms after it was started",
                 harness.name(),
