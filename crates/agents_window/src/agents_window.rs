@@ -1293,8 +1293,9 @@ impl AgentsWindow {
         });
     }
 
-    /// Chooses another folder if the chosen one was deleted.
-    fn leave_deleted_folder(&mut self, cx: &mut Context<Self>) {
+    /// Leaves the chosen folder if it was deleted: for another one, or for none if the user
+    /// `named` it for this session, so that the agent does not work in a folder nobody chose.
+    fn leave_deleted_folder(&mut self, named: bool, cx: &mut Context<Self>) {
         let Some(folder) = self.selected_folder.clone() else {
             self.fill_folder(cx);
             return;
@@ -1313,13 +1314,19 @@ impl AgentsWindow {
                     this.selected_worktree = None;
                     this.checkouts = FolderCheckouts::default();
                     this.checkouts_folder = None;
-                    let code_window = this
-                        .code_window
-                        .filter(|code_window| cx.windows().contains(code_window));
-                    if let Some(code_window) = code_window {
-                        this.add_folders(folders_of_window(code_window, cx), cx);
+                    if named {
+                        this.error = Some(
+                            format!("{} is gone. Choose another folder.", folder.display()).into(),
+                        );
+                    } else {
+                        let code_window = this
+                            .code_window
+                            .filter(|code_window| cx.windows().contains(code_window));
+                        if let Some(code_window) = code_window {
+                            this.add_folders(folders_of_window(code_window, cx), cx);
+                        }
+                        this.fill_folder(cx);
                     }
-                    this.fill_folder(cx);
                 }
                 cx.notify();
             })
@@ -1446,7 +1453,9 @@ impl AgentsWindow {
         // Reading the same folder again, as after each start, keeps what the composer shows
         // until the new listing arrives.
         if self.selected_folder.as_ref() != Some(&folder) {
-            self.forget_failed_fetch();
+            self.error = None;
+            self.failed_fetch = None;
+            self.refused_worktree = None;
             if self.checkout_mode == CheckoutMode::ExistingWorktree {
                 self.checkout_mode = CheckoutMode::Local;
             }
@@ -1716,6 +1725,12 @@ impl AgentsWindow {
                     if installed_changed || selected_changed {
                         cx.notify();
                     }
+                    if this.is_installed(this.selected_harness)
+                        && this.error == Some(missing_harness_message(previous_harness))
+                    {
+                        this.error = None;
+                        cx.notify();
+                    }
                     this.start_waiting_agent(cx);
                     let starts = std::mem::take(&mut this.start_when_detected);
                     let loads = this
@@ -1731,7 +1746,8 @@ impl AgentsWindow {
                 cx.update_window(window_handle, |_, window, cx| {
                     this.update(cx, |this, cx| {
                         if starts {
-                            this.start_session(&StartSession, window, cx);
+                            // The user may have gone on to another session meanwhile.
+                            this.start_composed_session(BaseFetch::FromRemote, window, cx);
                         }
                         if let Some(id) = loads {
                             this.load_session(id, window, cx);
@@ -2712,6 +2728,7 @@ impl AgentsWindow {
                         session.activity,
                         Some(
                             ActivityIndicatorKind::Completed
+                                | ActivityIndicatorKind::Failed
                                 | ActivityIndicatorKind::NeedsAttention
                         )
                     )
@@ -2723,7 +2740,6 @@ impl AgentsWindow {
         if let Some(OpenSessionSwitcher { switcher, .. }) = &self.session_switcher {
             switcher.update(cx, |switcher, cx| switcher.refresh(&snapshot.sessions, cx));
         }
-                                | ActivityIndicatorKind::Failed
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_snapshot(snapshot, cx));
     }
@@ -2781,11 +2797,15 @@ impl AgentsWindow {
             AgentsSidebarEvent::Delete(id) => self.delete_session(*id, window, cx),
             AgentsSidebarEvent::Rename { id, title } => self.rename_session(*id, title.clone(), cx),
             AgentsSidebarEvent::OpenFolder(id) => self.open_session_folder_for(*id, window, cx),
-            AgentsSidebarEvent::NewSession { project } => {
-                if let Some(project) = project {
-                    self.select_folder(project.to_path_buf(), cx);
-                }
-                self.new_session(&NewSession, window, cx);
+            AgentsSidebarEvent::NewSession {
+                project: Some(project),
+            } => {
+                self.select_folder(project.to_path_buf(), cx);
+                self.leave_deleted_folder(true, cx);
+                self.activate_session(None, window, cx);
+            }
+            AgentsSidebarEvent::NewSession { project: None } => {
+                self.new_session(&NewSession, window, cx)
             }
             AgentsSidebarEvent::CollapsedProjectsChanged => self.schedule_state_save(cx),
             AgentsSidebarEvent::ToggleHistory => self.toggle_history(&ToggleHistory, window, cx),
@@ -3057,11 +3077,12 @@ impl AgentsWindow {
                                 thread.update(cx, |thread, cx| thread.fail(problem, cx));
                             }
                         }
-                    })
-                    .ok();
+                        None => this.start_stored_agent(id, command, cx),
+                    }
+                    this.mark_opening("session built");
                 })
-            }
-            None => Task::ready(()),
+                .ok();
+            })
         };
         self.session_load = Some(SessionLoad {
             id,
@@ -3504,7 +3525,7 @@ impl AgentsWindow {
         if self.prompt_editor.read(cx).text(cx).trim().is_empty() {
             self.choose_as_in_last_session(cx);
         }
-        self.leave_deleted_folder(cx);
+        self.leave_deleted_folder(false, cx);
         self.activate_session(None, window, cx);
     }
 
@@ -4317,7 +4338,19 @@ impl AgentsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.starting || self.active_session.is_some() {
+        if self.active_session.is_none() {
+            self.start_composed_session(base_fetch, window, cx);
+        }
+    }
+
+    /// Starts what the start page says, whether or not it is shown.
+    fn start_composed_session(
+        &mut self,
+        base_fetch: BaseFetch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.starting {
             return;
         }
         if !self.harnesses_detected && self.agent_command(self.selected_harness).is_none() {
@@ -4656,9 +4689,13 @@ impl AgentsWindow {
                     this.log_agent_ready(matches!(status, Some(ThreadStatus::Failed(_))));
                 }
                 if let Some(status) = &status {
+                    let turn_failed = thread.read(cx).last_turn_failed();
                     cx.update_default_global::<AgentActivity, _>(|activity, _| match status {
                         ThreadStatus::Starting => activity.session_starting(activity_id),
                         ThreadStatus::Working { .. } => activity.session_working(activity_id),
+                        ThreadStatus::Idle if turn_failed => {
+                            activity.session_turn_failed(activity_id)
+                        }
                         ThreadStatus::Idle => activity.session_idle(activity_id),
                         ThreadStatus::NeedsApproval => activity.session_needs_approval(activity_id),
                         ThreadStatus::Failed(_) => activity.session_failed(activity_id),
@@ -4681,13 +4718,9 @@ impl AgentsWindow {
                     this.usage.update(cx, |usage, cx| usage.retry(harness, cx));
                 }
                 if stopped {
-                    let turn_failed = thread.read(cx).last_turn_failed();
                     this.watch_usage_of_live_sessions(cx);
                 }
                 if matches!(status, Some(ThreadStatus::Working { .. })) {
-                        ThreadStatus::Idle if turn_failed => {
-                            activity.session_turn_failed(activity_id)
-                        }
                     this.touch_session(id, false, cx);
                 }
                 let thread = thread.read(cx);

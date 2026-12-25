@@ -1002,14 +1002,6 @@ impl AgentsSidebar {
                     .tooltip(Tooltip::text(message))
                     .into_any_element(),
             ))
-        } else if header.has_notifications {
-            Some((
-                "finished",
-                Icon::new(IconName::Check)
-                    .size(IconSize::XSmall)
-                    .color(Color::Success)
-                    .into_any_element(),
-            ))
         } else if header.has_failed_sessions {
             Some((
                 "failed",
@@ -1022,6 +1014,14 @@ impl AgentsSidebar {
                 "running",
                 ActivityIndicator::new(ActivityIndicatorKind::Running)
                     .size(IconSize::XSmall)
+                    .into_any_element(),
+            ))
+        } else if header.has_notifications {
+            Some((
+                "finished",
+                Icon::new(IconName::Check)
+                    .size(IconSize::XSmall)
+                    .color(Color::Success)
                     .into_any_element(),
             ))
         } else {
