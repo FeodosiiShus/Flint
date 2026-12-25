@@ -882,6 +882,14 @@ impl LocalBufferStore {
 }
 
 impl BufferStore {
+    /// Whether the buffer is being written to a local file right now.
+    pub fn is_saving(&self, buffer_id: BufferId) -> bool {
+        match &self.state {
+            BufferStoreState::Local(local) => local.running_saves.contains_key(&buffer_id),
+            BufferStoreState::Remote(_) => false,
+        }
+    }
+
     pub fn init(client: &AnyProtoClient) {
         client.add_entity_message_handler(Self::handle_buffer_reloaded);
         client.add_entity_message_handler(Self::handle_buffer_saved);

@@ -6095,6 +6095,7 @@ dependencies = [
  "language",
  "log",
  "menu",
+ "migrator",
  "notifications",
  "paths",
  "project",

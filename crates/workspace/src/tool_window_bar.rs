@@ -1,5 +1,7 @@
 use crate::WorkspaceSettings;
-use crate::dock::{Dock, PanelHandle, add_show_tool_window_names_entry, panel_context_menu};
+use crate::dock::{
+    Dock, PanelHandle, add_show_tool_window_names_entry, panel_context_menu, panel_has_focus,
+};
 use crate::tool_window_header::tool_window_title;
 use crate::workspace_settings::ToolWindowBarsSettings;
 use gpui::{
@@ -485,8 +487,7 @@ impl ToolWindowBar {
                 let icon = panel.icon(window, cx)?;
                 let name = tool_window_title(panel.icon_tooltip(window, cx)?);
                 let panel_visible = dock_open && active_index == Some(index);
-                let panel_focused =
-                    panel_visible && panel.panel_focus_handle(cx).contains_focused(window, cx);
+                let panel_focused = panel_visible && panel_has_focus(panel.as_ref(), window, cx);
                 let badge = panel
                     .icon_label(window, cx)
                     .filter(|_| !panel_visible)
