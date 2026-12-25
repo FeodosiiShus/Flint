@@ -861,7 +861,14 @@ impl AgentLauncher for ProcessLauncher {
             std::process::Stdio::piped(),
             std::process::Stdio::piped(),
         )
-        .with_context(|| format!("starting {}", command.program.display()))?;
+        .map_err(|error| {
+            // The system reports a missing folder as if the program was missing.
+            if directory.is_dir() {
+                error.context(format!("starting {}", command.program.display()))
+            } else {
+                anyhow!(crate::thread::folder_is_gone(directory))
+            }
+        })?;
         let stdin = child.stdin.take().context("the agent has no stdin")?;
         let stdout = child.stdout.take().context("the agent has no stdout")?;
         let stderr_pipe = child.stderr.take().context("the agent has no stderr")?;

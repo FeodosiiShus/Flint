@@ -56,7 +56,7 @@ Closing a session stops its agent and moves the session to the history. Flint as
 
 The button at the bottom of the sidebar, or `⇧⌘H`, shows the sessions you started in Flint, including closed ones. Search them, open or restore one, or delete it. Deleting also removes the session from the agent if the agent supports that; omp doesn't, so there it disappears only from Flint.
 
-The whole conversation belongs to the agent. Flint keeps the list of sessions and, on your Mac, the end of each conversation, so that it can show it right away. If an agent can't load an old session, this end is all you see of it. Deleting a session deletes it too.
+The whole conversation belongs to the agent. Flint keeps the list of sessions and, on your Mac, the end of each conversation, so that it can show it right away. If an agent can't load an old session, or the agent or the session's folder is gone, this end is all you see of it. Deleting a session deletes it too.
 
 To continue a conversation you started outside Flint, start a session in the same folder and use the history button next to the message field.
 

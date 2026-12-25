@@ -619,7 +619,6 @@ struct SessionLoad {
     waits_for_harness: bool,
     /// Whether the user may only pass this session on the way to another one.
     waits_for_rest: bool,
-    problem: Option<SharedString>,
     _task: Task<()>,
 }
 
@@ -1205,11 +1204,7 @@ impl AgentsWindow {
     }
 
     fn is_restored(&self) -> bool {
-        self.state_restored
-            && self
-                .session_load
-                .as_ref()
-                .is_none_or(|load| load.problem.is_some())
+        self.state_restored && self.session_load.is_none()
     }
 
     /// Shows what the user left when the window was closed: the session or the page that starts
@@ -2940,7 +2935,7 @@ impl AgentsWindow {
     /// The session whose conversation is on screen, `Some(None)` for the start page. It is not the
     /// active one while that is read.
     fn content_on_screen(&self) -> Option<Option<ThreadId>> {
-        let shown = match self.content_held() {
+        let shown = match &self.held_content {
             Some(held) => held.session,
             None => self.active_session,
         };
@@ -2948,14 +2943,6 @@ impl AgentsWindow {
             Some(id) => self.session(id).map(|session| Some(session.id)),
             None => Some(None),
         }
-    }
-
-    fn content_held(&self) -> Option<&HeldContent> {
-        let has_problem = self
-            .session_load
-            .as_ref()
-            .is_some_and(|load| load.problem.is_some());
-        self.held_content.as_ref().filter(|_| !has_problem)
     }
 
     /// The session whose conversation is drawn.
@@ -2976,7 +2963,7 @@ impl AgentsWindow {
         let is_read = self
             .session_load
             .as_ref()
-            .is_some_and(|load| load.problem.is_none() && !load.waits_for_harness);
+            .is_some_and(|load| !load.waits_for_harness);
         let Some(previous) = previous.filter(|_| is_read) else {
             return;
         };
@@ -3042,23 +3029,33 @@ impl AgentsWindow {
         }
         let command = self.agent_command(stored.harness).cloned();
         let waits_for_harness = command.is_none() && !self.harnesses_detected;
-        let problem = (command.is_none() && !waits_for_harness)
-            .then(|| missing_harness_message(stored.harness));
-        let task = match command {
-            Some(command) => {
-                let fs = self.app_state.fs.clone();
-                let tail = self.store.read(cx).transcript(id, cx);
-                cx.spawn_in(window, async move |this, cx| {
-                    let (has_folder, tail) = futures::join!(fs.is_dir(&stored.directory), tail);
-                    this.update_in(cx, |this, window, cx| {
-                        this.mark_opening("conversation read");
-                        if has_folder {
-                            this.show_stored_session(stored, tail, window, cx);
-                            this.start_stored_agent(id, Some(command), cx);
-                            this.mark_opening("session built");
-                        } else if let Some(load) = &mut this.session_load {
-                            load.problem = Some(thread::folder_is_gone(&stored.directory).into());
-                            cx.notify();
+        let task = if waits_for_harness {
+            Task::ready(())
+        } else {
+            let fs = self.app_state.fs.clone();
+            let tail = self.store.read(cx).transcript(id, cx);
+            cx.spawn_in(window, async move |this, cx| {
+                let (has_folder, tail) = futures::join!(fs.is_dir(&stored.directory), tail);
+                this.update_in(cx, |this, window, cx| {
+                    this.mark_opening("conversation read");
+                    let problem = if command.is_none() {
+                        Some(missing_harness_message(stored.harness).to_string())
+                    } else if !has_folder {
+                        Some(thread::folder_is_gone(&stored.directory))
+                    } else {
+                        None
+                    };
+                    if problem.is_some() {
+                        // No agent takes what was sent by now, so it stays in the composer.
+                        this.keep_early_enter(cx);
+                    }
+                    this.show_stored_session(stored, tail, window, cx);
+                    match problem {
+                        Some(problem) => {
+                            if let Some(session) = this.session(id) {
+                                let thread = session.thread.clone();
+                                thread.update(cx, |thread, cx| thread.fail(problem, cx));
+                            }
                         }
                     })
                     .ok();
@@ -3070,7 +3067,6 @@ impl AgentsWindow {
             id,
             waits_for_harness,
             waits_for_rest: false,
-            problem,
             _task: task,
         });
         cx.notify();
@@ -3303,10 +3299,7 @@ impl AgentsWindow {
     /// The shown session if the keyboard is there but it is still being read.
     fn session_without_composer(&self, window: &Window) -> Option<ThreadId> {
         let load = self.session_load.as_ref()?;
-        (load.problem.is_none()
-            && self.session(load.id).is_none()
-            && self.focus_handle.is_focused(window))
-        .then_some(load.id)
+        (self.session(load.id).is_none() && self.focus_handle.is_focused(window)).then_some(load.id)
     }
 
     fn write_ahead(
@@ -3569,7 +3562,6 @@ impl AgentsWindow {
                 id,
                 waits_for_harness: false,
                 waits_for_rest: true,
-                problem: None,
                 _task: task,
             });
             self.hold_content_of(previous, STEP_LOAD_DELAY + CONTENT_HOLD, cx);
@@ -5352,13 +5344,6 @@ impl AgentsWindow {
 
     fn render_session_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.active_session?;
-        let has_problem = self
-            .session_load
-            .as_ref()
-            .is_some_and(|load| load.problem.is_some());
-        if self.active_session().is_none() && has_problem {
-            return Some(Self::render_close_session_button(cx).into_any_element());
-        }
         // While a session is read, the buttons look as they did, but do nothing: what is on screen
         // is another session.
         let session = self.content_session();
@@ -5979,39 +5964,6 @@ impl AgentsWindow {
                 cx.listener(|this, _, window, cx| this.close_session(&CloseSession, window, cx)),
             )
     }
-
-    /// A stored session whose agent does not run yet, or could not be started.
-    fn render_unloaded_session(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let problem = self
-            .session_load
-            .as_ref()
-            .and_then(|load| load.problem.clone())
-            .map(|problem| {
-                v_flex()
-                    .debug_selector(|| "agents-session-problem".into())
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .p_6()
-                    .gap_3()
-                    .child(
-                        div()
-                            .max_w(rems(32.))
-                            .text_center()
-                            .child(Label::new(problem).color(Color::Muted)),
-                    )
-                    .child(
-                        div().debug_selector(|| "retry-session-load".into()).child(
-                            Button::new("retry-session-load", "Try Again")
-                                .style(ButtonStyle::Outlined)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.retry_session(&RetrySession, window, cx)
-                                })),
-                        ),
-                    )
-            });
-        v_flex().size_full().children(problem)
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -6182,7 +6134,7 @@ impl AgentsWindow {
     /// The active session, or the page that starts one.
     fn render_content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let content = self.render_content_on_screen(window, cx);
-        if self.content_held().is_none() {
+        if self.held_content.is_none() {
             return content;
         }
         // The title is that of the session being read, so nothing may be sent to or answered in
@@ -6218,7 +6170,8 @@ impl AgentsWindow {
             .active_session
             .is_some_and(|id| self.store.read(cx).entry(id).is_some());
         if is_stored && self.content_on_screen().is_none() {
-            let page = self.render_unloaded_session(cx).into_any_element();
+            // Its conversation is still being read.
+            let page = v_flex().size_full().into_any_element();
             return ui::island(page, cx).into_any_element();
         }
         let start_page = self.render_composer(cx).into_any_element();
