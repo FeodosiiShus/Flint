@@ -1,7 +1,8 @@
 mod app_menus;
 #[cfg(test)]
 mod design_tests;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod mac_only_instance;
 mod migrate;
 #[cfg(target_os = "macos")]
@@ -2144,7 +2145,7 @@ mod tests {
         App, AssetSource, BorrowAppContext, Modifiers, OwnedMenuItem, TestAppContext, UpdateGlobal,
         VisualTestContext, WindowHandle, point, px,
     };
-    use language::LanguageRegistry;
+    use language::{LanguageRegistry, Point};
     use languages::{markdown_lang, rust_lang};
     use pretty_assertions::{assert_eq, assert_ne};
     use project::{Project, ProjectPath};
@@ -4256,6 +4257,212 @@ mod tests {
         editor.read_with(cx, |editor, cx| assert!(editor.has_conflict(cx)));
         switch_to_another_application(cx);
         assert_eq!(file_on_disk(&app_state).await, "agent again  ");
+    }
+
+    #[gpui::test]
+    async fn test_a_file_written_without_changes_does_not_stop_autosave(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let (editor, mut cx) = open_file_in_new_workspace(&app_state, "contents", cx).await;
+        let cx = &mut cx;
+
+        cx.simulate_input("edited ");
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/file.txt"), b"contents".to_vec())
+            .await;
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| {
+            assert!(editor.is_dirty(cx));
+            assert!(
+                !editor.has_conflict(cx),
+                "the file still has the text that the edits started from"
+            );
+        });
+        wait_for_autosave(cx);
+        assert_eq!(file_on_disk(&app_state).await, "edited contents");
+        editor.read_with(cx, |editor, cx| assert!(!editor.is_dirty(cx)));
+    }
+
+    fn numbered_functions(count: usize) -> String {
+        (0..count)
+            .map(|ix| format!("fn function_{ix}() {{\n    call_{ix}();\n}}\n"))
+            .collect()
+    }
+
+    /// The scroll position, the text of the first row on the screen and that of the cursor's row.
+    fn visible_position(
+        editor: &Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) -> (f64, String, String) {
+        editor.update_in(cx, |editor, window, cx| {
+            let snapshot = editor.snapshot(window, cx);
+            let top = editor.scroll_position(cx).y;
+            let top_row = DisplayPoint::new(DisplayRow(top as u32), 0)
+                .to_point(&snapshot)
+                .row;
+            let cursor_row = editor
+                .selections
+                .newest::<Point>(&snapshot.display_snapshot)
+                .head()
+                .row;
+            let text = editor.text(cx);
+            let row_text = |row: u32| {
+                text.lines()
+                    .nth(row as usize)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            (top, row_text(top_row), row_text(cursor_row))
+        })
+    }
+
+    fn scroll_to_row_with_cursor(
+        editor: &Entity<Editor>,
+        row: u32,
+        cursor_row: u32,
+        cx: &mut VisualTestContext,
+    ) {
+        editor.update_in(cx, |editor, window, cx| {
+            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                selections.select_ranges([Point::new(cursor_row, 2)..Point::new(cursor_row, 2)])
+            });
+            editor.set_scroll_position(gpui::point(0., row as f64), window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_the_screen_stays_in_place_when_another_program_rewrites_what_it_shows(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        let original = numbered_functions(200);
+        let (editor, mut cx) = open_file_in_new_workspace(&app_state, &original, cx).await;
+        let cx = &mut cx;
+        scroll_to_row_with_cursor(&editor, 300, 304, cx);
+        assert_eq!(
+            visible_position(&editor, cx),
+            (
+                300.,
+                "fn function_100() {".to_string(),
+                "    call_101();".to_string()
+            )
+        );
+
+        // A formatter that indents every line.
+        let indented = original
+            .lines()
+            .map(|line| format!("  {line}\n"))
+            .collect::<String>();
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/file.txt"), indented.clone().into_bytes())
+            .await;
+        cx.run_until_parked();
+        assert_eq!(
+            visible_position(&editor, cx),
+            (
+                300.,
+                "  fn function_100() {".to_string(),
+                "      call_101();".to_string()
+            )
+        );
+
+        // An agent that writes the lines on the screen and around it anew.
+        let rewritten = indented
+            .lines()
+            .enumerate()
+            .map(|(row, line)| match row {
+                250..350 => format!("rewritten {row}\n"),
+                _ => format!("{line}\n"),
+            })
+            .collect::<String>();
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/file.txt"), rewritten.clone().into_bytes())
+            .await;
+        cx.run_until_parked();
+        assert_eq!(
+            visible_position(&editor, cx),
+            (
+                300.,
+                "rewritten 300".to_string(),
+                "rewritten 304".to_string()
+            )
+        );
+
+        // Each change is one step to undo.
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), rewritten));
+        cx.dispatch_action(editor::actions::Undo);
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), indented));
+        cx.dispatch_action(editor::actions::Undo);
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), original));
+    }
+
+    #[gpui::test]
+    async fn test_a_file_that_is_emptied_before_it_is_written_keeps_its_place(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        let original = numbered_functions(200);
+        let (editor, mut cx) = open_file_in_new_workspace(&app_state, &original, cx).await;
+        let cx = &mut cx;
+        scroll_to_row_with_cursor(&editor, 300, 304, cx);
+        let position = visible_position(&editor, cx);
+
+        // What `format > file.txt` does.
+        let write = async |content: &str| {
+            app_state
+                .fs
+                .as_fake()
+                .insert_file(path!("/root/file.txt"), content.as_bytes().to_vec())
+                .await;
+        };
+        write("").await;
+        cx.executor().advance_clock(Duration::from_millis(700));
+        cx.run_until_parked();
+        let formatted = format!("{original}// formatted\n");
+        write(&formatted).await;
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), formatted));
+        assert_eq!(visible_position(&editor, cx), position);
+        cx.dispatch_action(editor::actions::Undo);
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(
+                editor.text(cx),
+                original,
+                "the empty file isn't a step to undo"
+            );
+        });
+        wait_for_autosave(cx);
+        assert_eq!(file_on_disk(&app_state).await, original);
+
+        // A program that hasn't written everything yet.
+        write(&original[..original.len() / 2]).await;
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        write(&formatted).await;
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), formatted));
+        assert_eq!(visible_position(&editor, cx), position);
+
+        // Lines that are removed at the end disappear at once.
+        write(&original).await;
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), original));
+
+        write("").await;
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "", "a file that stays empty is shown");
+            assert!(!editor.is_dirty(cx));
+        });
     }
 
     #[gpui::test]
@@ -7347,6 +7554,62 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_text_typed_while_a_window_is_restored_is_stored(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| open_new(Default::default(), app_state.clone(), cx, |_, _, _| {}))
+            .await
+            .unwrap();
+        write_untitled_file(workspace_windows(cx)[0], "notes", cx);
+        quit_and_start_again(&app_state, cx).await;
+        let db = cx.update(|cx| workspace::WorkspaceDb::global(cx));
+        let stored_text = |editor: &gpui::Entity<Editor>| {
+            db.select_row_bound::<u64, Option<String>>(
+                "SELECT contents FROM editors WHERE item_id = ?",
+            )
+            .unwrap()(editor.entity_id().as_u64())
+            .unwrap()
+            .flatten()
+        };
+
+        let restore = cx.spawn({
+            let app_state = app_state.clone();
+            async move |mut cx| crate::restore_or_create_workspace(app_state, &mut cx).await
+        });
+        let (window, editor) = loop {
+            assert!(cx.executor().tick(), "the window should be restored");
+            let Some(window) = workspace_windows(cx).first().copied() else {
+                continue;
+            };
+            let editor = window
+                .read_with(cx, |multi_workspace, cx| {
+                    let workspace = multi_workspace.workspace().read(cx);
+                    workspace.active_item_as::<Editor>(cx)
+                })
+                .unwrap();
+            if let Some(editor) = editor
+                && stored_text(&editor).as_deref() == Some("notes")
+            {
+                break (window, editor);
+            }
+        };
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                assert!(multi_workspace.workspace().read(cx).is_restoring());
+                editor.update(cx, |editor, cx| editor.insert("more ", window, cx));
+            })
+            .unwrap();
+        restore.await.unwrap();
+        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+        cx.run_until_parked();
+        assert_eq!(stored_text(&editor).as_deref(), Some("more notes"));
+
+        drop(editor);
+        start_again(&app_state, cx);
+        restore_last_session(&app_state, cx).await;
+        assert_eq!(unsaved_texts(cx), ["more notes"]);
+    }
+
+    #[gpui::test]
     async fn test_quitting_while_windows_are_restored_loses_nothing(cx: &mut TestAppContext) {
         const TICKS_BETWEEN_QUITS: usize = 40;
 
@@ -7396,6 +7659,162 @@ mod tests {
             }
             assert!(ticks_before_quit > 0, "nothing interrupted the restore");
         }
+    }
+
+    #[gpui::test]
+    async fn test_opening_a_project_while_windows_are_restored_shows_it_once(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({
+                    "first": { "a.txt": "a" },
+                    "second": { "b.txt": "b" },
+                    "third": { "c.txt": "c" },
+                }),
+            )
+            .await;
+
+        let first_window = open_in_new_window(path!("/root/first"), &app_state, cx).await;
+        write_untitled_file(first_window, "notes of the first project", cx);
+        first_window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.retain_active_workspace(cx);
+                multi_workspace.open_project(
+                    vec![PathBuf::from(path!("/root/second"))],
+                    workspace::OpenMode::Activate,
+                    window,
+                    cx,
+                )
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        write_untitled_file(first_window, "notes of the second project", cx);
+        let second_window = open_in_new_window(path!("/root/third"), &app_state, cx).await;
+        write_untitled_file(second_window, "notes of the third project", cx);
+
+        let expected_texts = unsaved_texts(cx);
+        assert_eq!(expected_texts.len(), 3);
+        let expected_projects = open_projects(cx);
+        assert_eq!(expected_projects.len(), 3);
+
+        for (path, project) in [
+            (path!("/root/first"), path!("/root/first")),
+            (path!("/root/second"), path!("/root/second")),
+            (path!("/root/third"), path!("/root/third")),
+            (path!("/root/first/a.txt"), path!("/root/first")),
+            (path!("/root/second/b.txt"), path!("/root/second")),
+            (path!("/root/third/c.txt"), path!("/root/third")),
+        ] {
+            quit_and_start_again(&app_state, cx).await;
+            let restore = cx.spawn({
+                let app_state = app_state.clone();
+                async move |mut cx| crate::restore_or_create_workspace(app_state, &mut cx).await
+            });
+            while workspace_windows(cx).is_empty() {
+                assert!(cx.executor().tick(), "a window should open");
+            }
+            cx.update(|cx| {
+                let request = crate::OpenRequest::parse(crate::RawOpenRequest {
+                    urls: vec![format!("file://{path}")],
+                    ..Default::default()
+                })
+                .unwrap();
+                crate::handle_open_request(request, app_state.clone(), cx);
+            });
+            restore.await.unwrap();
+            cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+            cx.run_until_parked();
+
+            assert_eq!(
+                (open_projects(cx), unsaved_texts(cx), cx.windows().len()),
+                (expected_projects.clone(), expected_texts.clone(), 2),
+                "after opening {path}"
+            );
+            if path != project {
+                let projects_with_file = workspace_windows(cx)
+                    .into_iter()
+                    .flat_map(|window| {
+                        window
+                            .read_with(cx, |multi_workspace, cx| {
+                                multi_workspace
+                                    .workspaces()
+                                    .filter(|workspace| {
+                                        workspace.read(cx).items(cx).any(|item| {
+                                            item.project_path(cx).is_some_and(|project_path| {
+                                                Path::new(path)
+                                                    .ends_with(project_path.path.as_std_path())
+                                            })
+                                        })
+                                    })
+                                    .flat_map(|workspace| workspace.read(cx).root_paths(cx))
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    projects_with_file,
+                    [Arc::<Path>::from(Path::new(project))],
+                    "after opening {path}"
+                );
+            }
+        }
+    }
+
+    /// The app must go on: ending it would lose what isn't saved in the other windows.
+    #[gpui::test]
+    async fn test_closing_a_window_while_its_folder_opens_does_not_end_the_app(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.default_open_behavior =
+                    Some(settings::DefaultOpenBehavior::NewWindow);
+            });
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({ "first": { "a.txt": "a" }, "second": { "b.txt": "b" } }),
+            )
+            .await;
+        let first_window = open_in_new_window(path!("/root/first"), &app_state, cx).await;
+        write_untitled_file(first_window, "unsaved notes", cx);
+
+        cx.update(|cx| {
+            let request = crate::OpenRequest::parse(crate::RawOpenRequest {
+                urls: vec![format!("file://{}", path!("/root/second"))],
+                ..Default::default()
+            })
+            .unwrap();
+            crate::handle_open_request(request, app_state.clone(), cx);
+        });
+        let opening_window = loop {
+            assert!(cx.executor().tick(), "a window should open");
+            if let Some(window) = workspace_windows(cx)
+                .into_iter()
+                .find(|window| *window != first_window)
+            {
+                break window;
+            }
+        };
+        opening_window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        // Before the fix the process ends here with status 1.
+        cx.run_until_parked();
+
+        assert_eq!(workspace_windows(cx), [first_window]);
+        assert_eq!(unsaved_texts(cx), ["unsaved notes"]);
     }
 
     #[gpui::test]
