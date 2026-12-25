@@ -326,8 +326,15 @@ pub(crate) fn refresh_enabled_after_buffer_change(
     buffer_id: language::BufferId,
     cx: &Context<Editor>,
 ) {
-    let _ = buffer_id;
-    refresh_enabled_in_any_buffer(editor, multi_buffer, cx);
+    let is_enabled = multi_buffer
+        .read(cx)
+        .buffer(buffer_id)
+        .is_some_and(|buffer| is_enabled_in_buffer(&buffer, cx));
+    if is_enabled {
+        editor.jsx_tag_auto_close_enabled_in_any_buffer = true;
+    } else if editor.jsx_tag_auto_close_enabled_in_any_buffer {
+        refresh_enabled_in_any_buffer(editor, multi_buffer, cx);
+    }
 }
 
 #[cfg(test)]

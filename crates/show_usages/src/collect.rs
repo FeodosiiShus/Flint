@@ -150,7 +150,8 @@ pub(crate) fn raw_usages(
             .entry(location.buffer.entity_id())
             .or_insert_with(|| buffer_facts(&location.buffer, context, project, cx));
     }
-    Task::ready(build_raw_usages(locations, buffers))
+    cx.background_executor()
+        .spawn(async move { build_raw_usages(locations, buffers) })
 }
 
 fn build_raw_usages(

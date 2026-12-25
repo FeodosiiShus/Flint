@@ -649,6 +649,7 @@ impl Worker {
         let mut find_all_matches = pin!(self.find_all_matches_rx.fuse());
         let mut scan_path = pin!(input_paths_rx.fuse());
         let mut file_start = Vec::new();
+        let mut detect_buffers = DetectBuffers::default();
 
         loop {
             let handler = RequestHandler {
@@ -666,11 +667,7 @@ impl Worker {
                 scan_path = scan_path.next() => {
                     if let Some(path_to_scan) = scan_path {
                         handler
-                            .handle_scan_path(
-                                path_to_scan,
-                                &mut file_start,
-                                &mut DetectBuffers::default(),
-                            )
+                            .handle_scan_path(path_to_scan, &mut file_start, &mut detect_buffers)
                             .await;
                     }
                 }

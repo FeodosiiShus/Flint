@@ -10336,15 +10336,44 @@ impl ScrollbarLayout {
         snapshot: &DisplaySnapshot,
         mut display_row: impl FnMut(&Anchor) -> DisplayRow,
     ) -> Vec<ColoredRange<DisplayRow>> {
-        let _ = snapshot;
-        ranges
-            .iter()
-            .map(|range| ColoredRange {
-                start: display_row(&range.start),
-                end: display_row(&range.end),
-                color,
-            })
-            .collect()
+        let ScrollbarMarkerLaneGeometry {
+            min_height,
+            max_height,
+            ..
+        } = ScrollbarMarkerLane::Wide.geometry(self.hitbox.size.width);
+        let marker_height = self.text_unit_size.max(min_height).min(max_height);
+        let max_row = snapshot.max_point().row();
+        let buffer_snapshot = snapshot.buffer_snapshot();
+
+        let mut rows = Vec::new();
+        let mut remaining = ranges;
+        while let Some((range, rest)) = remaining.split_first() {
+            remaining = rest;
+            let start = display_row(&range.start);
+            let mut end = display_row(&range.end);
+            loop {
+                // Every range that starts above this row touches the marker.
+                let covered_rows = ((end.as_f64() as f32 * self.text_unit_size + marker_height)
+                    / self.text_unit_size)
+                    .floor() as u32;
+                let row = DisplayRow(covered_rows);
+                let covered_count = if row > max_row {
+                    remaining.len()
+                } else {
+                    let row_start = DisplayPoint::new(row, 0).to_offset(snapshot, Bias::Left);
+                    remaining
+                        .partition_point(|range| range.start.to_offset(buffer_snapshot) < row_start)
+                };
+                let (covered, rest) = remaining.split_at(covered_count);
+                let Some(last_covered) = covered.last() else {
+                    break;
+                };
+                remaining = rest;
+                end = end.max(display_row(&last_covered.end));
+            }
+            rows.push(ColoredRange { start, end, color });
+        }
+        rows
     }
 
     fn marker_quads_for_ranges(
