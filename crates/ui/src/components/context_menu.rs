@@ -6,7 +6,7 @@ use crate::{
 use gpui::{
     Action, Anchor, AnyElement, App, Bounds, DismissEvent, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, Role, Size, Subscription, Task, TaskExt, anchored, canvas, prelude::*, px,
+    Point, Role, ScrollHandle, Size, Subscription, Task, TaskExt, anchored, canvas, prelude::*, px,
     relative,
 };
 use menu::{SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious};
@@ -240,6 +240,9 @@ pub struct ContextMenu {
     /// Where the mouse was last seen on the row that opened the submenu.
     submenu_pointer_origin: Option<Point<Pixels>>,
     close_submenu_when_mouse_stops: Option<Task<()>>,
+    scroll_handle: ScrollHandle,
+    /// Tracks the bounds of the rows, whose indices are those of `items`.
+    rows_handle: ScrollHandle,
     submenu_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     submenu_trigger_mouse_down: bool,
     ignore_blur_until: Option<Instant>,
@@ -372,6 +375,8 @@ impl ContextMenu {
                     submenu_safety_threshold_x: None,
                     submenu_pointer_origin: None,
                     close_submenu_when_mouse_stops: None,
+                    scroll_handle: ScrollHandle::new(),
+                    rows_handle: ScrollHandle::new(),
                     submenu_trigger_bounds: Rc::new(Cell::new(None)),
                     submenu_trigger_mouse_down: false,
                     ignore_blur_until: None,
@@ -445,6 +450,8 @@ impl ContextMenu {
                 submenu_safety_threshold_x: None,
                 submenu_pointer_origin: None,
                 close_submenu_when_mouse_stops: None,
+                scroll_handle: ScrollHandle::new(),
+                rows_handle: ScrollHandle::new(),
                 submenu_trigger_bounds: Rc::new(Cell::new(None)),
                 submenu_trigger_mouse_down: false,
                 ignore_blur_until: None,
@@ -1228,6 +1235,7 @@ impl ContextMenu {
                 ContextMenuItem::Submenu { .. } => {}
                 _ => (),
             }
+            self.scroll_to_row(ix);
         }
         Some(ix)
     }
@@ -1291,6 +1299,8 @@ impl ContextMenu {
                 submenu_safety_threshold_x: None,
                 submenu_pointer_origin: None,
                 close_submenu_when_mouse_stops: None,
+                scroll_handle: ScrollHandle::new(),
+                rows_handle: ScrollHandle::new(),
                 submenu_trigger_bounds: Rc::new(Cell::new(None)),
                 submenu_trigger_mouse_down: false,
                 ignore_blur_until: None,
@@ -1783,6 +1793,27 @@ impl ContextMenu {
             })
             .ok();
         }));
+    }
+
+    fn scroll_to_row(&self, ix: usize) {
+        let Some((first, row)) = self
+            .rows_handle
+            .bounds_for_item(0)
+            .zip(self.rows_handle.bounds_for_item(ix))
+        else {
+            return;
+        };
+        let padding = POPUP_MENU_METRICS.vertical_padding;
+        let top = row.top() - first.top();
+        let bottom = row.bottom() - first.top() + padding * 2.;
+        let viewport_height = self.scroll_handle.bounds().size.height;
+        let mut offset = self.scroll_handle.offset();
+        if top + offset.y < px(0.) {
+            offset.y = -top;
+        } else if bottom + offset.y > viewport_height {
+            offset.y = viewport_height - bottom;
+        }
+        self.scroll_handle.set_offset(offset);
     }
 
     fn padded_submenu_bounds(&self) -> Option<Bounds<Pixels>> {
@@ -2280,6 +2311,8 @@ impl ContextMenu {
             submenu_safety_threshold_x: None,
             submenu_pointer_origin: None,
             close_submenu_when_mouse_stops: None,
+            scroll_handle: ScrollHandle::new(),
+            rows_handle: ScrollHandle::new(),
             submenu_trigger_bounds: Rc::new(Cell::new(None)),
             submenu_trigger_mouse_down: false,
             ignore_blur_until: None,
@@ -2503,6 +2536,7 @@ impl Render for ContextMenu {
                             this.min_w(px(200.)).flex_1()
                         })
                         .overflow_y_scroll()
+                        .track_scroll(&self.scroll_handle)
                         .track_focus(&self.focus_handle(cx))
                         .key_context(self.key_context.as_ref())
                         .on_action(cx.listener(ContextMenu::select_first))
@@ -2570,6 +2604,8 @@ impl Render for ContextMenu {
                         .child({
                             let reserve_icon_column = reserves_icon_column(&self.items);
                             v_flex()
+                                .id("context-menu-rows")
+                                .track_scroll(&self.rows_handle)
                                 .w_full()
                                 .py(POPUP_MENU_METRICS.vertical_padding)
                                 .children(self.items.iter().enumerate().map(|(ix, item)| {
