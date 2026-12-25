@@ -1057,6 +1057,9 @@ impl AgentThread {
             .auth_methods
             .iter()
             .any(|sign_in| sign_in.id == method && sign_in.terminal_command.is_some());
+        if in_terminal && self.harness == Harness::Omp {
+            self.leave_session_for_restart();
+        }
         if self.session_id.is_some() {
             if in_terminal {
                 self.resume_after_sign_in(cx);
@@ -1117,6 +1120,39 @@ impl AgentThread {
             )
             .await;
         });
+    }
+
+    /// Has omp opened again, because it looks for accounts when it starts. It
+    /// loads the conversation if there is one, and the message that failed
+    /// waits for it.
+    fn leave_session_for_restart(&mut self) {
+        let Some(session_id) = self.session_id.take() else {
+            return;
+        };
+        let has_answers = self.entries.iter().any(|entry| {
+            matches!(
+                entry,
+                ThreadEntry::Assistant { .. }
+                    | ThreadEntry::Tool(_)
+                    | ThreadEntry::Thought { .. }
+                    | ThreadEntry::Subagent(_)
+            )
+        });
+        if !has_answers {
+            return;
+        }
+        self.restored_session = Some(PastSession {
+            id: session_id.0.to_string().into(),
+            cwd: self.directory.clone(),
+            title: Some(self.title.clone()),
+            updated_at: None,
+        });
+        self.session_is_new = false;
+        if let Some(message) = self.opening_prompt.take() {
+            self.queue.push_front(message);
+            self.queue.resume();
+        }
+        drop(self.reset_transcript());
     }
 
     pub(super) fn stop_signing_in(&mut self, cx: &mut Context<Self>) {
@@ -1241,6 +1277,8 @@ pub(crate) fn is_auth_error(reason: &str) -> bool {
     reason.contains("auth_required")
         || reason.contains("authentication required")
         || reason.contains("not logged in")
+        // omp without an account, which it reports as an internal error.
+        || reason.contains("use /login, set an api key")
         || reason.contains("(-32000)") && reason.contains("auth")
 }
 
@@ -1254,6 +1292,12 @@ mod tests {
             "session/new failed: Authentication required (-32000)"
         ));
         assert!(is_auth_error("Not logged in"));
+        assert!(is_auth_error(
+            "session/prompt failed: Internal error: No model selected.\n\nUse /login, set an API key \
+             environment variable, or create /home/dev/.omp/agent/agent.db\n\nThen use /model to \
+             select a model. (-32603)"
+        ));
+        assert!(!is_auth_error("No model selected."));
         assert!(!is_auth_error(
             "session/new failed: no such folder (-32000)"
         ));

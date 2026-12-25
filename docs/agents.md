@@ -20,6 +20,8 @@ Flint finds these programs on the `PATH` of your login shell:
 
 Agents use the login of their own CLI. If you aren't signed in, the session shows a sign-in card.
 
+If omp has no account yet, the card appears after your first message. "Set up omp in terminal" opens a terminal and copies the command: paste it, sign in to a provider in omp, then choose "I've signed in". Flint starts omp again and sends your message.
+
 If Flint says that Claude Code or Codex was not found although it is installed, check that `npx` or the adapter is on your `PATH` too.
 
 ## Start a session

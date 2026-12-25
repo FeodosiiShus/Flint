@@ -971,6 +971,7 @@ async fn start_brief_agent(
         .initialize(
             options.client_version.clone(),
             client_meta_for(options.harness, &launcher.home_directory()),
+            false,
         )
         .await?;
     acp::ensure_supported_protocol(&initialize)?;
@@ -1504,13 +1505,18 @@ impl AgentThread {
         let client_version = self.client_version.clone();
         self._turn = cx.spawn(async move |this, cx| {
             let opened = async {
-                let initialize = connection.initialize(client_version, client_meta).await?;
+                let initialize = connection
+                    .initialize(client_version, client_meta, harness == Harness::Omp)
+                    .await?;
                 acp::ensure_supported_protocol(&initialize)?;
                 // Kept even when the session fails: a missing login is
                 // answered with the sign-ins it lists.
                 let mut features = AgentFeatures::from_initialize(&initialize);
                 if harness == Harness::KiroCli {
                     kiro::run_sign_in_in_terminal(&mut features, &program);
+                }
+                if harness == Harness::Omp {
+                    omp::run_sign_in_in_terminal(&mut features, &initialize, &program);
                 }
                 this.update(cx, |this, cx| {
                     this.features = features;

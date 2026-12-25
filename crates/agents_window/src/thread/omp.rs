@@ -19,7 +19,7 @@ use util::ResultExt as _;
 use super::{
     AgentThread, FileDiff, OptionCategory, ThreadEntry, ThreadOption, ToolCallStatus, ToolEntry,
     activity::{Loading, LoadingEnd},
-    sessions::shell_quote,
+    sessions::{AgentFeatures, SignIn, shell_quote},
 };
 use crate::acp::AgentCommand;
 
@@ -1434,6 +1434,42 @@ pub fn is_command_report(entries: &[super::ThreadEntry], index: usize) -> bool {
     text.strip_prefix('/')
         .and_then(|rest| rest.split_whitespace().next())
         .is_some_and(|name| REPORT_COMMANDS.contains(&name))
+}
+
+/// omp names only the arguments of its sign-in in a terminal, not its program.
+/// Its other sign-in, "Use existing local credentials", does nothing, so it is
+/// left out beside this one.
+pub fn run_sign_in_in_terminal(
+    features: &mut AgentFeatures,
+    initialize: &schema::InitializeResponse,
+    program: &Path,
+) {
+    let program = shell_quote(&program.to_string_lossy());
+    let mut sign_ins = Vec::new();
+    for method in &initialize.auth_methods {
+        let schema::AuthMethod::Terminal(method) = method else {
+            continue;
+        };
+        let arguments = method.args.iter().map(|argument| shell_quote(argument));
+        let command = std::iter::once(program.clone())
+            .chain(arguments)
+            .collect::<Vec<_>>()
+            .join(" ");
+        sign_ins.extend(
+            features
+                .auth_methods
+                .iter()
+                .find(|sign_in| sign_in.id.as_ref() == method.id.0.as_ref())
+                .cloned()
+                .map(|sign_in| SignIn {
+                    terminal_command: Some(command.into()),
+                    ..sign_in
+                }),
+        );
+    }
+    if !sign_ins.is_empty() {
+        features.auth_methods = sign_ins;
+    }
 }
 
 /// The program and arguments that open a terminal running `command_line` in

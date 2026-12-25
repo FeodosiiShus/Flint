@@ -411,16 +411,22 @@ impl AcpConnection {
 
     /// `client_meta` is what the agent reads from the client's capabilities
     /// beyond the protocol, such as the features Kiro's own terminal enables.
+    /// `terminal_sign_in` asks for the sign-ins that run in a terminal.
     pub async fn initialize(
         &self,
         client_version: String,
         client_meta: Option<serde_json::Map<String, Value>>,
+        terminal_sign_in: bool,
     ) -> Result<schema::InitializeResponse> {
         let mut meta = client_meta.unwrap_or_default();
         meta.insert("terminal_output_delta".to_string(), Value::Bool(true));
         let request =
             schema::InitializeRequest::new(agent_client_protocol_schema::ProtocolVersion::V1)
-                .client_capabilities(client_capabilities().meta(Some(meta)))
+                .client_capabilities(
+                    client_capabilities()
+                        .auth(schema::AuthCapabilities::new().terminal(terminal_sign_in))
+                        .meta(Some(meta)),
+                )
                 .client_info(schema::Implementation::new("flint", client_version).title("Flint"));
         self.request(AGENT_METHOD_NAMES.initialize, request).await
     }

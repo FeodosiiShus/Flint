@@ -154,7 +154,10 @@ async fn requests_get_their_own_responses(cx: &mut TestAppContext) {
     });
     let (connection, _events) = connect(&launcher, cx);
 
-    let initialize = connection.initialize("1.2.3".into(), None).await.unwrap();
+    let initialize = connection
+        .initialize("1.2.3".into(), None, false)
+        .await
+        .unwrap();
     ensure_supported_protocol(&initialize).unwrap();
     assert!(initialize.agent_capabilities.prompt_capabilities.image);
     let sent = launcher.agent().received.lock()[0].clone();
@@ -1273,7 +1276,7 @@ async fn acp_ext_initialize_sends_client_meta(cx: &mut TestAppContext) {
     let mut meta = serde_json::Map::new();
     meta.insert("custom".into(), json!({"flag": true}));
     connection
-        .initialize("9.9.9".into(), Some(meta))
+        .initialize("9.9.9".into(), Some(meta), false)
         .await
         .unwrap();
     let sent = launcher.agent().received.lock()[0].clone();
@@ -1292,7 +1295,10 @@ async fn acp_ext_initialize_advertises_terminal_output_delta(cx: &mut TestAppCon
         }
     });
     let (connection, _events) = connect(&launcher, cx);
-    connection.initialize("1.0.0".into(), None).await.unwrap();
+    connection
+        .initialize("1.0.0".into(), None, false)
+        .await
+        .unwrap();
     let sent = launcher.agent().received.lock()[0].clone();
     assert_eq!(
         sent["params"]["clientCapabilities"]["_meta"],

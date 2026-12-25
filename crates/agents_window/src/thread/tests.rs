@@ -4928,3 +4928,157 @@ async fn a_turn_that_hits_the_limit_says_so_in_plain_words(cx: &mut TestAppConte
         );
     });
 }
+
+/// What omp 19.8.14 answers without an account.
+#[gpui::test]
+async fn omp_without_an_account_is_set_up_in_a_terminal(cx: &mut TestAppContext) {
+    let set_up = Arc::new(Mutex::new(false));
+    let launcher = Arc::new(FakeLauncher::new({
+        let set_up = set_up.clone();
+        move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(
+                    id,
+                    json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
+                        "authMethods": [
+                            {"id": "agent", "name": "Use existing local credentials"},
+                            {"type": "terminal", "id": "terminal", "name": "Set up omp in terminal",
+                                "description": "Launch the omp TUI to add provider keys.",
+                                "args": ["--acp-terminal-auth"]}]}),
+                ),
+                Some("session/new") if *set_up.lock() => agent.respond(id, omp_session()),
+                Some("session/new") => agent.respond(
+                    id,
+                    json!({"sessionId": "session-0", "configOptions": [
+                        {"id": "thinking", "name": "Thinking", "category": "thought_level",
+                            "type": "select", "currentValue": "off",
+                            "options": [{"value": "off", "name": "Off"}]}]}),
+                ),
+                Some("session/prompt") if *set_up.lock() => {
+                    agent.respond(id, json!({"stopReason": "end_turn"}))
+                }
+                Some("session/prompt") => agent.send(json!({
+                    "jsonrpc": "2.0", "id": id, "error": {
+                        "code": -32603, "message": "Internal error", "data": {
+                            "details": "No model selected.\n\nUse /login, set an API key \
+                                environment variable, or create \
+                                /home/dev/.omp/agent/agent.db\n\nThen use /model to select a \
+                                model."}}})),
+                _ => {}
+            }
+        }
+    }));
+    let thread = start_harness(Harness::Omp, &launcher, Some("hello"), None, cx);
+    cx.run_until_parked();
+    assert_eq!(
+        requests(&launcher, "initialize")[0]["params"]["clientCapabilities"]["auth"]["terminal"],
+        json!(true)
+    );
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.needs_sign_in(), "{:?}", thread.status);
+        assert_eq!(
+            thread
+                .features
+                .auth_methods
+                .iter()
+                .map(|sign_in| (sign_in.id.as_ref(), sign_in.terminal_command.as_deref()))
+                .collect::<Vec<_>>(),
+            [("terminal", Some("kiro-cli --acp-terminal-auth"))]
+        );
+    });
+
+    *set_up.lock() = true;
+    thread.update(cx, |thread, cx| thread.sign_in("terminal".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        launcher.agents.lock().len(),
+        2,
+        "omp finds the account when it starts"
+    );
+    assert!(requests(&launcher, "authenticate").is_empty());
+    let prompts = requests(&launcher, "session/prompt");
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["params"]["sessionId"], json!("session-1"));
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(
+            summary(thread)
+                .iter()
+                .filter(|entry| entry.as_str() == "user: hello")
+                .count(),
+            1
+        );
+    });
+}
+
+#[gpui::test]
+async fn omp_keeps_the_conversation_when_its_account_is_gone(cx: &mut TestAppContext) {
+    let has_account = Arc::new(Mutex::new(true));
+    let launcher = Arc::new(FakeLauncher::new({
+        let has_account = has_account.clone();
+        move |message, agent| {
+            let id = &message["id"];
+            let say = |kind: &str, text: &str| {
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}),
+                )
+            };
+            match method(message) {
+                Some("initialize") => agent.respond(
+                    id,
+                    json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
+                        "authMethods": [{"type": "terminal", "id": "terminal",
+                            "name": "Set up omp in terminal", "args": ["--acp-terminal-auth"]}]}),
+                ),
+                Some("session/new") => agent.respond(id, omp_session()),
+                Some("session/load") => {
+                    say("user_message_chunk", "first");
+                    say("agent_message_chunk", "one");
+                    agent.respond(id, omp_session());
+                }
+                Some("session/prompt") if *has_account.lock() => {
+                    say("agent_message_chunk", "one");
+                    agent.respond(id, json!({"stopReason": "end_turn"}));
+                }
+                Some("session/prompt") => agent.send(json!({
+                    "jsonrpc": "2.0", "id": id, "error": {
+                        "code": -32603, "message": "Internal error", "data": {
+                            "details": "No API key found for anthropic.\n\nUse /login, set an \
+                                API key environment variable, or create \
+                                /home/dev/.omp/agent/agent.db"}}})),
+                _ => {}
+            }
+        }
+    }));
+    let thread = start_harness(Harness::Omp, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+    *has_account.lock() = false;
+    thread.update(cx, |thread, cx| thread.send("second".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.needs_sign_in(), "{:?}", thread.status)
+    });
+
+    *has_account.lock() = true;
+    thread.update(cx, |thread, cx| thread.sign_in("terminal".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(launcher.agents.lock().len(), 2);
+    assert!(requests(&launcher, "session/new").is_empty());
+    let loads = requests(&launcher, "session/load");
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0]["params"]["sessionId"], json!("session-1"));
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(thread.queue.is_empty());
+        assert_eq!(
+            summary(thread)
+                .into_iter()
+                .filter(|entry| entry.starts_with("user: ") || entry.starts_with("agent: "))
+                .collect::<Vec<_>>(),
+            ["user: first", "agent: one", "user: second", "agent: one"]
+        );
+    });
+}
