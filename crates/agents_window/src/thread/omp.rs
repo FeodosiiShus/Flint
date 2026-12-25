@@ -1760,33 +1760,24 @@ impl AgentThread {
             return false;
         };
         let name = canonical_name(typed);
-        !self.agent_lists_command(typed)
-            && !self.agent_lists_command(name)
-            && [FLINT_RUN_COMMANDS, APP_COMMANDS, TERMINAL_ONLY_COMMANDS]
+        let known = name == "resume"
+            || [FLINT_RUN_COMMANDS, APP_COMMANDS, TERMINAL_ONLY_COMMANDS]
                 .into_iter()
                 .flatten()
-                .any(|(command, _)| *command == name)
+                .any(|(command, _)| *command == name);
+        !self.agent_lists_command(typed) && !self.agent_lists_command(name) && known
     }
 
     /// Runs a command of omp's terminal that its ACP server leaves out.
     /// Returns whether `text` was one.
     pub(super) fn run_omp_local_command(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
-        if self.harness != super::Harness::Omp {
+        if !self.is_omp_local_command(text) {
             return false;
         }
         let Some((typed, arguments)) = parse_command(text) else {
             return false;
         };
         let name = canonical_name(typed);
-        // A command omp's server lists is one it runs, as for the adapters'
-        // own commands.
-        if self
-            .agent_commands
-            .iter()
-            .any(|command| command.name == typed || command.name == name)
-        {
-            return false;
-        }
         let has_extension = self.has_flint_extension();
         match name {
             "new" => self.new_conversation(cx),

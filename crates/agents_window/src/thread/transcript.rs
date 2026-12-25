@@ -52,6 +52,7 @@ pub struct Transcript {
     subagents: HashMap<SharedString, usize>,
     subagent_rows: RefCell<SubagentRows>,
     user_images: HashMap<usize, Vec<Arc<Image>>>,
+    user_image_numbers: HashMap<usize, Vec<usize>>,
     answer_images: HashMap<usize, Vec<AgentImage>>,
     message_speeds: HashMap<usize, MeasuredMessage>,
     responses: u64,
@@ -104,9 +105,21 @@ impl Transcript {
     }
 
     pub fn set_user_images(&mut self, index: usize, images: Vec<Arc<Image>>) {
-        if images.is_empty() || !matches!(self.entries.get(index), Some(ThreadEntry::User { .. })) {
+        let Some(ThreadEntry::User { text }) = self.entries.get(index) else {
+            return;
+        };
+        if images.is_empty() {
             return;
         }
+        let numbers = text
+            .split("[Image #")
+            .skip(1)
+            .filter_map(|rest| rest.split_once(']')?.0.parse::<usize>().ok())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .take(images.len())
+            .collect::<Vec<_>>();
+        self.user_image_numbers.insert(index, numbers);
         self.user_images.insert(index, images);
     }
 
@@ -114,12 +127,24 @@ impl Transcript {
         self.user_images.get(&index).map(Vec::as_slice)
     }
 
+    pub fn user_image_numbers(&self, index: usize) -> Option<&[usize]> {
+        self.user_image_numbers.get(&index).map(Vec::as_slice)
+    }
+
     pub fn take_user_images(&mut self) -> HashMap<usize, Vec<Arc<Image>>> {
         std::mem::take(&mut self.user_images)
     }
 
+    pub fn take_user_image_numbers(&mut self) -> HashMap<usize, Vec<usize>> {
+        std::mem::take(&mut self.user_image_numbers)
+    }
+
     pub fn replace_user_images(&mut self, images: HashMap<usize, Vec<Arc<Image>>>) {
         self.user_images = images;
+    }
+
+    pub fn replace_user_image_numbers(&mut self, numbers: HashMap<usize, Vec<usize>>) {
+        self.user_image_numbers = numbers;
     }
 
     /// Adds a picture to the answer that is the last entry.
@@ -340,6 +365,8 @@ impl Transcript {
         self.entries.remove(index);
         self.index_all();
         self.user_images = without_entry(std::mem::take(&mut self.user_images), index);
+        self.user_image_numbers =
+            without_entry(std::mem::take(&mut self.user_image_numbers), index);
         self.answer_images = without_entry(std::mem::take(&mut self.answer_images), index);
         self.message_speeds = without_entry(std::mem::take(&mut self.message_speeds), index);
         if index < self.published {
@@ -368,6 +395,7 @@ impl Transcript {
         let previous = std::mem::replace(&mut self.entries, entries);
         self.index_all();
         self.user_images.clear();
+        self.user_image_numbers.clear();
         self.answer_images.clear();
         self.message_speeds.clear();
         self.was_replaced |= self.published > 0;

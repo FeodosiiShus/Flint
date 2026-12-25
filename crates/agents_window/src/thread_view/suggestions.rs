@@ -536,9 +536,27 @@ fn command_before_text<'a>(
         return None;
     }
     let typed = text.get(..cursor).filter(|typed| !typed.is_empty())?;
+    let end = if is_inside_a_command(&typed[1..], &word[cursor..], commands) {
+        word.len()
+    } else {
+        cursor
+    };
     // A chosen command brings a space of its own.
-    let end = cursor + usize::from(text[cursor..].starts_with(' '));
+    let end = end + usize::from(text[end..].starts_with(' '));
     Some((0..end, typed))
+}
+
+/// Whether `rest`, which stands directly behind the `typed` part of a command, belongs to its name,
+/// as the `w` of `/revi|w` does, or is the text the command was typed in front of.
+fn is_inside_a_command(typed: &str, rest: &str, commands: &[SlashCommand]) -> bool {
+    !typed.is_empty()
+        && commands.iter().any(|command| {
+            command.name.strip_prefix(typed).is_some_and(|missing| {
+                let mut missing = missing.chars();
+                rest.chars()
+                    .all(|character| missing.any(|other| other == character))
+            })
+        })
 }
 
 /// The commands for a composer holding only a command name: `/name`, or

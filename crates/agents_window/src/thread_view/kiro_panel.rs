@@ -12,7 +12,6 @@ use util::ResultExt as _;
 
 use super::{composer::ComposerArea, named};
 use crate::{
-    harness::Harness,
     open_in_editor,
     thread::{
         ThreadEntry,
@@ -24,10 +23,6 @@ use crate::{
 const REWIND_PREVIEW_CHARS: usize = 120;
 
 impl ComposerArea {
-    fn is_kiro(&self, cx: &App) -> bool {
-        self.thread.read(cx).harness == Harness::KiroCli
-    }
-
     /// Commands that open something the view owns: `/chat` lists the past
     /// sessions like the history button.
     pub(super) fn run_kiro_view_command(
@@ -36,7 +31,7 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.is_kiro(cx) || !matches!(text.trim(), "/chat" | "/resume") {
+        if !self.thread.read(cx).runs_kiro_view_command(text) {
             return false;
         }
         if self.thread.read(cx).can_resume() {

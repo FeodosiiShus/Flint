@@ -66,6 +66,8 @@ pub(super) fn common_end(one: &str, other: &str) -> usize {
 /// `text` as Claude Code shows it in its diffs: with two spaces for each tab at the start of a
 /// line, and without the carriage returns of CRLF.
 pub(super) fn as_claude_shows(text: &str) -> Cow<'_, str> {
+    #[cfg(test)]
+    tests::note_conversion();
     let has = |part: &str| memmem::find(text.as_bytes(), part.as_bytes()).is_some();
     if !text.starts_with('\t') && !has("\n\t") && !has("\r\n") {
         return Cow::Borrowed(text);
@@ -87,7 +89,7 @@ pub(super) fn as_claude_shows(text: &str) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, path::PathBuf};
+    use std::{cell::Cell, path::PathBuf, sync::Arc};
 
     use super::*;
     use crate::thread::{ComputedDiff, FileDiff, combined_excerpts};
@@ -96,8 +98,16 @@ mod tests {
         static FINDERS: Cell<usize> = const { Cell::new(0) };
     }
 
+    thread_local! {
+        pub(super) static CONVERSIONS: Cell<usize> = const { Cell::new(0) };
+    }
+
     pub(super) fn note_finder() {
         FINDERS.set(FINDERS.get() + 1);
+    }
+
+    pub(super) fn note_conversion() {
+        CONVERSIONS.set(CONVERSIONS.get() + 1);
     }
 
     fn finders_for(edit_count: usize) -> usize {
@@ -123,6 +133,35 @@ mod tests {
     fn twice_the_edits_take_twice_the_work() {
         assert_eq!(finders_for(100), 100);
         assert_eq!(finders_for(200), 200);
+    }
+
+    #[test]
+    fn a_known_excerpts_shown_text_is_not_made_again() {
+        use crate::thread::{ChangedFileSource, FileDiff, SourceExcerpt, combined_excerpt_results};
+        let file = Arc::new(FileDiff {
+            path: PathBuf::from("/src/file.go"),
+            old_text: Some("\tone\n".to_string()),
+            new_text: "\tTWO\n".to_string(),
+        });
+        let edit = ComputedDiff::deferred(file.clone());
+        let edits = [&edit];
+        let source = ChangedFileSource {
+            edits: vec![file.clone()],
+            writes: 1,
+            waits_for_edits: false,
+            excerpts: vec![SourceExcerpt {
+                edit: 0,
+                combined: None,
+                shown: Some(file.as_claude_shows().map(Arc::new)),
+            }],
+        };
+        CONVERSIONS.set(0);
+        assert_eq!(combined_excerpt_results(&edits, Some(&source)).len(), 1);
+        assert_eq!(
+            CONVERSIONS.get(),
+            0,
+            "the known excerpt keeps the text Claude Code shows"
+        );
     }
 
     proptest::proptest! {

@@ -17,12 +17,13 @@ use serde_json::Value;
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, SessionChange, SessionCost, ThreadEntry, ThreadEvent, ThreadOption, ThreadStatus,
-    ToolCallStatus, TranscriptState, UNTITLED,
+    AgentThread, OptionCategory, SessionChange, SessionCost, ThreadEntry, ThreadEvent,
+    ThreadOption, ThreadStatus, ToolCallStatus, TranscriptState, UNTITLED,
     claude::{self, ReplayedText, WorkSign},
     elicitation::{Elicitation, ElicitationResponse},
     live_token_rate,
     message_queue::{MessageQueue, UserMessage},
+    omp::{OmpChooser, parse_command},
     text_of,
     transcript::{MIN_GENERATING, MessageSpeed, Transcript},
 };
@@ -577,10 +578,36 @@ impl AgentThread {
     }
 
     /// Whether `text` is a command that Flint runs, for which no turn has to end.
-    fn runs_command_itself(&self, text: &str) -> bool {
+    pub(crate) fn runs_command_itself(&self, text: &str) -> bool {
         self.flint_command(text).is_some()
+            || self.runs_kiro_view_command(text)
             || self.runs_kiro_command_now(text)
+            || self.runs_chooser_command(text)
             || self.is_omp_local_command(text)
+    }
+
+    pub(crate) fn runs_kiro_view_command(&self, text: &str) -> bool {
+        self.harness == Harness::KiroCli && matches!(text.trim(), "/chat" | "/resume")
+    }
+
+    pub(crate) fn runs_chooser_command(&self, text: &str) -> bool {
+        if self.harness != Harness::Omp {
+            return parse_command(text) == Some(("model", ""))
+                && !self.agent_lists_command("model")
+                && self.offers_menu(OptionCategory::Model);
+        }
+        match self.omp_chooser(text) {
+            Some(OmpChooser::Models | OmpChooser::Agents | OmpChooser::Extensions) => true,
+            Some(OmpChooser::Effort) => self.offers_menu(OptionCategory::Thinking),
+            None => false,
+        }
+    }
+
+    fn offers_menu(&self, category: OptionCategory) -> bool {
+        self.stored_model().is_none()
+            && self
+                .option(category)
+                .is_some_and(|option| option.choices.len() > 1)
     }
 
     fn is_command(&self, text: &str) -> bool {

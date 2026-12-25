@@ -819,8 +819,8 @@ pub struct AgentsWindow {
     active_session: Option<ThreadId>,
     session_load: Option<SessionLoad>,
     early_enter: Option<EarlyEnter>,
-    /// The images pasted in sessions that had no composer yet.
-    early_images: HashMap<ThreadId, Vec<PastedImage>>,
+    /// What was written in sessions that had no composer yet.
+    early_drafts: HashMap<ThreadId, ComposerDraft>,
     held_content: Option<HeldContent>,
     opening: Option<Opening>,
     open_timer: Option<OpenTimer>,
@@ -1067,7 +1067,7 @@ impl AgentsWindow {
             active_session: None,
             session_load: None,
             early_enter: None,
-            early_images: HashMap::new(),
+            early_drafts: HashMap::new(),
             held_content: None,
             opening: None,
             open_timer: None,
@@ -2977,10 +2977,11 @@ impl AgentsWindow {
         let draft = session.view.read(cx).composer_area.read(cx).draft(cx);
         self.stop_agent(id, cx);
         if !draft.images.is_empty() {
-            self.early_images.insert(id, draft.images);
+            self.early_drafts.insert(id, draft.clone());
         }
+        let stored = draft.text_without_images();
         self.store
-            .update(cx, |store, cx| store.set_draft(id, draft.text, cx));
+            .update(cx, |store, cx| store.set_draft(id, stored, cx));
     }
 
     /// The session whose conversation is on screen, `Some(None)` for the start page. It is not the
@@ -3173,14 +3174,19 @@ impl AgentsWindow {
             cx,
         );
         // Read again, because the user may have typed since the session was chosen.
-        let draft = self
+        let stored_draft = self
             .store
             .read(cx)
             .entry(stored.id)
             .and_then(|stored| stored.draft.clone());
-        let early_images = self.early_images.remove(&stored.id).unwrap_or_default();
-        if let Some(draft) = draft {
-            let draft = ComposerDraft::new(draft, early_images.clone());
+        let early_draft = self.early_drafts.remove(&stored.id);
+        let images = early_draft
+            .as_ref()
+            .map(|early| early.images.clone())
+            .unwrap_or_default();
+        let draft = early_draft.map(|early| early.text).or(stored_draft);
+        if let Some(text) = draft {
+            let draft = ComposerDraft::new(text, images.clone());
             self.restore_session_draft(stored.id, draft, window, cx);
         }
         let early_enter = self.early_enter.take_if(|enter| enter.id == stored.id);
@@ -3196,7 +3202,7 @@ impl AgentsWindow {
                 composer_area.send_or_accept_suggestion(window, cx)
             });
             if !enter.typed_after.is_empty() {
-                let draft = ComposerDraft::new(enter.typed_after, early_images);
+                let draft = ComposerDraft::new(enter.typed_after, images);
                 self.restore_session_draft(stored.id, draft, window, cx);
             }
         }
@@ -3274,20 +3280,29 @@ impl AgentsWindow {
             .read(cx)
             .entry(id)
             .map(|stored| stored.directory.clone());
-        let images = self.early_images.entry(id).or_default();
-        let written = written_attachments(attachments, images, directory.as_deref());
+        let stored_draft = self
+            .store
+            .read(cx)
+            .entry(id)
+            .and_then(|stored| stored.draft.clone())
+            .unwrap_or_default();
+        let written = {
+            let early = self
+                .early_drafts
+                .entry(id)
+                .or_insert_with(|| ComposerDraft::from(stored_draft));
+            written_attachments(attachments, &mut early.images, directory.as_deref())
+        };
         if written.is_empty() {
             return;
         }
         if self.session_without_composer(window) == Some(id) {
             self.write_ahead(|draft| append_written(draft, &written), window, cx);
-        } else {
-            self.store.update(cx, |store, cx| {
-                let draft = store.entry(id).and_then(|stored| stored.draft.clone());
-                let mut draft = draft.unwrap_or_default();
-                append_written(&mut draft, &written);
-                store.set_draft(id, draft, cx);
-            });
+        } else if let Some(early) = self.early_drafts.get_mut(&id) {
+            append_written(&mut early.text, &written);
+            let draft = early.text_without_images();
+            self.store
+                .update(cx, |store, cx| store.set_draft(id, draft, cx));
         }
     }
 
@@ -3365,6 +3380,11 @@ impl AgentsWindow {
         };
         if let Some(enter) = &mut self.early_enter {
             write(&mut enter.typed_after);
+        } else if let Some(early) = self.early_drafts.get_mut(&id) {
+            write(&mut early.text);
+            let draft = early.text_without_images();
+            self.store
+                .update(cx, |store, cx| store.set_draft(id, draft, cx));
         } else {
             self.store.update(cx, |store, cx| {
                 let draft = store.entry(id).and_then(|stored| stored.draft.clone());
@@ -3389,13 +3409,20 @@ impl AgentsWindow {
         if let Some(enter) = self.early_enter.take()
             && !enter.typed_after.is_empty()
         {
-            self.store.update(cx, |store, cx| {
-                let draft = store
-                    .entry(enter.id)
-                    .and_then(|stored| stored.draft.clone());
-                let draft = draft.unwrap_or_default();
-                store.set_draft(enter.id, format!("{draft}\n{}", enter.typed_after), cx);
-            });
+            if let Some(early) = self.early_drafts.get_mut(&enter.id) {
+                early.text = format!("{}\n{}", early.text, enter.typed_after);
+                let draft = early.text_without_images();
+                self.store
+                    .update(cx, |store, cx| store.set_draft(enter.id, draft, cx));
+            } else {
+                self.store.update(cx, |store, cx| {
+                    let draft = store
+                        .entry(enter.id)
+                        .and_then(|stored| stored.draft.clone());
+                    let draft = draft.unwrap_or_default();
+                    store.set_draft(enter.id, format!("{draft}\n{}", enter.typed_after), cx);
+                });
+            }
         }
     }
 

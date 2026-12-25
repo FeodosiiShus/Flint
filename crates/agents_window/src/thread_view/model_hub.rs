@@ -30,10 +30,7 @@ use crate::{
     text_style::{AgentText, text_field},
     thread::{
         AgentThread, OptionCategory, OptionChoice,
-        omp::{
-            OmpChooser, catalog::CatalogModel, offered_provider_names, parse_command,
-            split_thinking,
-        },
+        omp::{OmpChooser, catalog::CatalogModel, offered_provider_names, split_thinking},
     },
 };
 
@@ -851,13 +848,6 @@ fn dollars(amount: f64) -> String {
     format!("${}", amount.trim_end_matches('0').trim_end_matches('.'))
 }
 
-fn offers_menu(thread: &AgentThread, category: OptionCategory) -> bool {
-    thread.stored_model().is_none()
-        && thread
-            .option(category)
-            .is_some_and(|option| option.choices.len() > 1)
-}
-
 impl ComposerArea {
     pub(super) fn run_chooser_command(
         &mut self,
@@ -866,28 +856,19 @@ impl ComposerArea {
         cx: &mut Context<Self>,
     ) -> bool {
         let thread = self.thread.read(cx);
-        if thread.harness != Harness::Omp {
-            let opens_menu = parse_command(text) == Some(("model", ""))
-                && !thread.agent_lists_command("model")
-                && offers_menu(thread, OptionCategory::Model);
-            if opens_menu {
-                self.model_menu.show(window, cx);
-            }
-            return opens_menu;
-        }
-        let Some(chooser) = thread.omp_chooser(text) else {
+        if !thread.runs_chooser_command(text) {
             return false;
-        };
-        match chooser {
-            OmpChooser::Models => self.open_model_hub(window, cx),
-            OmpChooser::Agents => self.open_omp_tab(OmpTab::Agents, cx),
-            OmpChooser::Extensions => self.open_omp_tab(OmpTab::Extensions, cx),
-            OmpChooser::Effort => {
-                if !offers_menu(self.thread.read(cx), OptionCategory::Thinking) {
-                    return false;
-                }
-                self.effort_menu.show(window, cx);
-            }
+        }
+        if thread.harness != Harness::Omp {
+            self.model_menu.show(window, cx);
+            return true;
+        }
+        match thread.omp_chooser(text) {
+            Some(OmpChooser::Models) => self.open_model_hub(window, cx),
+            Some(OmpChooser::Agents) => self.open_omp_tab(OmpTab::Agents, cx),
+            Some(OmpChooser::Extensions) => self.open_omp_tab(OmpTab::Extensions, cx),
+            Some(OmpChooser::Effort) => self.effort_menu.show(window, cx),
+            None => return false,
         }
         true
     }
