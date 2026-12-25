@@ -22,7 +22,8 @@ use settings::{DefaultOpenBehavior, Settings, WorktreeId};
 
 use ui::{
     CloseButton, CloseButtonSize, ContextMenu, Divider, HighlightedLabel, KeyBinding, ListItem,
-    ListItemSpacing, ListSubHeader, PopoverMenu, PopoverMenuHandle, TintColor, Tooltip, prelude::*,
+    ListItemSpacing, ListSubHeader, PopoverMenu, PopoverMenuHandle, ReadyGate, TintColor, Tooltip,
+    prelude::*,
 };
 use util::{ResultExt, paths::PathExt};
 use workspace::{
@@ -101,6 +102,14 @@ enum ProjectPickerEntry {
     /// whether the picker was invoked for new-window behavior and whether this was a primary or
     /// secondary confirm.
     RecentProject(StringMatch),
+}
+
+/// Identifies a project of the list while its rows change.
+#[derive(Clone, PartialEq)]
+enum ProjectIdentity {
+    OpenFolder(WorktreeId),
+    OpenProject(WeakEntity<Workspace>),
+    RecentProject(WorkspaceId),
 }
 
 fn is_selectable_entry(entry: &ProjectPickerEntry) -> bool {
@@ -343,6 +352,7 @@ pub fn init(cx: &mut App) {
 
 pub struct RecentProjects {
     pub picker: Entity<Picker<RecentProjectsDelegate>>,
+    gate: ReadyGate,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -356,6 +366,10 @@ impl ModalView for RecentProjects {
             picker.delegate.actions_menu_handle.is_focused(window, cx)
         });
         workspace::DismissDecision::Dismiss(!submenu_focused)
+    }
+
+    fn surface_ready(&self) -> bool {
+        self.gate.is_revealed()
     }
 }
 
@@ -391,15 +405,24 @@ impl RecentProjects {
                 .unwrap_or_default();
             this.update_in(cx, move |this, window, cx| {
                 this.picker.update(cx, move |picker, cx| {
+                    let selected = picker.delegate.selected_project();
                     picker.delegate.set_workspaces(workspaces);
-                    picker.update_matches(picker.query(cx), window, cx)
-                })
+                    picker.update_matches(picker.query(cx), window, cx);
+                    if let Some(selected) = selected
+                        && let Some(index) = picker.delegate.index_of_project(&selected)
+                    {
+                        picker.set_selected_index(index, None, true, window, cx);
+                    }
+                });
+                this.gate.reveal_when(true);
+                cx.notify();
             })
             .ok();
         })
         .detach();
         Self {
             picker,
+            gate: ReadyGate::new(cx),
             _subscriptions: subscriptions,
         }
     }
@@ -561,6 +584,34 @@ impl RecentProjectsDelegate {
 
     pub fn set_workspaces(&mut self, workspaces: Vec<RecentWorkspace>) {
         self.workspaces = workspaces;
+    }
+
+    fn project_identity(&self, entry: &ProjectPickerEntry) -> Option<ProjectIdentity> {
+        match entry {
+            ProjectPickerEntry::Header(_) => None,
+            ProjectPickerEntry::OpenFolder { index, .. } => self
+                .open_folders
+                .get(*index)
+                .map(|folder| ProjectIdentity::OpenFolder(folder.worktree_id)),
+            ProjectPickerEntry::OpenProject(hit) => self
+                .open_projects
+                .get(hit.candidate_id)
+                .map(|project| ProjectIdentity::OpenProject(project.workspace.clone())),
+            ProjectPickerEntry::RecentProject(hit) => self
+                .workspaces
+                .get(hit.candidate_id)
+                .map(|workspace| ProjectIdentity::RecentProject(workspace.workspace_id)),
+        }
+    }
+
+    fn selected_project(&self) -> Option<ProjectIdentity> {
+        self.project_identity(self.filtered_entries.get(self.selected_index)?)
+    }
+
+    fn index_of_project(&self, project: &ProjectIdentity) -> Option<usize> {
+        self.filtered_entries
+            .iter()
+            .position(|entry| self.project_identity(entry).as_ref() == Some(project))
     }
 }
 impl EventEmitter<DismissEvent> for RecentProjectsDelegate {}
