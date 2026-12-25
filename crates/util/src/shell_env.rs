@@ -538,4 +538,14 @@ mod tests {
         );
         assert_eq!(environment.get("PROMPT").map(String::as_str), Some("{}"));
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_start_keeps_no_more_than_the_limit_but_reads_on() {
+        let output = (0..=u8::MAX).cycle().take(30_000).collect::<Vec<_>>();
+        let mut reader = futures::io::Cursor::new(&output);
+        let start = smol::block_on(read_start(&mut reader, 10_000, |_| None)).unwrap();
+        assert_eq!(start, output[..10_000]);
+        assert_eq!(reader.position(), 30_000);
+    }
 }
