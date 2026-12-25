@@ -1469,6 +1469,109 @@ async fn a_new_file_draws_the_tree_once(cx: &mut TestAppContext) {
     assert_eq!(draws.get(), 1);
 }
 
+/// Runs what is needed for the panel to start building its entries, but not the building.
+fn run_until_tree_is_being_built(panel: &Entity<ProjectPanel>, cx: &mut VisualTestContext) {
+    while !panel.read_with(cx, |panel, _| panel.update_visible_entries_task.is_running) {
+        assert!(cx.executor().tick(), "the tree was never built again");
+    }
+}
+
+#[gpui::test(iterations = 10)]
+async fn the_panel_reacts_while_the_tree_is_being_built(cx: &mut TestAppContext) {
+    let (panel, fs, cx) = open_panel_with_tree(simple_tree(), cx).await;
+    let draws = Rc::new(Cell::new(0));
+    cx.update(|_, cx| {
+        let draws = draws.clone();
+        cx.observe(&panel, move |_, _| draws.set(draws.get() + 1))
+            .detach();
+    });
+    let folder_id = panel.read_with(cx, |panel, _| {
+        panel.state.visible_entries[0]
+            .entries
+            .iter()
+            .find(|entry| entry.path.as_unix_str() == "b")
+            .unwrap()
+            .id
+    });
+
+    fs.insert_file(path!("/root/new_1.txt"), Vec::new()).await;
+    run_until_tree_is_being_built(&panel, cx);
+    draws.set(0);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.select_first(&SelectFirst, window, cx);
+        panel.select_next(&SelectNext, window, cx);
+    });
+    assert_eq!(selected_path(&panel, cx).as_deref(), Some("b"));
+    assert!(draws.get() > 0, "the selection is drawn at once");
+
+    draws.set(0);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.toggle_expanded(folder_id, window, cx);
+    });
+    assert!(draws.get() > 0, "the folder opens at once");
+    cx.run_until_parked();
+    let paths = shown_paths(&panel, cx);
+    for path in ["b/c.txt", "new_1.txt"] {
+        assert!(paths.iter().any(|shown| shown == path), "{path}: {paths:?}");
+    }
+    assert_eq!(selected_path(&panel, cx).as_deref(), Some("b"));
+
+    fs.insert_file(path!("/root/new_2.txt"), Vec::new()).await;
+    run_until_tree_is_being_built(&panel, cx);
+    draws.set(0);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.rename(&Rename, window, cx);
+    });
+    assert!(draws.get() > 0, "the name can be edited at once");
+    cx.run_until_parked();
+
+    fs.insert_file(path!("/root/new_3.txt"), Vec::new()).await;
+    run_until_tree_is_being_built(&panel, cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel
+            .filename_editor
+            .update(cx, |editor, cx| editor.set_text("d", window, cx));
+    });
+    cx.run_until_parked();
+    assert!(shown_paths(&panel, cx).contains(&"new_3.txt".to_string()));
+    panel.read_with(cx, |panel, _| {
+        let edit_state = panel.state.edit_state.as_ref().expect("still editing");
+        assert!(
+            matches!(edit_state.validation_state, ValidationState::Error(_)),
+            "the folder `d` exists already"
+        );
+    });
+}
+
+#[gpui::test(iterations = 10)]
+async fn the_tree_is_updated_while_files_change_without_a_pause(cx: &mut TestAppContext) {
+    let (panel, fs, cx) = open_panel_with_tree(simple_tree(), cx).await;
+    let (worktree_id, root_id, project) = panel.read_with(cx, |panel, _| {
+        let visible = &panel.state.visible_entries[0];
+        (
+            visible.worktree_id,
+            visible.entries[0].id,
+            panel.project.clone(),
+        )
+    });
+    fs.insert_file(path!("/root/new.txt"), Vec::new()).await;
+
+    let is_shown = (0..2_000).any(|_| {
+        project.update(cx, |_, cx| {
+            cx.emit(project::Event::WorktreeUpdatedEntries(
+                worktree_id,
+                Arc::new([(rel_path("").into(), root_id, PathChange::AddedOrUpdated)]),
+            ));
+        });
+        cx.executor().tick();
+        shown_paths(&panel, cx).contains(&"new.txt".to_string())
+    });
+    assert!(
+        is_shown,
+        "a change before the tree is built must not start it over"
+    );
+}
+
 /// Each file is replaced in a batch of events of its own, so that the tree can't be built again
 /// because of another one.
 #[gpui::test]
