@@ -67,6 +67,7 @@ use std::{
     ops::{Bound, Deref, DerefMut, Range},
     path::{Path, PathBuf},
     pin::Pin,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},
@@ -164,7 +165,7 @@ pub struct LocalWorktree {
     snapshot: LocalSnapshot,
     scan_requests_tx: async_channel::Sender<ScanRequest>,
     path_prefixes_to_scan_tx: async_channel::Sender<PathPrefixScanRequest>,
-    unanswered_requests: RefCell<UnansweredRequests>,
+    unanswered_requests: Rc<RefCell<UnansweredRequests>>,
     is_scanning: (watch::Sender<bool>, watch::Receiver<bool>),
     snapshot_subscriptions: VecDeque<(usize, oneshot::Sender<()>)>,
     _background_scanner_tasks: Vec<Task<()>>,
@@ -196,6 +197,8 @@ type RequestIds = SmallVec<[RequestId; 1]>;
 /// so that the next scanner can answer them when a restart drops this one.
 #[derive(Default)]
 struct UnansweredRequests {
+    /// Counts the scanners, so that one that ends doesn't end the requests of the next one.
+    scanner: usize,
     next_id: RequestId,
     requests: BTreeMap<RequestId, (RequestKind, barrier::Sender)>,
 }
@@ -1466,6 +1469,12 @@ impl LocalWorktree {
         let track_git_repositories = self.visible;
         let settings = self.settings.clone();
         let (scan_states_tx, mut scan_states_rx) = mpsc::unbounded();
+        let unanswered_requests = self.unanswered_requests.clone();
+        let scanner = {
+            let mut unanswered_requests = unanswered_requests.borrow_mut();
+            unanswered_requests.scanner += 1;
+            unanswered_requests.scanner
+        };
         let background_scanner = cx.background_spawn({
             let abs_path = snapshot.abs_path.as_path().to_path_buf();
             let background = cx.background_executor().clone();
@@ -1548,6 +1557,12 @@ impl LocalWorktree {
                         }
                     }
                 });
+            }
+            // Nobody applies an answer any more. The worktree itself can live on for a while: it
+            // is removed only when the app next handles its effects.
+            let mut unanswered_requests = unanswered_requests.borrow_mut();
+            if unanswered_requests.scanner == scanner {
+                unanswered_requests.requests.clear();
             }
         });
         self._background_scanner_tasks = vec![background_scanner, scan_state_updater];
