@@ -940,9 +940,12 @@ async fn the_scrollbar_drags_the_transcript(cx: &mut TestAppContext) {
     draw(cx);
     assert!(scroll_top(&view, cx) < before);
 
+    // As far as it goes: on the way up a row was measured that was not known before, so the thumb
+    // is not quite where it was.
+    let below = gpui::point(start.x, track.bottom() + px(20.));
     cx.simulate_mouse_down(end, gpui::MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_move(start, Some(gpui::MouseButton::Left), Modifiers::none());
-    cx.simulate_mouse_up(start, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(below, Some(gpui::MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(below, gpui::MouseButton::Left, Modifiers::none());
     draw(cx);
     view.read_with(cx, |view, cx| {
         assert!(
