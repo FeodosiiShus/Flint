@@ -9721,3 +9721,47 @@ fn extra_two_buffer_path_key_for_buffer_remote_id(cx: &mut App) {
     assert_eq!(key.sort_prefix, None);
     assert_eq!(key.path, rel_path(remote_id_string.as_str()).into_arc());
 }
+
+#[gpui::test]
+fn excerpt_boundaries_in_range_stop_at_the_end_of_the_range(cx: &mut App) {
+    const BUFFERS: u32 = 200;
+    let multibuffer = cx.new(|_| MultiBuffer::new(Capability::ReadWrite));
+    multibuffer.update(cx, |multibuffer, cx| {
+        for index in 0..BUFFERS {
+            let buffer = cx.new(|cx| Buffer::local("one\ntwo", cx));
+            multibuffer.set_excerpts_for_path(
+                PathKey::sorted(index as u64),
+                buffer,
+                [Point::zero()..Point::new(1, 3)],
+                0,
+                cx,
+            );
+        }
+    });
+    let snapshot = multibuffer.read(cx).snapshot(cx);
+    let rows_in = |range: Range<Point>| {
+        snapshot
+            .excerpt_boundaries_in_range(range)
+            .map(|boundary| boundary.row.0)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows_in(Point::zero()..snapshot.max_point()),
+        (0..BUFFERS).map(|index| index * 2).collect::<Vec<_>>()
+    );
+
+    for (range, expected) in [
+        (Point::new(0, 0)..Point::new(1, 0), vec![0]),
+        (Point::new(0, 0)..Point::new(2, 0), vec![0]),
+        (Point::new(1, 0)..Point::new(4, 1), vec![2, 4]),
+        (Point::new(101, 0)..Point::new(101, 2), vec![]),
+    ] {
+        VISITED_BOUNDARIES.set(0);
+        assert_eq!(rows_in(range.clone()), expected, "{range:?}");
+        assert!(
+            VISITED_BOUNDARIES.get() <= expected.len() + 2,
+            "looked at {} excerpts for {range:?}",
+            VISITED_BOUNDARIES.get()
+        );
+    }
+}

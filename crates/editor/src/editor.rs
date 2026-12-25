@@ -9205,9 +9205,17 @@ impl Editor {
         color_fetcher: impl Fn(&usize, &Theme) -> Hsla + Send + Sync + 'static,
         cx: &mut Context<Self>,
     ) {
+        let unchanged_ranges = self
+            .background_highlights
+            .get(&key)
+            .map(|(_, existing_ranges)| existing_ranges)
+            .filter(|existing_ranges| existing_ranges.as_ref() == ranges)
+            .cloned();
+        // The markers don't depend on the colors, and with many matches they take seconds.
+        self.scrollbar_marker_state.dirty |= unchanged_ranges.is_none();
+        let ranges = unchanged_ranges.unwrap_or_else(|| Arc::from(ranges));
         self.background_highlights
-            .insert(key, (Arc::new(color_fetcher), Arc::from(ranges)));
-        self.scrollbar_marker_state.dirty = true;
+            .insert(key, (Arc::new(color_fetcher), ranges));
         cx.notify();
     }
 
@@ -9785,6 +9793,12 @@ impl Editor {
                 self.refresh_inlay_hints(InlayHintRefreshReason::NewLinesShown, cx);
                 self.bracket_fetched_tree_sitter_chunks
                     .retain(|range, _| range.start.buffer_id != buffer_id);
+                jsx_tag_auto_close::refresh_enabled_after_buffer_change(
+                    self,
+                    multibuffer,
+                    buffer_id,
+                    cx,
+                );
                 self.colorize_brackets(false, cx);
                 self.refresh_selected_text_highlights(&self.display_snapshot(cx), true, window, cx);
                 self.semantic_token_state.invalidate_buffer(&buffer_id);
@@ -9818,7 +9832,9 @@ impl Editor {
                     display_map.unfold_buffers(removed_buffer_ids.iter().copied(), cx);
                 });
 
-                jsx_tag_auto_close::refresh_enabled_in_any_buffer(self, multibuffer, cx);
+                if self.jsx_tag_auto_close_enabled_in_any_buffer {
+                    jsx_tag_auto_close::refresh_enabled_in_any_buffer(self, multibuffer, cx);
+                }
                 cx.emit(EditorEvent::BuffersRemoved {
                     removed_buffer_ids: removed_buffer_ids.clone(),
                 });
@@ -9837,7 +9853,12 @@ impl Editor {
                 }
                 self.refresh_selected_text_highlights(&self.display_snapshot(cx), true, window, cx);
                 self.colorize_brackets(true, cx);
-                jsx_tag_auto_close::refresh_enabled_in_any_buffer(self, multibuffer, cx);
+                jsx_tag_auto_close::refresh_enabled_after_buffer_change(
+                    self,
+                    multibuffer,
+                    *buffer_id,
+                    cx,
+                );
 
                 cx.emit(EditorEvent::Reparsed(*buffer_id));
             }
@@ -9857,7 +9878,12 @@ impl Editor {
                     self.refresh_inlay_hints(InlayHintRefreshReason::ServerRemoved, cx);
                     self.refresh_document_highlights(cx);
                 }
-                jsx_tag_auto_close::refresh_enabled_in_any_buffer(self, multibuffer, cx);
+                jsx_tag_auto_close::refresh_enabled_after_buffer_change(
+                    self,
+                    multibuffer,
+                    *buffer_id,
+                    cx,
+                );
                 self.schedule_collapse_fold_regions_on_first_open(window, cx);
                 cx.emit(EditorEvent::Reparsed(*buffer_id));
                 cx.notify();
