@@ -114,7 +114,13 @@ These checks are steps of the job "Memory and performance". The numbers of the b
 
 Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of each scenario are in the summary of the job, and every scenario that got slower has its own error. When a change is slower on purpose, say why in the pull request.
 
-Frames are counted because one more redraw can cost less than 10%. The count is the same on every machine. When a change draws more or less often on purpose, change the number and say why. The scenarios run with reduced motion, so the cost of animations is not checked.
+Frames are counted because one more redraw can cost less than 10%. The count is the same on every machine. When a change draws more or less often on purpose:
+
+1. Take the new number from the error of the check, "typing in a file takes 48 frames, not 36".
+2. Put it into `tests/frames.rs`.
+3. Say in the pull request what the additional frames are for, or which ones are gone.
+
+The scenarios run with reduced motion, so the cost of animations is not checked. How many frames the caret moves for after a typed character has its own test in `crates/editor/src/cursor_animation.rs`.
 
 Valgrind doesn't run on Apple Silicon, so on a Mac only the checks of memory and frames work:
 
