@@ -827,6 +827,7 @@ pub struct AgentsWindow {
     starting: bool,
     should_move_window: bool,
     close_confirmed: bool,
+    is_quitting: bool,
     _refresh_checkouts: Task<()>,
     _detect_harnesses: Task<()>,
     _probe_models: Task<()>,
@@ -951,6 +952,7 @@ impl AgentsWindow {
                 this.show_pictures_of_code_window(window, cx)
             }),
             cx.on_app_quit(|this, cx| {
+                this.is_quitting = true;
                 this.save_state(cx);
                 this.save_running_transcripts(cx);
                 this.store.read(cx).flush()
@@ -960,7 +962,9 @@ impl AgentsWindow {
                 this.save_running_transcripts(cx);
                 this.clear_session_activity(cx);
                 workspace::release_background_images_of(this.window_handle.window_id(), cx);
-                cx.defer(opening::prepare);
+                if !this.is_quitting {
+                    cx.defer(opening::prepare);
+                }
             }),
         ];
         let weak_this = cx.weak_entity();
@@ -1035,6 +1039,7 @@ impl AgentsWindow {
             starting: false,
             should_move_window: false,
             close_confirmed: false,
+            is_quitting: false,
             _refresh_checkouts: Task::ready(()),
             _detect_harnesses: Task::ready(()),
             _probe_models: Task::ready(()),
