@@ -575,23 +575,21 @@ impl Editor {
                 continue;
             };
             let diff_snapshot = hunks.diff.read(cx).snapshot(cx);
-            let changes = hunks
+            let restored_ranges = hunks
                 .hunks
                 .into_iter()
-                .filter_map(|hunk| {
-                    if hunk.diff_base_byte_range == (0..0)
-                        && hunk.buffer_range.start.is_min()
-                        && hunk.buffer_range.end.is_max()
-                    {
-                        return None;
-                    }
-                    let original_text = diff_snapshot
-                        .base_text()
-                        .as_rope()
-                        .slice(hunk.diff_base_byte_range.start..hunk.diff_base_byte_range.end);
-                    Some((hunk.buffer_range, original_text))
+                .filter(|hunk| {
+                    hunk.diff_base_byte_range != (0..0)
+                        || !hunk.buffer_range.start.is_min()
+                        || !hunk.buffer_range.end.is_max()
                 })
+                .map(|hunk| hunk.buffer_range)
                 .collect::<Vec<_>>();
+            if restored_ranges.is_empty() {
+                continue;
+            }
+            let changes =
+                diff_snapshot.edits_to_restore(restored_ranges, &buffer.read(cx).text_snapshot());
             if !changes.is_empty() {
                 revert_changes.push((buffer, changes));
             }
@@ -599,13 +597,7 @@ impl Editor {
 
         for (buffer, changes) in revert_changes {
             buffer.update(cx, |buffer, cx| {
-                buffer.edit(
-                    changes
-                        .into_iter()
-                        .map(|(range, text)| (range, text.to_string())),
-                    None,
-                    cx,
-                );
+                buffer.edit(changes, None, cx);
             });
         }
     }
