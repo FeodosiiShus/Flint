@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use agent_client_protocol_schema::v1 as schema;
 use anyhow::{Context as _, Result, anyhow, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, TimeZone as _, Utc};
@@ -181,6 +182,8 @@ pub struct UsageMonitor {
     /// item of a harness the user does not have.
     watched: HashSet<Harness>,
     waiting_for_user: HashSet<Harness>,
+    /// Harnesses whose agent does not tell its limits.
+    read_from_sign_in: HashSet<Harness>,
     fetches: u64,
     /// The latest fetch each harness has answered.
     answered_fetches: HashMap<Harness, u64>,
@@ -213,6 +216,7 @@ impl UsageMonitor {
                 .collect(),
             watched: HashSet::default(),
             waiting_for_user: HashSet::default(),
+            read_from_sign_in: HashSet::default(),
             fetches: 0,
             answered_fetches: HashMap::default(),
             sources: Arc::new(sources),
@@ -237,6 +241,22 @@ impl UsageMonitor {
         }
     }
 
+    /// Reads a harness's numbers with its own sign-in from now on, because its
+    /// agent does not tell them. Until then the sign-in of Claude Code and
+    /// Codex is left alone: on macOS the read can ask for the Keychain.
+    pub fn read_from_sign_in(&mut self, harness: Harness, cx: &mut Context<Self>) {
+        if self.read_from_sign_in.insert(harness) && self.watched.contains(&harness) {
+            self.fetch(vec![harness], cx).detach();
+        }
+    }
+
+    fn may_read_sign_in(&self, harness: Harness) -> bool {
+        match harness {
+            Harness::ClaudeCode | Harness::Codex => self.read_from_sign_in.contains(&harness),
+            Harness::KiroCli | Harness::Omp => true,
+        }
+    }
+
     /// Asks again for one harness, as after one of its sessions ends and may
     /// have refreshed its sign-in.
     pub fn retry(&mut self, harness: Harness, cx: &mut Context<Self>) {
@@ -251,6 +271,9 @@ impl UsageMonitor {
         self.fetches += 1;
         let fetch = self.fetches;
         let answers = harnesses
+            .into_iter()
+            .filter(|harness| self.may_read_sign_in(*harness))
+            .collect::<Vec<_>>()
             .into_iter()
             .map(|harness| {
                 let sources = self.sources.clone();
@@ -781,6 +804,164 @@ fn parse_codex_usage(body: &str) -> Result<UsageReport> {
         windows: keep_most_used(windows),
         credits,
     })
+}
+
+/// The limits an agent reports through ACP's `quota/status`.
+pub fn agent_usage(pools: &[schema::QuotaPool]) -> UsageReport {
+    let meters = || {
+        pools
+            .iter()
+            .flat_map(|pool| pool.meters.iter().map(move |meter| (pool, meter)))
+    };
+    let is_extra_usage = |pool: &schema::QuotaPool| pool.pool_id.0.as_ref() == "extra_usage";
+    let windows = meters()
+        .filter(|(pool, _)| !is_extra_usage(pool))
+        .filter_map(|(pool, meter)| {
+            let used_percent = meter.used_percent.or_else(|| {
+                let limit = meter.limit.filter(|limit| *limit > 0.)?;
+                Some(meter.used? / limit * 100.)
+            })?;
+            Some(UsageWindow {
+                label: meter_label(pool, meter).into(),
+                used_percent: used_percent as f32,
+                resets_at: meter.resets_at.as_deref().and_then(parse_timestamp),
+            })
+        })
+        .collect();
+    let credits = meters().find_map(|(pool, meter)| {
+        if is_extra_usage(pool) {
+            let (used, currency) = (meter.used?, meter.unit.as_deref()?);
+            return Some(match meter.limit {
+                Some(limit) => format!("Extra usage {used:.2} of {limit:.2} {currency}").into(),
+                None => format!("Extra usage {used:.2} {currency}").into(),
+            });
+        }
+        let remaining = meter.remaining.filter(|remaining| *remaining > 0.)?;
+        (meter.unit.as_deref() == Some("credits"))
+            .then(|| format!("{remaining:.0} credits left").into())
+    });
+    UsageReport {
+        plan: None,
+        windows: keep_most_used(windows),
+        credits,
+    }
+}
+
+/// The plan in the identity that the adapters of Claude Code and Codex push
+/// with `_auth/status_update`. The rest of it, such as the email address, is
+/// not kept.
+pub fn plan_of_identity(params: &Value) -> Option<SharedString> {
+    let identity = params.get("authStatus")?;
+    if identity.get("kind").and_then(Value::as_str) != Some("account") {
+        return None;
+    }
+    let plan = identity.pointer("/account/plan")?.as_str()?.trim();
+    // Claude Code says "max", "Claude Ultra", or only "Claude subscription".
+    let name = plan
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("claude "))
+        .map_or(plan, |prefix| plan[prefix.len()..].trim_start());
+    let says_nothing = ["", "unknown", "subscription"]
+        .iter()
+        .any(|word| name.eq_ignore_ascii_case(word));
+    (!says_nothing).then(|| capitalize(name).into())
+}
+
+/// Names a meter by its window, like the numbers read with a sign-in, and by
+/// its pool unless that is the subscription itself.
+fn meter_label(pool: &schema::QuotaPool, meter: &schema::QuotaMeter) -> String {
+    let window = match meter.window.as_deref() {
+        Some("P1M") => "Monthly".to_string(),
+        Some(window) => window_label(duration_seconds(window)),
+        None => meter.label.clone().unwrap_or_else(|| window_label(None)),
+    };
+    let pool_name = pool
+        .label
+        .as_deref()
+        .filter(|_| !matches!(pool.pool_id.0.as_ref(), "plan" | "codex"));
+    match pool_name {
+        // Claude Code's own limit of one model, such as `Opus weekly`.
+        Some(name) if window == "Weekly" => match name.strip_suffix(" weekly") {
+            Some(model) => format!("Weekly {model}"),
+            None => format!("{name} {window}"),
+        },
+        Some(name) => format!("{name} {window}"),
+        None => window,
+    }
+}
+
+/// The length of an ISO 8601 duration of one unit, such as `PT5H` or `P7D`.
+fn duration_seconds(duration: &str) -> Option<i64> {
+    let duration = duration.strip_prefix('P')?;
+    let (amount, seconds) = match duration.strip_prefix('T') {
+        Some(time) => match time.strip_suffix('H') {
+            Some(hours) => (hours, 3_600),
+            None => (time.strip_suffix('M')?, 60),
+        },
+        None => match duration.strip_suffix('W') {
+            Some(weeks) => (weeks, 604_800),
+            None => (duration.strip_suffix('D')?, 86_400),
+        },
+    };
+    amount.parse::<i64>().ok()?.checked_mul(seconds)
+}
+
+/// Says from when old numbers are, on the clock of `now`.
+pub fn stale_text<Zone: chrono::TimeZone>(
+    told_at: Option<DateTime<Utc>>,
+    now: DateTime<Zone>,
+) -> String
+where
+    Zone::Offset: std::fmt::Display,
+{
+    match told_at.map(|told_at| told_at.with_timezone(&now.timezone())) {
+        Some(told_at) if told_at.date_naive() == now.date_naive() => {
+            format!("Not up to date, from {}", told_at.format("%H:%M"))
+        }
+        Some(told_at) => format!("Not up to date, from {}", told_at.format("%b %-d, %H:%M")),
+        None => "Not up to date".to_string(),
+    }
+}
+
+/// Says that a limit is used up and when it resets, on the clock of `now`.
+/// Only without a reset time are the agent's own words needed to know more.
+pub fn limit_reached_text<Zone: chrono::TimeZone>(
+    agent: &str,
+    message: &str,
+    exceeded: &schema::QuotaExceededErrorData,
+    pools: &[schema::QuotaPool],
+    now: DateTime<Zone>,
+) -> String
+where
+    Zone::Offset: std::fmt::Display,
+{
+    let limit = pools
+        .iter()
+        .find(|pool| Some(&pool.pool_id) == exceeded.pool_id.as_ref())
+        .and_then(|pool| {
+            let meter = pool
+                .meters
+                .iter()
+                .find(|meter| Some(&meter.meter_id) == exceeded.meter_id.as_ref())?;
+            Some(format!(" ({})", meter_label(pool, meter)))
+        })
+        .unwrap_or_default();
+    let text = format!("{agent} reached its usage limit{limit}.");
+    let resets_at = exceeded
+        .resets_at
+        .as_deref()
+        .and_then(parse_timestamp)
+        .map(|resets_at| resets_at.with_timezone(&now.timezone()));
+    match resets_at {
+        Some(resets_at) if resets_at.date_naive() == now.date_naive() => {
+            format!("{text} It resets at {}.", resets_at.format("%H:%M"))
+        }
+        Some(resets_at) => format!(
+            "{text} It resets on {}.",
+            resets_at.format("%a, %b %-d at %H:%M")
+        ),
+        None => format!("{text} {message}").trim_end().to_string(),
+    }
 }
 
 fn window_label(duration_seconds: Option<i64>) -> String {

@@ -1861,6 +1861,147 @@ async fn footer_says_that_plan_usage_could_not_be_read(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn footer_shows_the_limits_the_agent_tells(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let answers = Arc::new(parking_lot::Mutex::new(vec![
+        json!({"pools": crate::usage::tests::claude_pools()}),
+        json!({"pools": []}),
+    ]));
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {"quota": {}}}),
+            ),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            Some("quota/status") => match answers.lock().pop() {
+                Some(answer) => agent.respond(id, answer),
+                None => agent.fail(id, "try again"),
+            },
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let usage = view.read_with(cx, |view, cx| view.composer_area.read(cx).usage.clone());
+    usage.update(cx, |usage, cx| {
+        usage.watch_harnesses(vec![Harness::ClaudeCode], cx)
+    });
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "footer-no-usage");
+    assert!(!has_bounds(cx, "footer-quota"));
+    assert!(
+        !has_bounds(cx, "footer-usage-problem"),
+        "the sign-in was not read"
+    );
+
+    let send = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.thread
+                .update(cx, |thread, cx| thread.send("go".into(), cx))
+        });
+        cx.run_until_parked();
+        draw(cx);
+    };
+    send(cx);
+    assert_bounds(cx, "footer-quota");
+    assert!(!has_bounds(cx, "footer-no-usage"));
+    assert!(!has_bounds(cx, "footer-usage-stale"));
+
+    launcher
+        .agent()
+        .send(json!({"jsonrpc": "2.0", "method": "_auth/status_update",
+        "params": {"authStatus": {"kind": "account", "label": "Claude Max",
+            "account": {"plan": "max"}}}}));
+    send(cx);
+    assert_bounds(cx, "footer-plan");
+    assert_bounds(cx, "footer-quota");
+    assert!(!has_bounds(cx, "footer-usage-stale"));
+
+    cx.executor().advance_clock(Duration::from_secs(600));
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "footer-quota");
+    assert_bounds(cx, "footer-usage-stale");
+}
+
+#[gpui::test]
+async fn limits_move_nothing_else_in_the_footer_when_they_arrive(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {"quota": {}}}),
+            ),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.cost = Some(crate::thread::SessionCost {
+                amount: 0.21,
+                currency: "USD".into(),
+            });
+            thread.last_turn = Some(TurnStats {
+                duration: Duration::from_secs(2),
+                output_tokens: Some(40),
+                ..TurnStats::default()
+            });
+            cx.notify();
+        });
+    });
+    const OTHERS: [&str; 6] = [
+        "session-footer",
+        "footer-harness",
+        "footer-branch",
+        "footer-cost",
+        "footer-turn-rate",
+        "footer-status",
+    ];
+    for width in [1400., 700., 560., 480., 400.] {
+        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(800.)));
+        view.update(cx, |view, cx| {
+            view.thread.update(cx, |thread, cx| {
+                thread.agent_quota = None;
+                thread.agent_plan = None;
+                cx.notify();
+            })
+        });
+        draw(cx);
+        draw(cx);
+        let before = OTHERS.map(|selector| bounds_for(cx, selector));
+        assert!(!has_bounds(cx, "footer-plan"));
+
+        launcher
+            .agent()
+            .send(json!({"jsonrpc": "2.0", "method": "_auth/status_update",
+            "params": {"authStatus": {"kind": "account", "label": "Claude Max",
+                "account": {"plan": "max"}}}}));
+        cx.run_until_parked();
+        draw(cx);
+        assert!(!has_bounds(cx, "footer-plan"), "it waits for the numbers");
+        launcher
+            .agent()
+            .send(json!({"jsonrpc": "2.0", "method": "quota/status_update",
+            "params": {"pools": crate::usage::tests::claude_pools()}}));
+        cx.run_until_parked();
+        draw(cx);
+        let after = OTHERS.map(|selector| bounds_for(cx, selector));
+        assert_eq!(before, after, "at a width of {width}");
+        if width > 1000. {
+            assert_bounds(cx, "footer-plan");
+            assert_bounds(cx, "footer-quota");
+        }
+    }
+}
+
+#[gpui::test]
 async fn footer_shows_live_rate_while_working_and_exact_rate_when_idle(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));

@@ -969,6 +969,15 @@ fn client_meta_for(
     }
 }
 
+/// The limits of the account an agent uses, as the agent reports them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AgentQuota {
+    /// Empty when the agent was asked and has no numbers.
+    pub pools: Vec<schema::QuotaPool>,
+    /// The agent has not told newer numbers for [`QUOTA_STALE_AFTER`].
+    pub is_stale: bool,
+}
+
 /// An agent started for a question of its own, without a session. It ends when this is dropped.
 struct BriefAgent {
     connection: Rc<AcpConnection>,
@@ -989,6 +998,7 @@ async fn start_brief_agent(
         .initialize(
             options.client_version.clone(),
             client_meta_for(options.harness, &launcher.home_directory()),
+            false,
         )
         .await?;
     acp::ensure_supported_protocol(&initialize)?;
@@ -1149,6 +1159,8 @@ const PROBE_CLEANUP_TIME: Duration = Duration::from_secs(2);
 pub const UNTITLED: &str = "New session";
 /// How often omp's subscription numbers are fetched while nothing happens.
 const QUOTA_REFRESH_INTERVAL: Duration = Duration::from_secs(120);
+/// One failed refresh says little, so the numbers are called old only later.
+const QUOTA_STALE_AFTER: Duration = Duration::from_secs(300);
 const OMP_USAGE_METHOD: &str = "_omp/usage";
 /// The steering extension Claude Code, Codex and omp advertise in their
 /// `initialize` `_meta`: a message sent during a turn joins that turn.
@@ -1237,6 +1249,14 @@ pub struct AgentThread {
     /// omp's subscription reports for every account it can use; the footer
     /// picks the ones of the model's provider.
     pub quota_reports: Option<Value>,
+    /// The limits an agent with the `quota` capability reports. `None` until it
+    /// answered.
+    pub agent_quota: Option<AgentQuota>,
+    agent_quota_told_at: Option<Instant>,
+    /// The same by the clock, to show it.
+    pub agent_quota_time: Option<chrono::DateTime<chrono::Utc>>,
+    /// The plan of the account, as the agent reports it.
+    pub agent_plan: Option<SharedString>,
     has_agent_title: bool,
     /// Whether Flint allows every tool call the agent asks about.
     approves_all_tools: bool,
@@ -1469,6 +1489,10 @@ impl AgentThread {
             cost: None,
             last_turn: None,
             quota_reports: None,
+            agent_quota: None,
+            agent_quota_told_at: None,
+            agent_quota_time: None,
+            agent_plan: None,
             has_agent_title,
             quota_unsupported: false,
             turn: None,
@@ -1710,7 +1734,9 @@ impl AgentThread {
         let through = if is_npx { "npx" } else { "its own program" };
         self._turn = cx.spawn(async move |this, cx| {
             let opened = async {
-                let initialize = connection.initialize(client_version, client_meta).await;
+                let initialize = connection
+                    .initialize(client_version, client_meta, harness == Harness::Omp)
+                    .await;
                 note(if initialize.is_ok() {
                     StartOutcome::Answered
                 } else {
@@ -1728,6 +1754,9 @@ impl AgentThread {
                 let mut features = AgentFeatures::from_initialize(&initialize);
                 if harness == Harness::KiroCli {
                     kiro::run_sign_in_in_terminal(&mut features, &program);
+                }
+                if harness == Harness::Omp {
+                    omp::run_sign_in_in_terminal(&mut features, &initialize, &program);
                 }
                 this.update(cx, |this, cx| {
                     this.features = features;
@@ -2171,7 +2200,9 @@ impl AgentThread {
                 }
             }
             Err(error) => {
-                let message = format!("{error:#}");
+                let message = self
+                    .limit_reached(&error)
+                    .unwrap_or_else(|| format!("{error:#}"));
                 let waits_for_login =
                     sessions::is_auth_error(&message) && !self.features.auth_methods.is_empty();
                 // The next message would most likely fail the same way. A turn
@@ -2260,10 +2291,15 @@ impl AgentThread {
         model.current.split_once('/')
     }
 
-    /// Keeps omp's subscription numbers fresh: other harnesses' numbers come
-    /// from their own sign-ins instead.
+    /// Whether the agent itself is asked for the subscription's numbers. The
+    /// others' numbers come from their own sign-ins instead.
+    fn agent_tells_quota(&self) -> bool {
+        self.harness == Harness::Omp || self.features.quota == Some(true)
+    }
+
+    /// Keeps the numbers the agent tells fresh.
     fn watch_quota(&mut self, cx: &mut Context<Self>) {
-        if self.harness != Harness::Omp {
+        if !self.agent_tells_quota() {
             return;
         }
         self._quota_timer = cx.spawn(async move |this, cx| {
@@ -2277,7 +2313,11 @@ impl AgentThread {
     }
 
     fn refresh_quota(&mut self, cx: &mut Context<Self>) {
-        if self.harness != Harness::Omp || self.quota_unsupported {
+        if !self.agent_tells_quota() || self.quota_unsupported {
+            return;
+        }
+        if self.features.quota == Some(true) {
+            self.refresh_agent_quota(cx);
             return;
         }
         let (Some(connection), Some(session_id)) = (&self.connection, &self.session_id) else {
@@ -2311,6 +2351,77 @@ impl AgentThread {
                 }
             }
         });
+    }
+
+    /// `quota/status`. Codex reads the account for it, and Claude Code asks
+    /// through the running session, so it is sent once there is one.
+    fn refresh_agent_quota(&mut self, cx: &mut Context<Self>) {
+        let (Some(connection), Some(_)) = (&self.connection, &self.session_id) else {
+            return;
+        };
+        let response = connection.request::<_, schema::QuotaStatusResponse>(
+            AGENT_METHOD_NAMES.quota_status,
+            schema::QuotaStatusRequest::new(),
+        );
+        self._quota_fetch = cx.spawn(async move |this, cx| {
+            let response = response.await;
+            this.update(cx, |this, cx| match response {
+                Ok(response) => this.take_agent_quota(response.pools, cx),
+                Err(error) => {
+                    log::info!("the agent did not report its limits: {error:#}");
+                    let now = cx.background_executor().now();
+                    let quota = AgentQuota {
+                        is_stale: this
+                            .agent_quota_told_at
+                            .is_some_and(|told_at| now - told_at >= QUOTA_STALE_AFTER),
+                        ..this.agent_quota.clone().unwrap_or_default()
+                    };
+                    this.set_agent_quota(quota, cx);
+                }
+            })
+            .ok();
+        });
+    }
+
+    fn take_agent_quota(&mut self, pools: Vec<schema::QuotaPool>, cx: &mut Context<Self>) {
+        self.agent_quota_told_at = Some(cx.background_executor().now());
+        self.agent_quota_time = Some(chrono::Utc::now());
+        self.set_agent_quota(
+            AgentQuota {
+                pools,
+                is_stale: false,
+            },
+            cx,
+        );
+    }
+
+    /// Agents repeat the same numbers, and the footer is only drawn again for
+    /// others.
+    fn set_agent_quota(&mut self, quota: AgentQuota, cx: &mut Context<Self>) {
+        if self.agent_quota.as_ref() != Some(&quota) {
+            self.agent_quota = Some(quota);
+            cx.notify();
+        }
+    }
+
+    /// What to say when a turn ended because a limit of the account is used up.
+    fn limit_reached(&self, error: &anyhow::Error) -> Option<String> {
+        let error = error.downcast_ref::<acp::RpcError>()?;
+        let exceeded = error.quota_exceeded.as_ref()?;
+        if self.features.quota != Some(true) {
+            return None;
+        }
+        let pools = self
+            .agent_quota
+            .as_ref()
+            .map_or(&[][..], |quota| quota.pools.as_slice());
+        Some(crate::usage::limit_reached_text(
+            self.harness.name(),
+            &error.message,
+            exceeded,
+            pools,
+            chrono::Local::now(),
+        ))
     }
 
     pub fn answer_permission(
@@ -2782,6 +2893,7 @@ impl AgentThread {
                     self.apply_child_update(session, notification.update, cx);
                 } else if self.is_shown(session) {
                     self.note_unprompted_work(&notification.update, cx);
+                    self.note_turn_start(&notification.update);
                     self.apply_update(notification.update, cx);
                 } else {
                     log::debug!("skipping an update of session {session}, which is not shown");
@@ -2861,6 +2973,21 @@ impl AgentThread {
                 if method == schema::CLIENT_METHOD_NAMES.elicitation_complete =>
             {
                 self.complete_elicitation(&params, cx)
+            }
+            AgentEvent::Extension { method, params }
+                if method == schema::CLIENT_METHOD_NAMES.quota_status_update =>
+            {
+                match serde_json::from_value::<schema::QuotaStatusUpdateNotification>(params) {
+                    Ok(update) => self.take_agent_quota(update.pools, cx),
+                    Err(error) => log::debug!("skipping unreadable limits: {error}"),
+                }
+            }
+            AgentEvent::Extension { method, params } if method == "_auth/status_update" => {
+                let plan = crate::usage::plan_of_identity(&params);
+                if self.agent_plan != plan {
+                    self.agent_plan = plan;
+                    cx.notify();
+                }
             }
             AgentEvent::Extension { method, params } => {
                 if !self.apply_kiro_notification(&method, &params, cx) {
