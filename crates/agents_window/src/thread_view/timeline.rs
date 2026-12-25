@@ -46,6 +46,8 @@ use crate::{
 /// How far past the screen the timeline lays out rows, so scrolling a little
 /// shows rows that are ready.
 const TIMELINE_OVERDRAW: f32 = 1000.;
+/// How high the scrollbar takes a row to be that was not laid out yet.
+const ESTIMATED_ROW_HEIGHT: Pixels = px(60.);
 /// Room for the scrollbar's track, over the margin beside the rows.
 const SCROLLBAR_WIDTH: Pixels = px(14.);
 const SHORTEST_SHOWN_THOUGHT: Duration = Duration::from_secs(1);
@@ -331,7 +333,8 @@ impl Timeline {
         self.thoughts_started.clear();
         self.parsed_texts.clear();
         let count = self.thread.read(cx).shown_entries().len();
-        self.list.reset(count + 1);
+        self.list
+            .reset_with_uniform_height(count + 1, ESTIMATED_ROW_HEIGHT);
         for row in 0..count {
             self.push_key(cx);
             self.sync_row(row, cx);
@@ -1560,7 +1563,12 @@ impl ScrollableHandle for TimelineScroll {
     }
 
     fn drag_started(&self) {
-        self.list.scrollbar_drag_started();
+        // A row that came while the end was on screen may never have been laid out. Without a
+        // height it would be out of the thumb's reach.
+        self.list
+            .clone()
+            .with_uniform_item_height(ESTIMATED_ROW_HEIGHT)
+            .scrollbar_drag_started();
     }
 
     fn drag_ended(&self) {
