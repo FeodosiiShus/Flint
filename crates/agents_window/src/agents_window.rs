@@ -4723,6 +4723,7 @@ impl AgentsWindow {
             // is compared before anything else is redrawn.
             cx.observe(&thread, {
                 let mut changed_files = thread.read(cx).changed_file_count();
+                let mut has_loaded_changes = false;
                 move |this, thread, cx| {
                     if let Some(id) = this.session_of(&thread) {
                         this.sync_changed_session(id, cx);
@@ -4732,8 +4733,14 @@ impl AgentsWindow {
                     if changed_files != previous {
                         cx.notify();
                     }
-                    if changed_files > previous
-                        && !thread.read(cx).status.is_running()
+                    let status = &thread.read(cx).status;
+                    has_loaded_changes |= changed_files > previous;
+                    if matches!(status, ThreadStatus::Working { .. }) {
+                        // The end of the turn asks for all of its changes.
+                        has_loaded_changes = false;
+                    }
+                    if !status.is_running()
+                        && std::mem::take(&mut has_loaded_changes)
                         && let Some(id) = this.session_of(&thread)
                     {
                         this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
@@ -4813,10 +4820,17 @@ impl AgentsWindow {
                 .collect::<Vec<_>>();
             match checked_out(fs.as_ref(), &directory, git_binary.as_deref(), &paths).await {
                 Ok(Some(checked_out)) => {
-                    let committed = files
-                        .into_iter()
-                        .filter(|file| checked_out.committed.contains(&file.path))
-                        .collect::<Vec<_>>();
+                    let committed = cx
+                        .background_spawn(async move {
+                            files
+                                .into_iter()
+                                .filter_map(|file| match checked_out.committed.get(&file.path)? {
+                                    worktree::Committed::Whole => Some(file),
+                                    worktree::Committed::Text(text) => file.committed_in(text),
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .await;
                     if !committed.is_empty() {
                         thread
                             .update(cx, |thread, cx| thread.note_committed(committed, cx))
@@ -6060,7 +6074,7 @@ async fn local_branch(
 
 struct CheckedOut {
     branch: Option<SharedString>,
-    committed: HashSet<PathBuf>,
+    committed: HashMap<PathBuf, worktree::Committed>,
 }
 
 async fn checked_out(
@@ -6073,9 +6087,9 @@ async fn checked_out(
         return Ok(None);
     };
     let committed = if changed_paths.is_empty() {
-        HashSet::default()
+        HashMap::default()
     } else {
-        worktree::committed_paths(fs, &repository, changed_paths).await?
+        worktree::committed_files(fs, &repository, changed_paths).await?
     };
     let work_directory = fs.canonicalize(&repository.work_directory).await?;
     Ok(worktree::list_worktrees(repository.repository.as_ref())
@@ -6594,9 +6608,9 @@ pub mod bench_support;
 mod tests;
 
 #[cfg(test)]
-mod flicker_tests;
-#[cfg(test)]
 mod command_changes_tests;
+#[cfg(test)]
+mod flicker_tests;
 #[cfg(test)]
 mod saved_sessions_tests;
 #[cfg(test)]

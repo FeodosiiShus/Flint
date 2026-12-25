@@ -2066,16 +2066,19 @@ impl AgentThread {
         };
         match update {
             schema::SessionUpdate::ToolCall(mut tool_call) => {
-                if let Some(content) =
+                if let Some(mut content) =
                     kiro_call_content(&tool_call, previous(&tool_call.tool_call_id))
                 {
+                    self.fill_in_paths(&mut content);
                     tool_call.content = content;
                 }
                 schema::SessionUpdate::ToolCall(tool_call)
             }
             schema::SessionUpdate::ToolCallUpdate(update) => {
                 let restored = kiro_edit_tool_update(&update, previous(&update.tool_call_id));
-                schema::SessionUpdate::ToolCallUpdate(restored.unwrap_or(update))
+                let mut update = restored.unwrap_or(update);
+                self.fill_in_paths(update.fields.content.as_deref_mut().unwrap_or_default());
+                schema::SessionUpdate::ToolCallUpdate(update)
             }
             other => other,
         }
@@ -2119,7 +2122,8 @@ impl AgentThread {
         }
         let Some(subtask_id) = tool_subtask_id(tool_call.meta.as_ref()) else {
             let previous = self.tool(&tool_call.tool_call_id.0);
-            if let Some(content) = kiro_call_content(tool_call, previous) {
+            if let Some(mut content) = kiro_call_content(tool_call, previous) {
+                self.fill_in_paths(&mut content);
                 let mut tool_call = tool_call.clone();
                 tool_call.content = content;
                 self.apply_kiro_replayed_tool_call(tool_call);
@@ -2200,7 +2204,8 @@ impl AgentThread {
             return true;
         }
         let Some(subtask_id) = meta_id else {
-            if let Some(update) = kiro_edit_tool_update(update, self.tool(&tool_call_id)) {
+            if let Some(mut update) = kiro_edit_tool_update(update, self.tool(&tool_call_id)) {
+                self.fill_in_paths(update.fields.content.as_deref_mut().unwrap_or_default());
                 self.apply_kiro_replayed_tool_update(update, cx);
                 return true;
             }
@@ -3515,10 +3520,14 @@ fn kiro_edit_diff(title: Option<&str>, raw_input: Option<&Value>) -> Option<sche
         .and_then(Value::as_str)
         .filter(|path| !path.is_empty())?;
     if let Some(new_text) = input.get("newStr").and_then(Value::as_str) {
-        let old_text = input.get("oldStr").and_then(Value::as_str);
+        // Without an old text this would be a whole file, but it is put into one.
+        let old_text = input
+            .get("oldStr")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         return Some(
             schema::Diff::new(path.to_string(), new_text.to_string())
-                .old_text(old_text.map(str::to_string)),
+                .old_text(old_text.to_string()),
         );
     }
     let written = input
