@@ -603,3 +603,65 @@ async fn a_working_agent_is_stopped_only_after_a_question(cx: &mut TestAppContex
     cx.simulate_prompt_answer("Delete Worktree");
     wait_until_gone(&desk.repository.worktree, cx).await;
 }
+
+/// A code window with the worktree open. Its files are those of the app's fake disk.
+async fn open_in_editor(
+    desk: &Desk,
+    cx: &mut VisualTestContext,
+) -> (Entity<workspace::Workspace>, Entity<project::Project>) {
+    let app_state = desk.view.read_with(cx, |this, _| this.app_state.clone());
+    let worktree = &desk.repository.worktree;
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(worktree, json!({"a.txt": "a\n"}))
+        .await;
+    cx.update(|_, cx| workspace::init(app_state.clone(), cx));
+    let project = project::Project::test(app_state.fs.clone(), [worktree.as_path()], cx).await;
+    let window = cx.cx.add_window({
+        let project = project.clone();
+        |window, cx| MultiWorkspace::test_new(project, window, cx)
+    });
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("the code window is open");
+    cx.run_until_parked();
+    (workspace, project)
+}
+
+#[gpui::test]
+async fn unsaved_changes_in_the_editor_keep_the_worktree(cx: &mut TestAppContext) {
+    let (desk, mut cx) = Desk::new("quick fix", cx);
+    let cx = &mut cx;
+    let (_, project) = open_in_editor(&desk, cx).await;
+    let file = desk.repository.worktree.join("a.txt");
+    let buffer = project
+        .update(cx, |project, cx| project.open_local_buffer(&file, cx))
+        .await
+        .expect("the file opens");
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "unsaved ")], None, cx));
+    desk.choose_delete(cx);
+    let (_, detail) = next_prompt(cx).await;
+    assert_eq!(
+        detail,
+        format!("The editor has unsaved changes to:\n• {}", file.display())
+    );
+    assert!(desk.repository.worktree.exists());
+}
+
+#[gpui::test]
+async fn an_agent_in_a_terminal_keeps_the_worktree(cx: &mut TestAppContext) {
+    let (desk, mut cx) = Desk::new("quick fix", cx);
+    let cx = &mut cx;
+    let (workspace, _) = open_in_editor(&desk, cx).await;
+    cx.update(|_, cx| {
+        cx.update_default_global::<workspace::AgentActivity, _>(|activity, _| {
+            let agent = activity.register_workspace_session(workspace.entity_id());
+            activity.session_working(agent);
+        })
+    });
+    desk.choose_delete(cx);
+    let (_, detail) = next_prompt(cx).await;
+    assert_eq!(detail, "An agent works there in the terminal.");
+    assert!(desk.repository.worktree.exists());
+}

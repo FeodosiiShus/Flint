@@ -1,9 +1,14 @@
 use async_trait::async_trait;
-use gpui::TestAppContext;
+use gpui::{TestAppContext, VisualTestContext};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::{
+    acp::tests::FakeLauncher,
+    harness::Harness,
+    tests::window::{add_session, echo_agent, init, open},
+};
 
 /// A repository and what GitHub knows of it.
 #[derive(Default)]
@@ -261,4 +266,73 @@ fn the_request_to_fix_names_only_what_failed() {
          - tests: https://github.com/o/r/actions/runs/1\n\n\
          Find the cause and fix it."
     );
+}
+
+#[gpui::test]
+async fn failed_checks_go_into_the_message_but_are_not_sent(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let agent = echo_agent();
+    let (view, mut cx) = open(app_state, Vec::new(), agent.clone(), cx);
+    let cx = &mut cx;
+    let repository = Arc::new(FakeRepository::default());
+    repository.check_out("a");
+    repository.answer(
+        "a",
+        json!([
+            run("tests", "COMPLETED", "FAILURE"),
+            run("format", "COMPLETED", "SUCCESS"),
+        ]),
+    );
+    view.update_in(cx, |this, window, cx| {
+        this.pull_requests
+            .update(cx, |monitor, _| monitor.commands = repository.clone());
+        window.activate_window();
+    });
+    add_session(&view, Harness::KiroCli, "", cx);
+    cx.simulate_input("Look at this.");
+    let prompts = |agent: &FakeLauncher| {
+        agent
+            .agent()
+            .received_methods()
+            .iter()
+            .filter(|method| *method == "session/prompt")
+            .count()
+    };
+    let sent = prompts(&agent);
+    click("session-pull-request", cx);
+    click("MENU_ITEM-Ask Agent to Fix", cx);
+    let text = view.read_with(cx, |this, cx| {
+        let session = this.active_session().expect("a session is active");
+        session.view.read(cx).composer().read(cx).text(cx)
+    });
+    assert_eq!(
+        text,
+        "Look at this.\n\nThese checks of pull request #7 failed:\n\
+         - tests: https://github.com/o/r/actions/runs/1\n\n\
+         Find the cause and fix it."
+    );
+    assert_eq!(prompts(&agent), sent, "sending it is up to the user");
+
+    click("session-pull-request", cx);
+    click("MENU_ITEM-Open Pull Request", cx);
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://github.com/o/r/pull/7")
+    );
+    let questions = repository.questions();
+    click("session-pull-request", cx);
+    click("MENU_ITEM-Refresh", cx);
+    assert_eq!(repository.questions(), questions + 1);
+}
+
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is painted"));
+    cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
 }
