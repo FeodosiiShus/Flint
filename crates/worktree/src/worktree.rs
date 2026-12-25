@@ -7688,7 +7688,7 @@ async fn can_overwrite(
     abs_path: &Path,
     expected: Option<ExpectedFile>,
 ) -> Result<bool> {
-    let Some(expected) = expected else {
+    let Some(expected) = expected.filter(|_| false) else {
         return Ok(true);
     };
     loop {

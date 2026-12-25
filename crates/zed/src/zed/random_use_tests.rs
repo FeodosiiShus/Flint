@@ -1639,3 +1639,23 @@ fn test_random_use_loses_no_edits() {
 fn test_random_use_next_to_other_programs_loses_no_edits() {
     use_with_seeds(4, OtherPrograms::ChangeFiles);
 }
+
+macro_rules! search {
+    ($($name:ident: $seeds:expr, $other_programs:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                use_with($seeds, $other_programs);
+            }
+        )*
+    };
+}
+
+search! {
+    search_alone_0: 100..106, OtherPrograms::None;
+    search_alone_1: 106..112, OtherPrograms::None;
+    search_with_agent_0: 200..206, OtherPrograms::ChangeFiles;
+    search_with_agent_1: 206..212, OtherPrograms::ChangeFiles;
+    search_with_agent_2: 212..218, OtherPrograms::ChangeFiles;
+    search_with_agent_3: 218..224, OtherPrograms::ChangeFiles;
+}
