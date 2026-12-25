@@ -42,11 +42,10 @@ use git::repository::{GitRepository, RealGitRepository};
 use is_executable::IsExecutable;
 use rope::Rope;
 use serde::{Deserialize, Serialize};
-use smol::io::AsyncWriteExt;
 #[cfg(feature = "test-support")]
 use std::path::Component;
 use std::{
-    io::{self, Write},
+    io::{self, Seek, Write},
     path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
@@ -836,6 +835,75 @@ fn read_dir_entries(path: PathBuf) -> Result<impl Send + Iterator<Item = Result<
     }))
 }
 
+/// Writes a file in place, which keeps its permissions and the links to it.
+///
+/// Emptying the file first would lose its content when the disk is full. Instead the part that
+/// needs more space is written first, and taken back if it doesn't fit.
+fn replace_content<'a, Chunks: Iterator<Item = &'a [u8]>>(
+    path: &Path,
+    chunks: impl Fn() -> Chunks,
+) -> Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .with_context(|| format!("Failed to create file at {path:?}"))?;
+    let metadata = file.metadata()?;
+    // Pipes and devices have no length and can't seek.
+    if !metadata.is_file() {
+        return Ok(write_chunks(&mut file, chunks(), 0..u64::MAX)?);
+    }
+
+    let old_length = metadata.len();
+    let new_length = chunks().map(|chunk| chunk.len() as u64).sum::<u64>();
+    if new_length > old_length {
+        let grown = file
+            .seek(io::SeekFrom::Start(old_length))
+            .and_then(|_| write_chunks(&mut file, chunks(), old_length..new_length));
+        if let Err(error) = grown {
+            file.set_len(old_length)?;
+            let message = format!("Could not write {path:?}: {error}. The file was not changed");
+            return Err(anyhow::Error::new(error).context(message));
+        }
+        file.rewind()?;
+    }
+    if let Err(error) = write_chunks(&mut file, chunks(), 0..new_length.min(old_length)) {
+        let message = format!(
+            "Could not finish writing {path:?}: {error}. The file is now damaged, save it again"
+        );
+        return Err(anyhow::Error::new(error).context(message));
+    }
+    // Another program can have written to the file as well.
+    if file.metadata()?.len() != new_length {
+        file.set_len(new_length)?;
+    }
+    Ok(())
+}
+
+/// Writes the bytes of `chunks` whose offsets are in `range`.
+fn write_chunks<'a>(
+    file: &mut std::fs::File,
+    chunks: impl Iterator<Item = &'a [u8]>,
+    range: std::ops::Range<u64>,
+) -> io::Result<()> {
+    let mut writer = io::BufWriter::with_capacity(64 * 1024, file);
+    let mut offset = 0;
+    for chunk in chunks {
+        let length = chunk.len() as u64;
+        let start = range.start.saturating_sub(offset).min(length) as usize;
+        let end = range.end.saturating_sub(offset).min(length) as usize;
+        if start < end {
+            writer.write_all(&chunk[start..end])?;
+        }
+        offset += length;
+        if offset >= range.end {
+            break;
+        }
+    }
+    writer.flush()
+}
+
 /// Whether two existing paths lead to one file, also through links or, where the case of names
 /// doesn't matter, with another spelling.
 async fn is_same_file(first: &Path, second: &Path) -> Result<bool> {
@@ -1149,21 +1217,19 @@ impl Fs for RealFs {
     }
 
     async fn save(&self, path: &Path, text: &Rope, line_ending: LineEnding) -> Result<()> {
-        let buffer_size = text.summary().len.min(10 * 1024);
         if let Some(path) = path.parent() {
             self.create_dir(path)
                 .await
                 .with_context(|| format!("Failed to create directory at {:?}", path))?;
         }
-        let file = smol::fs::File::create(path)
-            .await
-            .with_context(|| format!("Failed to create file at {:?}", path))?;
-        let mut writer = smol::io::BufWriter::with_capacity(buffer_size, file);
-        for chunk in text::chunks_with_line_ending(text, line_ending) {
-            writer.write_all(chunk.as_bytes()).await?;
-        }
-        writer.flush().await?;
-        Ok(())
+        let path = path.to_owned();
+        let text = text.clone();
+        smol::unblock(move || {
+            replace_content(&path, || {
+                text::chunks_with_line_ending(&text, line_ending).map(str::as_bytes)
+            })
+        })
+        .await
     }
 
     async fn write(&self, path: &Path, content: &[u8]) -> Result<()> {
@@ -1176,8 +1242,7 @@ impl Fs for RealFs {
         let contents = content.to_owned();
         self.executor
             .spawn(futures::future::lazy(move |_| {
-                std::fs::write(path, contents)?;
-                Ok(())
+                replace_content(&path, || std::iter::once(contents.as_slice()))
             }))
             .await
     }
