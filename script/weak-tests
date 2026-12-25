@@ -44,6 +44,8 @@ ci_plan = ci_mutants.ci_plan
 SWITCH = re.compile(r"__weak_tests::broken\((\d+)\)")
 MAXIMUM_BUILDS = 12
 REPLACEMENTS_PER_FUNCTION = 2
+# A test that calls less than this usually expects nothing, which a broken function returns too.
+FEWEST_FUNCTIONS = 5
 # Breaking these fails almost any test, or none, without saying what the test is about.
 UNRELATED_FUNCTION = re.compile(r"(?:^|::)(?:fmt|drop|init|register|default|clone)$")
 
@@ -265,25 +267,29 @@ class Runner:
 @dataclass
 class Verdict:
     test: str
-    reached: int
-    tried: list[str]
-    noticed: str | None
+    tried: list[Switch]
+    noticed: bool
+
+    @property
+    def is_suspicious(self) -> bool:
+        functions = {switch.place for switch in self.tried}
+        return not self.noticed and len(functions) >= FEWEST_FUNCTIONS
 
 
 def judge(
     runner: Runner, test: Test, seconds: float, chosen: list[Switch], deadline: float
 ) -> Verdict | None:
-    tried: list[str] = []
+    tried: list[Switch] = []
     for switch in chosen:
         if time.monotonic() > deadline:
             return None
         passed, _ = runner.run(
             test, 10 + 5 * seconds, {"WEAK_TESTS_BROKEN": str(switch.id)}
         )
-        tried.append(f"{switch.function} -> {switch.replacement}")
+        tried.append(switch)
         if not passed:
-            return Verdict(test.name, 0, tried, tried[-1])
-    return Verdict(test.name, 0, tried, None)
+            return Verdict(test.name, tried, noticed=True)
+    return Verdict(test.name, tried, noticed=False)
 
 
 def order_of_attempts(
@@ -420,7 +426,8 @@ def examine(
         test.name for test, (passed, _, reached) in zip(tests, baseline) if passed and not reached
     ]
     judged = [verdict for verdict in verdicts if verdict]
-    unnoticed = [verdict for verdict in judged if verdict.noticed is None]
+    unnoticed = [verdict for verdict in judged if verdict.is_suspicious]
+    expect_nothing = sum(not verdict.noticed for verdict in judged) - len(unnoticed)
     probes = sum(len(verdict.tried) for verdict in judged)
     print(
         f"\n{package}: {len(tests)} tests, {len(switches)} switches, {len(judged)} judged with "
@@ -436,12 +443,14 @@ def examine(
     print(f"\nDiffer from at least {SMALLEST_GROUP - 1} others only in literals: {len(repeated)} groups")
     for path, name, size in repeated:
         print(f"  {size} like {name} in {path}")
-    print(f"\nCall no function of the crate that can be switched off: {len(unreached)}")
-    for name in unreached:
-        print(f"  {name}")
+    print(
+        f"\nNot judged: {len(unreached)} tests call no function that can be switched off, "
+        f"{expect_nothing} call only a few and pass without them"
+    )
     print(f"\nNotice nothing: {len(unnoticed)}")
     for verdict in unnoticed:
-        print(f"  {verdict.test}: {len(verdict.tried)} tried, such as {'; '.join(verdict.tried[:4])}")
+        functions = list(dict.fromkeys(switch.function for switch in verdict.tried))
+        print(f"  {verdict.test}: {len(functions)} functions, such as {', '.join(functions[:4])}")
 
 
 def main() -> None:

@@ -72,6 +72,16 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual([switch.id for switch in order], [1, 2, 0])
 
 
+class VerdictTests(unittest.TestCase):
+    def test_a_test_that_calls_only_a_few_functions_is_no_suspect(self):
+        switches = weak_tests.switches_for(
+            [mutant(f"step_{line}", value, line=line) for line in range(5) for value in ("0", "1")]
+        )
+        self.assertTrue(weak_tests.Verdict("a", switches, noticed=False).is_suspicious)
+        self.assertFalse(weak_tests.Verdict("a", switches[:8], noticed=False).is_suspicious)
+        self.assertFalse(weak_tests.Verdict("a", switches, noticed=True).is_suspicious)
+
+
 class RepeatedTests(unittest.TestCase):
     def test_tests_that_differ_only_in_literals_are_one_group(self):
         copies = "".join(

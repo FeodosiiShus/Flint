@@ -134,8 +134,7 @@ The first form takes the lines that differ from `origin/main`, the second a whol
 Green tests can still be wrong: they check something else than their name says, or a situation that never happens. To go through the tests of one crate:
 
 1. Run `script/weak-tests <crate>` (for the app: `script/weak-tests zed --bin flint`). It needs `cargo-mutants`, builds the crate a few times and runs its tests a few times more. It lists tests that
-   - pass whatever function they call is broken;
-   - call no function of the crate that it can break;
+   - pass whichever of the functions they call is broken;
    - are ignored, so nothing runs them;
    - differ from many others only in their values and can be one table.
 2. Read the tests and ask of each one:
