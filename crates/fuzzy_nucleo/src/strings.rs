@@ -479,11 +479,11 @@ mod tests {
 
     #[gpui::test]
     async fn test_utf8_positions(executor: BackgroundExecutor) {
-        let cs = candidates(&["café"]);
+        let cs = candidates(&["éclair"]);
         let cancel = AtomicBool::new(false);
         let results = match_strings_async(
             &cs,
-            "caf",
+            "cla",
             Case::Ignore,
             LengthPenalty::Off,
             10,
@@ -493,7 +493,7 @@ mod tests {
         .await;
         assert_eq!(results.len(), 1);
         let m = &results[0];
-        assert_eq!(m.positions, vec![0, 1, 2]);
+        assert_eq!(m.positions, vec![2, 3, 4]);
         for &pos in &m.positions {
             assert!(m.string.is_char_boundary(pos));
         }
@@ -526,12 +526,15 @@ mod tests {
             executor,
         )
         .await;
-        assert!(smart.iter().any(|m| m.string == "FooBar"));
-        let foobar_score = smart.iter().find(|m| m.string == "FooBar").map(|m| m.score);
-        let lower_score = smart.iter().find(|m| m.string == "foobar").map(|m| m.score);
-        if let (Some(exact), Some(lower)) = (foobar_score, lower_score) {
-            assert!(exact >= lower);
-        }
+        let score = |string: &str| {
+            smart
+                .iter()
+                .find(|string_match| string_match.string == string)
+                .map(|string_match| string_match.score)
+                .expect("the case of the query must not exclude a candidate")
+        };
+        assert!(score("FooBar") > score("foobar"));
+        assert!(score("FooBar") > score("FOOBAR"));
     }
 
     #[gpui::test]
@@ -567,8 +570,8 @@ mod tests {
             .map(|m| m.score)
             .expect("mismatch-case candidate should match");
         assert!(
-            exact >= mismatch,
-            "exact-case score ({exact}) should be >= mismatch-case score ({mismatch})"
+            exact > mismatch,
+            "exact-case score ({exact}) should be > mismatch-case score ({mismatch})"
         );
     }
 
