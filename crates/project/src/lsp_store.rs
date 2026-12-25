@@ -481,11 +481,12 @@ impl LocalLspStore {
     }
 
     /// A server that another folder of the project window started and that can serve this
-    /// folder too, so the window runs one ESLint, one tsgo, one Biome for all its folders the
-    /// way IntelliJ runs one per project: the folder becomes one more workspace folder of it.
+    /// folder too, so the window runs one tsgo or one Biome for all its folders the way IntelliJ
+    /// runs one per project: the folder becomes one more workspace folder of it.
     ///
-    /// Folders whose server settings or toolchain differ keep a server of their own, and so
-    /// does a folder that is not trusted yet, whose server must wait for the trust prompt.
+    /// Folders whose server settings, toolchain or installation differ keep a server of their
+    /// own, and so does a folder that is not trusted yet, whose server must wait for the trust
+    /// prompt. ESLint's installation names its folder, so it is never shared.
     fn shareable_language_server(
         &self,
         key: &LanguageServerSeed,
