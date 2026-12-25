@@ -6596,6 +6596,8 @@ mod tests;
 #[cfg(test)]
 mod flicker_tests;
 #[cfg(test)]
+mod command_changes_tests;
+#[cfg(test)]
 mod saved_sessions_tests;
 #[cfg(test)]
 mod window_swap_tests;
