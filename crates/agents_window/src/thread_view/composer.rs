@@ -975,8 +975,17 @@ impl ComposerArea {
             );
         }
         if thread.features.quota == Some(true) {
-            let quota = thread.agent_quota.as_ref()?;
-            return Some(usage::agent_usage(&quota.pools));
+            if thread.agent_quota.is_none() && thread.agent_plan.is_none() {
+                return None;
+            }
+            let pools = thread
+                .agent_quota
+                .as_ref()
+                .map_or(&[][..], |quota| quota.pools.as_slice());
+            return Some(UsageReport {
+                plan: thread.agent_plan.clone(),
+                ..usage::agent_usage(pools)
+            });
         }
         match self.usage.read(cx).state(thread.harness) {
             UsageState::Ready(report) | UsageState::Stale { report, .. } => Some(report.clone()),

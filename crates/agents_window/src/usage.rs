@@ -813,7 +813,9 @@ pub fn agent_usage(pools: &[schema::QuotaPool]) -> UsageReport {
             .iter()
             .flat_map(|pool| pool.meters.iter().map(move |meter| (pool, meter)))
     };
+    let is_extra_usage = |pool: &schema::QuotaPool| pool.pool_id.0.as_ref() == "extra_usage";
     let windows = meters()
+        .filter(|(pool, _)| !is_extra_usage(pool))
         .filter_map(|(pool, meter)| {
             let used_percent = meter.used_percent.or_else(|| {
                 let limit = meter.limit.filter(|limit| *limit > 0.)?;
@@ -826,7 +828,14 @@ pub fn agent_usage(pools: &[schema::QuotaPool]) -> UsageReport {
             })
         })
         .collect();
-    let credits = meters().find_map(|(_, meter)| {
+    let credits = meters().find_map(|(pool, meter)| {
+        if is_extra_usage(pool) {
+            let (used, currency) = (meter.used?, meter.unit.as_deref()?);
+            return Some(match meter.limit {
+                Some(limit) => format!("Extra usage {used:.2} of {limit:.2} {currency}").into(),
+                None => format!("Extra usage {used:.2} {currency}").into(),
+            });
+        }
         let remaining = meter.remaining.filter(|remaining| *remaining > 0.)?;
         (meter.unit.as_deref() == Some("credits"))
             .then(|| format!("{remaining:.0} credits left").into())
@@ -836,6 +845,26 @@ pub fn agent_usage(pools: &[schema::QuotaPool]) -> UsageReport {
         windows: keep_most_used(windows),
         credits,
     }
+}
+
+/// The plan in the identity that the adapters of Claude Code and Codex push
+/// with `_auth/status_update`. The rest of it, such as the email address, is
+/// not kept.
+pub fn plan_of_identity(params: &Value) -> Option<SharedString> {
+    let identity = params.get("authStatus")?;
+    if identity.get("kind").and_then(Value::as_str) != Some("account") {
+        return None;
+    }
+    let plan = identity.pointer("/account/plan")?.as_str()?.trim();
+    // Claude Code says "max", "Claude Ultra", or only "Claude subscription".
+    let name = plan
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("claude "))
+        .map_or(plan, |prefix| plan[prefix.len()..].trim_start());
+    let says_nothing = ["", "unknown", "subscription"]
+        .iter()
+        .any(|word| name.eq_ignore_ascii_case(word));
+    (!says_nothing).then(|| capitalize(name).into())
 }
 
 /// Names a meter by its window, like the numbers read with a sign-in, and by

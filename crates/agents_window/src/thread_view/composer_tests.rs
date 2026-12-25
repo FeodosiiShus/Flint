@@ -1845,9 +1845,8 @@ async fn footer_says_that_plan_usage_could_not_be_read(cx: &mut TestAppContext) 
 async fn footer_shows_the_limits_the_agent_tells(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let answers = Arc::new(parking_lot::Mutex::new(vec![
-        Some(json!({"pools": []})),
-        Some(json!({"pools": crate::usage::tests::claude_pools()})),
-        None,
+        json!({"pools": crate::usage::tests::claude_pools()}),
+        json!({"pools": []}),
     ]));
     let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
         let id = &message["id"];
@@ -1858,7 +1857,7 @@ async fn footer_shows_the_limits_the_agent_tells(cx: &mut TestAppContext) {
             ),
             Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
             Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
-            Some("quota/status") => match answers.lock().remove(0) {
+            Some("quota/status") => match answers.lock().pop() {
                 Some(answer) => agent.respond(id, answer),
                 None => agent.fail(id, "try again"),
             },
@@ -1892,7 +1891,19 @@ async fn footer_shows_the_limits_the_agent_tells(cx: &mut TestAppContext) {
     assert!(!has_bounds(cx, "footer-no-usage"));
     assert!(!has_bounds(cx, "footer-usage-stale"));
 
+    launcher
+        .agent()
+        .send(json!({"jsonrpc": "2.0", "method": "_auth/status_update",
+        "params": {"authStatus": {"kind": "account", "label": "Claude Max",
+            "account": {"plan": "max"}}}}));
     send(cx);
+    assert_bounds(cx, "footer-plan");
+    assert_bounds(cx, "footer-quota");
+    assert!(!has_bounds(cx, "footer-usage-stale"));
+
+    cx.executor().advance_clock(Duration::from_secs(600));
+    cx.run_until_parked();
+    draw(cx);
     assert_bounds(cx, "footer-quota");
     assert_bounds(cx, "footer-usage-stale");
 }

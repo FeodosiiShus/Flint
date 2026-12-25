@@ -4807,8 +4807,44 @@ async fn limits_an_agent_cannot_tell_keep_the_last_numbers(cx: &mut TestAppConte
     assert_eq!(requests(&launcher, "quota/status").len(), 2);
     thread.read_with(cx, |thread, _| {
         assert_eq!(footer_limits(thread).map(|limits| limits.len()), Some(2));
+        assert!(
+            !thread.agent_quota.as_ref().unwrap().is_stale,
+            "one failure does not make the numbers old"
+        );
+    });
+
+    cx.executor().advance_clock(QUOTA_REFRESH_INTERVAL);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.agent_quota.as_ref().unwrap().is_stale);
+    });
+    for _ in 0..2 {
+        cx.executor().advance_clock(QUOTA_REFRESH_INTERVAL);
+        cx.run_until_parked();
+    }
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(footer_limits(thread).map(|limits| limits.len()), Some(2));
         assert!(thread.agent_quota.as_ref().unwrap().is_stale);
     });
+}
+
+#[gpui::test]
+async fn the_plan_follows_the_sign_in_of_the_agent(cx: &mut TestAppContext) {
+    let launcher = quota_agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let sign_in = |identity: Value, cx: &mut TestAppContext| {
+        launcher
+            .agent()
+            .send(json!({"jsonrpc": "2.0", "method": "_auth/status_update",
+            "params": {"authStatus": identity}}));
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| thread.agent_plan.clone())
+    };
+    let max = json!({"kind": "account", "label": "Claude Max", "account": {"plan": "max"}});
+    assert_eq!(sign_in(max, cx).as_deref(), Some("Max"));
+    let signed_out = json!({"kind": "none", "label": "Not logged in"});
+    assert_eq!(sign_in(signed_out, cx), None);
 }
 
 #[gpui::test]

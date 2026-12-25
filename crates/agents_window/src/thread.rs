@@ -948,7 +948,7 @@ fn client_meta_for(
 pub struct AgentQuota {
     /// Empty when the agent was asked and has no numbers.
     pub pools: Vec<schema::QuotaPool>,
-    /// The agent could not tell newer numbers when it was asked last.
+    /// The agent has not told newer numbers for [`QUOTA_STALE_AFTER`].
     pub is_stale: bool,
 }
 
@@ -1073,6 +1073,8 @@ const PROBE_CLEANUP_TIME: Duration = Duration::from_secs(2);
 pub const UNTITLED: &str = "New session";
 /// How often omp's subscription numbers are fetched while nothing happens.
 const QUOTA_REFRESH_INTERVAL: Duration = Duration::from_secs(120);
+/// One failed refresh says little, so the numbers are called old only later.
+const QUOTA_STALE_AFTER: Duration = Duration::from_secs(300);
 const OMP_USAGE_METHOD: &str = "_omp/usage";
 /// The steering extension Claude Code, Codex and omp advertise in their
 /// `initialize` `_meta`: a message sent during a turn joins that turn.
@@ -1164,6 +1166,9 @@ pub struct AgentThread {
     /// The limits an agent with the `quota` capability reports. `None` until it
     /// answered.
     pub agent_quota: Option<AgentQuota>,
+    agent_quota_told_at: Option<Instant>,
+    /// The plan of the account, as the agent reports it.
+    pub agent_plan: Option<SharedString>,
     has_agent_title: bool,
     quota_unsupported: bool,
     /// The prompt the agent works on.
@@ -1353,6 +1358,8 @@ impl AgentThread {
             last_turn: None,
             quota_reports: None,
             agent_quota: None,
+            agent_quota_told_at: None,
+            agent_plan: None,
             has_agent_title,
             quota_unsupported: false,
             turn: None,
@@ -2096,24 +2103,33 @@ impl AgentThread {
         );
         self._quota_fetch = cx.spawn(async move |this, cx| {
             let response = response.await;
-            this.update(cx, |this, cx| {
-                let quota = match response {
-                    Ok(response) => AgentQuota {
-                        pools: response.pools,
-                        is_stale: false,
-                    },
-                    Err(error) => {
-                        log::info!("the agent did not report its limits: {error:#}");
-                        AgentQuota {
-                            is_stale: true,
-                            ..this.agent_quota.clone().unwrap_or_default()
-                        }
-                    }
-                };
-                this.set_agent_quota(quota, cx);
+            this.update(cx, |this, cx| match response {
+                Ok(response) => this.take_agent_quota(response.pools, cx),
+                Err(error) => {
+                    log::info!("the agent did not report its limits: {error:#}");
+                    let now = cx.background_executor().now();
+                    let quota = AgentQuota {
+                        is_stale: this
+                            .agent_quota_told_at
+                            .is_some_and(|told_at| now - told_at >= QUOTA_STALE_AFTER),
+                        ..this.agent_quota.clone().unwrap_or_default()
+                    };
+                    this.set_agent_quota(quota, cx);
+                }
             })
             .ok();
         });
+    }
+
+    fn take_agent_quota(&mut self, pools: Vec<schema::QuotaPool>, cx: &mut Context<Self>) {
+        self.agent_quota_told_at = Some(cx.background_executor().now());
+        self.set_agent_quota(
+            AgentQuota {
+                pools,
+                is_stale: false,
+            },
+            cx,
+        );
     }
 
     /// Agents repeat the same numbers, and the footer is only drawn again for
@@ -2671,14 +2687,15 @@ impl AgentThread {
                 if method == schema::CLIENT_METHOD_NAMES.quota_status_update =>
             {
                 match serde_json::from_value::<schema::QuotaStatusUpdateNotification>(params) {
-                    Ok(update) => self.set_agent_quota(
-                        AgentQuota {
-                            pools: update.pools,
-                            is_stale: false,
-                        },
-                        cx,
-                    ),
+                    Ok(update) => self.take_agent_quota(update.pools, cx),
                     Err(error) => log::debug!("skipping unreadable limits: {error}"),
+                }
+            }
+            AgentEvent::Extension { method, params } if method == "_auth/status_update" => {
+                let plan = crate::usage::plan_of_identity(&params);
+                if self.agent_plan != plan {
+                    self.agent_plan = plan;
+                    cx.notify();
                 }
             }
             AgentEvent::Extension { method, params } => {

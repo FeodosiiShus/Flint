@@ -2593,6 +2593,36 @@ fn limits_an_agent_reports_read_like_those_of_its_sign_in() {
     );
     assert_eq!(report.credits.as_deref(), Some("42 credits left"));
     assert_eq!(agent_usage(&[]), UsageReport::default());
+
+    let report = agent_usage(&pools(json!([
+        {"poolId": "extra_usage", "label": "Extra usage", "state": "available", "meters": [
+            {"meterId": "monthly_cap", "label": "Monthly spend limit", "usedPercent": 24.8,
+                "used": 12.4, "limit": 50, "unit": "USD"}]},
+    ])));
+    assert!(report.windows.is_empty());
+    assert_eq!(
+        report.credits.as_deref(),
+        Some("Extra usage 12.40 of 50.00 USD")
+    );
+}
+
+#[test]
+fn the_plan_comes_from_the_identity_an_agent_pushes() {
+    let plan = |kind: &str, plan: &str| {
+        plan_of_identity(&json!({"authStatus": {"kind": kind, "label": "A label",
+            "account": {"plan": plan, "email": "someone@example.com"}}}))
+    };
+    assert_eq!(plan("account", "max").as_deref(), Some("Max"));
+    assert_eq!(plan("account", "Claude Ultra").as_deref(), Some("Ultra"));
+    assert_eq!(plan("account", "plus").as_deref(), Some("Plus"));
+    assert_eq!(plan("account", "Claude subscription"), None);
+    assert_eq!(plan("account", "unknown"), None);
+    assert_eq!(plan("api_key", "max"), None);
+    // What codex-acp 2.18.0 sends without a login.
+    assert_eq!(
+        plan_of_identity(&json!({"authStatus": {"kind": "none", "label": "Not logged in"}})),
+        None
+    );
 }
 
 #[test]
