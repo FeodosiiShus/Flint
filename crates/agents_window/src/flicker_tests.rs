@@ -716,6 +716,56 @@ fn a_stored_session_opens_without_an_empty_page() {
 }
 
 #[test]
+fn the_buttons_of_a_session_stay_while_a_stored_one_opens() {
+    run(SEEDS, async |cx| {
+        let loads = Arc::default();
+        let (mut window, id) = with_stored_session(&loads, cx).await;
+        let recording = record(&mut window.cx, LONG_QUIET, |cx| click(cx, &row(id)));
+        for button in [
+            "toggle-review",
+            "browse-session-files",
+            "open-session-folder",
+            "CLOSE_BUTTON-close-session",
+        ] {
+            let is_shown = recording
+                .0
+                .iter()
+                .map(|frame| frame.place(button).is_some())
+                .collect::<Vec<_>>();
+            assert!(
+                !is_shown.contains(&false),
+                "frames with {button}: {is_shown:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn stepping_to_a_stored_session_shows_no_empty_page() {
+    run(SEEDS, async |cx| {
+        let loads = Arc::default();
+        let (mut window, id) = with_stored_session(&loads, cx).await;
+        let recording = record(&mut window.cx, LONG_QUIET, |cx| press(cx, "cmd-}"));
+        assert_eq!(window.active(), Some(id));
+        let is_blank = recording
+            .0
+            .iter()
+            .map(|frame| frame.text_in("agents-window-content").is_empty())
+            .collect::<Vec<_>>();
+        assert!(
+            !is_blank.contains(&true),
+            "frames without a session: {is_blank:?}"
+        );
+        let last = recording.0.last().expect("a frame");
+        assert!(
+            last.text_in("agents-window-content")
+                .contains("Thecachewasstale."),
+            "the session the user rests on is read"
+        );
+    });
+}
+
+#[test]
 fn the_loaded_conversation_takes_the_place_of_the_stored_one_unseen() {
     run(SEEDS, async |cx| {
         let loads = Arc::default();

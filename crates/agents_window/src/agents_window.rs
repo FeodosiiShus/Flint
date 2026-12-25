@@ -2131,28 +2131,61 @@ impl AgentsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let previous = self.active_session;
+        let previous = self.content_on_screen();
         self.visit_session(id, window, cx);
         if let Some(id) = id {
             self.load_session(id, window, cx);
-            self.hold_content_of(previous, cx);
+            self.hold_content_of(previous, CONTENT_HOLD, cx);
         }
     }
 
-    /// Keeps `previous` on screen while the shown session is read.
-    fn hold_content_of(&mut self, previous: Option<ThreadId>, cx: &mut Context<Self>) {
+    /// The session whose conversation is on screen, `Some(None)` for the start page. It is not the
+    /// active one while that is read.
+    fn content_on_screen(&self) -> Option<Option<ThreadId>> {
+        let shown = match self.content_held() {
+            Some(held) => held.session,
+            None => self.active_session,
+        };
+        match shown {
+            Some(id) => self.session(id).map(|session| Some(session.id)),
+            None => Some(None),
+        }
+    }
+
+    fn content_held(&self) -> Option<&HeldContent> {
+        let has_problem = self
+            .session_load
+            .as_ref()
+            .is_some_and(|load| load.problem.is_some());
+        self.held_content.as_ref().filter(|_| !has_problem)
+    }
+
+    /// The session whose conversation is drawn.
+    fn content_session(&self) -> Option<&AgentSession> {
+        self.content_on_screen()
+            .flatten()
+            .and_then(|id| self.session(id))
+    }
+
+    /// Keeps `previous`, which was on screen, there while the shown session is read, but not for
+    /// longer than `duration`.
+    fn hold_content_of(
+        &mut self,
+        previous: Option<Option<ThreadId>>,
+        duration: Duration,
+        cx: &mut Context<Self>,
+    ) {
         let is_read = self
             .session_load
             .as_ref()
             .is_some_and(|load| load.problem.is_none() && !load.waits_for_harness);
-        let was_drawn = previous.is_none_or(|previous| self.session(previous).is_some());
-        if !is_read || !was_drawn {
+        let Some(previous) = previous.filter(|_| is_read) else {
             return;
-        }
+        };
         self.held_content = Some(HeldContent {
             session: previous,
             _release: cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(CONTENT_HOLD).await;
+                cx.background_executor().timer(duration).await;
                 this.update(cx, |this, cx| {
                     this.held_content = None;
                     cx.notify();
@@ -2440,6 +2473,7 @@ impl AgentsWindow {
         let Some(id) = order.get(next).copied() else {
             return;
         };
+        let previous = self.content_on_screen();
         self.visit_session(Some(id), window, cx);
         if self.session(id).is_none() {
             // Held down, the key passes many sessions, and their agents need not start.
@@ -2454,6 +2488,7 @@ impl AgentsWindow {
                 problem: None,
                 _task: task,
             });
+            self.hold_content_of(previous, STEP_LOAD_DELAY + CONTENT_HOLD, cx);
         }
     }
 
@@ -4046,11 +4081,20 @@ impl AgentsWindow {
 
     fn render_session_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.active_session?;
-        let Some(session) = self.active_session() else {
+        let has_problem = self
+            .session_load
+            .as_ref()
+            .is_some_and(|load| load.problem.is_some());
+        if self.active_session().is_none() && has_problem {
             return Some(Self::render_close_session_button(cx).into_any_element());
-        };
-        let changed_files = session.thread.read(cx).changed_file_count();
-        let review_open = session.view.read(cx).review_open;
+        }
+        // While a session is read, the buttons stay as they are and go with the conversation that
+        // is still on screen.
+        let session = self.content_session();
+        let view = session.map(|session| session.view.downgrade());
+        let changed_files =
+            session.map_or(0, |session| session.thread.read(cx).changed_file_count());
+        let review_open = session.is_some_and(|session| session.view.read(cx).review_open);
         let review_label = if changed_files == 0 {
             "Review".to_string()
         } else {
@@ -4072,8 +4116,9 @@ impl AgentsWindow {
                             .start_icon(Icon::new(IconName::FileDiff).size(IconSize::Small))
                             .tooltip(Tooltip::for_action_title("Review Changes", &ToggleReview))
                             .on_click({
-                                let view = session.view.downgrade();
+                                let view = view.clone();
                                 move |_, window, cx| {
+                                    let Some(view) = &view else { return };
                                     view.update(cx, |view, cx| {
                                         view.toggle_review(&ToggleReview, window, cx)
                                     })
@@ -4089,12 +4134,10 @@ impl AgentsWindow {
                             IconButton::new("browse-session-files", IconName::FolderOpen)
                                 .icon_size(IconSize::Small)
                                 .tooltip(Tooltip::text("Browse Files"))
-                                .on_click({
-                                    let view = session.view.downgrade();
-                                    move |_, window, cx| {
-                                        view.update(cx, |view, cx| view.browse_files(window, cx))
-                                            .ok();
-                                    }
+                                .on_click(move |_, window, cx| {
+                                    let Some(view) = &view else { return };
+                                    view.update(cx, |view, cx| view.browse_files(window, cx))
+                                        .ok();
                                 }),
                         ),
                 )
@@ -4761,16 +4804,7 @@ async fn resolve_checkout(
 impl AgentsWindow {
     /// The active session, or the page that starts one.
     fn render_content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let has_problem = self
-            .session_load
-            .as_ref()
-            .is_some_and(|load| load.problem.is_some());
-        let held = self.held_content.as_ref().filter(|_| !has_problem);
-        let shown = match held {
-            Some(held) => held.session.and_then(|id| self.session(id)),
-            None => self.active_session(),
-        };
-        if let Some(session) = shown {
+        if let Some(session) = self.content_session() {
             session
                 .view
                 .read(cx)
@@ -4785,8 +4819,7 @@ impl AgentsWindow {
         let is_stored = self
             .active_session
             .is_some_and(|id| self.store.read(cx).entry(id).is_some());
-        let holds_start_page = held.is_some_and(|held| held.session.is_none());
-        if is_stored && !holds_start_page {
+        if is_stored && self.content_on_screen().is_none() {
             let page = self.render_unloaded_session(cx).into_any_element();
             return ui::island(page, cx).into_any_element();
         }
