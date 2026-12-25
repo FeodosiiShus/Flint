@@ -2175,7 +2175,11 @@ async fn revealing_a_file_that_is_gone_says_so(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn going_back_to_a_session_shows_its_files_as_they_are_now(cx: &mut TestAppContext) {
     let mut window = crate::sidebar::tests::TestWindow::new(cx);
-    let fs = window.app_state.fs.clone();
+    let app_state = window.app_state.clone();
+    let fs = app_state.fs.clone();
+    window
+        .cx
+        .update(|_, cx| AppState::set_global(app_state, cx));
     fs.as_fake()
         .insert_tree(ROOT, json!({"a.rs": "", "docs": {}}))
         .await;
