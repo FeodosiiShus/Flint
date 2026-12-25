@@ -2,10 +2,7 @@
 
 use gpui::{App, Context, Window};
 
-use super::{
-    attachments::{numbered_images, without_markers},
-    composer::{ComposerArea, ComposerDraft},
-};
+use super::composer::{ComposerArea, ComposerDraft};
 use crate::thread::{AgentThread, ThreadEntry, message_queue::UserMessage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,7 +115,7 @@ fn earlier_prompts(thread: &AgentThread) -> Vec<String> {
                     .map(<[_]>::to_vec)
                     .unwrap_or_default(),
             };
-            let text = without_markers(text, &numbered_images(&message));
+            let text = ComposerDraft::from(message).text_without_images();
             let text = text.trim();
             (!text.is_empty()).then(|| text.to_string())
         })

@@ -4,7 +4,7 @@ use std::{collections::VecDeque, sync::Arc};
 
 use gpui::{Context, Image, SharedString};
 
-use super::{AgentThread, ThreadEntry};
+use super::{AgentThread, ThreadEntry, ThreadStatus, activity::Loading};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct QueuedMessageId(pub(crate) usize);
@@ -28,6 +28,8 @@ pub struct MessageQueue {
     /// Set by Stop and by a turn that failed: the messages stay until the user
     /// sends one.
     is_paused: bool,
+    /// Paused only because the agent is gone, so the messages go on with the next one.
+    waits_for_agent: bool,
     /// A message the user is changing, which must not go out half done.
     edited: Option<QueuedMessageId>,
     next_id: usize,
@@ -118,11 +120,22 @@ impl MessageQueue {
     pub(super) fn pause(&mut self) {
         self.has_changed |= !self.is_paused && !self.is_empty();
         self.is_paused = true;
+        self.waits_for_agent = false;
+    }
+
+    /// Holds the messages until another agent takes them over. The ones that wait for the user
+    /// already go on doing so.
+    pub(super) fn pause_for_agent(&mut self) {
+        if !self.is_paused {
+            self.pause();
+            self.waits_for_agent = true;
+        }
     }
 
     pub(super) fn resume(&mut self) {
         self.has_changed |= self.is_paused && !self.is_empty();
         self.is_paused = false;
+        self.waits_for_agent = false;
     }
 
     /// Puts the messages of `earlier`, which waited longer, before these.
@@ -133,6 +146,7 @@ impl MessageQueue {
         }
         if self.is_empty() {
             self.is_paused = earlier.is_paused;
+            self.waits_for_agent = earlier.waits_for_agent;
         }
         for queued in &mut earlier.messages {
             queued.id = QueuedMessageId(self.next_id);
@@ -150,10 +164,18 @@ impl MessageQueue {
         MessageQueue {
             messages: std::mem::take(&mut self.messages),
             is_paused: self.is_paused,
+            waits_for_agent: self.waits_for_agent,
             edited: None,
             next_id: self.next_id,
             has_changed: false,
         }
+    }
+
+    pub(super) fn into_messages(self) -> Vec<UserMessage> {
+        self.messages
+            .into_iter()
+            .map(|queued| queued.message)
+            .collect()
     }
 
     pub(super) fn take_change(&mut self) -> bool {
@@ -249,6 +271,15 @@ impl AgentThread {
         self.publish(cx);
     }
 
+    /// Keeps a change that is not finished, for a thread that replaces this one. The messages wait
+    /// for the user then.
+    pub fn suspend_queued_edit(&mut self, changed: UserMessage, cx: &mut Context<Self>) {
+        if self.queue.edited.is_some() {
+            self.queue.pause();
+            self.finish_queued_edit(Some(changed), cx);
+        }
+    }
+
     /// Sends a message before all others: it joins the running turn when the
     /// agent supports that, and ends the turn to start one of its own when it
     /// does not.
@@ -291,9 +322,13 @@ impl AgentThread {
         queue
     }
 
+    /// Goes on with the messages of a thread this one replaces, unless they waited for the user.
     pub fn inherit_queue(&mut self, queue: MessageQueue, cx: &mut Context<Self>) {
+        let goes_on = queue.waits_for_agent;
         self.queue.put_back(queue);
-        self.queue.resume();
+        if goes_on {
+            self.queue.resume();
+        }
         self.run_waiting_work(cx);
         self.publish(cx);
     }
@@ -307,21 +342,35 @@ impl AgentThread {
         cx.notify();
     }
 
-    /// The message that waits for the user to sign in, or for the agent that
-    /// starts again after that.
-    pub fn message_awaiting_sign_in(&self) -> Option<&UserMessage> {
-        let restarts = self.harness == crate::harness::Harness::Omp
-            && self.status == super::ThreadStatus::Starting;
-        if !self.needs_sign_in() && !restarts {
-            return None;
+    /// What the user wrote and no agent took, apart from the messages in the queue: what waits for
+    /// a session to open or for a sign-in, what a dead agent left without an answer, and what
+    /// waits in the session before the one being opened.
+    pub fn untaken_messages(&self) -> Vec<UserMessage> {
+        let mut messages = match (&self.opening_prompt, &self.status) {
+            (Some(message), _) => vec![message.clone()],
+            (None, ThreadStatus::Failed(_) | ThreadStatus::Closed(_)) => self.unanswered_messages(),
+            (
+                None,
+                ThreadStatus::Starting
+                | ThreadStatus::Idle
+                | ThreadStatus::Working { .. }
+                | ThreadStatus::NeedsApproval,
+            ) => Vec::new(),
+        };
+        if let Some(Loading::Switch(previous) | Loading::Reload(previous)) = &self.loading {
+            messages.extend(previous.opening_prompt.clone());
+            messages.extend(previous.queue.iter().map(|queued| queued.message.clone()));
         }
-        self.opening_prompt
-            .as_ref()
-            .or_else(|| self.queue.iter().next().map(|queued| &queued.message))
+        messages
     }
 
-    pub fn unanswered_messages(&self) -> Vec<UserMessage> {
-        let answered = self.entries.iter().any(|entry| {
+    /// Takes the messages that waited in the session this thread left for another one.
+    pub fn take_left_messages(&mut self) -> Vec<UserMessage> {
+        std::mem::take(&mut self.left_messages)
+    }
+
+    fn last_answer(&self) -> Option<usize> {
+        self.entries.iter().rposition(|entry| {
             matches!(
                 entry,
                 ThreadEntry::Assistant { .. }
@@ -330,13 +379,25 @@ impl AgentThread {
                     | ThreadEntry::Subagent(_)
                     | ThreadEntry::TurnEnd(_)
             )
-        });
-        if answered {
-            return Vec::new();
-        }
+        })
+    }
+
+    pub fn has_answers(&self) -> bool {
+        self.last_answer().is_some()
+    }
+
+    /// The messages the agent gave no answer to. In a conversation that has answers these are only
+    /// the ones it died over: how the earlier turns ended was up to the agent or the user.
+    pub fn unanswered_messages(&self) -> Vec<UserMessage> {
+        let first = match (self.last_answer(), self.cut_off_at) {
+            (None, _) => 0,
+            (Some(_), None) => return Vec::new(),
+            (Some(answer), Some(cut_off)) => cut_off.max(answer + 1),
+        };
         self.entries
             .iter()
             .enumerate()
+            .skip(first)
             .filter_map(|(index, entry)| match entry {
                 ThreadEntry::User { text } => Some(UserMessage {
                     text: text.clone(),

@@ -9,9 +9,9 @@ use theme::ActiveTheme as _;
 use ui::{GLASS_RADIUS_SMALL, Tooltip, prelude::*};
 
 use super::{
-    attachments::{PastedImage, attached_images_strip, drain_marked_images, numbered_images},
+    attachments::{PastedImage, attached_images_strip, images_still_marked},
     child_session_view::{ListedSubagent, SubagentState, listed_subagents},
-    composer::{ComposerArea, ComposerEvent},
+    composer::{ComposerArea, ComposerDraft, ComposerEvent},
     format::{KnownCounts, files_changed_label, line_counts, relative_path, total_counts_if_known},
     named,
 };
@@ -606,9 +606,10 @@ impl ComposerArea {
         else {
             return;
         };
+        let draft = ComposerDraft::from(message);
         let editor = cx.new(|cx| {
             let mut editor = Editor::auto_height(1, 6, window, cx);
-            editor.set_text(message.text.clone(), window, cx);
+            editor.set_text(draft.text, window, cx);
             editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
             editor
         });
@@ -620,25 +621,38 @@ impl ComposerArea {
             }
         });
         self.queued_edit = Some((editor, subscription));
-        self.queued_edit_images = numbered_images(&message);
+        self.queued_edit_images = draft.images;
         cx.notify();
     }
 
+    /// The waiting message that is being changed, as it is in the open box.
+    pub(super) fn changed_message(&self, cx: &App) -> Option<UserMessage> {
+        let (editor, _) = self.queued_edit.as_ref()?;
+        let text = editor.read(cx).text(cx);
+        Some(UserMessage {
+            images: images_still_marked(self.queued_edit_images.clone(), &text),
+            text: text.into(),
+        })
+    }
+
     fn save_queued_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((editor, _)) = self.queued_edit.take() {
-            let text = editor.read(cx).text(cx);
-            let images = drain_marked_images(&mut self.queued_edit_images, &text);
-            let changed = UserMessage {
-                text: text.into(),
-                images,
-            };
+        if let Some(changed) = self.changed_message(cx) {
+            self.queued_edit = None;
             self.finish_queued_edit(Some(changed), window, cx);
+        }
+    }
+
+    /// Keeps the text of an open box in its message, as the box goes with this view.
+    pub(crate) fn suspend_queued_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(changed) = self.changed_message(cx) {
+            self.queued_edit = None;
+            self.thread
+                .update(cx, |thread, cx| thread.suspend_queued_edit(changed, cx));
         }
     }
 
     fn cancel_queued_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.queued_edit = None;
-        self.queued_edit_images.clear();
         self.finish_queued_edit(None, window, cx);
     }
 

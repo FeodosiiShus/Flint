@@ -1160,6 +1160,16 @@ impl AgentThread {
             Some(Loading::First | Loading::Fork) | None => {}
         }
         self.loading_id += 1;
+        let was_working = self.turn.as_ref().is_some_and(|turn| !turn.is_stopping());
+        self.cut_off_at = if was_working {
+            self.sent_messages.first().and_then(|sent| sent.entry)
+        } else if self.opening_prompt.is_some() {
+            self.entries
+                .iter()
+                .rposition(|entry| matches!(entry, ThreadEntry::User { .. }))
+        } else {
+            None
+        };
         if let Some(turn) = self.turn.take() {
             turn.generation.finish(None, &mut self.entries);
         }
@@ -1179,7 +1189,7 @@ impl AgentThread {
             self.note_elicitation_update(&elicitation);
         }
         self.opening_prompt = None;
-        self.queue.pause();
+        self.queue.pause_for_agent();
         self.pending_images.clear();
         self.omp.extension.deferred.clear();
         self.omp.extension.tree_loading = false;
@@ -1262,11 +1272,17 @@ impl AgentThread {
                     {
                         self.close_session(id, cx);
                     }
+                    let mut waiting = previous.queue;
+                    if let Some(message) = previous.opening_prompt {
+                        waiting.push_front(message);
+                    }
                     // What waited goes along to a cleared conversation, but not into
                     // another one.
-                    if self.session_is_new && !previous.queue.is_empty() {
+                    if !self.session_is_new {
+                        self.left_messages = waiting.into_messages();
+                    } else if !waiting.is_empty() {
                         let user_goes_on = !self.queue.is_empty();
-                        self.queue.put_back(previous.queue);
+                        self.queue.put_back(waiting);
                         if !user_goes_on {
                             self.queue.pause();
                         }

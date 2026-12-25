@@ -1,6 +1,5 @@
 use std::{
     borrow::Cow,
-    collections::BTreeSet,
     io::Cursor,
     path::{Path, PathBuf},
     sync::Arc,
@@ -20,7 +19,7 @@ use util::ResultExt as _;
 use workspace::{AppState, notifications::DetachAndPromptErr as _};
 
 use super::{composer::ComposerArea, named};
-use crate::thread::{mentions::mention_text, message_queue::UserMessage};
+use crate::thread::mentions::mention_text;
 
 const THUMBNAIL_SIZE: Pixels = px(48.);
 const ATTACH_FAILED: &str = "Could not attach the files";
@@ -33,24 +32,6 @@ pub(crate) struct PastedImage {
 
 pub(crate) fn image_marker(number: usize) -> String {
     format!("[Image #{number}]")
-}
-
-/// The images of a message that was sent or waits, with the numbers its text gives them.
-pub(crate) fn numbered_images(message: &UserMessage) -> Vec<PastedImage> {
-    let numbers = message
-        .text
-        .split("[Image #")
-        .skip(1)
-        .filter_map(|rest| rest.split_once(']')?.0.parse::<usize>().ok())
-        .collect::<BTreeSet<_>>();
-    numbers
-        .into_iter()
-        .zip(&message.images)
-        .map(|(number, image)| PastedImage {
-            number,
-            image: image.clone(),
-        })
-        .collect()
 }
 
 /// `text` without the markers of `images`, for where they do not go along.

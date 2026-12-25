@@ -4,7 +4,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
     path::PathBuf,
     rc::Rc,
@@ -32,8 +32,8 @@ use super::{
     TIMELINE_WIDTH,
     activity_bar::ActivitySection,
     attachments::{
-        Incoming, PastedImage, accept_file_drops, attached_images_strip, images_still_marked,
-        without_markers,
+        Incoming, PastedImage, accept_file_drops, attached_images_strip, image_marker,
+        images_still_marked, next_image_number, without_markers,
     },
     child_session_view::SubagentClocks,
     elicitation_card::{ElicitationCard, request_header, request_inset},
@@ -96,10 +96,10 @@ pub(crate) enum ComposerEvent {
 }
 
 /// What the user wrote in the composer and has not sent.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct ComposerDraft {
     pub(crate) text: String,
-    images: Vec<PastedImage>,
+    pub(crate) images: Vec<PastedImage>,
 }
 
 impl ComposerDraft {
@@ -107,9 +107,53 @@ impl ComposerDraft {
         Self { text, images }
     }
 
-    /// The text as it is kept for the next start, which the images are not.
-    pub(crate) fn text_to_keep(&self) -> String {
+    /// The text for where the images do not go along, without their places in it.
+    pub(crate) fn text_without_images(&self) -> String {
         without_markers(&self.text, &self.images)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+
+    /// Puts `later` below this text. The numbers of its images go on after the ones here.
+    pub(crate) fn append(&mut self, mut later: Self) {
+        if later.is_empty() {
+            return;
+        }
+        if self.is_empty() {
+            *self = later;
+            return;
+        }
+        let taken = next_image_number(&self.images) - 1;
+        if taken > 0 {
+            // From the last one on, so that no new number is taken for an old one.
+            for pasted in later.images.iter_mut().rev() {
+                let marker = image_marker(pasted.number);
+                pasted.number += taken;
+                later.text = later.text.replace(&marker, &image_marker(pasted.number));
+            }
+        }
+        self.text = format!("{}\n\n{}", self.text.trim_end(), later.text);
+        self.images.append(&mut later.images);
+    }
+}
+
+impl From<UserMessage> for ComposerDraft {
+    fn from(message: UserMessage) -> Self {
+        let numbers = message
+            .text
+            .split("[Image #")
+            .skip(1)
+            .filter_map(|rest| rest.split_once(']')?.0.parse::<usize>().ok())
+            .collect::<BTreeSet<_>>();
+        // A message holds its images in the order of their numbers.
+        let images = numbers
+            .into_iter()
+            .zip(message.images)
+            .map(|(number, image)| PastedImage { number, image })
+            .collect();
+        Self::new(message.text.to_string(), images)
     }
 }
 
@@ -402,6 +446,24 @@ impl ComposerArea {
             text: self.composer.read(cx).text(cx),
             images: self.pasted_images.clone(),
         }
+    }
+
+    /// Everything the user wrote here that no agent took, in the order it would go out.
+    pub(crate) fn unsent(&self, cx: &App) -> ComposerDraft {
+        let thread = self.thread.read(cx);
+        let queue = thread.queue();
+        let mut unsent = ComposerDraft::default();
+        for message in thread.untaken_messages() {
+            unsent.append(message.into());
+        }
+        for queued in queue.iter() {
+            let changed = self
+                .changed_message(cx)
+                .filter(|_| queue.edited() == Some(queued.id));
+            unsent.append(changed.unwrap_or_else(|| queued.message.clone()).into());
+        }
+        unsent.append(self.draft(cx));
+        unsent
     }
 
     pub(crate) fn restore_draft(
