@@ -2488,4 +2488,112 @@ mod tests {
         })
         .unwrap();
     }
+
+    async fn open_two_projects_and_the_picker<'a>(
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<MultiWorkspace>,
+        Entity<RecentProjects>,
+        &'a mut VisualTestContext,
+    ) {
+        let app_state = init_test(cx);
+        cx.update(|cx| {
+            cx.bind_keys([
+                gpui::KeyBinding::new("down", menu::SelectNext, None),
+                gpui::KeyBinding::new("enter", menu::Confirm, None),
+            ])
+        });
+        for path in [path!("/first"), path!("/second")] {
+            app_state
+                .fs
+                .as_fake()
+                .insert_tree(path, json!({ "1.txt": "" }))
+                .await;
+            cx.update(|cx| {
+                open_paths(
+                    &[PathBuf::from(path)],
+                    app_state.clone(),
+                    workspace::OpenOptions::default(),
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+            cx.run_until_parked();
+        }
+
+        let window = cx.update(|cx| cx.windows()[0].downcast::<MultiWorkspace>().unwrap());
+        let multi_workspace = window.root(cx).unwrap();
+        let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            let first = multi_workspace.workspaces().next().unwrap().clone();
+            multi_workspace.activate(first, None, window, cx);
+        });
+        cx.run_until_parked();
+
+        let recent_projects = multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            let open_projects = open_projects_of(multi_workspace, cx);
+            multi_workspace.workspace().update(cx, |workspace, cx| {
+                let focus_handle = workspace.focus_handle(cx);
+                RecentProjects::open(
+                    workspace,
+                    Some(false),
+                    open_projects,
+                    window,
+                    focus_handle,
+                    cx,
+                );
+                workspace.active_modal::<RecentProjects>(cx).unwrap()
+            })
+        });
+        (multi_workspace, recent_projects, cx)
+    }
+
+    #[gpui::test]
+    async fn a_project_selected_while_the_list_loads_stays_selected(cx: &mut TestAppContext) {
+        let (multi_workspace, recent_projects, cx) = open_two_projects_and_the_picker(cx).await;
+        let selected_project = |cx: &mut VisualTestContext| {
+            recent_projects.read_with(cx, |recent_projects, cx| {
+                let delegate = &recent_projects.picker.read(cx).delegate;
+                match delegate.filtered_entries.get(delegate.selected_index) {
+                    Some(ProjectPickerEntry::OpenProject(hit)) => hit.candidate_id,
+                    entry => panic!("an open project is selected, not {entry:?}"),
+                }
+            })
+        };
+        assert_eq!(selected_project(cx), 0);
+
+        // `simulate_keystrokes` would let the list finish loading first.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_keystroke(gpui::Keystroke::parse("down").unwrap(), cx);
+        });
+        assert_eq!(selected_project(cx), 1);
+
+        cx.run_until_parked();
+        assert_eq!(selected_project(cx), 1, "loading the list moved the selection");
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        multi_workspace.read_with(cx, |multi_workspace, _| {
+            assert_eq!(
+                Some(multi_workspace.workspace()),
+                multi_workspace.workspaces().nth(1),
+                "Enter opens the project that was selected"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn the_dialog_appears_with_the_loaded_list(cx: &mut TestAppContext) {
+        let (_multi_workspace, recent_projects, cx) = open_two_projects_and_the_picker(cx).await;
+        draw(cx);
+        assert!(
+            !recent_projects.read_with(cx, |recent_projects, _| recent_projects.surface_ready()),
+            "the dialog shows before it knows the recent projects, and grows when they arrive"
+        );
+
+        cx.run_until_parked();
+        assert!(recent_projects.read_with(cx, |recent_projects, _| recent_projects.surface_ready()));
+    }
 }
