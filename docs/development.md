@@ -127,16 +127,18 @@ GPUI_LEAK_DETECTION=1 LEAK_BACKTRACE=1 bash script/local-ci-tests -p <crate> <te
 
 ### Find weak tests
 
-"Mutants" breaks the lines that a pull request changes in small ways, one at a time: it turns `<` into `<=`, removes a `!`, or lets a function return an empty value. Then it runs the tests. If they still pass, nothing checks that line, and the change "survived". The work is done by [cargo-mutants](https://mutants.rs).
+"Mutants" breaks the lines that a pull request changes in small ways, one at a time: it turns `<` into `<=`, removes a `!`, or lets a function return an empty value. Then it runs the tests that are closest to the change: those of the same module, and those that name the function or its type. If they still pass, the change "survived". The work is done by [cargo-mutants](https://mutants.rs).
 
 It is a report, not a requirement. A survivor doesn't fail the pull request, and merging doesn't have to wait for it. A red job means that the tool itself didn't work or that the tests fail without any change.
 
 The report is in the summary of the run, under "Mutants report":
 
-- Each row has the place, the change that survived, and the kind of check that is missing. Add a test that fails with that change.
+- Each row has the place, the change that survived, which tests ran, and the kind of check that is missing. Add a test that fails with that change.
+- "197 of 3067" tests means that one of the others might notice the change. "All" means that none does. The other tests only run if there is time left.
 - Some survivors make no real difference, for example in code that only draws or logs. Ignore those.
 - "Also used in …" means that crates which use the function, and might test it, were too expensive to run.
-- The list at the end says what was not tested. The run takes about 15 minutes, on three machines or on one while other pull requests are being checked, so a large change only gets a sample. Small crates go first, and of a large one, such as `editor`, often only a few changes are tried or none.
+- The list at the end says what was not tested. The run takes about 15 minutes, on up to four machines, or two while other pull requests are being checked, so a large change only gets a sample. Small crates go first.
+- "Mutants tried" in the list of checks says how many changes were tried and how many survived. It is grey and says "not checked" when none was tried.
 
 After another push, results of crates that are still the same are kept and the time goes to changes that were not tried yet.
 

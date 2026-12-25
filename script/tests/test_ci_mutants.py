@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from script_loader import load_script
@@ -152,6 +153,106 @@ class ShardTest(unittest.TestCase):
         self.assertEqual((shards, len(left_out)), ([], 1))
 
 
+def tests_named(*names):
+    return "".join(f"#[gpui::test]\nasync fn {name}() {{}}\n" for name in names).encode()
+
+
+class RelatedTestsTest(unittest.TestCase):
+    def setUp(self):
+        self.sources = {
+            "crates/engine/src/engine.rs": b"mod valve;\nmod gear;\nfn start() {}\n",
+            "crates/engine/src/valve.rs": b"fn open() {}\n" + tests_named("a", "b"),
+            "crates/engine/src/gear.rs": b"mod teeth;\nmod tests;\n",
+            "crates/engine/src/gear/teeth.rs": b"fn count() {}\n",
+            "crates/engine/src/gear/tests.rs": tests_named("c"),
+            "crates/engine/src/journey_tests.rs": b"use crate::Gearbox;\n" + tests_named("d"),
+            "crates/engine/src/other_tests.rs": tests_named("e"),
+            "crates/panel/src/panel.rs": b"fn show() { start_slowly() }\n",
+            "crates/panel/src/button.rs": b"fn press() { start_slowly() }\n" + tests_named("f"),
+        }
+        self.directories = {"engine": "crates/engine", "panel": "crates/panel"}
+
+    def related(self, file, *functions, maximum=100):
+        return ci_mutants.related_tests(
+            self.sources, self.directories, {f"crates/engine/src/{file}": set(functions)}, "engine", maximum
+        )[f"crates/engine/src/{file}"]
+
+    def test_the_tests_of_the_same_module_are_related(self):
+        related = self.related("valve.rs", "open")
+        self.assertEqual(related.filter, "(package(=engine) & test(/^(valve::)/))")
+        self.assertEqual(related.count, 2)
+
+    def test_a_module_inside_another_uses_all_tests_of_the_outer_one(self):
+        related = self.related("gear/teeth.rs", "count")
+        self.assertEqual((related.filter, related.count), ("(package(=engine) & test(/^(gear::)/))", 1))
+
+    def test_tests_that_name_the_type_are_related(self):
+        related = self.related("gear/teeth.rs", "Gearbox::count")
+        self.assertIn("gear::|journey_tests::", related.filter)
+        related = self.related("gear/teeth.rs", "<impl Render for Gearbox<'a>>::render")
+        self.assertIn("gear::|journey_tests::", related.filter)
+
+    def test_tests_of_crates_that_use_the_function_are_related(self):
+        related = self.related("valve.rs", "start_slowly")
+        self.assertIn("(package(=panel) & test(/^(button::)/))", related.filter)
+
+    def test_a_name_found_everywhere_does_not_bring_every_test(self):
+        related = self.related("valve.rs", "Gearbox::open", maximum=2)
+        self.assertEqual(related.count, 2)
+
+    def test_all_tests_run_when_none_is_related(self):
+        related = self.related("engine.rs", "start")
+        self.assertEqual((related.filter, related.count), ("", 6))
+
+    def test_a_name_that_many_files_use_says_nothing(self):
+        for number in range(6):
+            self.sources[f"crates/engine/src/user{number}.rs"] = b"fn a() { open() }" + tests_named("t")
+        self.assertEqual(self.related("valve.rs", "open").count, 2)
+        # Unless there is nothing better.
+        self.assertEqual(self.related("engine.rs", "open", maximum=3).count, 3)
+
+    def test_a_large_module_only_gives_the_tests_that_name_the_function(self):
+        self.sources["crates/engine/src/engine_tests.rs"] = (
+            tests_named("i", "j") + b"#[test]\nfn k() {\n    open();\n}\n" + tests_named("l")
+        )
+        related = self.related("valve.rs", "open", maximum=3)
+        self.assertIn("(package(=engine) & test(/^engine_tests::(.*::)?(k)$/))", related.filter)
+        self.assertEqual(related.count, 3)
+
+    def test_files_of_one_module_share_their_tests(self):
+        self.sources["crates/engine/src/gear/axle.rs"] = b"fn turn() {}"
+        teeth, axle = (f"crates/engine/src/gear/{name}.rs" for name in ("teeth", "axle"))
+        related = ci_mutants.related_tests(
+            self.sources, self.directories, {teeth: {"count"}, axle: {"Gearbox::turn"}}, "engine"
+        )
+        self.assertEqual(related[teeth], related[axle])
+        self.assertEqual(related[teeth].count, 2)
+
+    def test_the_count_includes_modules_inside_a_chosen_one(self):
+        self.sources["crates/engine/src/journey_tests/long.rs"] = tests_named("i", "j")
+        self.assertEqual(self.related("gear/teeth.rs", "Gearbox::count").count, 4)
+
+    def test_a_crate_without_a_chosen_test_is_not_built(self):
+        changed = replace(mutant("a"), untested_users=("panel", "tool"))
+        tested = {"engine": ["engine", "panel", "tool"]}
+        for chosen, used in (("(package(=engine) & x) | (package(=panel) & y)", ["engine", "panel"]), ("", tested["engine"])):
+            with self.subTest(chosen):
+                mutants, packages = ci_mutants.without_unused_packages(
+                    [changed], tested, {changed.file: {"filter": chosen}}
+                )
+                self.assertEqual(packages, {"engine": used})
+                self.assertEqual(set(mutants[0].untested_users), {"panel", "tool"} - set(used))
+
+    def test_tests_in_the_root_of_a_crate_are_found(self):
+        self.sources["crates/engine/src/engine.rs"] += tests_named("g")
+        self.assertIn("/^(tests::|[^:]+$)/", self.related("engine.rs", "start").filter)
+
+    def test_tests_in_programs_of_their_own_are_found(self):
+        self.sources["crates/engine/tests/drive.rs"] = b"use engine::Gearbox;\n" + tests_named("h")
+        related = self.related("gear/teeth.rs", "Gearbox::count")
+        self.assertIn("(package(=engine) & kind(test))", related.filter)
+
+
 class NoiseTest(unittest.TestCase):
     def test_replacements_that_never_compile_are_left_out(self):
         future = mutant("replace f -> BoxFuture<'_, ()> with BoxFuture::new(())")
@@ -175,6 +276,8 @@ class ResultTest(unittest.TestCase):
             keys={"engine": "key"},
             shards=[{"engine": [entry.name for entry in self.mutants]}],
             tested_packages={"engine": ["engine"]},
+            related={self.mutants[0].file: {"filter": "test(/^a::/)", "count": 3}},
+            test_counts={"engine": 20},
             known={},
             left_out={},
             noise={},
@@ -220,6 +323,25 @@ class ResultTest(unittest.TestCase):
         text = self.report({"outcomes": {}, "problems": []})
         self.assertIn("**5** didn't fit into the time limit, so this is a sample: panel 5", text)
 
+    def test_nothing_tried_is_not_a_success(self):
+        text = self.report({"outcomes": {}, "problems": []})
+        self.assertIn("**Not checked.**", text)
+        self.assertNotIn("noticed 0", text)
+        self.assertEqual(ci_mutants.verdict(self.plan, {}), "not checked")
+
+    def test_the_verdict_says_how_much_was_checked(self):
+        names = [entry.name for entry in self.mutants]
+        self.assertEqual(ci_mutants.verdict(self.plan, {names[0]: "missed"}), "1 of 2 checked, 1 missed")
+        self.assertEqual(ci_mutants.verdict(self.plan, {names[0]: "unviable"}), "not checked")
+        self.plan.mutants.clear()
+        self.assertIsNone(ci_mutants.verdict(self.plan, {}))
+
+    def test_a_survivor_says_which_tests_ran(self):
+        name = self.mutants[0].name
+        result = {"outcomes": {name: "missed"}, "problems": [], "confirmed": []}
+        self.assertIn("| 3 of 20 |", self.report(result))
+        self.assertIn("| all |", self.report({**result, "confirmed": [name]}))
+
     def test_a_shard_without_a_result_is_said(self):
         self.assertIn("shard 1 ended without a result", self.report(None))
 
@@ -247,6 +369,14 @@ class ResultTest(unittest.TestCase):
         )
         self.assertEqual(ci_mutants.read_outcomes(path, ["a", "c"]), {"a": "missed"})
         self.assertEqual(ci_mutants.read_outcomes(self.directory / "none.json", ["a"]), {})
+
+    def test_mutants_with_the_same_tests_run_together(self):
+        related = {"a.rs": {"filter": "x", "count": 1}, "b.rs": {"filter": "x", "count": 1}, "c.rs": {"filter": "", "count": 9}}
+        names = ["a.rs:1:1: m", "c.rs:1:1: m", "b.rs:1:1: m"]
+        self.assertEqual(
+            ci_mutants.by_filter(names, related),
+            {"x": ["a.rs:1:1: m", "b.rs:1:1: m"], "": ["c.rs:1:1: m"]},
+        )
 
     def test_only_the_lines_of_the_chosen_mutants_are_in_the_diff(self):
         text = "one\ntwo\nthree\nfour\nfive\n"
