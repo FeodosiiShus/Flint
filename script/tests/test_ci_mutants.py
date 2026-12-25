@@ -409,9 +409,9 @@ class ResultTest(unittest.TestCase):
     def test_a_survivor_says_which_tests_ran(self):
         name = self.mutants[0].name
         result = {"outcomes": {name: "missed"}, "problems": [], "confirmed": []}
-        self.assertIn("| not noticed by the 3 closest of 20 tests |", self.report(result))
+        self.assertIn("| not noticed by the closest tests of engine |", self.report(result))
         text = self.report({**result, "confirmed": [name]})
-        self.assertIn("| missed by all 20 tests |", text)
+        self.assertIn("| missed by every test of engine |", text)
 
     def test_a_shard_without_a_result_is_said(self):
         self.assertIn("shard 1 ended without a result", self.report(None))

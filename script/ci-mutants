@@ -954,10 +954,9 @@ def summary(
             if mutant.untested_users:
                 users = ", ".join(mutant.untested_users)
                 missing += f"; also used in {users}, whose tests did not run"
-            related, total = plan.related[mutant.file]["count"], plan.test_counts[mutant.package]
-            ran = f"not noticed by the {related} closest of {total} tests"
+            ran = f"not noticed by the closest tests of {mutant.package}"
             if mutant.name in confirmed or not plan.related[mutant.file]["filter"]:
-                ran = f"missed by all {total} tests"
+                ran = f"missed by every test of {mutant.package}"
             lines.append(f"| {place} | `{change}` | {ran} | {missing} |")
         lines.append("")
     skipped = []
