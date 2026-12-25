@@ -21596,6 +21596,402 @@ async fn test_save_refuses_characters_the_encoding_cannot_hold(cx: &mut gpui::Te
     buffer.read_with(cx, |buffer, _| assert!(!buffer.is_dirty()));
 }
 
+async fn open_file_with_bytes(
+    bytes: &[u8],
+    cx: &mut gpui::TestAppContext,
+) -> (Arc<FakeFs>, Entity<Project>, Entity<Buffer>) {
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dir"), json!({})).await;
+    fs.insert_file(path!("/dir/file.txt"), bytes.to_vec()).await;
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/dir/file.txt"), cx)
+        })
+        .await
+        .unwrap();
+    (fs, project, buffer)
+}
+
+async fn save_and_read_bytes(
+    fs: &Arc<FakeFs>,
+    project: &Entity<Project>,
+    buffer: &Entity<Buffer>,
+    cx: &mut gpui::TestAppContext,
+) -> Vec<u8> {
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    buffer.read_with(cx, |buffer, _| {
+        assert!(!buffer.is_dirty());
+        assert!(!buffer.has_conflict());
+    });
+    fs.load_bytes(path!("/dir/file.txt").as_ref())
+        .await
+        .unwrap()
+}
+
+#[gpui::test]
+async fn test_saving_keeps_the_bytes_of_lines_that_were_not_edited(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let utf_16 = |units: &[u16]| {
+        units
+            .iter()
+            .flat_map(|unit| unit.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let cases: [(&str, Vec<u8>, Vec<u8>); 7] = [
+        (
+            "mixed line endings",
+            b"one\r\ntwo\nthree\r\nfour\r\n".to_vec(),
+            b"one\r\n!two\nthree\r\nfour\r\n".to_vec(),
+        ),
+        (
+            "mixed line endings that start with a line feed",
+            b"one\ntwo\r\nthree\rfour".to_vec(),
+            b"one\n!two\r\nthree\rfour".to_vec(),
+        ),
+        (
+            "carriage returns",
+            b"one\rtwo\rthree\r".to_vec(),
+            b"one\r!two\rthree\r".to_vec(),
+        ),
+        (
+            "an invalid byte in UTF-8 with a byte order mark",
+            b"\xEF\xBB\xBFone\ntwo\nthr\xFFee\n".to_vec(),
+            b"\xEF\xBB\xBFone\n!two\nthr\xFFee\n".to_vec(),
+        ),
+        (
+            "half a surrogate pair in UTF-16",
+            utf_16(&[0xFEFF, 0x61, 0x0A, 0x62, 0x0A, 0xD83D, 0x0A]),
+            utf_16(&[0xFEFF, 0x61, 0x0A, 0x21, 0x62, 0x0A, 0xD83D, 0x0A]),
+        ),
+        (
+            "an odd number of bytes in UTF-16",
+            [utf_16(&[0xFEFF, 0x61, 0x0A, 0x62, 0x0A]), vec![0x63]].concat(),
+            [utf_16(&[0xFEFF, 0x61, 0x0A, 0x21, 0x62, 0x0A]), vec![0x63]].concat(),
+        ),
+        (
+            "null bytes",
+            [b"one\r\ntwo\n".as_slice(), &[b'x'; 200], b"\0\r\n"].concat(),
+            [b"one\r\n!two\n".as_slice(), &[b'x'; 200], b"\0\r\n"].concat(),
+        ),
+    ];
+
+    for (name, bytes, expected) in cases {
+        let (fs, project, buffer) = open_file_with_bytes(&bytes, cx).await;
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(Point::new(1, 0)..Point::new(1, 0), "!")], None, cx)
+        });
+        assert_eq!(
+            save_and_read_bytes(&fs, &project, &buffer, cx).await,
+            expected,
+            "{name}"
+        );
+
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(Point::new(1, 0)..Point::new(1, 1), "")], None, cx)
+        });
+        assert_eq!(
+            save_and_read_bytes(&fs, &project, &buffer, cx).await,
+            bytes,
+            "{name}, saved a second time"
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_saving_keeps_bytes_that_the_chosen_encoding_cannot_read(
+    cx: &mut gpui::TestAppContext,
+) {
+    init_test(cx);
+
+    // 0xED40 and 0xFA5C are the same character, and an encoder only writes the second one.
+    let bytes = b"one\ntwo\n\x82\xA0\xFF\x82\xA2\n\xED\x40\n";
+    let (fs, project, buffer) = open_file_with_bytes(bytes, cx).await;
+    buffer
+        .update(cx, |buffer, cx| {
+            buffer.reload_with_encoding(encoding_rs::SHIFT_JIS, cx)
+        })
+        .await
+        .unwrap();
+    buffer.update(cx, |buffer, cx| {
+        assert_eq!(buffer.text(), "one\ntwo\nあ\u{FFFD}い\n纊\n");
+        buffer.edit([(Point::new(1, 0)..Point::new(1, 3), "う")], None, cx);
+    });
+
+    assert_eq!(
+        save_and_read_bytes(&fs, &project, &buffer, cx).await,
+        b"one\n\x82\xA4\n\x82\xA0\xFF\x82\xA2\n\xED\x40\n"
+    );
+}
+
+#[gpui::test]
+async fn test_overlapping_saves_keep_the_bytes_of_lines_that_were_not_edited(
+    cx: &mut gpui::TestAppContext,
+) {
+    init_test(cx);
+
+    let (fs, project, buffer) = open_file_with_bytes(b"one\r\ntwo\nthree\r\n", cx).await;
+    let saves = ["a", "b"].map(|text| {
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(Point::new(1, 0)..Point::new(1, 0), text)], None, cx)
+        });
+        project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+    });
+    for save in saves {
+        save.await.unwrap();
+    }
+
+    assert_eq!(
+        fs.load_bytes(path!("/dir/file.txt").as_ref())
+            .await
+            .unwrap(),
+        b"one\r\nbatwo\nthree\r\n"
+    );
+}
+
+#[gpui::test(iterations = 30)]
+async fn test_random_edits_keep_the_bytes_of_other_lines(
+    cx: &mut gpui::TestAppContext,
+    mut rng: StdRng,
+) {
+    init_test(cx);
+
+    let encoding = [
+        encoding_rs::UTF_8,
+        encoding_rs::UTF_16LE,
+        encoding_rs::UTF_16BE,
+        encoding_rs::WINDOWS_1251,
+        encoding_rs::SHIFT_JIS,
+        encoding_rs::GBK,
+        encoding_rs::EUC_KR,
+    ][rng.random_range(0..7)];
+    let is_utf_16 = encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE;
+    let encode = |text: &str| file_content::encode_text(text.to_owned(), encoding, false).unwrap();
+    let byte_order_mark = if is_utf_16 {
+        encode("\u{FEFF}")
+    } else {
+        Vec::new()
+    };
+    let line_count = rng.random_range(3..12);
+    let mut lines = (0..line_count)
+        .map(|row| {
+            // Letters around the random bytes keep them from joining the line ending, and keep
+            // the file from looking like a binary one.
+            let mut line = encode(&format!("line {row} "));
+            for _ in 0..rng.random_range(0..4) {
+                let byte = rng.random_range(0x80..=0xFFu8);
+                line.push(byte);
+                if is_utf_16 {
+                    line.push(byte);
+                }
+            }
+            line.extend(encode(" end"));
+            let ending = encode(["\n", "\r\n", "\r"][rng.random_range(0..3)]);
+            [line, ending].concat()
+        })
+        .collect::<Vec<_>>();
+    lines.insert(0, byte_order_mark);
+    let (fs, project, buffer) = open_file_with_bytes(&lines.concat(), cx).await;
+    buffer
+        .update(cx, |buffer, cx| buffer.reload_with_encoding(encoding, cx))
+        .await
+        .unwrap();
+
+    let row = rng.random_range(0..line_count);
+    buffer.update(cx, |buffer, cx| {
+        let column = "line ".len() as u32;
+        let position = Point::new(row as u32, column);
+        buffer.edit([(position..position, "new ")], None, cx);
+    });
+    let saved = save_and_read_bytes(&fs, &project, &buffer, cx).await;
+
+    let mut expected = lines.clone();
+    let insertion = encode("line ").len();
+    expected[row + 1].splice(insertion..insertion, encode("new "));
+    assert_eq!(
+        saved,
+        expected.concat(),
+        "encoding: {}, row: {row}, original: {:?}",
+        encoding.name(),
+        lines.concat()
+    );
+}
+
+#[gpui::test]
+async fn test_line_breaks_added_to_a_file_with_carriage_returns(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let (fs, project, buffer) = open_file_with_bytes(b"one\rtwo\rthree\r", cx).await;
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit(
+            [
+                (Point::new(1, 0)..Point::new(1, 0), "\n"),
+                (Point::new(2, 5)..Point::new(2, 5), "\nfour"),
+            ],
+            None,
+            cx,
+        )
+    });
+    let expected_text = buffer.read_with(cx, |buffer, _| buffer.text());
+    let saved = save_and_read_bytes(&fs, &project, &buffer, cx).await;
+    assert_eq!(saved, b"one\r\rtwo\rthree\nfour\r");
+
+    buffer
+        .update(cx, |buffer, cx| buffer.reload(cx))
+        .await
+        .unwrap();
+    assert_eq!(
+        buffer.read_with(cx, |buffer, _| buffer.text()),
+        expected_text
+    );
+}
+
+#[gpui::test]
+async fn test_enforced_line_endings_apply_to_a_file_that_mixes_them(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.all_languages.defaults.line_ending =
+                    Some(LineEndingSetting::EnforceLf);
+            });
+        });
+    });
+
+    let (fs, project, buffer) = open_file_with_bytes(b"one\ntwo\r\nthree\r", cx).await;
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "!")], None, cx));
+    assert_eq!(
+        save_and_read_bytes(&fs, &project, &buffer, cx).await,
+        b"!one\ntwo\nthree\n"
+    );
+}
+
+#[gpui::test]
+async fn test_line_endings_after_a_long_first_line(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    for length in [1_000, 100_000] {
+        let first_line = "x".repeat(length);
+        let text = format!("{first_line}\r\ntwo\r\n");
+        let (fs, project, buffer) = open_file_with_bytes(text.as_bytes(), cx).await;
+        buffer.update(cx, |buffer, cx| {
+            assert_eq!(buffer.line_ending(), LineEnding::Windows);
+            buffer.edit([(Point::new(1, 3)..Point::new(1, 3), "\nthree")], None, cx)
+        });
+        assert_eq!(
+            save_and_read_bytes(&fs, &project, &buffer, cx).await,
+            format!("{first_line}\r\ntwo\r\nthree\r\n").as_bytes()
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_escape_sequences_of_a_terminal_survive_a_save(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let bytes = b"reset='\x1b(B'\npath='C:\\temp'\nroman='\x1b(J ~\\'\n";
+    let (fs, project, buffer) = open_file_with_bytes(bytes, cx).await;
+    buffer.update(cx, |buffer, cx| {
+        assert_eq!(buffer.text().as_bytes(), bytes);
+        buffer.edit([(0..0, "!")], None, cx)
+    });
+    assert_eq!(
+        save_and_read_bytes(&fs, &project, &buffer, cx).await,
+        [b"!".as_slice(), bytes].concat()
+    );
+}
+
+#[gpui::test]
+async fn test_a_file_rewritten_in_another_encoding_is_read_in_it(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let russian = "Съешь же ещё этих мягких французских булок\n".repeat(5);
+    let encode = |text: &str, encoding, has_bom| {
+        file_content::encode_text(text.to_owned(), encoding, has_bom).unwrap()
+    };
+    let (utf_8, utf_16) = (encoding_rs::UTF_8, encoding_rs::UTF_16LE);
+    let windows_1251 = encoding_rs::WINDOWS_1251;
+    for (old, new, encoding, text) in [
+        (
+            encode(&russian, utf_8, false),
+            encode(&russian, windows_1251, false),
+            windows_1251,
+            russian.as_str(),
+        ),
+        (
+            encode(&russian, windows_1251, false),
+            encode(&russian, utf_8, false),
+            utf_8,
+            russian.as_str(),
+        ),
+        (
+            encode(&russian, utf_16, true),
+            encode("ascii text\n", utf_8, false),
+            utf_8,
+            "ascii text\n",
+        ),
+        (
+            encode("ascii text\n", utf_16, false),
+            encode("other text\n", utf_8, false),
+            utf_8,
+            "other text\n",
+        ),
+        (
+            encode(&russian, utf_8, true),
+            encode(&russian, windows_1251, false),
+            windows_1251,
+            russian.as_str(),
+        ),
+        (
+            encode(&russian, windows_1251, false),
+            b"ascii text\n".to_vec(),
+            windows_1251,
+            "ascii text\n",
+        ),
+    ] {
+        let (fs, project, buffer) = open_file_with_bytes(&old, cx).await;
+        fs.insert_file(path!("/dir/file.txt"), new.clone()).await;
+        cx.run_until_parked();
+        buffer.update(cx, |buffer, cx| {
+            assert_eq!(buffer.text(), text);
+            assert_eq!(buffer.encoding(), encoding);
+            assert!(!buffer.is_dirty());
+            buffer.edit([(0..0, "!")], None, cx)
+        });
+        assert_eq!(
+            save_and_read_bytes(&fs, &project, &buffer, cx).await,
+            [encode("!", encoding, false), new].concat()
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_undoing_a_change_of_another_program_leaves_unsaved_edits(
+    cx: &mut gpui::TestAppContext,
+) {
+    init_test(cx);
+
+    let (fs, project, buffer) = open_file_with_bytes(b"old\n", cx).await;
+    fs.insert_file(path!("/dir/file.txt"), b"\xEF\xBB\xBFnew\n".to_vec())
+        .await;
+    cx.run_until_parked();
+    buffer.update(cx, |buffer, cx| {
+        assert_eq!(buffer.text(), "new\n");
+        buffer.undo(cx);
+        assert_eq!(buffer.text(), "old\n");
+        assert!(buffer.is_dirty(), "the file holds the new text");
+    });
+    assert_eq!(
+        save_and_read_bytes(&fs, &project, &buffer, cx).await,
+        b"old\n"
+    );
+}
+
 #[gpui::test]
 async fn test_initial_scan_complete(cx: &mut gpui::TestAppContext) {
     init_test(cx);
