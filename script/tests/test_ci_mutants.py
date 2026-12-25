@@ -1,10 +1,12 @@
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 from script_loader import load_script
 
@@ -262,6 +264,25 @@ class NoiseTest(unittest.TestCase):
         kept, reasons = ci_mutants.without_noise([future, ranges, real], sources)
         self.assertEqual(kept, [real])
         self.assertEqual(sum(reasons.values()), 2)
+
+
+class IncrementalBuildTest(unittest.TestCase):
+    def test_only_the_mutated_crates_are_built_incrementally(self):
+        # Cargo ignores every setting of a profile when the variable is there.
+        with mock.patch.dict(os.environ, CARGO_INCREMENTAL="0"):
+            arguments = ci_mutants.nextest_arguments(["engine"])
+            exit_code = ci_mutants.run_until(
+                ["sh", "-c", 'test -z "${CARGO_INCREMENTAL+set}"'], Path("/"), None
+            )
+        self.assertEqual(exit_code, 0)
+        self.assertIn("--config=profile.dev.incremental=false", arguments)
+        self.assertIn("--config=profile.dev.package.engine.incremental=true", arguments)
+
+    def test_the_builds_of_a_developer_stay_as_they_are(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("CARGO_INCREMENTAL", None)
+            arguments = ci_mutants.nextest_arguments(["engine"])
+        self.assertNotIn("--config=profile.dev.incremental=false", arguments)
 
 
 class ResultTest(unittest.TestCase):

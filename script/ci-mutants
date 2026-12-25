@@ -636,6 +636,10 @@ def nextest_arguments(tested_packages: list[str]) -> list[str]:
     """Incremental builds and no debug info for the crates that are built again for every mutant.
     Only those, because everything else comes from the cache of the ordinary tests."""
     arguments = ["--locked", "--tests"]
+    if os.environ.get("CARGO_INCREMENTAL") == "0":
+        # `run_until` removes the variable, because it would win over the profiles below. For all
+        # other crates this keeps the setting that the cache was built with.
+        arguments.append("--config=profile.dev.incremental=false")
     for package in tested_packages:
         profile = f"profile.dev.package.{package}"
         arguments += [f"--config={profile}.incremental=true", f"--config={profile}.debug=false"]
@@ -767,7 +771,8 @@ def run_mutants(
 
 def run_until(command: list[str], directory: Path, deadline: float | None) -> int | None:
     """The exit code, or None when the time ran out."""
-    process = subprocess.Popen(command, cwd=directory, start_new_session=True)
+    environment = {name: value for name, value in os.environ.items() if name != "CARGO_INCREMENTAL"}
+    process = subprocess.Popen(command, cwd=directory, env=environment, start_new_session=True)
     try:
         return process.wait(None if deadline is None else max(0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
