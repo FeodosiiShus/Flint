@@ -2290,6 +2290,93 @@ async fn a_loaded_session_stays_where_the_user_reads(cx: &mut TestAppContext) {
     assert_eq!(top(&window), before);
 }
 
+/// Several batches of messages, in which every step edits the same file.
+#[gpui::test]
+async fn a_long_history_takes_the_place_of_its_end_in_one_step(cx: &mut TestAppContext) {
+    const TURNS: usize = 100;
+    let replay = |message: &Value, agent: &FakeAgentHandle| {
+        let session_id = message["params"]["sessionId"].as_str().unwrap_or_default();
+        for index in 0..TURNS {
+            let question = format!("question {index}");
+            say(agent, session_id, "user_message_chunk", &question);
+            for edit in 0..3 {
+                agent.update(
+                    session_id,
+                    json!({"sessionUpdate": "tool_call", "toolCallId": format!("edit-{index}-{edit}"),
+                        "title": "Edit main.rs", "kind": "edit", "status": "completed",
+                        "content": [{"type": "diff", "path": "/code/app/main.rs",
+                            "oldText": format!("let old_{index}_{edit} = 1;\n"),
+                            "newText": format!("let new_{index}_{edit} = 2;\n")}]}),
+                );
+            }
+            let answer = format!("answer {index}\n\nwith\n\nmore\n\nlines");
+            say(agent, session_id, "agent_message_chunk", &answer);
+        }
+        agent.respond(&message["id"], json!({}));
+    };
+    let launcher = agent(Harness::Codex, move |message, agent| {
+        let is_load = method(message) == Some("session/load");
+        if is_load {
+            replay(message, agent);
+        }
+        is_load
+    });
+    let (mut window, id) = restarted(Harness::Codex, launcher, cx).await;
+    window.click(&row(id));
+    let all = shown(&window);
+    let expected = (0..TURNS)
+        .flat_map(|index| {
+            [
+                format!("user: question {index}"),
+                format!("agent: answer {index}\n\nwith\n\nmore\n\nlines"),
+            ]
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(all, expected, "nothing is lost and the order is kept");
+
+    let launcher = slow_agent(Harness::Codex);
+    let mut window = restart(window, launcher.clone());
+    window.click(&row(id));
+    let kept = shown(&window);
+    assert!(kept.len() < all.len(), "only the end is kept");
+    window.press("pageup pageup");
+    let read = |window: &TestWindow| {
+        window.view.read_with(&window.cx, |this, cx| {
+            let session = this.active_session().expect("the session is open");
+            let timeline = session.view.read(cx).timeline.read(cx);
+            let top = timeline.list.logical_scroll_top();
+            let entry = match &session.thread.read(cx).shown_entries()[top.item_ix] {
+                ThreadEntry::Tool(tool) => tool.id.to_string(),
+                entry => said(std::slice::from_ref(entry)).concat(),
+            };
+            (entry, top.offset_in_item)
+        })
+    };
+    let place = read(&window);
+    let load = launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .find(|message| method(message) == Some("session/load"))
+        .cloned()
+        .expect("the agent is asked to load the session");
+    replay(&load, &launcher.agent());
+
+    let mut views = vec![kept];
+    while window.cx.executor().tick() {
+        let now = shown(&window);
+        if views.last() != Some(&now) {
+            views.push(now);
+        }
+        assert_eq!(read(&window), place, "the text the user reads stays");
+    }
+    window.draw();
+    assert_eq!(read(&window), place);
+    assert_eq!(views.len(), 2, "the end gives way once, to all of it");
+    assert_eq!(views.last(), Some(&all));
+}
+
 /// An agent of `harness` whose sessions offer `models` and take what they are set to.
 fn agent_with_models(harness: Harness, models: &'static [&'static str]) -> Arc<FakeLauncher> {
     let options = move |changed: Option<&Value>| {
