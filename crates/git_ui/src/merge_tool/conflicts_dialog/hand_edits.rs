@@ -24,7 +24,7 @@ pub(super) async fn current_text(
     let (is_dirty, buffer_text) =
         buffer.read_with(cx, |buffer, _| (buffer.is_dirty(), buffer.text()));
     if is_dirty {
-        return Ok(Some(buffer_text));
+        return Ok(Some(comparable_text(&buffer_text)));
     }
     let fs = project.read_with(cx, |project, _| project.fs().clone());
     let absolute_path = repository.read_with(cx, |repository, _| {
@@ -37,7 +37,7 @@ pub(super) async fn current_text(
     // Only the buffer knows how to decode other encodings.
     Ok(Some(match String::from_utf8(bytes) {
         Ok(text) => comparable_text(&text),
-        Err(_) => buffer_text,
+        Err(_) => comparable_text(&buffer_text),
     }))
 }
 
@@ -67,14 +67,14 @@ pub(crate) async fn hand_edited_text(
     }))
 }
 
-/// Buffers keep the byte order mark and the line endings apart from the text.
+/// Buffers keep the byte order mark and the line endings apart from the text. In a conflict that
+/// reaches up to the first line, the mark of each side is inside the file, at the start of a line.
 pub(super) fn comparable_text(text: &str) -> String {
-    let mut text = text
-        .strip_prefix(BYTE_ORDER_MARK)
-        .unwrap_or(text)
-        .to_string();
+    let mut text = text.to_string();
     LineEnding::normalize(&mut text);
-    text
+    text.split_inclusive('\n')
+        .map(|line| line.strip_prefix(BYTE_ORDER_MARK).unwrap_or(line))
+        .collect()
 }
 
 /// The two texts a conflicted file stands for: every conflict replaced by our lines, and every
@@ -297,6 +297,21 @@ mod tests {
         ] {
             assert!(!is_left(&edited), "the edit was not noticed: {edited:?}");
         }
+    }
+
+    #[test]
+    fn a_byte_order_mark_inside_a_conflict_is_not_an_edit() {
+        let text = comparable_text(
+            "<<<<<<< HEAD\none\nours\n=======\n\u{feff}one\ntheirs\n>>>>>>> feature\n",
+        );
+        let theirs = comparable_text("\u{feff}one\r\ntheirs\r\n");
+        assert_eq!(theirs, "one\ntheirs\n");
+        assert!(is_left_by_git(
+            &text,
+            Some("one\ntwo\n"),
+            Some("one\nours\n"),
+            Some(&theirs)
+        ));
     }
 
     #[test]

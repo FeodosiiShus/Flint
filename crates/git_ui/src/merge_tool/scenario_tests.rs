@@ -377,6 +377,9 @@ impl Scenario {
     }
 
     async fn close(&mut self, dialog: &mut OpenConflictsDialog) {
+        // A dialog that is still writing a result ignores the button behind its progress panel.
+        self.wait_until("the dialog to finish", |_| dialog.is_idle())
+            .await;
         dialog.close();
         self.wait_until("the dialog to close", |scenario| {
             scenario.dialog_windows() == 0
