@@ -8367,7 +8367,6 @@ dependencies = [
  "gungraun",
  "http_client",
  "language",
- "log",
  "multi_buffer",
  "node_runtime",
  "paths",

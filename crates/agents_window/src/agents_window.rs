@@ -3,7 +3,6 @@ mod harness;
 mod history;
 mod inspector;
 mod open_in_editor;
-mod open_timer;
 mod session_switcher;
 mod sidebar;
 mod text_style;
@@ -60,7 +59,6 @@ pub use zed_actions::agents_window::{
 
 use acp::{AgentCommand, AgentLauncher, AgentProcesses, ProcessLauncher};
 use harness::Harness;
-use open_timer::OpenTimer;
 use session_switcher::{SessionSwitcher, SessionSwitcherEvent, SwitcherEntry};
 use sidebar::{
     AgentsSidebar, AgentsSidebarEvent, DraggedAgentsSidebar, SessionSummary, SessionWorktree,
@@ -373,7 +371,6 @@ pub fn open_agents_window(
     code_window: Option<AnyWindowHandle>,
     cx: &mut App,
 ) {
-    let mut timer = OpenTimer::start();
     let last_code_window =
         code_window.or_else(|| workspace::last_used_workspace_window(cx).map(Into::into));
     let last_folders = if folders.is_empty() {
@@ -393,7 +390,6 @@ pub fn open_agents_window(
                 if code_window.is_some() {
                     agents_window.set_code_window(code_window, window, cx);
                 }
-                agents_window.open_timer = Some(OpenTimer::start());
                 agents_window.show_window(code_window, window, cx);
             })
             .is_ok()
@@ -442,21 +438,16 @@ pub fn open_agents_window(
             ..Default::default()
         },
         |window, cx| {
-            timer.mark("window");
             let services = services_for_new_window(cx);
-            let view = cx.new(|cx| AgentsWindow::new(app_state, services, folders, window, cx));
-            timer.mark("view");
-            view
+            cx.new(|cx| AgentsWindow::new(app_state, services, folders, window, cx))
         },
     );
-    timer.mark("hidden frame");
     match handle {
         Ok(handle) => {
             cx.set_global(GlobalAgentsWindow(handle));
             cx.set_global(workspace::AgentsWindowHandle(handle.into()));
             handle
                 .update(cx, |agents_window, window, cx| {
-                    agents_window.open_timer = Some(timer);
                     agents_window.set_code_window(code_window, window, cx);
                     agents_window.show_when_restored(code_window, window, cx);
                 })
@@ -643,10 +634,6 @@ fn services_for_new_window(cx: &App) -> AgentsServices {
     if let Some(tests::TestServices(services)) = cx.try_global::<tests::TestServices>() {
         return services();
     }
-    #[cfg(feature = "bench-support")]
-    if let Some(services) = bench_support::scripted_services(cx) {
-        return services;
-    }
     AgentsServices::system(
         cx.background_executor().clone(),
         cx.try_global::<AgentProcesses>()
@@ -751,7 +738,6 @@ pub struct AgentsWindow {
     session_load: Option<SessionLoad>,
     held_content: Option<HeldContent>,
     opening: Option<Opening>,
-    open_timer: Option<OpenTimer>,
     /// The sessions the user opened, the last one first.
     recent_sessions: Vec<ThreadId>,
     /// The session the user turned to since a folder or harness was last chosen. A new session
@@ -956,7 +942,6 @@ impl AgentsWindow {
             session_load: None,
             held_content: None,
             opening: None,
-            open_timer: None,
             recent_sessions: Vec::new(),
             new_session_follows: None,
             state_restored: false,
@@ -1033,14 +1018,11 @@ impl AgentsWindow {
         cx: &mut Context<Self>,
     ) {
         self.opening = None;
-        self.mark_opening("wait");
-        self.log_opening_after_frame(window, cx);
         match code_window.filter(|code_window| cx.windows().contains(code_window)) {
             Some(code_window) => window.take_place_of(code_window),
             None => window.activate_window(),
         }
         cx.activate(true);
-        self.mark_opening("show");
     }
 
     /// Shows this window once it has what the user left in it, so that it does not come up with
@@ -1093,7 +1075,6 @@ impl AgentsWindow {
             return;
         }
         self.state_restored = true;
-        self.mark_opening("state read");
         for harness in Harness::ALL {
             if !self.model_catalogs.contains_key(&harness)
                 && let Some(catalog) = self.store.read(cx).model_catalog(harness)
@@ -1559,7 +1540,6 @@ impl AgentsWindow {
                 .await;
             let resumed = this
                 .update(cx, |this, cx| {
-                    this.mark_opening("agents found");
                     let installed_changed = this.installed != installed || !this.harnesses_detected;
                     this.installed = installed;
                     this.agent_versions = versions;
@@ -2536,10 +2516,8 @@ impl AgentsWindow {
                 cx.spawn_in(window, async move |this, cx| {
                     let (has_folder, tail) = futures::join!(fs.is_dir(&stored.directory), tail);
                     this.update_in(cx, |this, window, cx| {
-                        this.mark_opening("conversation read");
                         if has_folder {
                             this.restore_agent(stored, command, tail, window, cx);
-                            this.mark_opening("session built");
                         } else if let Some(load) = &mut this.session_load {
                             load.problem = Some(
                                 format!(

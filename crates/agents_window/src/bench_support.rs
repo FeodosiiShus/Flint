@@ -27,38 +27,6 @@ struct ScriptedLauncher {
     steps: usize,
 }
 
-/// The agents and programs of the windows that the shortcut opens.
-struct ScriptedServices {
-    launcher: Arc<ScriptedLauncher>,
-    search_path: std::ffi::OsString,
-}
-
-impl Global for ScriptedServices {}
-
-pub(crate) fn scripted_services(cx: &App) -> Option<AgentsServices> {
-    let services = cx.try_global::<ScriptedServices>()?;
-    Some(services_with(
-        services.launcher.clone(),
-        services.search_path.clone(),
-    ))
-}
-
-fn services_with(launcher: Arc<ScriptedLauncher>, search_path: std::ffi::OsString) -> AgentsServices {
-    AgentsServices {
-        commands: Arc::new(NoCommands),
-        launcher,
-        usage_environment: UsageEnvironment {
-            home: PathBuf::from("/nonexistent"),
-            claude_config_dir: None,
-            codex_home: None,
-            data_home: None,
-            use_keychain: false,
-        },
-        search_path: Some(search_path),
-        git_binary: None,
-    }
-}
-
 impl AgentLauncher for ScriptedLauncher {
     fn launch(
         &self,
@@ -104,14 +72,7 @@ impl CommandRunner for NoCommands {
 fn replies_to(message: &Value, steps: usize) -> Vec<Value> {
     let answer = |result: Value| json!({"jsonrpc": "2.0", "id": message["id"], "result": result});
     match message["method"].as_str() {
-        Some("initialize") => vec![answer(
-            json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
-        )],
-        Some("session/load") => (0..steps)
-            .flat_map(step)
-            .map(session_update)
-            .chain([answer(json!({}))])
-            .collect(),
+        Some("initialize") => vec![answer(json!({"protocolVersion": 1}))],
         Some("session/new") => vec![answer(json!({"sessionId": SESSION_ID}))],
         Some("session/prompt") if message["params"]["prompt"][0]["text"] == LONG_TASK => Vec::new(),
         Some("session/prompt") => (0..steps)
@@ -167,7 +128,19 @@ impl AgentsScenario {
     /// Opens the window. The agents of its sessions answer their first prompt in `steps` steps.
     pub fn open(app_state: Arc<AppState>, steps: usize, cx: &mut App) -> Result<Self> {
         let launcher = Arc::new(ScriptedLauncher { steps });
-        let services = services_with(launcher, std::ffi::OsString::new());
+        let services = AgentsServices {
+            commands: Arc::new(NoCommands),
+            launcher,
+            usage_environment: UsageEnvironment {
+                home: PathBuf::from("/nonexistent"),
+                claude_config_dir: None,
+                codex_home: None,
+                data_home: None,
+                use_keychain: false,
+            },
+            search_path: Some(std::ffi::OsString::new()),
+            git_binary: None,
+        };
         let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::centered(size(px(1400.), px(900.)), cx)),
@@ -224,12 +197,9 @@ impl AgentsScenario {
 
     /// Starts a session and shows it.
     pub fn add_session(&self, cx: &mut App) -> Result<()> {
-        self.add_session_in(PathBuf::from("/code/app"), cx)
-    }
-
-    pub fn add_session_in(&self, directory: PathBuf, cx: &mut App) -> Result<()> {
         self.window.update(cx, |this, window, cx| {
             let harness = Harness::Codex;
+            let directory = PathBuf::from("/code/app");
             let thread = this.start_thread(
                 StartOptions {
                     harness,
@@ -333,36 +303,6 @@ impl AgentsScenario {
     pub fn close(self, cx: &mut App) -> Result<()> {
         self.window
             .update(cx, |_, window, _| window.remove_window())
-    }
-
-    /// Resolves once all that the window keeps is in the database.
-    pub fn save(&self, cx: &mut App) -> Result<Task<()>> {
-        self.window.update(cx, |this, _, cx| {
-            this.save_state(cx);
-            let written = this.store.read(cx).flush();
-            cx.background_spawn(written)
-        })
-    }
-
-    /// Forgets what is in memory, as a restart of the app does. The next window finds its agents
-    /// in `search_path`, and they replay conversations of `steps` steps.
-    pub fn restart_app(search_path: std::ffi::OsString, steps: usize, cx: &mut App) {
-        ThreadStore::restart(cx);
-        cx.set_global(ScriptedServices {
-            launcher: Arc::new(ScriptedLauncher { steps }),
-            search_path,
-        });
-    }
-
-    /// The window that the shortcut opened, once it is on screen with its session.
-    pub fn opened(cx: &App) -> Option<Self> {
-        let window = agents_window_handle(cx)?;
-        let is_shown = window
-            .read_with(cx, |this, _| {
-                this.opening.is_none() && this.open_timer.is_none()
-            })
-            .ok()?;
-        is_shown.then_some(Self { window, edits: 0 })
     }
 
     /// The rows of the shown conversation, the bytes of its answers and the changed files, to

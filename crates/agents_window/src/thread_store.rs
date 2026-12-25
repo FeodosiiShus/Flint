@@ -539,7 +539,7 @@ impl ThreadStore {
     }
 
     /// Forgets what is in memory, as a restart of the app does.
-    #[cfg(any(test, feature = "bench-support"))]
+    #[cfg(test)]
     pub(crate) fn restart(cx: &mut App) {
         let store = cx.new(Self::new);
         cx.set_global(GlobalThreadStore(store));

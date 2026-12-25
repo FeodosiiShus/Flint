@@ -14,7 +14,7 @@ use language::{Buffer, Capability, Language, ToPoint as _};
 use multi_buffer::{MultiBuffer, PathKey};
 use settings::SettingsStore;
 
-pub use agents::{ClosedAgents, OpenAgents};
+pub use agents::OpenAgents;
 
 const LINES_PER_FUNCTION: usize = 8;
 const LINES_PER_CHANGE: usize = 40;
