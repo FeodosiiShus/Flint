@@ -749,6 +749,12 @@ impl Editor {
                     auto_indent_edits.push(edit);
                 }
             }
+            // The first batch of edits moves the text that the second one is meant for.
+            let snapshot = this.buffer.read(cx).snapshot(cx);
+            let auto_indent_edits = auto_indent_edits
+                .into_iter()
+                .map(|(range, text)| (range.to_anchors(&snapshot), text))
+                .collect::<Vec<_>>();
             if !edits.is_empty() {
                 this.edit(edits, cx);
             }
