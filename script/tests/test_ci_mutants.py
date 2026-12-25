@@ -3,6 +3,7 @@ import io
 import json
 import os
 import tempfile
+import tomllib
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -273,6 +274,44 @@ class NoiseTest(unittest.TestCase):
         kept, reasons = ci_mutants.without_noise([future, ranges, real], sources)
         self.assertEqual(kept, [real])
         self.assertEqual(sum(reasons.values()), 2)
+
+
+class TestLimitTest(unittest.TestCase):
+    REPORT = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run">
+  <testsuite name="zed::bin/flint">
+    <testcase name="design_tests::a_clicked_row" classname="zed::bin/flint" time="70.2"/>
+    <testcase name="design_tests::a_quick_one" classname="zed::bin/flint" time="0.4"/>
+  </testsuite>
+</testsuites>
+"""
+
+    def limits(self, report: str) -> dict:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "junit.xml"
+            path.write_text(report, encoding="utf-8")
+            text = ci_mutants.mutants_profile(ci_mutants.test_durations(path))
+        return tomllib.loads(text)["profile"]["mutants"]
+
+    def test_a_slow_test_gets_a_multiple_of_its_own_time(self):
+        (override,) = self.limits(self.REPORT)["overrides"][:-1]
+        self.assertEqual(
+            override["filter"],
+            "binary_id(=zed::bin/flint) & test(=design_tests::a_clicked_row)",
+        )
+        self.assertEqual(override["slow-timeout"], {"period": "211s", "terminate-after": 1})
+
+    def test_every_other_test_is_stopped_after_a_minute(self):
+        last = self.limits(self.REPORT)["overrides"][-1]
+        self.assertEqual(last["filter"], "all()")
+        self.assertEqual(last["slow-timeout"], {"period": "60s", "terminate-after": 1})
+
+    def test_without_a_mutation_tests_have_as_long_as_in_the_ordinary_checks(self):
+        configuration = tomllib.loads(ci_mutants.unmutated_profile(Path("/out/junit.xml")))
+        profile = configuration["profile"]["unmutated"]
+        self.assertEqual(profile["inherits"], "ci")
+        self.assertNotIn("slow-timeout", profile)
+        self.assertEqual(profile["junit"]["path"], "/out/junit.xml")
 
 
 class IncrementalBuildTest(unittest.TestCase):

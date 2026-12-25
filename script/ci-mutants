@@ -34,6 +34,7 @@ import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from xml.etree import ElementTree
 
 
 def load_ci_plan():
@@ -97,6 +98,9 @@ TESTED = {"CaughtMutant": "caught", "MissedMutant": "missed", "Timeout": "timeou
 # mutant ran into the time limit.
 FINISHED_EXIT_CODES = (0, 2, 3)
 
+# How long a test may take with a mutation, compared to without one, and at least in seconds.
+TEST_LIMIT_FACTOR = 3
+MINIMUM_TEST_LIMIT = 60
 # What nextest ends with when its filter leaves no test.
 NO_TESTS_EXIT_CODE = 4
 
@@ -647,6 +651,52 @@ def nextest_arguments(tested_packages: list[str]) -> list[str]:
     return arguments
 
 
+def unmutated_profile(report: Path) -> str:
+    """Tests have as long as in checks.yml, and their durations end up in the report."""
+    return f"""
+[profile.unmutated]
+inherits = "ci"
+junit = {{ path = {json.dumps(str(report))} }}
+"""
+
+
+def test_durations(report: Path) -> dict[tuple[str, str], float]:
+    """Seconds by test binary and name."""
+    return {
+        (case.get("classname"), case.get("name")): float(case.get("time"))
+        for case in ElementTree.parse(report).iter("testcase")
+    }
+
+
+def mutants_profile(durations: dict[tuple[str, str], float]) -> str:
+    """A mutant that hangs must not use up the time of the others, but a test that is slow without
+    any mutation needs longer than the usual limit."""
+    limits = [
+        (f"binary_id(={binary}) & test(={name})", math.ceil(TEST_LIMIT_FACTOR * seconds))
+        for (binary, name), seconds in sorted(durations.items())
+        if TEST_LIMIT_FACTOR * seconds > MINIMUM_TEST_LIMIT
+    ]
+    # The first override that matches wins, also over those of the profiles it inherits from.
+    limits.append(("all()", MINIMUM_TEST_LIMIT))
+    return '\n[profile.mutants]\ninherits = "ci"\n' + "".join(
+        f"""
+[[profile.mutants.overrides]]
+filter = {json.dumps(test_filter)}
+slow-timeout = {{ period = "{seconds}s", terminate-after = 1 }}
+"""
+        for test_filter, seconds in limits
+    )
+
+
+def nextest_profile(checkout: Path, name: str, profile: str, output: Path) -> list[str]:
+    """Arguments for a profile that is added to the configuration of the repository."""
+    output.mkdir(parents=True, exist_ok=True)
+    configuration = output / f"nextest-{name}.toml"
+    existing = (checkout / ".config/nextest.toml").read_text(encoding="utf-8")
+    configuration.write_text(existing + profile, encoding="utf-8")
+    return [f"--config-file={configuration.resolve()}", f"--profile={name}"]
+
+
 def diff_of_lines(sources: dict[str, str], lines_by_file: dict[str, set[int]]) -> str:
     """A diff that adds exactly these lines to files that have everything else already."""
     pieces = []
@@ -712,23 +762,28 @@ def run_package(
     for number, (test_filter, group) in enumerate(groups):
         # A test that fails without any mutation would make every mutant look caught.
         selection = [f"--filterset={test_filter}"] if test_filter else []
+        directory = output / str(number)
+        report = directory.resolve() / "junit.xml"
+        unmutated = nextest_profile(checkout, "unmutated", unmutated_profile(report), directory)
         started = time.monotonic()
-        exit_code = run_until([*nextest, *selection], checkout, deadline)
+        exit_code = run_until([*nextest, *unmutated, *selection], checkout, deadline)
         if exit_code == NO_TESTS_EXIT_CODE and test_filter:
             # Without tests nothing can notice a mutant, and nextest's error would look as if.
             groups.append(("", group))
             continue
         if exit_code != 0:
             return outcomes, confirmed, None if exit_code is None else failure
+        limits = mutants_profile(test_durations(report))
+        mutated = nextest_profile(checkout, "mutants", limits, directory)
         tested, problem = run_mutants(
             checkout,
             tested_packages,
             group,
             [*(f"--cargo-arg={argument}" for argument in cargo_arguments)]
-            + [f"--cargo-test-arg={argument}" for argument in selection]
+            + [f"--cargo-test-arg={argument}" for argument in [*mutated, *selection]]
             + ([f"--features={features}"] if features else [])
             + [f"--timeout={max(30, math.ceil(3 * (time.monotonic() - started)))}"],
-            output / str(number),
+            directory,
             deadline,
         )
         outcomes |= tested
