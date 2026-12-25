@@ -261,6 +261,18 @@ impl AvailableLanguages {
                 LanguageMatchPrecedence::UserConfigured(_) => None,
             }
         })
+        .or_else(|| {
+            self.0
+                .iter()
+                .find(|language| {
+                    language
+                        .matcher
+                        .modeline_aliases
+                        .iter()
+                        .any(|alias| UniCase::new(alias) == string)
+                })
+                .map(|language| language.id)
+        })
     }
 
     pub(super) fn find_for_file(

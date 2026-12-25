@@ -1,7 +1,7 @@
 name = "Dockerfile"
 grammar = "builtin-dockerfile"
 path_suffixes = ["Dockerfile", "dockerfile", "Containerfile", "containerfile"]
-modeline_aliases = ["containerfile"]
+modeline_aliases = ["containerfile", "docker"]
 first_line_pattern = '^#\s*syntax\s*=\s*docker/dockerfile'
 line_comments = ["# "]
 autoclose_before = ";:.,=}])>"
