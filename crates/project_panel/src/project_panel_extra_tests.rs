@@ -1410,7 +1410,8 @@ async fn writing_to_existing_files_does_not_build_the_tree_again(cx: &mut TestAp
         (path!("/root/a.txt"), "shown"),
         (path!("/root/b/c.txt"), "in a collapsed folder"),
     ] {
-        fs.insert_file(path, content.into()).await;
+        // `insert_file` would put another file in its place.
+        fs.write(path.as_ref(), content.as_bytes()).await.unwrap();
     }
     cx.run_until_parked();
     assert_eq!(built_tree(&panel, cx), tree_before);
