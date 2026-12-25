@@ -1010,11 +1010,10 @@ pub(crate) mod window {
     #[gpui::test]
     async fn a_hidden_session_shows_its_text_at_once(cx: &mut TestAppContext) {
         let app_state = init(cx);
-        let next_session = Arc::new(parking_lot::Mutex::new(0usize));
         let handles: Arc<parking_lot::Mutex<std::collections::HashMap<String, FakeAgentHandle>>> =
             Default::default();
         let launcher = Arc::new(FakeLauncher::new({
-            let next_session = next_session.clone();
+            let next_session = parking_lot::Mutex::new(0usize);
             let handles = handles.clone();
             move |message, agent| {
                 let id = &message["id"];
