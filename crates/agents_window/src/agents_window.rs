@@ -261,8 +261,24 @@ pub fn confirm_stopping_agents(cx: &mut App) -> Task<bool> {
 fn folders_of(workspace: &Workspace, cx: &App) -> Vec<PathBuf> {
     workspace
         .visible_worktrees(cx)
-        .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+        .map(|worktree| worktree.read(cx))
+        // A file opened by itself is a worktree too, and a folder that was deleted has no entry.
+        .filter(|worktree| worktree.root_entry().is_some_and(|root| root.is_dir()))
+        .map(|worktree| worktree.abs_path().to_path_buf())
         .collect()
+}
+
+fn folders_of_window(code_window: AnyWindowHandle, cx: &App) -> Vec<PathBuf> {
+    code_window
+        .downcast::<MultiWorkspace>()
+        .and_then(|code_window| {
+            code_window
+                .read_with(cx, |multi_workspace, cx| {
+                    folders_of(multi_workspace.workspace().read(cx), cx)
+                })
+                .log_err()
+        })
+        .unwrap_or_default()
 }
 
 fn open_agents_window_for(workspace: &Workspace, window: &Window, cx: &mut Context<Workspace>) {
@@ -343,16 +359,29 @@ fn agents_window_handle(cx: &App) -> Option<WindowHandle<AgentsWindow>> {
 }
 
 /// Shows the agents window in the place of `code_window`, opening it if needed. `code_window` is
-/// the window the user came from, so the same shortcut can take them back to it.
+/// the window the user came from, so the same shortcut can take them back to it. The next session
+/// starts in the first of `folders`, or else in the project of that window.
 pub fn open_agents_window(
     folders: Vec<PathBuf>,
     code_window: Option<AnyWindowHandle>,
     cx: &mut App,
 ) {
+    let last_code_window =
+        code_window.or_else(|| workspace::last_used_workspace_window(cx).map(Into::into));
+    let last_folders = if folders.is_empty() {
+        last_code_window
+            .map(|code_window| folders_of_window(code_window, cx))
+            .unwrap_or_default()
+    } else {
+        folders
+    };
     if let Some(handle) = agents_window_handle(cx)
         && handle
             .update(cx, |agents_window, window, cx| {
-                agents_window.add_folders(folders.clone(), cx);
+                if code_window.is_some() || agents_window.selected_folder.is_none() {
+                    agents_window.add_folders(last_folders.clone(), cx);
+                }
+                agents_window.fill_folder(cx);
                 if code_window.is_some() {
                     agents_window.set_code_window(code_window, window, cx);
                 }
@@ -371,8 +400,8 @@ pub fn open_agents_window(
         return;
     };
 
-    let code_window =
-        code_window.or_else(|| workspace::last_used_workspace_window(cx).map(Into::into));
+    let code_window = last_code_window;
+    let folders = last_folders;
     let place = code_window.and_then(|code_window| {
         code_window
             .update(cx, |_, window, cx| {
@@ -950,9 +979,7 @@ impl AgentsWindow {
                 editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
             });
         }
-        if self.selected_folder.is_none() {
-            self.restore_folder(state.folder, cx);
-        }
+        self.fill_folder(cx);
         let left_session = state.active_session.filter(|id| {
             let store = self.store.read(cx);
             store.entry(*id).is_some_and(|stored| !stored.archived)
@@ -969,11 +996,22 @@ impl AgentsWindow {
         }
     }
 
-    /// Chooses the folder of the last session when the window is opened from none.
-    fn restore_folder(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+    /// Chooses the folder used last when the window is opened from none.
+    fn fill_folder(&mut self, cx: &mut Context<Self>) {
+        if self.selected_folder.is_some() || !self.state_restored {
+            return;
+        }
+        let store = self.store.read(cx);
+        let folder = store.window_state().and_then(|state| state.folder.clone());
+        let mut sessions = store.entries().collect::<Vec<_>>();
+        sessions.sort_by_key(|thread| (thread.archived, std::cmp::Reverse(thread.interacted_at)));
         let candidates = folder
             .into_iter()
-            .chain(self.session_folders(cx))
+            .chain(
+                sessions
+                    .into_iter()
+                    .map(|thread| thread.project.to_path_buf()),
+            )
             .collect::<Vec<_>>();
         let fs = self.app_state.fs.clone();
         self._restore_folder = cx.spawn(async move |this, cx| {
@@ -991,6 +1029,40 @@ impl AgentsWindow {
                     return;
                 }
             }
+        });
+    }
+
+    /// Chooses another folder if the chosen one was deleted.
+    fn leave_deleted_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(folder) = self.selected_folder.clone() else {
+            self.fill_folder(cx);
+            return;
+        };
+        let fs = self.app_state.fs.clone();
+        self._restore_folder = cx.spawn(async move |this, cx| {
+            if fs.is_dir(&folder).await {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.folders.retain(|existing| existing != &folder);
+                if this.selected_folder.as_ref() == Some(&folder) {
+                    this.forget_failed_fetch();
+                    this.selected_folder = None;
+                    this.checkout_mode = CheckoutMode::Local;
+                    this.selected_worktree = None;
+                    this.checkouts = FolderCheckouts::default();
+                    this.checkouts_folder = None;
+                    let code_window = this
+                        .code_window
+                        .filter(|code_window| cx.windows().contains(code_window));
+                    if let Some(code_window) = code_window {
+                        this.add_folders(folders_of_window(code_window, cx), cx);
+                    }
+                    this.fill_folder(cx);
+                }
+                cx.notify();
+            })
+            .ok();
         });
     }
 
@@ -1041,7 +1113,10 @@ impl AgentsWindow {
         collapsed_projects.sort();
         let state = WindowState {
             active_session: self.active_session,
-            folder: self.selected_folder.clone(),
+            folder: self.selected_folder.clone().or_else(|| {
+                let state = self.store.read(cx).window_state()?;
+                state.folder.clone()
+            }),
             draft: self.prompt_editor.read(cx).text(cx),
             collapsed_projects,
         };
@@ -2256,6 +2331,7 @@ impl AgentsWindow {
         if self.prompt_editor.read(cx).text(cx).trim().is_empty() {
             self.choose_as_in_last_session(cx);
         }
+        self.leave_deleted_folder(cx);
         self.activate_session(None, window, cx);
     }
 
