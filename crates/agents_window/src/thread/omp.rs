@@ -17,8 +17,8 @@ use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, FileDiff, OptionCategory, ThreadEntry, ThreadOption, ThreadStatus, ToolCallStatus,
-    ToolEntry,
+    AgentThread, FileDiff, OptionCategory, SubagentStatus, ThreadEntry, ThreadOption, ThreadStatus,
+    ToolCallStatus, ToolEntry,
     activity::{Loading, LoadingEnd},
     command_summary::{command_label, cut_to, first_line, name_list},
     sessions::{AgentFeatures, SignIn, shell_quote},
@@ -220,16 +220,26 @@ impl AgentThread {
     }
 
     pub(super) fn settle_reported_job(&mut self, report: &str) {
-        let Some((job, _)) = report
-            .strip_prefix("Background job ")
-            .and_then(|report| report.split_once(' '))
-        else {
+        let ended = report
+            .lines()
+            .filter_map(|line| line.strip_prefix("Background job ")?.split_once(' '))
+            .map(|(job, _)| job)
+            .collect::<Vec<_>>();
+        if ended.is_empty() {
             return;
-        };
+        }
         self.entries.update_each(|entry| match entry {
-            ThreadEntry::Tool(tool) if tool.background && started_job(tool, job) => {
-                tool.background = false;
-                true
+            ThreadEntry::Tool(tool)
+                if tool.background && ended.iter().any(|job| started_job(tool, job)) =>
+            {
+                // One call can start several subagents, which are told about one by one.
+                tool.background = tool.subagents().iter().any(|subagent| {
+                    matches!(
+                        subagent.status,
+                        SubagentStatus::Pending | SubagentStatus::Running
+                    )
+                });
+                !tool.background
             }
             _ => false,
         });

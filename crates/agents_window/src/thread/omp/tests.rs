@@ -9942,6 +9942,60 @@ async fn an_omp_edit_that_failed_in_part_counts_what_it_applied(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn nothing_of_a_replayed_omp_session_runs_in_the_background(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) != Some("session/load") {
+            return;
+        }
+        agent.update(
+            &session_id(),
+            json!({"sessionUpdate": "tool_call", "toolCallId": "bash", "name": "bash",
+                "title": "$ sleep 47", "kind": "execute", "status": "completed",
+                "rawInput": {"command": "sleep 47"},
+                "rawOutput": {"details": {"async": {"state": "running", "jobId": "sleep-1",
+                    "type": "bash"}}}}),
+        );
+        agent.respond(&message["id"], fixture(fixtures::SESSION_NEW));
+    });
+    let thread = restore_omp(launcher, cx);
+
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.has_background_work());
+        let tool = thread.tool("bash").expect("the command was replayed");
+        assert_eq!(tool.status, ToolCallStatus::Completed);
+        assert_eq!(tool.failure, None, "nothing says that it was stopped");
+    });
+}
+
+#[gpui::test]
+async fn an_omp_task_is_in_the_background_until_its_last_subagent_ended(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    let started = ["One", "Two"]
+        .map(|id| json!({"id": id, "agent": "task", "status": "running", "durationMs": 0}));
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "tool_call", "toolCallId": "task", "name": "task",
+            "title": "task", "kind": "other", "status": "completed",
+            "rawOutput": {"details": {"progress": started, "results": [],
+                "async": {"state": "running", "jobId": "One", "jobIds": ["One", "Two"]}}}}),
+    );
+    let background = |report: &str, cx: &mut TestAppContext| {
+        launcher.agent().update(
+            &session_id(),
+            json!({"sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": report}}),
+        );
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            thread.tool("task").expect("the task").background
+        })
+    };
+    assert!(background("Background job One finished after 3s: One", cx));
+    assert!(!background("Background job Two finished after 4s: Two", cx));
+}
+
+#[gpui::test]
 async fn a_replayed_omp_session_knows_how_its_subagents_ended(cx: &mut TestAppContext) {
     let launcher = omp_agent(|message, agent| {
         if method(message) != Some("session/load") {

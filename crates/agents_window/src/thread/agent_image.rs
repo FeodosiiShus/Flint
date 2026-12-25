@@ -64,19 +64,24 @@ impl AgentImage {
         let bytes = BASE64_STANDARD
             .decode(self.base64.as_bytes())
             .context("the picture is not base64")?;
-        let mut decoder = ImageReader::new(Cursor::new(bytes))
-            .with_guessed_format()?
-            .into_decoder()
-            .context("the picture has an unknown format")?;
-        ensure!(
-            decoder.total_bytes() <= MAX_DECODED_BYTES,
-            "the picture is too large"
-        );
-        let orientation = decoder.orientation()?;
-        let mut picture = DynamicImage::from_decoder(decoder).context("the picture is damaged")?;
-        picture.apply_orientation(orientation);
-        Ok(picture)
+        decode_picture(&bytes)
     }
+}
+
+/// The picture in `bytes`, the right way up. Takes long, and belongs into the background.
+pub fn decode_picture(bytes: &[u8]) -> Result<DynamicImage> {
+    let mut decoder = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_decoder()
+        .context("the picture has an unknown format")?;
+    ensure!(
+        decoder.total_bytes() <= MAX_DECODED_BYTES,
+        "the picture is too large"
+    );
+    let orientation = decoder.orientation()?;
+    let mut picture = DynamicImage::from_decoder(decoder).context("the picture is damaged")?;
+    picture.apply_orientation(orientation);
+    Ok(picture)
 }
 
 /// The size of the picture that starts with `base64`, the right way up.

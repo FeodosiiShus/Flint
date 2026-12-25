@@ -60,7 +60,7 @@ use activity::{
     Generated, Loading, MidTurnMessages, RunningTurn, SentMessage, estimated_argument_tokens,
     estimated_tokens,
 };
-pub use agent_image::AgentImage;
+pub use agent_image::{AgentImage, decode_picture};
 use child_sessions::ChildSessions;
 use mentions::MentionDelivery;
 use message_queue::{MessageQueue, UserMessage};
@@ -495,10 +495,12 @@ impl ToolEntry {
 
     /// Returns whether the tool was open.
     fn cancel_if_open(&mut self) -> bool {
-        let is_open = matches!(
-            self.status,
-            ToolCallStatus::Pending | ToolCallStatus::InProgress
-        );
+        // Agents report a command as completed once it is in the background.
+        let is_open = std::mem::take(&mut self.background)
+            || matches!(
+                self.status,
+                ToolCallStatus::Pending | ToolCallStatus::InProgress
+            );
         if is_open {
             self.status = ToolCallStatus::Failed;
             self.failure = self.failure.or(Some(ToolFailure::Cancelled));
@@ -2692,8 +2694,11 @@ impl AgentThread {
             self.cancel_open_tools_of_turn();
         } else {
             self.entries.update_each(|entry| match entry {
+                // The other agents say themselves what goes on in the background.
                 ThreadEntry::Tool(tool)
-                    if !tool.background
+                    if matches!(self.harness, Harness::Codex | Harness::ClaudeCode)
+                        && tool.kind == ToolKind::Execute
+                        && !tool.background
                         && matches!(
                             tool.status,
                             ToolCallStatus::Pending | ToolCallStatus::InProgress
@@ -4847,11 +4852,13 @@ fn live_token_rate(generating: Duration, tokens: f64) -> Option<f64> {
         .then(|| tokens / generating.as_secs_f64())
 }
 
-fn starts_in_background(raw_input: Option<&Value>) -> bool {
-    raw_input
-        .and_then(|input| input.get("run_in_background"))
-        .and_then(Value::as_bool)
-        == Some(true)
+/// Whether the call is a command for the background. A subagent there has a row of its own.
+fn starts_in_background(kind: ToolKind, raw_input: Option<&Value>) -> bool {
+    kind == ToolKind::Execute
+        && raw_input
+            .and_then(|input| input.get("run_in_background"))
+            .and_then(Value::as_bool)
+            == Some(true)
 }
 
 fn repeats_conversation(update: &SessionUpdate) -> bool {
@@ -4923,7 +4930,7 @@ fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> 
             .map(|tool| tool.images.as_slice())
             .unwrap_or_default(),
     );
-    let background = starts_in_background(tool_call.raw_input.as_ref())
+    let background = starts_in_background(tool_call.kind, tool_call.raw_input.as_ref())
         || tool_call
             .raw_output
             .as_ref()
@@ -5033,8 +5040,12 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) -> bool {
         tool.raw_input = Some(raw_input.clone());
         raw_changed = true;
     }
-    if starts_in_background(tool.raw_input.as_ref()) {
+    if starts_in_background(tool.kind, fields.raw_input.as_ref()) {
         tool.background = true;
+    }
+    if tool.status == ToolCallStatus::Failed {
+        // It was refused, or ended before it got there.
+        tool.background = false;
     }
     if let Some(name) = tool_name_of(fields.name.as_deref(), update.meta.as_ref()) {
         tool.tool_name = Some(name);
@@ -5077,8 +5088,13 @@ fn apply_tool_output_meta(tool: &mut ToolEntry, meta: Option<&schema::Meta>) {
         tool.append_streamed_output(delta);
     }
     if let Some(exit) = meta.get("terminal_exit") {
+        let was_in_background = tool.background;
         if !tool.raw_output.as_ref().is_some_and(omp::async_running) {
             tool.background = false;
+        }
+        if !was_in_background || tool.background {
+            // Agents give the status of a command that ran in the turn themselves.
+            return;
         }
         let code_failed = exit
             .get("exit_code")

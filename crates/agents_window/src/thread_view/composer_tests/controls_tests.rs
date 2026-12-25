@@ -1569,6 +1569,31 @@ async fn a_sent_picture_stays_above_its_message(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_picture_sent_before_the_conversation_was_reopened_stays_above_its_message(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    let entries = vec![user("why is this red?"), answer("Because it failed.", cx)];
+    push_entries(&view, cx, entries);
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.entries.set_user_images(
+                0,
+                vec![Arc::new(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    b"png".to_vec(),
+                ))],
+            );
+            cx.notify();
+        })
+    });
+    draw(cx);
+    let picture = assert_bounds(cx, "sent-image-0-1");
+    assert!(picture.bottom() <= assert_bounds(cx, "message-text-0").top());
+}
+
+#[gpui::test]
 async fn a_long_message_is_folded_until_it_is_opened(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);

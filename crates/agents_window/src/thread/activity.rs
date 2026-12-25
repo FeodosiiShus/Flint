@@ -21,7 +21,7 @@ use util::ResultExt as _;
 
 use super::{
     AgentThread, SessionChange, SessionCost, ThreadEntry, ThreadEvent, ThreadOption, ThreadStatus,
-    ToolCallStatus, ToolFailure, TranscriptState, UNTITLED,
+    ToolCallStatus, TranscriptState, UNTITLED,
     claude::{self, ReplayedText, WorkSign},
     elicitation::{Elicitation, ElicitationResponse},
     keywords, live_token_rate,
@@ -1030,14 +1030,7 @@ impl AgentThread {
                     match result {
                         Ok(_) => {
                             this.entries.update_each(|entry| match entry {
-                                ThreadEntry::Tool(tool) if tool.background => {
-                                    tool.background = false;
-                                    if tool.status != ToolCallStatus::Failed {
-                                        tool.status = ToolCallStatus::Failed;
-                                    }
-                                    tool.failure = Some(ToolFailure::Cancelled);
-                                    true
-                                }
+                                ThreadEntry::Tool(tool) if tool.background => tool.cancel_if_open(),
                                 _ => false,
                             });
                             this.changed_files_are_stale = true;
@@ -1073,6 +1066,11 @@ impl AgentThread {
                 .permissions
                 .iter()
                 .any(|permission| permission.tool_call_id == tool.id);
+            if tool.background && tool.status == ToolCallStatus::Completed {
+                // It runs no longer, but how it ended isn't part of the conversation.
+                tool.background = false;
+                return true;
+            }
             if is_asked_for || !tool.cancel_if_open() {
                 return false;
             }

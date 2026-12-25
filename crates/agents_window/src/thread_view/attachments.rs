@@ -10,15 +10,14 @@ use editor::{Editor, MultiBufferOffset};
 use fs::Fs;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardEntry, ClipboardItem, Context, Div,
-    Entity, ExternalPaths, Focusable as _, Hsla, Image, ImageFormat, ObjectFit, PathPromptOptions,
-    StyledImage as _, Window, img,
+    Entity, ExternalPaths, Focusable as _, Hsla, Image, ImageFormat, PathPromptOptions, Window,
 };
 use theme::ActiveTheme as _;
 use ui::{CloseButton, CloseButtonSize, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{AppState, notifications::DetachAndPromptErr as _};
 
-use super::{composer::ComposerArea, named};
+use super::{composer::ComposerArea, named, pictures::Thumbnail};
 use crate::thread::mentions::mention_text;
 
 const THUMBNAIL_SIZE: Pixels = px(48.);
@@ -352,18 +351,14 @@ pub(crate) fn attached_images_strip(
 
 pub(super) fn sent_images(row: usize, images: &[Arc<Image>]) -> Div {
     h_flex()
+        .flex_wrap()
         .gap_2()
         .children(images.iter().enumerate().map(|(index, image)| {
             let number = index + 1;
             div()
                 .debug_selector(move || format!("sent-image-{row}-{number}"))
                 .flex_none()
-                .child(
-                    img(image.clone())
-                        .size(THUMBNAIL_SIZE)
-                        .rounded_md()
-                        .object_fit(ObjectFit::Cover),
-                )
+                .child(Thumbnail::new(image.clone(), THUMBNAIL_SIZE))
         }))
 }
 
@@ -373,12 +368,7 @@ fn thumbnail(pasted: &PastedImage, editor: Entity<Editor>, backdrop: Hsla) -> Di
         .debug_selector(move || format!("attached-image-{number}"))
         .relative()
         .flex_none()
-        .child(
-            img(pasted.image.clone())
-                .size(THUMBNAIL_SIZE)
-                .rounded_md()
-                .object_fit(ObjectFit::Cover),
-        )
+        .child(Thumbnail::new(pasted.image.clone(), THUMBNAIL_SIZE))
         .child(
             div()
                 .absolute()

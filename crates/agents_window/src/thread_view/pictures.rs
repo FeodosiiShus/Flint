@@ -1,16 +1,18 @@
-//! The pictures of an agent, in its answers and in what its tools returned.
+//! The pictures of an agent, in its answers and in what its tools returned, and the small ones of
+//! the user's messages.
 
 use std::sync::Arc;
 
+use anyhow::Result;
 use gpui::{
-    App, Context, ElementId, IntoElement, ObjectFit, RenderImage, RenderOnce, Size,
+    App, Context, ElementId, Image, IntoElement, ObjectFit, RenderImage, RenderOnce, Size,
     StyledImage as _, Subscription, Task, Window, img, size,
 };
 use image::{DynamicImage, Frame};
 use ui::prelude::*;
 use util::ResultExt as _;
 
-use crate::thread::AgentImage;
+use crate::thread::{AgentImage, decode_picture};
 
 const MAX_WIDTH: f32 = 720.;
 const MAX_HEIGHT: f32 = 400.;
@@ -38,11 +40,12 @@ struct PictureState {
 }
 
 impl PictureState {
-    fn new(image: AgentImage, shown: Size<f32>, cx: &mut Context<Self>) -> Self {
-        let decoded =
-            cx.background_spawn(
-                async move { image.decode().map(|picture| rendered(picture, shown)) },
-            );
+    /// `decode` runs in the background.
+    fn new(
+        decode: impl FnOnce() -> Result<RenderImage> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let decoded = cx.background_spawn(async move { decode() });
         Self {
             picture: DecodedPicture::Pending,
             _decoding: cx.spawn(async move |this, cx| {
@@ -108,7 +111,12 @@ impl RenderOnce for Picture {
             size: shown,
         } = self;
         let key = ElementId::NamedInteger(selector.clone(), image.id() as u64);
-        let state = window.use_keyed_state(key, cx, |_, cx| PictureState::new(image, shown, cx));
+        let state = window.use_keyed_state(key, cx, |_, cx| {
+            PictureState::new(
+                move || image.decode().map(|picture| rendered(picture, shown)),
+                cx,
+            )
+        });
         let picture = match &state.read(cx).picture {
             DecodedPicture::Pending => None,
             DecodedPicture::Ready(picture) => Some(picture.clone()),
@@ -133,6 +141,66 @@ impl RenderOnce for Picture {
                     .child(img(picture).size_full().object_fit(ObjectFit::Contain))
             }))
             .into_any_element()
+    }
+}
+
+/// A picture the user adds to a message, as a small square. Decoded, a screenshot takes many times
+/// the memory of its file, so only the square is kept, and only while it is in sight.
+#[derive(IntoElement)]
+pub(super) struct Thumbnail {
+    image: Arc<Image>,
+    size: Pixels,
+}
+
+impl Thumbnail {
+    pub(super) fn new(image: Arc<Image>, size: Pixels) -> Self {
+        Self { image, size }
+    }
+}
+
+/// The size `picture` has to be shown in to fill a square with sides of `side`.
+fn filling_size(picture: &DynamicImage, side: f32) -> Size<f32> {
+    let (width, height) = (
+        picture.width().max(1) as f32,
+        picture.height().max(1) as f32,
+    );
+    let scale = (side / width).max(side / height);
+    size(width * scale, height * scale)
+}
+
+impl RenderOnce for Thumbnail {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { image, size: side } = self;
+        let key = ElementId::NamedInteger("thumbnail".into(), image.id());
+        let state = window.use_keyed_state(key, cx, |_, cx| {
+            PictureState::new(
+                move || {
+                    let picture = decode_picture(&image.bytes)?;
+                    let shown = filling_size(&picture, f32::from(side));
+                    Ok(rendered(picture, shown))
+                },
+                cx,
+            )
+        });
+        let square = div()
+            .size(side)
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .overflow_hidden();
+        match &state.read(cx).picture {
+            DecodedPicture::Pending => square.bg(cx.theme().colors().element_background),
+            DecodedPicture::Ready(picture) => square.child(
+                img(picture.clone())
+                    .size_full()
+                    .rounded_md()
+                    .object_fit(ObjectFit::Cover),
+            ),
+            DecodedPicture::Unreadable => square
+                .bg(cx.theme().colors().element_background)
+                .child(Icon::new(IconName::Image).color(Color::Muted)),
+        }
     }
 }
 

@@ -2217,6 +2217,102 @@ async fn a_claude_background_command_that_fails_shows_failed(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn only_a_command_that_got_there_is_in_the_background(cx: &mut TestAppContext) {
+    let (launcher, prompt_id) = an_agent_that_keeps_its_prompts_open(adapter(CLAUDE_SESSION));
+    let thread = start(Harness::ClaudeCode, &launcher, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("run it".into(), cx));
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    let calls = [
+        ("denied", "execute", "failed"),
+        ("subagent", "think", "completed"),
+        ("reading", "read", "in_progress"),
+    ];
+    for (id, kind, status) in calls {
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": id, "kind": kind,
+                "status": "pending", "rawInput": {"run_in_background": kind != "read"}}),
+        );
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status}),
+        );
+    }
+    let id = prompt_id.lock().take().expect("the prompt");
+    agent.respond(&id, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        for (id, ..) in calls {
+            assert!(!thread.tool(id).expect("the tool").background, "{id}");
+        }
+        assert!(!thread.has_background_work());
+    });
+}
+
+#[gpui::test]
+async fn a_command_of_the_turn_keeps_the_status_the_agent_gives_it(cx: &mut TestAppContext) {
+    let (launcher, _) = an_agent_that_keeps_its_prompts_open(adapter(CODEX_SESSION));
+    let thread = start(Harness::Codex, &launcher, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("search".into(), cx));
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "exec-1", "title": "rg nothing",
+            "kind": "execute", "status": "in_progress", "rawInput": {"command": "rg nothing"}}),
+    );
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "exec-1",
+            "status": "completed",
+            "_meta": {"terminal_exit": {"exit_code": 1, "signal": null,
+                "terminal_id": "exec-1"}}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tool = thread.tool("exec-1").expect("the command");
+        assert_eq!(tool.status, ToolCallStatus::Completed);
+    });
+}
+
+#[gpui::test]
+async fn background_commands_end_with_the_agent(cx: &mut TestAppContext) {
+    let (launcher, prompt_id) = an_agent_that_keeps_its_prompts_open(adapter(CLAUDE_SESSION));
+    let thread = start(Harness::ClaudeCode, &launcher, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("run it".into(), cx));
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_1", "title": "sleep 60",
+            "kind": "execute", "status": "pending",
+            "rawInput": {"command": "sleep 60", "run_in_background": true}}),
+    );
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1",
+            "status": "completed"}),
+    );
+    let id = prompt_id.lock().take().expect("the prompt");
+    agent.respond(&id, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| assert!(thread.has_background_work()));
+
+    launcher.agent().exit();
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.has_background_work());
+        let tool = thread.tool("toolu_1").expect("the command");
+        assert_eq!(tool.status, ToolCallStatus::Failed);
+        assert_eq!(tool.failure, Some(ToolFailure::Cancelled));
+    });
+}
+
+#[gpui::test]
 async fn a_codex_command_still_open_at_the_end_of_a_turn_runs_in_the_background(
     cx: &mut TestAppContext,
 ) {
