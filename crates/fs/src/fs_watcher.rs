@@ -1731,6 +1731,44 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    async fn missing_paths_are_checked_together(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().expect("create temp dir");
+        let native_watcher = OsWatcher::new(OsWatcherKind::Native, cx.executor());
+        let poll_watcher = OsWatcher::new(OsWatcherKind::Poll, cx.executor());
+        let fs = crate::RealFs::new(None, cx.executor());
+        // Every open project has a watcher of its own.
+        let watchers = [0, 1].map(|_| {
+            let (tx, rx) = async_channel::unbounded();
+            let watcher = FsWatcher::new(
+                native_watcher.clone(),
+                poll_watcher.clone(),
+                fs.clone(),
+                cx.executor(),
+                tx,
+                Default::default(),
+            );
+            (watcher, rx)
+        });
+        for index in 0..10 {
+            let path = directory.path().join(format!("missing-{index}"));
+            watchers[index % 2].0.add(&path).expect("add missing path");
+            cx.executor().advance_clock(Duration::from_millis(150));
+        }
+
+        let end = cx.executor().now() + poll_interval() * 30;
+        let mut wakeups = 0;
+        while cx.executor().now() < end {
+            assert!(cx.dispatcher.advance_clock_to_next_timer());
+            cx.run_until_parked();
+            wakeups += 1;
+        }
+        assert!(
+            wakeups <= 31,
+            "woke up {wakeups} times in 30 intervals for 10 missing paths"
+        );
+    }
+
     #[test]
     fn native_watch_limit_cools_down_subsequent_native_registrations() {
         let native_backend = Arc::new(Mutex::new(FakeWatchBackend {
