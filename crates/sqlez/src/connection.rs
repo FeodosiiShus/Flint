@@ -9,6 +9,39 @@ use std::{
 use anyhow::Result;
 use libsqlite3_sys::*;
 
+/// An error reported by SQLite.
+#[derive(Debug)]
+pub struct SqliteError {
+    code: i32,
+    message: Option<String>,
+}
+
+impl std::fmt::Display for SqliteError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Sqlite call failed with code {} and message: {:?}",
+            self.code, self.message
+        )
+    }
+}
+
+impl std::error::Error for SqliteError {}
+
+/// Whether `error` says that the file isn't a readable database, which trying again doesn't fix.
+pub fn is_damaged_database_error(error: &anyhow::Error) -> bool {
+    const PRIMARY_CODE_MASK: i32 = 0xff;
+    error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<SqliteError>())
+        .any(|error| {
+            matches!(
+                error.code & PRIMARY_CODE_MASK,
+                SQLITE_CORRUPT | SQLITE_NOTADB
+            )
+        })
+}
+
 pub struct Connection {
     pub(crate) sqlite3: *mut sqlite3,
     persistent: bool,
@@ -249,7 +282,7 @@ impl Connection {
                 )
             };
 
-            anyhow::bail!("Sqlite call failed with code {code} and message: {message:?}")
+            Err(SqliteError { code, message }.into())
         }
     }
 
