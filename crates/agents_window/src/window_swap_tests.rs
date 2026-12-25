@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use settings::KeymapFileLoadResult;
 use workspace::{AppState, CloseWindow, MultiWorkspace, NewFile, NewWindow, Workspace};
 
+mod opening_tests;
+
 use super::*;
 use crate::{
     acp::tests::{FakeAgentHandle, FakeLauncher, method},

@@ -3,6 +3,7 @@ mod harness;
 mod history;
 mod inspector;
 mod open_in_editor;
+mod opening;
 mod session_switcher;
 mod sidebar;
 mod text_style;
@@ -164,8 +165,7 @@ pub fn init(cx: &mut App) {
     let agent_processes = AgentProcesses::default();
     agent_processes.kill_on_quit(cx);
     cx.set_global(agent_processes);
-    // Reads the stored sessions ahead of the window that lists them.
-    ThreadStore::global(cx);
+    opening::prepare(cx);
     // Deferred because an action dispatched in the agents window runs while
     // that window is taken out for the update, so it could not be reused.
     cx.on_action(|_: &OpenAgentsWindow, cx| {
