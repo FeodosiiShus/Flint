@@ -290,7 +290,7 @@ impl Inspector {
         {
             return prepared.clone();
         }
-        let prepared = PreparedDiff::new(lines.clone());
+        let prepared = PreparedDiff::whole(lines.clone());
         self.prepared_diffs
             .insert(path.to_path_buf(), prepared.clone());
         prepared
