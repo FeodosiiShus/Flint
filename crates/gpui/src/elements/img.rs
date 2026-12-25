@@ -802,8 +802,12 @@ impl From<image::ImageError> for ImageCacheError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ParentElement as _, TestAppContext, canvas, div, point, px, size};
-    use image::{Frame, ImageBuffer, Rgba};
+    use crate::{
+        Context, ParentElement as _, Render, TestAppContext, WindowHandle, canvas, div, point, px,
+        size,
+    };
+    use image::{Delay, Frame, ImageBuffer, Rgba};
+    use std::{cell::RefCell, rc::Rc};
 
     const TEST_IMG_ID: &str = "test-img";
 
@@ -979,5 +983,143 @@ mod tests {
                 .id(TEST_IMG_ID)
                 .into_any_element()
         });
+    }
+
+    struct AnimatedImageView {
+        image: Arc<RenderImage>,
+        scrolled_away: bool,
+        shown_frames: Rc<RefCell<Vec<usize>>>,
+    }
+
+    impl Render for AnimatedImageView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let shown_frames = self.shown_frames.clone();
+            div()
+                .size_full()
+                .overflow_hidden()
+                .child(
+                    img(ImageSource::Render(self.image.clone()))
+                        .id(TEST_IMG_ID)
+                        .absolute()
+                        .top(if self.scrolled_away { px(500.) } else { px(0.) })
+                        .size(px(10.)),
+                )
+                .child(canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        window.with_global_id(TEST_IMG_ID.into(), |id, window| {
+                            window.with_element_state::<ImgState, _>(id, |state, _| {
+                                let state = state.expect("img state should be initialized");
+                                shown_frames.borrow_mut().push(state.frame_index);
+                                ((), state)
+                            });
+                        });
+                    },
+                ))
+        }
+    }
+
+    fn open_animated_image(
+        frame_delay: Duration,
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<AnimatedImageView>, Rc<RefCell<Vec<usize>>>) {
+        let frame = Frame::from_parts(
+            ImageBuffer::from_pixel(1, 1, Rgba([0, 0, 0, 0])),
+            0,
+            0,
+            Delay::from_saturating_duration(frame_delay),
+        );
+        let image = Arc::new(RenderImage::new(SmallVec::from_elem(frame, 4)));
+        let shown_frames = Rc::new(RefCell::new(Vec::new()));
+        let window = cx.open_window(size(px(100.), px(100.)), {
+            let shown_frames = shown_frames.clone();
+            |_, _| AnimatedImageView {
+                image,
+                scrolled_away: false,
+                shown_frames,
+            }
+        });
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        (window, shown_frames)
+    }
+
+    /// Lets time pass on a display that refreshes 100 times a second.
+    fn refresh_display_for(
+        duration: Duration,
+        window: WindowHandle<AnimatedImageView>,
+        cx: &mut TestAppContext,
+    ) {
+        for _ in 0..duration.as_millis() / 10 {
+            cx.executor().advance_clock(Duration::from_millis(10));
+            window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn animated_image_redraws_the_window_once_per_frame_of_its_own(cx: &mut TestAppContext) {
+        let (window, shown_frames) = open_animated_image(Duration::from_millis(100), cx);
+        shown_frames.borrow_mut().clear();
+
+        refresh_display_for(Duration::from_millis(1050), window, cx);
+
+        let shown_frames = shown_frames.borrow();
+        assert!(
+            (9..=11).contains(&shown_frames.len()),
+            "ten frames of the animation in a second, got the redraws {shown_frames:?}"
+        );
+        assert!(
+            shown_frames
+                .windows(2)
+                .all(|frames| frames[1] == (frames[0] + 1) % 4),
+            "each redraw shows the next frame, got {shown_frames:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn animated_image_without_a_delay_plays_at_the_speed_of_browsers(cx: &mut TestAppContext) {
+        let (window, shown_frames) = open_animated_image(Duration::ZERO, cx);
+        shown_frames.borrow_mut().clear();
+
+        refresh_display_for(Duration::from_millis(1050), window, cx);
+
+        let redraws = shown_frames.borrow().len();
+        assert!((9..=11).contains(&redraws), "got {redraws} redraws");
+    }
+
+    #[gpui::test]
+    fn animated_image_out_of_view_does_not_redraw_the_window(cx: &mut TestAppContext) {
+        let (window, shown_frames) = open_animated_image(Duration::from_millis(100), cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.scrolled_away = true;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        shown_frames.borrow_mut().clear();
+
+        refresh_display_for(Duration::from_secs(5), window, cx);
+        assert_eq!(*shown_frames.borrow(), Vec::<usize>::new());
+
+        window
+            .update(cx, |view, _, cx| {
+                view.scrolled_away = false;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        shown_frames.borrow_mut().clear();
+        refresh_display_for(Duration::from_millis(1050), window, cx);
+        let redraws = shown_frames.borrow().len();
+        assert!(
+            (9..=11).contains(&redraws),
+            "the animation goes on at its own speed, got {redraws} redraws"
+        );
     }
 }
