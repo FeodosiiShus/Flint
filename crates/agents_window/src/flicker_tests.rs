@@ -882,6 +882,11 @@ fn the_conversation_left_on_screen_takes_no_input() {
         ] {
             click(&mut window.cx, button);
             window.draw();
+            assert_eq!(
+                old_agent.received.lock().len(),
+                received,
+                "a click on {button} reached the agent of the last session"
+            );
         }
         window.press("h i enter");
         assert!(is_held(&mut window), "all of it came before the session");
