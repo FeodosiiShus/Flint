@@ -299,7 +299,7 @@ class ResultTest(unittest.TestCase):
     def test_a_survivor_is_listed_with_its_place(self):
         survived, caught = (entry.name for entry in self.mutants)
         text = self.report({"outcomes": {survived: "missed", caught: "caught"}, "problems": []})
-        self.assertIn("noticed 1 and missed **1**", text)
+        self.assertIn("The tests close to them noticed 1, and **1** survived", text)
         self.assertIn("(https://x/crates/engine/src/engine.rs#L7) | `replace < with <=` |", text)
         self.assertNotIn("replace start", text)
 
@@ -311,7 +311,7 @@ class ResultTest(unittest.TestCase):
 
     def test_the_only_result_can_be_without_a_folder(self):
         result = {"outcomes": {self.mutants[0].name: "caught"}, "problems": []}
-        self.assertIn("noticed 1 and missed **0**", self.report(result, folder="."))
+        self.assertIn("noticed 1, and **0** survived", self.report(result, folder="."))
 
     def test_nothing_to_mutate_is_said(self):
         self.plan.mutants.clear()
@@ -331,7 +331,7 @@ class ResultTest(unittest.TestCase):
 
     def test_the_verdict_says_how_much_was_checked(self):
         names = [entry.name for entry in self.mutants]
-        self.assertEqual(ci_mutants.verdict(self.plan, {names[0]: "missed"}), "1 of 2 checked, 1 missed")
+        self.assertEqual(ci_mutants.verdict(self.plan, {names[0]: "missed"}), "1 of 2 checked, 1 survived")
         self.assertEqual(ci_mutants.verdict(self.plan, {names[0]: "unviable"}), "not checked")
         self.plan.mutants.clear()
         self.assertIsNone(ci_mutants.verdict(self.plan, {}))
@@ -339,8 +339,9 @@ class ResultTest(unittest.TestCase):
     def test_a_survivor_says_which_tests_ran(self):
         name = self.mutants[0].name
         result = {"outcomes": {name: "missed"}, "problems": [], "confirmed": []}
-        self.assertIn("| 3 of 20 |", self.report(result))
-        self.assertIn("| all |", self.report({**result, "confirmed": [name]}))
+        self.assertIn("| not noticed by the 3 closest of 20 tests |", self.report(result))
+        text = self.report({**result, "confirmed": [name]})
+        self.assertIn("| missed by all 20 tests |", text)
 
     def test_a_shard_without_a_result_is_said(self):
         self.assertIn("shard 1 ended without a result", self.report(None))

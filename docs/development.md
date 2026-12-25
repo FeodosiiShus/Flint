@@ -133,8 +133,8 @@ It is a report, not a requirement. A survivor doesn't fail the pull request, and
 
 The report is in the summary of the run, under "Mutants report":
 
-- Each row has the place, the change that survived, which tests ran, and the kind of check that is missing. Add a test that fails with that change.
-- "197 of 3067" tests means that one of the others might notice the change. "All" means that none does. The other tests only run if there is time left.
+- Each row has the place, the change that survived, the result, and the kind of check that is missing. Add a test that fails with that change.
+- "Missed by all tests" is certain. "Not noticed by the closest tests" is a hint: one of the others might notice the change, but there was no time to run them.
 - Some survivors make no real difference, for example in code that only draws or logs. Ignore those.
 - "Also used in …" means that crates which use the function, and might test it, were too expensive to run.
 - The list at the end says what was not tested. The run takes about 15 minutes, on up to four machines, or two while other pull requests are being checked, so a large change only gets a sample. Small crates go first.

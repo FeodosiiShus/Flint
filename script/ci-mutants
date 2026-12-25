@@ -847,7 +847,7 @@ def verdict(plan: Plan, outcomes: dict[str, str]) -> str | None:
     tested = counts["caught"] + counts["missed"] + counts["timeout"]
     if not tested:
         return "not checked"
-    return f"{tested} of {len(plan.mutants)} checked, {counts['missed']} missed"
+    return f"{tested} of {len(plan.mutants)} checked, {counts['missed']} survived"
 
 
 def summary(
@@ -871,7 +871,8 @@ def summary(
     else:
         lines.append(
             f"The changed lines were broken in {tested} small ways, one at a time. "
-            f"The tests noticed {tested - counts['missed']} and missed **{counts['missed']}**."
+            f"The tests close to them noticed {tested - counts['missed']}, and "
+            f"**{counts['missed']}** survived."
         )
     lines.append("")
     if missed:
@@ -881,7 +882,7 @@ def summary(
             "Tests of the same module, and those that name the function or its type, run first. "
             "All others only run if there is time left.",
             "",
-            "| Place | Change that survived | Tests that ran | What is missing |",
+            "| Place | Change that survived | Result | What is missing |",
             "| --- | --- | --- | --- |",
         ]
         for mutant in sorted(missed, key=lambda mutant: (mutant.file, mutant.line, mutant.name)):
@@ -892,7 +893,9 @@ def summary(
                 users = ", ".join(mutant.untested_users)
                 missing += f"; also used in {users}, whose tests did not run"
             related, total = plan.related[mutant.file]["count"], plan.test_counts[mutant.package]
-            ran = "all" if mutant.name in confirmed else f"{related} of {total}"
+            ran = f"not noticed by the {related} closest of {total} tests"
+            if mutant.name in confirmed or not plan.related[mutant.file]["filter"]:
+                ran = f"missed by all {total} tests"
             lines.append(f"| {place} | `{change}` | {ran} | {missing} |")
         lines.append("")
     skipped = []
