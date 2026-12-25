@@ -405,11 +405,7 @@ mod tests {
         (preview, cx)
     }
 
-    fn select(
-        preview: &Entity<EditorPreview>,
-        update: PreviewUpdate,
-        cx: &mut VisualTestContext,
-    ) {
+    fn select(preview: &Entity<EditorPreview>, update: PreviewUpdate, cx: &mut VisualTestContext) {
         preview.update_in(cx, |preview, window, cx| preview.update(update, window, cx));
     }
 

@@ -2831,14 +2831,26 @@ mod tests {
         });
     }
 
-    struct MenuAtTheRightEdge(Entity<ContextMenu>);
+    struct MenuAtAnEdge {
+        menu: Entity<ContextMenu>,
+        right: bool,
+    }
 
-    impl Render for MenuAtTheRightEdge {
+    impl Render for MenuAtAnEdge {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .relative()
-                .child(div().absolute().top_0().right_0().child(self.0.clone()))
+            div().size_full().relative().child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .map(|this| {
+                        if self.right {
+                            this.right_0()
+                        } else {
+                            this.left_0()
+                        }
+                    })
+                    .child(self.menu.clone()),
+            )
         }
     }
 
@@ -2880,15 +2892,18 @@ mod tests {
         cx: &mut App,
     ) -> Entity<ContextMenu> {
         ContextMenu::build(window, cx, move |menu, _, _| {
-            menu.entry("Plain", None, |_, _| {})
-                .submenu("More", move |submenu, _, _| {
-                    ["First", "Second", "Third"]
-                        .into_iter()
-                        .fold(submenu, |submenu, label| {
-                            let chosen = chosen.clone();
-                            submenu.entry(label, None, move |_, _| chosen.borrow_mut().push(label))
-                        })
-                })
+            menu.submenu("More", move |submenu, _, _| {
+                ["First", "Second", "Third", "Fourth", "Fifth"]
+                    .into_iter()
+                    .fold(submenu, |submenu, label| {
+                        let chosen = chosen.clone();
+                        submenu.entry(label, None, move |_, _| chosen.borrow_mut().push(label))
+                    })
+            })
+            .entry("Cut", None, |_, _| {})
+            .entry("Copy", None, |_, _| {})
+            .entry("Paste", None, |_, _| {})
+            .entry("Delete", None, |_, _| {})
         })
     }
 
@@ -2932,10 +2947,11 @@ mod tests {
     fn the_mouse_reaches_every_row_of_a_submenu_that_opens_to_the_left(cx: &mut TestAppContext) {
         init_theme_and_menu_keys(cx);
         let chosen = Rc::new(RefCell::new(Vec::new()));
-        let (host, cx) = cx.add_window_view(|window, cx| {
-            MenuAtTheRightEdge(menu_with_submenu(chosen.clone(), window, cx))
+        let (host, cx) = cx.add_window_view(|window, cx| MenuAtAnEdge {
+            menu: menu_with_submenu(chosen.clone(), window, cx),
+            right: true,
         });
-        let menu = host.read_with(cx, |host, _| host.0.clone());
+        let menu = host.read_with(cx, |host, _| host.menu.clone());
         focus_menu(&menu, cx);
         draw_frames(cx);
 
@@ -2959,6 +2975,95 @@ mod tests {
             .expect("moving between its rows closed the submenu");
         cx.simulate_click(third.center(), gpui::Modifiers::none());
         assert_eq!(*chosen.borrow(), ["Third"]);
+    }
+
+    fn assert_the_mouse_reaches_the_submenu_diagonally(
+        at_the_right_edge: bool,
+        cx: &mut TestAppContext,
+    ) {
+        init_theme_and_menu_keys(cx);
+        let chosen = Rc::new(RefCell::new(Vec::new()));
+        let (host, cx) = cx.add_window_view(|window, cx| MenuAtAnEdge {
+            menu: menu_with_submenu(chosen.clone(), window, cx),
+            right: at_the_right_edge,
+        });
+        let menu = host.read_with(cx, |host, _| host.menu.clone());
+        focus_menu(&menu, cx);
+        draw_frames(cx);
+        move_mouse_to("MENU_ITEM-More", cx);
+
+        let start = cx
+            .debug_bounds("MENU_ITEM-More")
+            .expect("the row is painted")
+            .center();
+        let end = cx
+            .debug_bounds("MENU_ITEM-Fourth")
+            .expect("the mouse opens the submenu")
+            .center();
+        assert_eq!(end.x < start.x, at_the_right_edge);
+        for step in 1..=20 {
+            let position = start + (end - start) * (step as f32 / 20.);
+            cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+            draw_frames(cx);
+            assert!(
+                cx.debug_bounds("MENU_ITEM-Fourth").is_some(),
+                "the submenu closed on the way to it, at {position:?}"
+            );
+        }
+        cx.simulate_click(end, gpui::Modifiers::none());
+        assert_eq!(*chosen.borrow(), ["Fourth"]);
+    }
+
+    #[gpui::test]
+    fn the_mouse_reaches_a_submenu_on_the_right_across_the_rows_below(cx: &mut TestAppContext) {
+        assert_the_mouse_reaches_the_submenu_diagonally(false, cx);
+    }
+
+    #[gpui::test]
+    fn the_mouse_reaches_a_submenu_on_the_left_across_the_rows_below(cx: &mut TestAppContext) {
+        assert_the_mouse_reaches_the_submenu_diagonally(true, cx);
+    }
+
+    #[gpui::test]
+    fn a_submenu_closes_when_the_mouse_goes_to_or_stops_on_another_row(cx: &mut TestAppContext) {
+        init_theme_and_menu_keys(cx);
+        let (host, cx) = cx.add_window_view(|window, cx| MenuAtAnEdge {
+            menu: menu_with_submenu(Rc::default(), window, cx),
+            right: false,
+        });
+        let menu = host.read_with(cx, |host, _| host.menu.clone());
+        focus_menu(&menu, cx);
+        draw_frames(cx);
+
+        move_mouse_to("MENU_ITEM-More", cx);
+        assert!(cx.debug_bounds("MENU_ITEM-First").is_some());
+        let trigger = cx.debug_bounds("MENU_ITEM-More").expect("painted").center();
+        let below = cx.debug_bounds("MENU_ITEM-Copy").expect("painted").center();
+        let straight_down = gpui::point(trigger.x, below.y);
+        cx.simulate_mouse_move(straight_down, None, gpui::Modifiers::none());
+        draw_frames(cx);
+        assert!(
+            cx.debug_bounds("MENU_ITEM-First").is_none(),
+            "straight down leads to another row, not to the submenu"
+        );
+
+        move_mouse_to("MENU_ITEM-More", cx);
+        let submenu_row = cx.debug_bounds("MENU_ITEM-Fourth").expect("painted");
+        let cut = cx.debug_bounds("MENU_ITEM-Cut").expect("painted").center();
+        let progress = (cut.y - trigger.y) / (submenu_row.center().y - trigger.y);
+        let on_the_way = gpui::point(
+            trigger.x + (submenu_row.center().x - trigger.x) * progress,
+            cut.y,
+        );
+        cx.simulate_mouse_move(on_the_way, None, gpui::Modifiers::none());
+        draw_frames(cx);
+        assert!(cx.debug_bounds("MENU_ITEM-First").is_some());
+        cx.executor().advance_clock(Duration::from_millis(500));
+        draw_frames(cx);
+        assert!(
+            cx.debug_bounds("MENU_ITEM-First").is_none(),
+            "the mouse stopped on another row"
+        );
     }
 
     #[gpui::test]

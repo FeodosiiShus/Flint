@@ -1873,6 +1873,8 @@ mod recent_projects_extra_tests;
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use gpui::{TestAppContext, UpdateGlobal, VisualTestContext};
 
     use serde_json::json;
@@ -2503,7 +2505,7 @@ mod tests {
                 gpui::KeyBinding::new("enter", menu::Confirm, None),
             ])
         });
-        for path in [path!("/first"), path!("/second")] {
+        for path in [path!("/first"), path!("/second"), path!("/closed")] {
             app_state
                 .fs
                 .as_fake()
@@ -2519,6 +2521,8 @@ mod tests {
             })
             .await
             .unwrap();
+            // Until the project is saved, so that it is a recent one once it is closed.
+            cx.executor().advance_clock(Duration::from_secs(1));
             cx.run_until_parked();
         }
 
@@ -2526,8 +2530,11 @@ mod tests {
         let multi_workspace = window.root(cx).unwrap();
         let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
         multi_workspace.update_in(cx, |multi_workspace, window, cx| {
-            let first = multi_workspace.workspaces().next().unwrap().clone();
-            multi_workspace.activate(first, None, window, cx);
+            let workspaces: Vec<_> = multi_workspace.workspaces().cloned().collect();
+            multi_workspace.activate(workspaces[0].clone(), None, window, cx);
+            multi_workspace
+                .close_workspace(&workspaces[2], window, cx)
+                .detach_and_log_err(cx);
         });
         cx.run_until_parked();
 
@@ -2571,7 +2578,11 @@ mod tests {
         assert_eq!(selected_project(cx), 1);
 
         cx.run_until_parked();
-        assert_eq!(selected_project(cx), 1, "loading the list moved the selection");
+        assert_eq!(
+            selected_project(cx),
+            1,
+            "loading the list moved the selection"
+        );
 
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
@@ -2585,15 +2596,45 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn the_dialog_appears_with_the_loaded_list(cx: &mut TestAppContext) {
+    async fn the_dialog_has_its_final_size_in_the_first_frame_that_shows_it(
+        cx: &mut TestAppContext,
+    ) {
         let (_multi_workspace, recent_projects, cx) = open_two_projects_and_the_picker(cx).await;
-        draw(cx);
-        assert!(
-            !recent_projects.read_with(cx, |recent_projects, _| recent_projects.surface_ready()),
-            "the dialog shows before it knows the recent projects, and grows when they arrive"
-        );
+        let shown_height = |cx: &mut VisualTestContext| {
+            draw(cx);
+            let dialog = cx
+                .debug_bounds(RECENT_PROJECTS_DEBUG_SELECTOR)
+                .expect("the dialog is laid out");
+            cx.update(|window, _| {
+                let center = dialog.scale(window.scale_factor()).center();
+                window
+                    .painted_backdrops()
+                    .iter()
+                    .any(|backdrop| backdrop.opacity > 0. && backdrop.bounds.contains(&center))
+            })
+            .then_some(dialog.size.height)
+        };
 
-        cx.run_until_parked();
-        assert!(recent_projects.read_with(cx, |recent_projects, _| recent_projects.surface_ready()));
+        let mut film = vec![shown_height(cx)];
+        while cx.executor().tick() {
+            film.push(shown_height(cx));
+        }
+        assert!(
+            recent_projects.read_with(cx, |recent_projects, cx| {
+                recent_projects
+                    .picker
+                    .read(cx)
+                    .delegate
+                    .filtered_entries
+                    .iter()
+                    .any(|entry| matches!(entry, ProjectPickerEntry::RecentProject(_)))
+            }),
+            "the closed project arrived in the list"
+        );
+        let last = film.last().copied().flatten().expect("the dialog is shown");
+        assert!(
+            film.iter().flatten().all(|height| *height == last),
+            "the dialog changes its size after it appears: {film:?}"
+        );
     }
 }

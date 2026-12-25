@@ -1947,8 +1947,12 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    async fn escape_takes_back_an_enter_that_still_waits_for_matches(cx: &mut TestAppContext) {
+    /// The picker outlives its dismissal, as in a dialog that `ReopenLastPicker` can show again.
+    fn assert_confirmation_waiting_for_matches(
+        embedded: bool,
+        end_waiting: Option<fn(&mut gpui::VisualTestContext)>,
+        cx: &mut TestAppContext,
+    ) {
         init_test(cx);
         cx.update(|cx| {
             cx.bind_keys([
@@ -1958,12 +1962,12 @@ mod tests {
             ])
         });
 
-        for confirm in ["enter", "cmd-enter"] {
-            // The picker outlives its dismissal, as in a dialog that `ReopenLastPicker` can show
-            // again.
+        for (confirm, secondary) in [("enter", false), ("cmd-enter", true)] {
             let (picker, cx) = cx.add_window_view(|window, cx| {
-                Picker::uniform_list(TestDelegate::new(vec![true, true]), window, cx)
+                let picker = Picker::uniform_list(TestDelegate::new(vec![true, true]), window, cx);
+                if embedded { picker.embedded() } else { picker }
             });
+            cx.update(|window, _| window.activate_window());
             picker.update_in(cx, |picker, window, cx| picker.focus(window, cx));
             cx.run_until_parked();
             picker.update(cx, |picker, _| {
@@ -1973,23 +1977,54 @@ mod tests {
             cx.simulate_input("q");
             cx.simulate_keystrokes(confirm);
             picker.read_with(cx, |picker, _| {
-                assert!(
-                    picker.confirm_on_update.is_some(),
-                    "{confirm} waits for the matches"
-                );
+                assert_eq!(picker.confirm_on_update, Some(secondary));
             });
-            cx.simulate_keystrokes("escape");
+            if let Some(end_waiting) = end_waiting {
+                end_waiting(cx);
+                cx.run_until_parked();
+            }
 
             cx.executor().advance_clock(Duration::from_millis(100));
             cx.run_until_parked();
+            let expected = match end_waiting {
+                Some(_) => Vec::new(),
+                None => vec![(1, secondary)],
+            };
             picker.read_with(cx, |picker, _| {
                 assert_eq!(picker.delegate.selected_index, 1, "the matches arrived");
-                assert_eq!(
-                    picker.delegate.confirmations,
-                    Vec::new(),
-                    "{confirm} was cancelled"
-                );
+                assert_eq!(picker.delegate.confirmations, expected, "{confirm}");
             });
+        }
+    }
+
+    #[gpui::test]
+    fn enter_confirms_when_the_matches_arrive(cx: &mut TestAppContext) {
+        assert_confirmation_waiting_for_matches(false, None, cx);
+    }
+
+    #[gpui::test]
+    fn escape_takes_back_an_enter_that_waits_for_matches(cx: &mut TestAppContext) {
+        assert_confirmation_waiting_for_matches(
+            false,
+            Some(|cx| cx.simulate_keystrokes("escape")),
+            cx,
+        );
+    }
+
+    // A click beside the dialog, closing it and another dialog over it all take the focus away.
+    #[gpui::test]
+    fn losing_the_focus_takes_back_an_enter_that_waits_for_matches(cx: &mut TestAppContext) {
+        for embedded in [false, true] {
+            assert_confirmation_waiting_for_matches(
+                embedded,
+                Some(|cx| {
+                    cx.update(|window, cx| {
+                        let elsewhere = cx.focus_handle();
+                        window.focus(&elsewhere, cx);
+                    })
+                }),
+                cx,
+            );
         }
     }
 
