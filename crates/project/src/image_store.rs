@@ -10,7 +10,7 @@ use gpui::{
     Img, RenderImage, Subscription, Task, WeakEntity, prelude::*,
 };
 pub use image::ImageFormat;
-use image::{ExtendedColorType, GenericImageView, ImageReader, Pixel as _};
+use image::{ExtendedColorType, ImageDecoder as _, ImageReader, Pixel as _};
 use language::{DiskState, File};
 use rpc::{AnyProtoClient, ErrorExt as _, TypedEnvelope, proto};
 use std::future::Future;
@@ -154,16 +154,18 @@ impl ImageItem {
 
         let mut image_reader = ImageReader::new(std::io::Cursor::new(image_bytes));
         image_reader.set_format(image_format);
-        let image = image_reader.decode()?;
-
-        let (width, height) = image.dimensions();
+        // The header has all of it. Decoding the pixels of a large photo takes many frames.
+        let decoder = image_reader.into_decoder()?;
+        // A small file can claim to be huge. Refuse it here, before anything decodes it.
+        image::Limits::default().reserve(decoder.total_bytes())?;
+        let (width, height) = decoder.dimensions();
 
         Ok(ImageMetadata {
             width,
             height,
             file_size: image_bytes.len() as u64,
             format: image_format,
-            colors: ImageColorInfo::from_color_type(image.color()),
+            colors: ImageColorInfo::from_color_type(decoder.color_type()),
         })
     }
 
@@ -181,8 +183,11 @@ impl ImageItem {
             anyhow::Ok((fs, image_path))
         })?;
 
-        let image_bytes = fs.load_bytes(&image_path).await?;
-        Self::compute_metadata_from_bytes(&image_bytes)
+        cx.background_spawn(async move {
+            let image_bytes = fs.load_bytes(&image_path).await?;
+            Self::compute_metadata_from_bytes(&image_bytes)
+        })
+        .await
     }
 
     pub fn project_path(&self, cx: &App) -> ProjectPath {
