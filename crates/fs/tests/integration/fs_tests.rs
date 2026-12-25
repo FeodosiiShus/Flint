@@ -15,8 +15,10 @@ use futures::{FutureExt, StreamExt};
 
 use fs::*;
 use gpui::{BackgroundExecutor, TestAppContext};
+use rope::Rope;
 use serde_json::json;
 use tempfile::TempDir;
+use text::LineEnding;
 use util::path;
 
 #[gpui::test]
@@ -433,6 +435,166 @@ async fn test_realfs_copying_a_file_onto_itself_keeps_its_content(cx: &mut TestA
             "content",
             "{target:?}"
         );
+    }
+}
+
+/// Runs `save` while no file may grow past `size`. That stands in for a full disk: writing
+/// further fails in the same way, after the part that still fits.
+#[cfg(unix)]
+async fn with_file_size_limit<T>(size: u64, save: impl Future<Output = T>) -> T {
+    let mut previous = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `previous` is valid for writes, and ignoring a signal installs no handler.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut previous), 0);
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+    }
+    let limit = libc::rlimit {
+        rlim_cur: size as libc::rlim_t,
+        ..previous
+    };
+    // SAFETY: `limit` is valid for reads.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) }, 0);
+    let result = save.await;
+    // SAFETY: `previous` is valid for reads.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &previous) }, 0);
+    result
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn test_realfs_save_without_enough_space_keeps_the_file(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let directory = TempDir::new().unwrap();
+    let file = directory.path().join("file.txt");
+    let old_content = "old\n".repeat(150_000);
+    let new_content = "new\n".repeat(500_000);
+    let new_text = Rope::from(new_content.as_str());
+    std::fs::write(&file, &old_content).unwrap();
+    let fs = RealFs::new(None, cx.executor());
+
+    let saved = with_file_size_limit(1_000_000, fs.save(&file, &new_text, LineEnding::Unix)).await;
+    let error = saved.unwrap_err().to_string();
+    assert!(error.contains("The file was not changed"), "{error}");
+    let content = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        content == old_content,
+        "a failed save left {} of {} bytes",
+        content.len(),
+        old_content.len()
+    );
+
+    let written = with_file_size_limit(1_000_000, fs.write(&file, new_content.as_bytes())).await;
+    assert!(written.is_err());
+    assert!(std::fs::read_to_string(&file).unwrap() == old_content);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn test_realfs_save_can_be_repeated_after_failing_halfway(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let directory = TempDir::new().unwrap();
+    let file = directory.path().join("file.txt");
+    std::fs::write(&file, "old\n".repeat(150_000)).unwrap();
+    let new_content = "new\n".repeat(150_000);
+    let new_text = Rope::from(new_content.as_str());
+    let fs = RealFs::new(None, cx.executor());
+
+    // The file needs no more space, so writing fails in the middle of the old content. That
+    // happens where the file shares its blocks with a snapshot or a clone.
+    let saved = with_file_size_limit(300_000, fs.save(&file, &new_text, LineEnding::Unix)).await;
+    let error = saved.unwrap_err().to_string();
+    assert!(error.contains("damaged, save it again"), "{error}");
+
+    fs.save(&file, &new_text, LineEnding::Unix).await.unwrap();
+    assert!(std::fs::read_to_string(&file).unwrap() == new_content);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn test_realfs_writes_to_pipes_and_devices(cx: &mut TestAppContext) {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    cx.executor().allow_parking();
+    let directory = TempDir::new().unwrap();
+    let pipe = directory.path().join("pipe");
+    let c_path = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `c_path` is a NUL-terminated string that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    let reader = std::thread::spawn({
+        let pipe = pipe.clone();
+        move || std::fs::read_to_string(pipe).unwrap()
+    });
+
+    let fs = RealFs::new(None, cx.executor());
+    fs.save(&pipe, &Rope::from("through the pipe"), LineEnding::Unix)
+        .await
+        .unwrap();
+    assert_eq!(reader.join().unwrap(), "through the pipe");
+    fs.write(Path::new("/dev/null"), b"nothing").await.unwrap();
+}
+
+#[gpui::test]
+async fn test_realfs_save_replaces_the_whole_content(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let directory = TempDir::new().unwrap();
+    let file = directory.path().join("file.txt");
+    let fs = RealFs::new(None, cx.executor());
+
+    let long_text = "a line of text\n".repeat(10_000);
+    for text in ["first\n", &long_text, "é\nshorter\n", "", "again\n"] {
+        for line_ending in [LineEnding::Unix, LineEnding::Windows] {
+            let expected = text.replace('\n', line_ending.as_str());
+            fs.save(&file, &Rope::from(text), line_ending)
+                .await
+                .unwrap();
+            assert!(std::fs::read_to_string(&file).unwrap() == expected);
+            fs.write(&file, text.as_bytes()).await.unwrap();
+            assert!(std::fs::read_to_string(&file).unwrap() == text);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn test_realfs_save_keeps_permissions_and_links(cx: &mut TestAppContext) {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    cx.executor().allow_parking();
+    let directory = TempDir::new().unwrap();
+    let file = directory.path().join("file.sh");
+    let symbolic_link = directory.path().join("symbolic.sh");
+    let hard_link = directory.path().join("hard.sh");
+    std::fs::write(&file, "old").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o750)).unwrap();
+    std::os::unix::fs::symlink("file.sh", &symbolic_link).unwrap();
+    std::fs::hard_link(&file, &hard_link).unwrap();
+    let before = std::fs::metadata(&file).unwrap();
+
+    let fs = RealFs::new(None, cx.executor());
+    for text in ["longer than before", "short"] {
+        fs.save(&symbolic_link, &Rope::from(text), LineEnding::Unix)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&hard_link).unwrap(), text);
+        let after = std::fs::metadata(&file).unwrap();
+        assert_eq!((after.ino(), after.mode()), (before.ino(), before.mode()));
+        assert_eq!(
+            std::fs::read_link(&symbolic_link).unwrap(),
+            Path::new("file.sh")
+        );
+    }
+
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    // Root may write to read-only files.
+    if std::fs::OpenOptions::new().write(true).open(&file).is_err() {
+        let saved = fs
+            .save(&file, &Rope::from("refused"), LineEnding::Unix)
+            .await;
+        assert!(saved.is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "short");
     }
 }
 
