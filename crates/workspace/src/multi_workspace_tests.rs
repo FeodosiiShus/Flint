@@ -4,6 +4,7 @@ use std::{
 };
 
 use super::*;
+use crate::multi_workspace::MemoryShortageForTest;
 use crate::{AgentActivity, AppState, item::test::TestItem};
 use fs::{FakeFs, Fs};
 use gpui::{
@@ -3267,6 +3268,13 @@ async fn test_only_the_last_shown_background_projects_keep_slow_servers(cx: &mut
     };
     assert_eq!(
         running(cx),
+        [1, 1, 1, 1, 1],
+        "a short look at other projects stops nothing"
+    );
+    cx.executor().advance_clock(Duration::from_secs(10 * 60));
+    cx.run_until_parked();
+    assert_eq!(
+        running(cx),
         [0, 0, 1, 1, 1],
         "the displayed project is not counted"
     );
@@ -3285,4 +3293,75 @@ async fn test_only_the_last_shown_background_projects_keep_slow_servers(cx: &mut
     cx.executor().advance_clock(Duration::from_secs(61));
     cx.run_until_parked();
     assert_eq!(running(cx), [1, 0, 0, 1, 1]);
+}
+
+#[gpui::test]
+async fn test_slow_servers_run_for_two_hours_in_the_background_unless_memory_is_short(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let mut projects = Vec::new();
+    let mut open_files = Vec::new();
+    for root in [path!("/tree-1"), path!("/tree-2"), path!("/tree-3")] {
+        let (project, _) = project_with_server("rust-analyzer", &fs, root, cx).await;
+        let file = Path::new(root).join("main.rs");
+        open_files.push(
+            project
+                .update(cx, |project, cx| {
+                    project.open_local_buffer_with_lsp(file, cx)
+                })
+                .await
+                .unwrap(),
+        );
+        projects.push(project);
+        cx.run_until_parked();
+    }
+    let (multi_workspace, cx) = setup_multi_workspace(&projects[..1], cx);
+    for project in &projects[1..] {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            multi_workspace.test_add_workspace(project.clone(), window, cx);
+        });
+    }
+    let running = |cx: &mut VisualTestContext| {
+        projects
+            .iter()
+            .map(|project| running_server_count(project, cx))
+            .collect::<Vec<_>>()
+    };
+
+    let wait_minutes = |minutes: usize, cx: &mut VisualTestContext| {
+        for _ in 0..minutes {
+            cx.executor().advance_clock(Duration::from_secs(60));
+            cx.run_until_parked();
+        }
+    };
+
+    cx.update(|_, cx| cx.set_global(MemoryShortageForTest));
+    wait_minutes(9, cx);
+    assert_eq!(
+        running(cx),
+        [1, 1, 1],
+        "even then a short look at another project stops nothing"
+    );
+
+    for _ in 0..3 {
+        if running(cx) == [1, 1, 1] {
+            wait_minutes(1, cx);
+        }
+    }
+    cx.update(|_, cx| {
+        cx.remove_global::<MemoryShortageForTest>();
+    });
+    assert_eq!(
+        running(cx),
+        [0, 1, 1],
+        "only the project that was left longest ago loses its server at first"
+    );
+
+    wait_minutes(105, cx);
+    assert_eq!(running(cx), [0, 1, 1]);
+    wait_minutes(10, cx);
+    assert_eq!(running(cx), [0, 0, 1]);
 }

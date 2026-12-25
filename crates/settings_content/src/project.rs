@@ -441,7 +441,7 @@ pub struct GlobalLspSettingsContent {
     /// Default: `10`
     pub stop_in_background_after_minutes: Option<u64>,
     /// How many servers that take long to load a project (rust-analyzer, jdtls, Roslyn) may run in background projects at the same time.
-    /// Those of the projects that were not shown for longest are stopped first.
+    /// Those of the projects that were not shown for longest are stopped first, but none before `stop_in_background_after_minutes`.
     ///
     /// Default: `2`
     pub max_slow_servers_in_background: Option<u64>,

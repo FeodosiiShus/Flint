@@ -80,6 +80,8 @@ type NotificationHandler = Box<dyn Send + FnMut(Option<RequestId>, Value, &mut A
 type PendingRespondTasks = Arc<Mutex<HashMap<RequestId, Task<()>>>>;
 struct ResponseHandler {
     method: &'static str,
+    /// Dead once nobody waits for the answer any more, because the request was cancelled.
+    waiting: Weak<()>,
     respond: Box<dyn Send + FnOnce(Result<String, ResponseError>) -> Task<()>>,
 }
 type IoHandler = Box<dyn Send + FnMut(IoKind, &str)>;
@@ -1316,16 +1318,17 @@ impl LanguageServer {
         self.response_handlers.lock().is_some()
     }
 
-    /// Whether the server still owes an answer. Workspace diagnostics don't count: a server may
-    /// hold that request open for as long as it has nothing new to report.
+    /// Whether somebody still waits for an answer of the server. Workspace diagnostics don't count:
+    /// a server may hold that request open for as long as it has nothing new to report.
     pub fn has_unanswered_requests(&self) -> bool {
         self.response_handlers
             .lock()
             .as_ref()
             .is_some_and(|handlers| {
                 handlers.values().any(|handler| {
-                    handler.method
-                        != <request::WorkspaceDiagnosticRequest as request::Request>::METHOD
+                    handler.waiting.strong_count() > 0
+                        && handler.method
+                            != <request::WorkspaceDiagnosticRequest as request::Request>::METHOD
                 })
             })
     }
@@ -1568,6 +1571,7 @@ impl LanguageServer {
         .expect("LSP message should be serializable to JSON");
 
         let (tx, rx) = oneshot::channel();
+        let waiting = Arc::new(());
         let handle_response = response_handlers
             .lock()
             .as_mut()
@@ -1576,7 +1580,7 @@ impl LanguageServer {
                 let executor = executor.clone();
                 handlers.insert(
                     RequestId::Int(id),
-                    ResponseHandler { method: T::METHOD, respond: Box::new(move |result| {
+                    ResponseHandler { method: T::METHOD, waiting: Arc::downgrade(&waiting), respond: Box::new(move |result| {
                         executor
                             .spawn(futures::future::lazy(move |_| {
                                 let response = match result {
@@ -1603,6 +1607,7 @@ impl LanguageServer {
         let outbound_tx = outbound_tx.downgrade();
         let started = Instant::now();
         LspRequest::new(id, async move {
+            let _waiting = waiting;
             if let Err(e) = handle_response {
                 return ConnectionResult::Result(Err(e));
             }
@@ -2280,6 +2285,32 @@ mod tests {
         drop(server);
         cx.run_until_parked();
         fake.receive_notification::<notification::Exit>().await;
+    }
+
+    #[gpui::test]
+    async fn test_a_cancelled_request_does_not_count_as_unanswered(cx: &mut TestAppContext) {
+        let (server, _stdout, _output) = shutdown_test_server(None, cx);
+        assert!(!server.has_unanswered_requests());
+
+        let request = server.request::<request::DocumentSymbolRequest>(
+            DocumentSymbolParams {
+                text_document: TextDocumentIdentifier::new(
+                    Uri::from_str("file:///test.py").expect("valid document URI"),
+                ),
+                work_done_progress_params: WorkDoneProgressParams::default(),
+                partial_result_params: PartialResultParams::default(),
+            },
+            DEFAULT_LSP_REQUEST_TIMEOUT,
+        );
+        cx.run_until_parked();
+        assert!(server.has_unanswered_requests());
+
+        drop(request);
+        cx.run_until_parked();
+        assert!(
+            !server.has_unanswered_requests(),
+            "a server that never answers would otherwise count as busy forever"
+        );
     }
 
     #[gpui::test]

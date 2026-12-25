@@ -782,7 +782,14 @@ async fn test_problems_kept_from_the_background_are_marked_until_they_are_confir
     let project = build_project(cx).await;
     let languages = project.read_with(cx, |project, _| project.languages().clone());
     languages.add(language::rust_lang());
-    let _servers = languages.register_fake_lsp("Rust", language::FakeLspAdapter::default());
+    let _servers = languages.register_fake_lsp(
+        "Rust",
+        language::FakeLspAdapter {
+            // It would not answer what the editor asks, and a busy server is not paused.
+            capabilities: lsp::ServerCapabilities::default(),
+            ..language::FakeLspAdapter::default()
+        },
+    );
     let _file = project
         .update(cx, |project, cx| {
             project.open_local_buffer_with_lsp(path!("/test/main.rs"), cx)
@@ -799,6 +806,9 @@ async fn test_problems_kept_from_the_background_are_marked_until_they_are_confir
     cx.run_until_parked();
     assert!(cx.debug_bounds("stale-diagnostics").is_none());
 
+    // The files were created just now, and changes on disk delay the pause.
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
     let lsp_store = project.read_with(cx, |project, _| project.lsp_store());
     lsp_store.update(cx, |lsp_store, cx| {
         assert!(lsp_store.pause_language_servers(project::lsp_store::PauseScope::AllServers, cx));

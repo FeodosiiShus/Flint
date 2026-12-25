@@ -2326,7 +2326,7 @@
     "stop_in_background_after_minutes": 10,
     // How many servers that take long to load a project (rust-analyzer, jdtls, Roslyn) may run in
     // background projects at the same time. Those of the projects that were not shown for longest
-    // are stopped first.
+    // are stopped first, but none before `stop_in_background_after_minutes`.
     //
     // Default: 2
     "max_slow_servers_in_background": 2,

@@ -50234,13 +50234,20 @@ async fn test_typing_on_cancels_a_completion_that_the_server_does_not_answer(
     .await;
     cx.set_state("fn main() { ˇ }");
     let request_count = Arc::new(AtomicUsize::new(0));
+    let is_cancelled = Arc::new(AtomicBool::new(false));
     cx.lsp
         .set_request_handler::<lsp::request::Completion, _, _>({
             let request_count = request_count.clone();
+            let is_cancelled = is_cancelled.clone();
             move |_, _| {
                 let is_first = request_count.fetch_add(1, atomic::Ordering::SeqCst) == 0;
+                let is_cancelled = is_cancelled.clone();
                 async move {
                     if is_first {
+                        // The fake server drops the work on a request that is cancelled.
+                        let _on_cancel = util::defer(move || {
+                            is_cancelled.store(true, atomic::Ordering::SeqCst);
+                        });
                         futures::future::pending::<()>().await;
                     }
                     Ok(Some(lsp::CompletionResponse::Array(vec![
@@ -50256,13 +50263,12 @@ async fn test_typing_on_cancels_a_completion_that_the_server_does_not_answer(
     cx.simulate_keystroke("a");
     cx.run_until_parked();
     assert_eq!(request_count.load(atomic::Ordering::SeqCst), 1);
+    assert!(!is_cancelled.load(atomic::Ordering::SeqCst));
 
     cx.simulate_keystroke("b");
     cx.run_until_parked();
     cx.assert_editor_state("fn main() { abˇ }");
-    cx.lsp
-        .receive_notification::<lsp::notification::Cancel>()
-        .await;
+    assert!(is_cancelled.load(atomic::Ordering::SeqCst));
     assert_eq!(request_count.load(atomic::Ordering::SeqCst), 2);
     cx.update_editor(|editor, _, _| {
         assert!(

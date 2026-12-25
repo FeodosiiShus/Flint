@@ -7025,7 +7025,8 @@ impl LspStore {
                     .await
             })
         } else {
-            let can_resolve = self.can_resolve_lsp_action_for_buffer(&buffer_handle, &action, cx);
+            let mut can_resolve =
+                self.can_resolve_lsp_action_for_buffer(&buffer_handle, &action, cx);
             let Some((_, lang_server, request_timeout)) = buffer_handle.update(cx, |buffer, cx| {
                 let request_timeout = ProjectSettings::get_global(cx)
                     .global_lsp_settings
@@ -7037,17 +7038,20 @@ impl LspStore {
             };
 
             // The server may have been restarted since it offered the action, or the file changed.
-            let open_buffer_versions = action
-                .open_buffer_versions
-                .clone()
-                // Off until the tests were seen to fail.
-                .filter(|_| false);
-            if can_resolve
-                && !action.resolved
-                && let Some(versions) = &open_buffer_versions
+            // What the server knows about the action is outdated then, but not edits that it sent.
+            let open_buffer_versions = action.open_buffer_versions.clone();
+            if let Some(versions) = &open_buffer_versions
                 && let Err(error) = versions.ensure_buffer_unchanged(&buffer_handle, cx)
             {
-                return Task::ready(Err(error));
+                let is_incomplete = !action.resolved
+                    && matches!(
+                        &action.lsp_action,
+                        LspAction::Action(action) if action.data.is_some() && action.edit.is_none()
+                    );
+                if can_resolve && is_incomplete {
+                    return Task::ready(Err(error));
+                }
+                can_resolve = false;
             }
 
             cx.spawn(async move |this, cx| {
@@ -16764,8 +16768,6 @@ fn snapshots_for_opened_buffer(
         .get_mut(&buffer_id)
         .and_then(|snapshots| snapshots.remove(&server_id))
         .unwrap_or_default();
-    // Off until the tests were seen to fail.
-    snapshots.clear();
     let version = snapshots.last().map_or(0, |last| last.version + 1);
     snapshots.push(LspBufferSnapshot {
         version,

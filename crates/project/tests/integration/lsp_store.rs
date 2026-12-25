@@ -2488,7 +2488,7 @@ impl PauseTest {
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree(
             path!("/project"),
-            json!({ "main.rs": "fn main() {}", "other.rs": "fn other() {}" }),
+            json!({ "main.rs": "fn main() {}\n", "other.rs": "fn other() {}" }),
         )
         .await;
         let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
@@ -2503,6 +2503,8 @@ impl PauseTest {
             .unwrap();
         let server = servers.next().await.unwrap();
         cx.run_until_parked();
+        // The files were created just now, and changes on disk delay the pause.
+        cx.executor().advance_clock(Duration::from_secs(31));
         Self {
             project,
             buffer,
@@ -2761,7 +2763,7 @@ async fn test_formatting_a_file_of_a_paused_project_starts_its_server(cx: &mut T
     });
     format.await.unwrap();
     test.buffer.read_with(cx, |buffer, _| {
-        assert_eq!(buffer.text(), "// formatted\nfn main() {}")
+        assert_eq!(buffer.text(), "// formatted\nfn main() {}\n")
     });
 }
 
@@ -2855,7 +2857,11 @@ async fn test_kept_diagnostics_are_marked_when_the_server_fails_or_takes_too_lon
 
     assert!(test.pause(cx));
     test.resume(cx);
-    drop(test.started_server().unwrap());
+    let server = test.started_server().unwrap();
+    // The language registry holds the fake server too, so dropping it here would not end it.
+    cx.executor()
+        .spawn(server.server.shutdown().unwrap())
+        .detach();
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_secs(35));
     cx.run_until_parked();
@@ -3060,7 +3066,7 @@ async fn apply_action_of_a_stopped_server(
         test.fs
             .insert_file(
                 path!("/project/main.rs"),
-                b"// a comment\nfn main() {}".to_vec(),
+                b"// a comment\nfn main() {}\n".to_vec(),
             )
             .await;
         cx.run_until_parked();
@@ -3093,7 +3099,7 @@ async fn test_edits_of_a_stopped_server_follow_the_text_of_their_version(cx: &mu
     let (result, text) =
         apply_action_of_a_stopped_server(Some(rename_edit(Some(0))), true, cx).await;
     assert_eq!(
-        text, "// a comment\nfn start() {}",
+        text, "// a comment\nfn start() {}\n",
         "the edit is for the text before the restart, not for the first text of the new server"
     );
     assert_eq!(result, Ok(()));
@@ -3104,7 +3110,7 @@ async fn test_edits_of_a_stopped_server_without_a_version_are_refused_after_a_ch
     cx: &mut TestAppContext,
 ) {
     let (result, text) = apply_action_of_a_stopped_server(Some(rename_edit(None)), true, cx).await;
-    assert_eq!(text, "// a comment\nfn main() {}");
+    assert_eq!(text, "// a comment\nfn main() {}\n");
     assert!(result.unwrap_err().contains("changed in the meantime"));
 }
 
@@ -3113,7 +3119,7 @@ async fn test_actions_of_a_stopped_server_are_not_completed_after_a_change(
     cx: &mut TestAppContext,
 ) {
     let (result, text) = apply_action_of_a_stopped_server(None, true, cx).await;
-    assert_eq!(text, "// a comment\nfn main() {}");
+    assert_eq!(text, "// a comment\nfn main() {}\n");
     assert!(result.unwrap_err().contains("changed in the meantime"));
 }
 
@@ -3122,7 +3128,7 @@ async fn test_actions_of_a_stopped_server_work_while_the_file_is_unchanged(
     cx: &mut TestAppContext,
 ) {
     let (result, text) = apply_action_of_a_stopped_server(Some(rename_edit(None)), false, cx).await;
-    assert_eq!((result, text.as_str()), (Ok(()), "fn start() {}"));
+    assert_eq!((result, text.as_str()), (Ok(()), "fn start() {}\n"));
 }
 
 #[gpui::test]
@@ -3187,6 +3193,6 @@ async fn test_completion_and_formatting_work_after_the_servers_were_paused(
         .await
         .unwrap();
     test.buffer.read_with(cx, |buffer, _| {
-        assert_eq!(buffer.text(), "// typed\n// formatted\nfn main() {}")
+        assert_eq!(buffer.text(), "// typed\n// formatted\nfn main() {}\n")
     });
 }

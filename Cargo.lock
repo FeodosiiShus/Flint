@@ -14670,6 +14670,7 @@ dependencies = [
  "image",
  "itertools 0.14.0",
  "language",
+ "libc",
  "log",
  "lsp",
  "markdown",
