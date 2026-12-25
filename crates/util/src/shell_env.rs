@@ -19,6 +19,21 @@ fn parse_env_map_from_noisy_output(output: &str) -> Result<collections::HashMap<
     anyhow::bail!("Failed to find JSON in shell output: {output}")
 }
 
+/// The environment in output that may still grow, or `None` as long as it can be incomplete.
+#[cfg(unix)]
+fn parse_finished_env_map(output: &str) -> Option<HashMap<String, String>> {
+    for (position, _) in output.match_indices('{') {
+        let mut deserializer = serde_json::Deserializer::from_str(&output[position..]);
+        match HashMap::<String, String>::deserialize(&mut deserializer) {
+            Ok(env_map) => return Some(env_map),
+            // Going on would find the braces inside of a value.
+            Err(error) if error.is_eof() => return None,
+            Err(_) => {}
+        }
+    }
+    None
+}
+
 pub fn print_env() {
     let env_vars: HashMap<String, String> = std::env::vars().collect();
     let json = serde_json::to_string_pretty(&env_vars).unwrap_or_else(|err| {
@@ -158,7 +173,13 @@ async fn capture_unix(
     }
     super::set_pre_exec_to_start_new_session(&mut command);
 
-    let (env_output, process_output) = spawn_and_read_fd(command, fd_num).await?;
+    let (env_output, process_output) = match spawn_and_read_env(command, fd_num).await? {
+        ShellOutput::Environment(env_map) => return Ok(env_map),
+        ShellOutput::Ended {
+            env_output,
+            process_output,
+        } => (env_output, process_output),
+    };
     let env_output = String::from_utf8_lossy(&env_output);
 
     parse_env_output(
@@ -183,30 +204,110 @@ async fn capture_unix(
 }
 
 #[cfg(unix)]
-async fn spawn_and_read_fd(
+enum ShellOutput {
+    /// The environment was printed. The shell may still be running.
+    Environment(HashMap<String, String>),
+    /// The shell ended without printing a complete environment.
+    Ended {
+        env_output: Vec<u8>,
+        process_output: std::process::Output,
+    },
+}
+
+/// Returns the environment as soon as it is printed. A program that the user's shell files leave
+/// running in the background, such as an update check or a daemon, inherits the pipes of the
+/// shell, so they can stay open long after that, or forever.
+#[cfg(unix)]
+async fn spawn_and_read_env(
     mut command: std::process::Command,
     child_fd: std::os::fd::RawFd,
-) -> anyhow::Result<(Vec<u8>, std::process::Output)> {
+) -> anyhow::Result<ShellOutput> {
     use command_fds::{CommandFdExt, FdMapping};
-    use std::{io::Read, process::Stdio};
+    use futures::channel::oneshot;
+    use std::{fs::File, os::fd::OwnedFd, process::Stdio};
 
-    let (mut reader, writer) = std::io::pipe()?;
+    let (reader, writer) = std::io::pipe()?;
+    let reader = smol::Async::new(File::from(OwnedFd::from(reader)))?;
 
     command.fd_mappings(vec![FdMapping {
         parent_fd: writer.into(),
         child_fd,
     }])?;
 
-    let process = smol::process::Command::from(command)
+    let mut process = smol::process::Command::from(command)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    let stdout = process.stdout.take().context("shell has no stdout")?;
+    let stderr = process.stderr.take().context("shell has no stderr")?;
 
-    let mut buffer = Vec::new();
-    reader.read_to_end(&mut buffer)?;
+    // Detached, because the pipes have to be read until everyone has closed them: what is still
+    // running would otherwise get stuck or end when it prints something.
+    let (sender, receiver) = oneshot::channel();
+    smol::spawn(async move {
+        let mut sender = Some(sender);
+        let (env_output, stdout, stderr, status) = futures::join!(
+            read_start(reader, usize::MAX, |env_output| {
+                let env_map = parse_finished_env_map(&String::from_utf8_lossy(env_output))?;
+                sender
+                    .take()?
+                    .send(Ok(ShellOutput::Environment(env_map)))
+                    .ok()
+            }),
+            read_start(stdout, MAX_REPORTED_OUTPUT, |_| None),
+            read_start(stderr, MAX_REPORTED_OUTPUT, |_| None),
+            process.status(),
+        );
+        if let Some(sender) = sender {
+            let ended = env_output.and_then(|env_output| {
+                Ok(ShellOutput::Ended {
+                    env_output,
+                    process_output: std::process::Output {
+                        status: status?,
+                        stdout: stdout?,
+                        stderr: stderr?,
+                    },
+                })
+            });
+            // Fails only if the caller is gone.
+            sender.send(ended).ok();
+        }
+    })
+    .detach();
 
-    Ok((buffer, process.output().await?))
+    Ok(receiver.await??)
+}
+
+/// How much a shell's error message quotes of what it printed.
+#[cfg(unix)]
+const MAX_REPORTED_OUTPUT: usize = 64 * 1024;
+
+/// Reads until the end, but keeps at most `limit` bytes, and nothing more once `is_done`
+/// returned something.
+#[cfg(unix)]
+async fn read_start(
+    mut reader: impl futures::AsyncRead + Unpin,
+    limit: usize,
+    mut is_done: impl FnMut(&[u8]) -> Option<()>,
+) -> std::io::Result<Vec<u8>> {
+    use futures::AsyncReadExt as _;
+
+    let mut start = Vec::new();
+    let mut chunk = [0; 8 * 1024];
+    let mut done = false;
+    loop {
+        let length = reader.read(&mut chunk).await?;
+        if length == 0 {
+            return Ok(start);
+        }
+        if done {
+            continue;
+        }
+        let kept = length.min(limit - start.len());
+        start.extend_from_slice(&chunk[..kept]);
+        done = is_done(&start).is_some();
+    }
 }
 
 #[cfg(windows)]
@@ -417,5 +518,24 @@ mod tests {
             environment.get("PATH").map(String::as_str),
             Some("/from/the/profile")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unfinished_output_is_not_taken_for_the_environment() {
+        let output = r#"welcome {user} {"PROMPT": "{}", "PATH": "/usr/bin"}"#;
+        for end in 0..output.len() {
+            assert!(
+                parse_finished_env_map(&output[..end]).is_none(),
+                "{:?}",
+                &output[..end]
+            );
+        }
+        let environment = parse_finished_env_map(output).unwrap();
+        assert_eq!(
+            environment.get("PATH").map(String::as_str),
+            Some("/usr/bin")
+        );
+        assert_eq!(environment.get("PROMPT").map(String::as_str), Some("{}"));
     }
 }
