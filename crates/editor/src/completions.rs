@@ -785,6 +785,11 @@ impl Editor {
 
             editor
                 .update_in(cx, |editor, window, cx| {
+                    // The answer can arrive after the cursor left the word it was requested for.
+                    // Confirming it then would change the text at the old place.
+                    let menu = menu.filter(|menu| {
+                        editor.is_completions_menu_for_cursor(menu, is_showing_snippet_choices, cx)
+                    });
                     if editor.focus_handle.is_focused(window)
                         && let Some(menu) = menu
                     {
@@ -810,6 +815,24 @@ impl Editor {
         });
 
         self.completion_tasks.push((id, task));
+    }
+
+    fn is_completions_menu_for_cursor(
+        &self,
+        menu: &CompletionsMenu,
+        is_showing_snippet_choices: bool,
+        cx: &App,
+    ) -> bool {
+        let snapshot = self.buffer.read(cx).read(cx);
+        let selection = self.selections.newest_anchor();
+        let position = if is_showing_snippet_choices {
+            selection.start
+        } else {
+            selection.head()
+        };
+        menu.initial_position.to_offset(&snapshot) == position.to_offset(&snapshot)
+            && Self::completion_query(&snapshot, menu.initial_position)
+                == menu.initial_query.as_deref().cloned()
     }
 
     pub(super) fn with_completions_menu_matching_id<R>(
