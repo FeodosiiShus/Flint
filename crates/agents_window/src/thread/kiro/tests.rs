@@ -631,7 +631,7 @@ async fn the_terminals_commands_run_through_kiros_methods(cx: &mut TestAppContex
         assert!(texts.contains(
             &"Autonomous mode not enabled: the command sandbox is unavailable on this machine."
         ));
-        assert!(texts.contains(&"Kiro offers no models in this session."));
+        assert!(texts.contains(&"Kiro has not loaded its models yet. Try again in a moment."));
     });
 
     send(&thread, "/agent plan", cx);
@@ -2430,7 +2430,7 @@ fn start_options(model: Option<&str>) -> StartOptions {
 }
 
 #[gpui::test]
-async fn kiro_chooses_the_start_model_once_its_options_arrive(cx: &mut TestAppContext) {
+async fn kiro_chooses_the_start_model_before_its_options_arrive(cx: &mut TestAppContext) {
     let options = Arc::new(Mutex::new(options_with_a_model()));
     let launcher = late_options_agent(options.clone());
     let _thread = cx.new(|cx| {
@@ -2443,16 +2443,13 @@ async fn kiro_chooses_the_start_model_once_its_options_arrive(cx: &mut TestAppCo
         )
     });
     cx.run_until_parked();
-    assert!(options_set(&launcher).is_empty());
-    assert!(requests(&launcher, "session/prompt").is_empty());
-
-    send_options(&launcher, &options, cx);
     assert_eq!(
         options_set(&launcher),
         [(json!("model"), json!(LATE_MODEL))]
     );
     assert_eq!(requests(&launcher, "session/prompt").len(), 1);
 
+    send_options(&launcher, &options, cx);
     set_value(&mut options.lock(), &json!("model"), &json!("auto"));
     send_options(&launcher, &options, cx);
     assert_eq!(options_set(&launcher).len(), 1, "the model is chosen once");
@@ -2481,6 +2478,202 @@ async fn kiros_only_model_so_far_is_not_its_model_list(cx: &mut TestAppContext) 
     });
 }
 
+fn probe(
+    launcher: &Arc<FakeLauncher>,
+    cx: &mut TestAppContext,
+) -> gpui::Task<anyhow::Result<Option<crate::thread::ThreadOption>>> {
+    let options = start_options(None);
+    let launcher = launcher.clone();
+    cx.spawn(async move |cx| {
+        let executor = cx.background_executor().clone();
+        crate::thread::probe_model_option(
+            options.harness,
+            options.command,
+            options.directory,
+            options.client_version,
+            launcher,
+            &executor,
+        )
+        .await
+    })
+}
+
+#[gpui::test]
+async fn a_probe_that_gets_no_models_from_kiro_fails_in_time(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|message, agent| {
+        if method(message) == Some("session/delete") {
+            agent.respond(&message["id"], json!({}));
+        }
+    });
+    let models = probe(&launcher, cx);
+    cx.run_until_parked();
+    launcher.agent().send(fixture(fixtures::MODELS_LOADING));
+    cx.run_until_parked();
+    assert!(!models.is_ready(), "one bare model is not the list");
+
+    cx.executor().advance_clock(MODELS_TIME);
+    cx.run_until_parked();
+    let error = models.await.expect_err("there are no models");
+    assert_eq!(error.to_string(), MODELS_NOT_LOADED);
+    assert!(
+        error
+            .downcast_ref::<crate::thread::SignInRequired>()
+            .is_none()
+    );
+    assert_eq!(
+        requests(&launcher, "session/delete").len(),
+        1,
+        "the session of the probe is removed"
+    );
+}
+
+#[gpui::test]
+async fn a_probe_of_kiro_without_a_login_asks_to_sign_in(cx: &mut TestAppContext) {
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, fixture(fixtures::INITIALIZE_SIGNED_OUT)),
+            Some("session/new") => fail_with(agent, id, fixtures::AUTH_REQUIRED),
+            _ => {}
+        }
+    }));
+    let error = probe(&launcher, cx).await.expect_err("nobody is signed in");
+    assert!(
+        error
+            .downcast_ref::<crate::thread::SignInRequired>()
+            .is_some()
+    );
+    assert_eq!(error.to_string(), "Sign in to Kiro CLI to see its models");
+}
+
+fn kiro_with_commands(
+    cli: impl Fn(&[String]) -> crate::thread::kiro::commands::CliOutput + Send + Sync + 'static,
+) -> Arc<FakeLauncher> {
+    let mut launcher = FakeLauncher::new(|_, _| {});
+    launcher.cli = Some(Box::new(cli));
+    Arc::new(launcher)
+}
+
+fn printed(success: bool, stdout: &str, stderr: &str) -> crate::thread::kiro::commands::CliOutput {
+    crate::thread::kiro::commands::CliOutput {
+        success,
+        stdout: stdout.into(),
+        stderr: stderr.into(),
+    }
+}
+
+#[gpui::test]
+async fn kiros_command_lists_its_models_without_a_session(cx: &mut TestAppContext) {
+    let launcher = kiro_with_commands(|arguments| {
+        assert_eq!(arguments, ["chat", "--list-models", "--format", "json"]);
+        printed(true, fixtures::LIST_MODELS, "")
+    });
+    let models = probe(&launcher, cx)
+        .await
+        .expect("the command answers")
+        .expect("it lists models");
+    assert_eq!(models.current, "auto");
+    let shown = models
+        .choices
+        .iter()
+        .map(|choice| (choice.name.as_ref(), choice.description.as_deref()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        shown,
+        [
+            ("Auto", Some("Models chosen by task · 1× Credit")),
+            (
+                "Claude Sonnet 4.5",
+                Some("The Claude Sonnet 4.5 model · 1.3× Credit")
+            ),
+            (
+                "Claude Haiku 4.5",
+                Some("The latest Claude Haiku model · 0.4× Credit")
+            ),
+        ]
+    );
+    assert!(launcher.launched.lock().is_empty());
+}
+
+#[test]
+fn kiros_default_model_comes_from_the_settings_when_it_is_offered() {
+    let current = |default: Option<&str>| {
+        listed_models(fixtures::LIST_MODELS, default.map(Into::into))
+            .expect("the models")
+            .current
+    };
+    assert_eq!(current(Some("claude-haiku-4.5")), "claude-haiku-4.5");
+    assert_eq!(current(Some("retired-model")), "auto");
+    assert!(listed_models("{\"models\": []}", None).is_none());
+    assert!(listed_models("no JSON", None).is_none());
+}
+
+#[gpui::test]
+async fn kiros_command_says_why_there_are_no_models(cx: &mut TestAppContext) {
+    let signed_out = kiro_with_commands(|arguments| match arguments[0].as_str() {
+        "whoami" => printed(false, r#"{"account":null}"#, ""),
+        _ => printed(false, "", "Not logged in."),
+    });
+    let error = probe(&signed_out, cx)
+        .await
+        .expect_err("nobody is signed in");
+    assert!(
+        error
+            .downcast_ref::<crate::thread::SignInRequired>()
+            .is_some()
+    );
+
+    let failing = kiro_with_commands(|arguments| match arguments[0].as_str() {
+        "whoami" => printed(true, r#"{"accountType":"ApiKey","email":null}"#, ""),
+        _ => printed(false, "", "error: service error\n"),
+    });
+    let error = probe(&failing, cx).await.expect_err("the service fails");
+    assert_eq!(
+        error.to_string(),
+        "Kiro CLI could not list its models: service error"
+    );
+    assert!(failing.launched.lock().is_empty());
+}
+
+#[gpui::test]
+async fn kiro_says_when_the_chosen_model_is_not_offered(cx: &mut TestAppContext) {
+    let options = Arc::new(Mutex::new(options_with_a_model()));
+    let launcher = late_options_agent(options.clone());
+    let thread = cx.new(|cx| {
+        AgentThread::start(
+            start_options(Some("retired-model")),
+            Some("hello".into()),
+            launcher.clone(),
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    send_options(&launcher, &options, cx);
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert!(notices(thread).contains(&(
+            "Kiro CLI does not offer the model retired-model. Choose another one.".into(),
+            true
+        )));
+    });
+}
+
+#[gpui::test]
+async fn a_session_says_that_kiros_models_did_not_come(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    let said = |thread: &Entity<AgentThread>, cx: &mut TestAppContext| {
+        thread.read_with(cx, |thread, _| {
+            notices(thread).contains(&(MODELS_NOT_LOADED.to_string(), true))
+        })
+    };
+    assert!(!said(&thread, cx));
+    cx.executor().advance_clock(MODELS_TIME);
+    cx.run_until_parked();
+    assert!(said(&thread, cx));
+}
+
 #[gpui::test]
 async fn a_choice_made_before_kiros_late_options_stays(cx: &mut TestAppContext) {
     let options = Arc::new(Mutex::new(options_with_a_model()));
@@ -2507,8 +2700,8 @@ async fn a_choice_made_before_kiros_late_options_stays(cx: &mut TestAppContext) 
     assert_eq!(
         options_set(&launcher),
         [
-            (json!("autopilot"), json!("off")),
             (json!("model"), json!(LATE_MODEL)),
+            (json!("autopilot"), json!("off")),
         ]
     );
 }
