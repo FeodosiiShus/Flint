@@ -5511,12 +5511,14 @@ mod tests {
         let app_state =
             multi_workspace.read_with(cx, |mw, cx| mw.workspace().read(cx).app_state().clone());
 
+        // The window of the last session is gone when the next launch restores it.
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+
         let serialized_mw = multi_workspaces.into_iter().next().unwrap();
         let restored_handle: gpui::WindowHandle<MultiWorkspace> = cx
-            .update(|_, cx| {
-                cx.spawn(async move |mut cx| {
-                    crate::restore_multiworkspace(serialized_mw, app_state, &mut cx).await
-                })
+            .spawn(async move |mut cx| {
+                crate::restore_multiworkspace(serialized_mw, app_state, &mut cx).await
             })
             .await
             .expect("restore_multiworkspace should succeed");
