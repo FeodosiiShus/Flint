@@ -2406,4 +2406,133 @@ mod tests {
         // File opened in existing window
         assert_eq!(cx.windows().len(), 1);
     }
+
+    #[gpui::test]
+    async fn test_cli_without_paths_adds_no_window_to_the_restored_ones(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/project"), json!({ "file.txt": "content" }))
+            .await;
+        open_workspace_file(path!("/project"), Default::default(), app_state.clone(), cx).await;
+
+        let (status, _) = run_cli_with_zed_handler(
+            cx,
+            app_state,
+            make_cli_open_request(Vec::new(), cli::OpenBehavior::Default),
+            None,
+        );
+
+        assert_eq!(status, 0);
+        assert_eq!(open_file_names(cx), [Vec::<String>::new()]);
+    }
+
+    #[gpui::test]
+    async fn test_cli_opens_paths_next_to_urls(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/project"), json!({ "a.txt": "a", "b.txt": "b" }))
+            .await;
+
+        let mut request = make_cli_open_request(
+            vec![path!("/project/b.txt").to_string()],
+            cli::OpenBehavior::Default,
+        );
+        let CliRequest::Open { urls, .. } = &mut request else {
+            unreachable!()
+        };
+        urls.push(format!("file://{}", path!("/project/a.txt")));
+        let (status, _) = run_cli_with_zed_handler(cx, app_state, request, None);
+
+        assert_eq!(status, 0);
+        assert_eq!(
+            open_file_names(cx),
+            [vec!["a.txt".to_string(), "b.txt".to_string()]]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_cli_reports_a_url_that_flint_cannot_open(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+
+        let (status, _) = run_cli_with_zed_handler(
+            cx,
+            app_state,
+            make_cli_url_open_request(
+                vec!["https://example.com/file.txt".to_string()],
+                cli::OpenBehavior::Default,
+            ),
+            None,
+        );
+
+        assert_eq!(status, 1);
+    }
+
+    #[gpui::test]
+    async fn test_cli_waits_for_a_file_url_to_be_closed(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/project"), json!({ "file.txt": "content" }))
+            .await;
+
+        let mut request = make_cli_url_open_request(
+            vec![format!("file://{}", path!("/project/file.txt"))],
+            cli::OpenBehavior::Default,
+        );
+        let CliRequest::Open { wait, .. } = &mut request else {
+            unreachable!()
+        };
+        *wait = true;
+
+        let (request_tx, request_rx) = mpsc::unbounded::<CliRequest>();
+        let (response_tx, response_rx) = std::sync::mpsc::channel::<CliResponse>();
+        let response_sink: Box<dyn CliResponseSink> = Box::new(SyncResponseSender(response_tx));
+        cx.spawn(|mut cx| async move {
+            handle_cli_connection((request_rx, response_sink), app_state, &mut cx).await;
+        })
+        .detach();
+        request_tx.unbounded_send(request).unwrap();
+        cx.run_until_parked();
+
+        let has_ended = || {
+            response_rx
+                .try_iter()
+                .any(|response| matches!(response, CliResponse::Exit { .. }))
+        };
+        assert_eq!(open_file_names(cx), [vec!["file.txt".to_string()]]);
+        assert!(!has_ended(), "the file is still open");
+
+        cx.windows()[0]
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert!(has_ended());
+    }
+
+    /// The files that are open in each workspace window.
+    fn open_file_names(cx: &mut TestAppContext) -> Vec<Vec<String>> {
+        cx.windows()
+            .into_iter()
+            .filter_map(|window| window.downcast::<MultiWorkspace>())
+            .map(|window| {
+                window
+                    .read_with(cx, |multi_workspace, cx| {
+                        let mut names = multi_workspace
+                            .workspace()
+                            .read(cx)
+                            .items(cx)
+                            .map(|item| item.tab_content_text(0, cx).to_string())
+                            .collect::<Vec<_>>();
+                        names.sort();
+                        names
+                    })
+                    .unwrap()
+            })
+            .collect()
+    }
 }
