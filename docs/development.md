@@ -91,7 +91,7 @@ exec bash script/check-static
 
 Pushes to `main` and to branches without a pull request are not checked.
 
-[`script/ci-plan`](../script/ci-plan) decides what a pull request has to run and splits the tests into at most 10 parallel jobs. A check is skipped when nothing it depends on differs from `main`, or when it already passed for the same code earlier in the same pull request:
+[`script/ci-plan`](../script/ci-plan) decides what a pull request has to run and splits the tests into at most 5 parallel jobs. A check is skipped when nothing it depends on differs from `main`, or when it already passed for the same code earlier in the same pull request:
 
 - A change to a crate runs its tests and those of the crates built on it. A change that is only in tests runs just that crate.
 - After a failure, the next push repeats what failed and what the push changed.
@@ -107,16 +107,19 @@ Some of them open real windows, take the focus and switch to full screen. Outsid
 Pull requests open, edit and scroll large files and large diffs, and stream, edit, type, scroll and switch sessions in the Agents window, using the scenarios in [`crates/performance_checks`](../crates/performance_checks). The checks fail when:
 
 - the interface thread needs over 10% more processor instructions for one of them than on the base branch;
+- one of them draws the window more or less often than the numbers in [`tests/frames.rs`](../crates/performance_checks/tests/frames.rs) say;
 - opening and closing an editor or an agent session again and again keeps more and more memory.
 
-Both checks are steps of the job "Memory and performance". The numbers of the base branch usually come from the pull request that was merged last. They are measured again when there are none for the same code, scenarios, build settings, libraries and processor features. Both versions run the scenarios of the pull request, unless those don't compile on the base branch; then a warning says so.
+These checks are steps of the job "Memory and performance". The numbers of the base branch usually come from the pull request that was merged last. They are measured again when there are none for the same code, scenarios, build settings, libraries and processor features. Both versions run the scenarios of the pull request, unless those don't compile on the base branch; then a warning says so.
 
 Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of each scenario are in the summary of the job, and every scenario that got slower has its own error. When a change is slower on purpose, say why in the pull request.
 
-Valgrind doesn't run on Apple Silicon, so on a Mac only the memory check works:
+Frames are counted because one more redraw can cost less than 10%. The count is the same on every machine. When a change draws more or less often on purpose, change the number and say why. The scenarios run with reduced motion, so the cost of animations is not checked.
+
+Valgrind doesn't run on Apple Silicon, so on a Mac only the checks of memory and frames work:
 
 ```sh
-cargo test -p performance_checks --features bench-support --profile release-fast --test memory
+cargo test -p performance_checks --features bench-support --profile release-fast --test memory --test frames
 ```
 
 Tests also fail on CI when something still holds a GPUI entity after the app has closed. To see where such a handle was created, run the test with:

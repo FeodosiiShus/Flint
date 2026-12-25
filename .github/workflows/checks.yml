@@ -237,6 +237,10 @@ jobs:
       - name: Check that closing editors and agent sessions frees their memory
         run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test memory
 
+      - name: Check that nothing is drawn more often than before
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test frames
+
       - name: Install gungraun-runner and Valgrind
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: gungraun/setup-gungraun@c4b0ee72531e780f10f46002e9fbca5d2e31558b
