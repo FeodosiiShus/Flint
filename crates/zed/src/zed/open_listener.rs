@@ -31,6 +31,8 @@ use workspace::{AppState, MultiWorkspace, OpenOptions, OpenResult, SerializedWor
 pub struct OpenRequest {
     pub kind: Option<OpenRequestKind>,
     pub unsupported_urls: Vec<String>,
+    /// Whether the launch was still restoring windows. Such a request may have started Flint.
+    pub arrived_during_launch: bool,
     pub open_paths: Vec<String>,
     pub diff_paths: Vec<[String; 2]>,
     pub diff_all: bool,
@@ -497,6 +499,7 @@ pub async fn handle_cli_connection(
         mpsc::UnboundedReceiver<CliRequest>,
         Box<dyn CliResponseSink>,
     ),
+    arrived_during_launch: bool,
     app_state: Arc<AppState>,
     cx: &mut AsyncApp,
 ) {
@@ -596,6 +599,7 @@ pub async fn handle_cli_connection(
                     app_state.clone(),
                     env,
                     cwd,
+                    arrived_during_launch,
                     cx,
                 )
                 .await;
@@ -778,14 +782,15 @@ async fn open_workspaces(
     app_state: Arc<AppState>,
     env: Option<collections::HashMap<String, String>>,
     cwd: Option<PathBuf>,
+    arrived_during_launch: bool,
     cx: &mut AsyncApp,
 ) -> Result<()> {
     if paths.is_empty()
         && diff_paths.is_empty()
         && !matches!(open_behavior, cli::OpenBehavior::AlwaysNew)
     {
-        // When this starts Flint, the launch has already restored the windows.
-        if workspace::activate_any_workspace_window(cx).is_some() {
+        // `flint` that starts the app only has to show the windows that the launch restores.
+        if arrived_during_launch && workspace::activate_any_workspace_window(cx).is_some() {
             return Ok(());
         }
         return restore_or_create_workspace(app_state, cx).await;
@@ -1934,7 +1939,7 @@ mod tests {
         let response_sink: Box<dyn CliResponseSink> = Box::new(SyncResponseSender(response_tx));
 
         cx.spawn(|mut cx| async move {
-            handle_cli_connection((request_rx, response_sink), app_state, &mut cx).await;
+            handle_cli_connection((request_rx, response_sink), false, app_state, &mut cx).await;
         })
         .detach();
 
@@ -2494,25 +2499,110 @@ mod tests {
         assert_eq!(cx.windows().len(), 1);
     }
 
-    #[gpui::test]
-    async fn test_cli_without_paths_adds_no_window_to_the_restored_ones(cx: &mut TestAppContext) {
+    /// Starts Flint again after a session with one window, and runs `flint` without paths, before
+    /// or after the window is restored. Returns how many windows there are then.
+    async fn windows_after_cli_without_paths(
+        during_launch: bool,
+        cx: &mut TestAppContext,
+    ) -> usize {
+        cx.executor().allow_parking();
         let app_state = init_test(cx);
         app_state
             .fs
             .as_fake()
             .insert_tree(path!("/project"), json!({ "file.txt": "content" }))
             .await;
+        let last_session_id = cx.read(|cx| app_state.session.read(cx).id().to_owned());
         open_workspace_file(path!("/project"), Default::default(), app_state.clone(), cx).await;
+        let window = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+        let serialization_tasks = window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.flush_all_serialization(window, cx)
+            })
+            .unwrap();
+        futures::future::join_all(serialization_tasks).await;
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 0);
+        cx.update(|cx| {
+            app_state.session.update(cx, |app_session, _| {
+                app_session
+                    .replace_session_for_test(Session::test_with_old_session(last_session_id));
+            });
+        });
 
-        let (status, _) = run_cli_with_zed_handler(
-            cx,
-            app_state,
-            make_cli_open_request(Vec::new(), cli::OpenBehavior::Default),
-            None,
-        );
+        let (first_window_tx, first_window_rx) = oneshot::channel();
+        let restore_finished = cx
+            .spawn({
+                let app_state = app_state.clone();
+                async move |mut cx| {
+                    restore_or_create_workspace(app_state, &mut cx)
+                        .await
+                        .unwrap();
+                    first_window_tx.send(()).ok();
+                }
+            })
+            .shared();
+        let (open_listener, open_rx) = OpenListener::new();
+        cx.spawn({
+            let restore_finished = restore_finished.clone();
+            async move |mut cx| {
+                crate::serve_open_requests(
+                    open_rx,
+                    restore_finished,
+                    first_window_rx.shared(),
+                    app_state,
+                    &mut cx,
+                )
+                .await
+            }
+        })
+        .detach();
+        if !during_launch {
+            restore_finished.clone().await;
+        }
 
-        assert_eq!(status, 0);
-        assert_eq!(open_file_names(cx), [Vec::<String>::new()]);
+        let (server, server_name) = ipc::IpcOneShotServer::<IpcHandshake>::new().unwrap();
+        open_listener.open(RawOpenRequest {
+            urls: vec![format!("zed-cli://{server_name}")],
+            ..Default::default()
+        });
+        let cli_thread = std::thread::spawn(move || {
+            let (_, handshake) = server.accept().unwrap();
+            handshake
+                .requests
+                .send(make_cli_open_request(
+                    Vec::new(),
+                    cli::OpenBehavior::Default,
+                ))
+                .unwrap();
+            loop {
+                if let CliResponse::Exit { status } = handshake.responses.recv().unwrap() {
+                    return status;
+                }
+            }
+        });
+        while !cli_thread.is_finished() {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(cli_thread.join().unwrap(), 0);
+        cx.run_until_parked();
+        cx.windows().len()
+    }
+
+    #[gpui::test]
+    async fn test_cli_that_starts_flint_adds_no_window_to_the_restored_ones(
+        cx: &mut TestAppContext,
+    ) {
+        assert_eq!(windows_after_cli_without_paths(true, cx).await, 1);
+    }
+
+    #[gpui::test]
+    async fn test_cli_without_paths_opens_a_new_window_in_a_running_flint(cx: &mut TestAppContext) {
+        assert_eq!(windows_after_cli_without_paths(false, cx).await, 2);
     }
 
     #[gpui::test]
@@ -2580,7 +2670,7 @@ mod tests {
         let (response_tx, response_rx) = std::sync::mpsc::channel::<CliResponse>();
         let response_sink: Box<dyn CliResponseSink> = Box::new(SyncResponseSender(response_tx));
         cx.spawn(|mut cx| async move {
-            handle_cli_connection((request_rx, response_sink), app_state, &mut cx).await;
+            handle_cli_connection((request_rx, response_sink), false, app_state, &mut cx).await;
         })
         .detach();
         request_tx.unbounded_send(request).unwrap();

@@ -24,7 +24,11 @@ use db::kvp::KeyValueStore;
 use editor::Editor;
 use extension::ExtensionHostProxy;
 use fs::{Fs, RealFs};
-use futures::{FutureExt, StreamExt, channel::oneshot};
+use futures::{
+    FutureExt, StreamExt,
+    channel::{mpsc, oneshot},
+    future::Shared,
+};
 use git::GitHostingProviderRegistry;
 use git_ui::clone::clone_and_open;
 use gpui::{App, AppContext, Application, AsyncApp, QuitMode, Task, TaskExt, UpdateGlobal as _};
@@ -698,32 +702,53 @@ fn main() {
 
         cx.spawn(async move |cx| {
             let _first_window_subscription = _first_window_subscription;
-            let first_window_placed = first_window_rx.shared();
-            while let Some(urls) = open_rx.next().await {
-                // On a macOS cold launch, `zed <path>` arrives here after startup already
-                // began restoring the session, so wait for a restored window to exist before
-                // matching. Otherwise this open sees no windows and spawns a redundant one (#61346).
-                futures::select_biased! {
-                    _ = restore_finished.clone() => {}
-                    _ = first_window_placed.clone() => {}
-                }
-                cx.update(|cx| {
-                    if let Some(request) = OpenRequest::parse(urls).log_err() {
-                        handle_open_request(request, app_state.clone(), cx);
-                    }
-                });
-            }
+            serve_open_requests(
+                open_rx,
+                restore_finished,
+                first_window_rx.shared(),
+                app_state,
+                cx,
+            )
+            .await;
         })
         .detach();
     });
+}
+
+async fn serve_open_requests(
+    mut open_rx: mpsc::UnboundedReceiver<RawOpenRequest>,
+    restore_finished: Shared<Task<()>>,
+    first_window_placed: Shared<oneshot::Receiver<()>>,
+    app_state: Arc<AppState>,
+    cx: &mut AsyncApp,
+) {
+    while let Some(request) = open_rx.next().await {
+        let arrived_during_launch = restore_finished.clone().now_or_never().is_none();
+        // On a macOS cold launch, `zed <path>` arrives here after startup already
+        // began restoring the session, so wait for a restored window to exist before
+        // matching. Otherwise this open sees no windows and spawns a redundant one (#61346).
+        futures::select_biased! {
+            _ = restore_finished.clone() => {}
+            _ = first_window_placed.clone() => {}
+        }
+        cx.update(|cx| {
+            if let Some(mut request) = OpenRequest::parse(request).log_err() {
+                request.arrived_during_launch = arrived_during_launch;
+                handle_open_request(request, app_state.clone(), cx);
+            }
+        });
+    }
 }
 
 fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut App) {
     if let Some(kind) = request.kind {
         match kind {
             OpenRequestKind::CliConnection(connection) => {
-                cx.spawn(async move |cx| handle_cli_connection(connection, app_state, cx).await)
-                    .detach();
+                let arrived_during_launch = request.arrived_during_launch;
+                cx.spawn(async move |cx| {
+                    handle_cli_connection(connection, arrived_during_launch, app_state, cx).await
+                })
+                .detach();
             }
             OpenRequestKind::FocusApp => {
                 cx.spawn(async move |cx| {
