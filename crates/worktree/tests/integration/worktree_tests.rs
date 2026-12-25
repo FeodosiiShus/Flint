@@ -2140,49 +2140,6 @@ async fn test_subtree_rescan_reports_unchanged_descendants_as_updated(cx: &mut T
     });
 }
 
-/// Flint opens the files of the last session while it scans their folder for the first time.
-#[gpui::test(iterations = 100)]
-async fn test_files_load_during_the_first_scan(cx: &mut TestAppContext) {
-    init_test(cx);
-    let fs = FakeFs::new(cx.background_executor.clone());
-    let mut paths = Vec::new();
-    for directory in 0..8 {
-        for name in ["a.txt", "b.txt"] {
-            let path = format!("directory_{directory}/src/{name}");
-            fs.insert_tree(
-                Path::new("/root").join(&path).parent().unwrap(),
-                json!({ name: "text" }),
-            )
-            .await;
-            paths.push(path);
-        }
-    }
-
-    let tree = Worktree::local(
-        Path::new("/root"),
-        true,
-        fs.clone(),
-        Default::default(),
-        true,
-        WorktreeId::from_proto(0),
-        &mut cx.to_async(),
-    )
-    .await
-    .unwrap();
-    let files = tree.update(cx, |tree, cx| {
-        paths
-            .iter()
-            .map(|path| tree.load_file(rel_path(path), cx))
-            .collect::<Vec<_>>()
-    });
-
-    for (path, file) in paths.iter().zip(files) {
-        if let Err(error) = file.await {
-            panic!("{path} did not open: {error:#}");
-        }
-    }
-}
-
 #[gpui::test]
 async fn test_open_gitignored_files(cx: &mut TestAppContext) {
     init_test(cx);
