@@ -3808,8 +3808,100 @@ impl AgentsWindow {
                         .remove_session(id, window, cx)
                         .map(|session| session.thread);
                     this.store.update(cx, |store, cx| store.delete(id, cx));
+                    let directory = stored.directory.clone();
+                    let offer_worktree = stored.is_linked_worktree;
                     this.delete_from_agent(stored, own_thread, cx);
+                    if offer_worktree {
+                        this.offer_worktree_cleanup(directory, window, cx);
+                    }
                 })?;
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn offer_worktree_cleanup(
+        &mut self,
+        directory: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut sessions = self
+            .sessions
+            .iter()
+            .map(|session| session.directory.clone())
+            .collect::<Vec<_>>();
+        let mut projects = self
+            .sessions
+            .iter()
+            .map(|session| session.project.to_path_buf())
+            .collect::<Vec<_>>();
+        {
+            let store = self.store.read(cx);
+            for thread in store.entries() {
+                sessions.push(thread.directory.clone());
+                projects.push(thread.project.to_path_buf());
+            }
+        }
+        projects.extend(self.folders.iter().cloned());
+        projects.extend(self.selected_folder.iter().cloned());
+        for window_handle in cx.windows() {
+            projects.extend(folders_of_window(window_handle, cx));
+        }
+        let fs = self.app_state.fs.clone();
+        let git_binary = self.services.git_binary.clone();
+        let lookup_fs = fs.clone();
+        let lookup_git_binary = git_binary.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let worktree = cx
+                .background_spawn(async move {
+                    worktree::orphaned_worktree(
+                        lookup_fs.as_ref(),
+                        &directory,
+                        &sessions,
+                        &projects,
+                        lookup_git_binary.as_deref(),
+                    )
+                    .await
+                    .log_err()
+                    .flatten()
+                })
+                .await;
+            let Some(worktree) = worktree else {
+                return anyhow::Ok(());
+            };
+            let detail = format!("{}\nIts branch stays.", worktree.display());
+            let Some(answer) = this
+                .update_in(cx, |_, window, cx| {
+                    window.prompt(
+                        PromptLevel::Warning,
+                        "This session is the only one in this worktree",
+                        Some(&detail),
+                        &["Delete Worktree", "Keep"],
+                        cx,
+                    )
+                })
+                .log_err()
+            else {
+                return anyhow::Ok(());
+            };
+            if answer.await == Ok(0) {
+                let path = worktree.clone();
+                let result = cx
+                    .background_spawn(async move {
+                        worktree::remove_worktree(fs.as_ref(), &path, git_binary.as_deref()).await
+                    })
+                    .await;
+                if let Err(error) = result {
+                    let problem = format!("The worktree {} stays: {error:#}", worktree.display());
+                    this.update_in(cx, |this, _window, cx| {
+                        this.sidebar.update(cx, |sidebar, cx| {
+                            sidebar.report_history_problem(problem.into(), cx)
+                        });
+                    })
+                    .ok();
+                }
             }
             anyhow::Ok(())
         })
