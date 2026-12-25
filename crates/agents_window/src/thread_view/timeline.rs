@@ -220,8 +220,13 @@ impl Timeline {
                 self.forget_missing_entries();
             }
             ThreadEvent::EntriesReset => {
-                let place = self.place_after_load(cx);
+                let tail = self.stored_tail.take();
+                let place = tail
+                    .as_ref()
+                    .and_then(|tail| self.place_after_load(tail, cx));
+                let thoughts = tail.map_or_else(Vec::new, |tail| self.disclosed_thoughts(&tail));
                 self.reset_rows(cx);
+                self.disclose_thoughts(thoughts, cx);
                 self.forget_missing_entries();
                 if let Some(place) = place {
                     self.list.scroll_to(place);
@@ -273,17 +278,52 @@ impl Timeline {
 
     /// Where the user, who scrolled back in the end of a stored conversation, goes on reading now
     /// that all of it is there.
-    fn place_after_load(&mut self, cx: &App) -> Option<ListOffset> {
-        let tail = self.stored_tail.take()?;
+    fn place_after_load(&self, tail: &[ThreadEntry], cx: &App) -> Option<ListOffset> {
         if self.list.is_following_tail() {
             return None;
         }
         let top = self.list.logical_scroll_top();
         let entries = self.thread.read(cx).shown_entries();
         Some(ListOffset {
-            item_ix: row_after_load(&tail, top.item_ix, entries)?,
+            item_ix: row_after_load(tail, top.item_ix, entries)?,
             offset_in_item: top.offset_in_item,
         })
+    }
+
+    /// The texts of the thoughts the user opened or closed in the end of a stored conversation.
+    fn disclosed_thoughts(&self, tail: &[ThreadEntry]) -> Vec<(String, bool)> {
+        tail.iter()
+            .zip(&self.keys)
+            .filter_map(|(entry, key)| match entry {
+                ThreadEntry::Thought { text, .. } => {
+                    let is_open = self.disclosed.get(key.as_ref()?)?;
+                    Some((text.clone(), *is_open))
+                }
+                ThreadEntry::User { .. }
+                | ThreadEntry::Assistant { .. }
+                | ThreadEntry::Tool(_)
+                | ThreadEntry::Notice { .. }
+                | ThreadEntry::TurnEnd(_)
+                | ThreadEntry::Subagent(_) => None,
+            })
+            .collect()
+    }
+
+    /// Leaves the thoughts with these texts open or closed in the conversation that was loaded.
+    /// The times they are otherwise told apart by are others there.
+    fn disclose_thoughts(&mut self, thoughts: Vec<(String, bool)>, cx: &mut Context<Self>) {
+        for (stored_text, is_open) in thoughts {
+            // Of a long thought only the end is stored.
+            let row = self.thread.read(cx).shown_entries().iter().rposition(
+                |entry| matches!(entry, ThreadEntry::Thought { text, .. } if text.ends_with(&stored_text)),
+            );
+            if let Some(row) = row
+                && let Some(key) = self.entry_key(row)
+            {
+                self.disclosed.insert(key, is_open);
+                self.sync_row(row, cx);
+            }
+        }
     }
 
     fn reset_rows(&mut self, cx: &mut Context<Self>) {
