@@ -14,8 +14,10 @@ During a rebase, "Yours" is still your own commit, although Git itself swaps the
 
 - **Resolve Manually**, or a double-click, opens the Merge Revisions window.
 - **Accept** in the Yours or Theirs column takes that whole side for one file. For several files, select them and use the right-click menu.
-- **Resolve All Simple Conflicts** (the wand) resolves whatever needs no decision, in every file. If you already edited one of these files yourself, Flint asks before it discards your edits.
+- **Resolve All Simple Conflicts** (the wand) resolves whatever needs no decision, in every file.
 - **Revert Conflict Resolution** in the right-click menu brings the conflict back.
+
+If you already edited a conflicted file yourself, Flint asks before any of this replaces your edits. One question covers all the files: `Enter` discards the edits, `Esc` keeps them. The banner's Merge Revisions window asks as well. Files that aren't text are replaced without this question.
 
 Files that aren't text can only be accepted from one side.
 

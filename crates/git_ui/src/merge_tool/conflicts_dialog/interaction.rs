@@ -10,6 +10,7 @@ use super::actions::{
     ConflictsExtendSelectionDown, ConflictsExtendSelectionUp, ConflictsExtendToFirstRow,
     ConflictsExtendToLastRow, ConflictsPageDown, ConflictsPageUp, ConflictsSelectAllRows,
 };
+use super::overlay::Overlay;
 use super::state::{DefaultButton, RowId, SelectionMove, TreeRowKind};
 use super::tree_table::{HEADER_HEIGHT, ROW_HEIGHT};
 
@@ -328,7 +329,9 @@ impl ConflictsDialog {
 
     pub(super) fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(overlay) = &self.overlay {
-            if overlay.is_confirmation() {
+            if matches!(overlay, Overlay::Check { .. }) {
+                self.silent_close_requested(window, cx);
+            } else if overlay.is_confirmation() {
                 self.answer_confirmation(false, window, cx);
             } else {
                 overlay.cancel_progress();
