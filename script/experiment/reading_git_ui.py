@@ -1,0 +1,41 @@
+G="crates/git_ui/src/"
+CASES = [
+ # title, package, tests, file, old, new
+ ("restore excerpts","git_ui",["test_excerpts_splitting_after_restoring_the_middle_excerpt"],"crates/editor/src/git.rs","pub fn git_restore(&mut self, _: &Restore, window: &mut Window, cx: &mut Context<Self>) {\n        if self.read_only(cx) {","pub fn git_restore(&mut self, _: &Restore, window: &mut Window, cx: &mut Context<Self>) {\n        if true || self.read_only(cx) {"),
+ ("branch diff restore","git_ui",["test_branch_diff"],"crates/project/src/git_store.rs","fn supports_restore(&self) -> bool {\n        matches!(self.kind, DiffKind::Unstaged | DiffKind::Uncommitted)","fn supports_restore(&self) -> bool {\n        matches!(self.kind, DiffKind::Unstaged | DiffKind::Uncommitted | DiffKind::SinceOid(_))"),
+ ("opposite pane focus","git_ui",["merge_tool_viewer_focus_opposite_pane_cycles_left_base_right"],G+"merge_tool/merge_viewer/movement.rs","        window.focus(&focus_handle, cx);","        drop(focus_handle);"),
+ ("clipboard empty selection","git_ui",["test_diffing_clipboard_from_multibuffer_with_empty_selection"],G+"text_diff_view.rs","let full_range = Point::new(0, 0)..max_point;","let full_range = Point::new(0, 0)..cmp::min(max_point, Point::new(1, 0));"),
+ ("clipboard selection","git_ui",["test_diffing_clipboard_from_multibuffer_with_selection"],G+"text_diff_view.rs","let expanded_start = Point::new(buffer_range.start.row, 0);","let expanded_start = Point::new(0, 0);"),
+ ("solo diff excerpts","git_ui",["test_new_hunk_is_shown_in_the_full_file","test_new_hunk_is_shown_among_changes_only"],G+"solo_diff_view.rs","Self::hunk_ranges(buffer, diff, cx),","Self::hunk_ranges(buffer, diff, cx).into_iter().take(0).collect(),"),
+ ("data holder","git_ui",["the_data_holder_tracks_resolution_and_review_per_file"],G+"merge_tool/conflicts_dialog/flows.rs","reviewed: model.was_reviewed(),","reviewed: false,"),
+ ("simple conflicts fixture","git_ui",["merge_tool_resolve_all_simple_conflicts_resolves_only_non_overlapping_files"],G+"merge_tool/merge_model/operations.rs","let new_content = self.resolve_text_conflict(index)?;","let new_content = self.resolve_text_conflict(index).filter(|_| false)?;"),
+ ("clean buffer","git_ui",["merge_tool_multi_file_preserves_clean_matching_buffer"],G+"merge_tool/conflicts_dialog/flows.rs","if previous_text != text {","if previous_text != text || !text.is_empty() {"),
+ ("sorted conflicts","git_ui",["resolver_shows_the_sorted_existing_conflicts_and_warns_when_they_remain"],G+"merge_tool/conflict_resolution/driver.rs","existing.sort_by(|left, right| left.path.as_unix_str().cmp(right.path.as_unix_str()));","existing.sort_by(|_, _| std::cmp::Ordering::Equal);"),
+ ("resolve order","git_ui",["the_data_holder_prepares_models_once_and_resolves_them_automatically"],G+"merge_tool/conflicts_dialog/flows.rs","model.resolve_all_changes_automatically(cx) && model.is_fully_resolved()","model.is_fully_resolved() && model.resolve_all_changes_automatically(cx)"),
+ ("folder icon","git_ui",["folder_rows_always_use_the_closed_folder_icon"],G+"branches_popup/delegate.rs","Icon::new(FOLDER_ICON)","Icon::new(if folder.expanded { IconName::FolderOpen } else { FOLDER_ICON })"),
+ ("row icon size","git_ui",["row_icons_are_the_sixteen_pixel_intellij_size"],G+"branches_popup/delegate.rs","Icon::new(icon_name).size(ROW_ICON_SIZE)","Icon::new(icon_name).size(IconSize::Small)"),
+ ("header inset","git_ui",["popup_metrics_follow_the_intellij_new_ui_header_and_tree_rows"],G+"branches_popup/delegate.rs",".pr(px(HEADER_RIGHT_INSET_PX))",".pr(px(HEADER_RIGHT_INSET_PX * 4.))"),
+ ("ref menu offset","git_ui",["a_ref_menu_opens_two_pixels_inside_the_popup_right_edge"],G+"branches_popup/delegate.rs",".offset(ref_menu_offset())",".offset(ref_menu_offset() - point(px(200.), px(0.)))"),
+ ("more menu","git_ui",["every_action_past_the_first_two_is_kept_for_the_more_menu"],G+"branch_operations/branch_notification.rs",".skip(BALLOON_MAX_VISIBLE_ACTIONS)",".skip(BALLOON_MAX_VISIBLE_ACTIONS).take(1)"),
+ ("visible actions","git_ui",["fewer_actions_than_the_visible_budget_are_all_kept"],G+"branch_operations/branch_notification.rs",".take(BALLOON_MAX_VISIBLE_ACTIONS)",".take(BALLOON_MAX_VISIBLE_ACTIONS - 1)"),
+ ("graph source","git_ui",["test_serialized_state_roundtrip"],G+"git_graph.rs","LogSource::Path(_) => LOG_SOURCE_PATH,","LogSource::Path(_) => LOG_SOURCE_ALL,"),
+ ("graph search query","git_ui",["test_git_graph_state_persists_across_serialization_roundtrip"],G+"git_graph.rs","        } else {\n            Some(search_query)\n        };","        } else {\n            None\n        };"),
+ ("message reload","git_ui",["test_commit_message_not_reloaded_for_same_sha"],G+"git_graph.rs",".is_some_and(|old| old.sha == *sha)",".is_some_and(|old| old.sha == *sha && false)"),
+ ("graph data cleared","git_ui",["test_initial_graph_data_not_cleared_on_initial_loading"],"crates/project/src/git_store.rs","if self.scan_id > 1 {\n                    self.initial_graph_data.clear();","if self.scan_id > 0 {\n                    self.initial_graph_data.clear();"),
+ ("history revision","git_ui",["history_for_a_revision_starts_at_that_revision"],G+"git_graph.rs","revisions: vec![revision],","revisions: vec![SharedString::from(if revision.is_empty() { \"\" } else { \"HEAD\" })],"),
+ ("protected force push","git_ui",["force_push_to_a_protected_branch_is_prohibited"],G+"branch_operations/push_dialog.rs","        if !self.can_push(cx) || self.force_push_prohibited(cx) {\n            return;\n        }","        if !self.can_push(cx) {\n            return;\n        }\n        if self.force_push_prohibited(cx) {\n            self.push(true, window, cx);\n            return;\n        }"),
+ ("delete shortcut","git_ui",["the_delete_shortcut_deletes_the_selected_ref_only_when_delete_is_offered"],G+"branches_popup/delegate.rs","if !deletable {","if !deletable && target.kind != RefKind::Local {"),
+ ("search cancel","git_ui",["a_search_runs_off_the_ui_thread_and_a_newer_query_cancels_it"],G+"branches_popup/delegate.rs","self.search_cancelled.store(true, atomic::Ordering::Relaxed);","self.search_cancelled.store(false, atomic::Ordering::Relaxed);"),
+ ("commit and push","git_ui",["test_commit_and_push_without_a_commit_message_does_nothing"],G+"git_panel.rs","        let Some(completion) = self.commit_changes_with_completion(options, false, window, cx)\n        else {\n            return;","        let Some(completion) = self.commit_changes_with_completion(options, false, window, cx)\n        else {\n            self.push_repository(repository, false, false, window, cx);\n            return;"),
+ ("old picker delete","git_ui",["test_delete_branch"],G+"branch_operations/manage.rs","repository.delete_branch(false, name.to_string(), false)","repository.delete_branch(true, name.to_string(), false)"),
+ ("undo below head","git_ui",["a_commit_below_head_cannot_be_undone"],G+"git_log/commit_table/context_menu.rs","if !facts.single_is_head {","if !facts.single_is_head && facts.selected == 0 {"),
+ ("undo merge","git_ui",["a_merge_commit_cannot_be_reverted_or_undone_from_the_menu"],G+"git_log/commit_table/context_menu.rs","if parent_count > 1 {","if parent_count > 2 {"),
+ ("menu after reload","git_ui",["a_menu_opened_before_new_commits_arrive_still_acts_on_its_commit"],G+"git_log/commit_table.rs","    fn reload(&mut self, cx: &mut Context<Self>) {\n        self.forget_loaded_commits();","    fn reload(&mut self, cx: &mut Context<Self>) {\n        self.context_menu = None;\n        self.forget_loaded_commits();"),
+ ("amend","git_ui",["test_amend"],G+"git_panel.rs","                    None,\n                    options,\n                    saved_tracked_paths,","                None,\n                CommitOptions { amend: false, ..options },\n                saved_tracked_paths,"),
+ ("view stash","git_ui",["test_view_stash_row_button_dismisses"],G+"stash_picker.rs","                        .on_click(cx.listener(move |this, _, window, cx| {\n                            this.delegate.show_stash_at(ix, window, cx);\n                            cx.emit(DismissEvent);\n                        }))",""),
+]
+if __name__=="__main__":
+    for c in CASES:
+        n=open(c[3]).read().count(c[4])
+        if n!=1: print(n,c[0],c[3])
+    print(len(CASES))

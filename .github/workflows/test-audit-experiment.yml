@@ -10,7 +10,7 @@ concurrency:
 jobs:
   reading:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -19,4 +19,15 @@ jobs:
         with:
           cache-key: linux-tests
           test-environment: "true"
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        with:
+          tool: cargo-mutants@27.1.0
       - run: python3 script/experiment/reading.py "${GITHUB_SHA:0:11}"
+      - if: always()
+        run: python3 script/experiment/run_git_ui.py
+      - if: always()
+        run: >-
+          cargo mutants --in-place -p git_ui
+          -f crates/git_ui/src/merge_tool/conflicts_dialog/hand_edits.rs
+          --test-tool nextest --baseline skip --timeout 180 --colors never
+          -- --locked --profile ci -E 'test(merge_tool)'
