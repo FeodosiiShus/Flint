@@ -2216,6 +2216,7 @@ fn icon_for_ai_harness(harness: Option<&terminal::AiHarness>) -> IconName {
         "codex" => IconName::AiOpenAi,
         "opencode" => IconName::AiOpenCode,
         "copilot" => IconName::Copilot,
+        "kiro-cli" | "kiro-cli-chat" => IconName::AiKiro,
         _ => IconName::Sparkle,
     }
 }
@@ -4569,8 +4570,8 @@ mod extra_tests {
             ("crush", IconName::Sparkle),
             ("goose", IconName::Sparkle),
             ("droid", IconName::Sparkle),
-            ("kiro-cli", IconName::Sparkle),
-            ("kiro-cli-chat", IconName::Sparkle),
+            ("kiro-cli", IconName::AiKiro),
+            ("kiro-cli-chat", IconName::AiKiro),
             ("omp", IconName::Sparkle),
         ];
 
@@ -4628,8 +4629,8 @@ mod extra_tests {
             ("crush", IconName::Sparkle),
             ("goose", IconName::Sparkle),
             ("droid", IconName::Sparkle),
-            ("kiro-cli", IconName::Sparkle),
-            ("kiro-cli-chat", IconName::Sparkle),
+            ("kiro-cli", IconName::AiKiro),
+            ("kiro-cli-chat", IconName::AiKiro),
             ("omp", IconName::Sparkle),
         ];
 

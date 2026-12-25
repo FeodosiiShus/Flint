@@ -5,7 +5,7 @@ Flint has no AI of its own. It runs the command-line coding agents you already u
 ``⌘` `` goes through all of Flint's windows in turn, with the Agents window last, and opens it if needed. ``⇧⌘` `` goes the other way. Minimized windows are skipped.
 
 > [!WARNING]
-> New sessions edit files and run commands on their own. Kiro CLI and omp do so without any questions, Claude Code and Codex ask about what they find risky. See [Approvals](#approvals) before you start a session in a folder you care about.
+> New sessions edit files and run commands without asking you, in the whole system and not only in the project folder. See [Approvals](#approvals) before you start a session in a folder you care about.
 
 ## What to install
 
@@ -46,9 +46,11 @@ The sidebar lists your sessions, grouped by folder. They are still there after a
 
 `⌘N` starts the next session with the folder and the agent of the one you were in, or with the project you just came from in the editor. If that folder was deleted, you get the one used before it. Choose others on the page if you want them.
 
-The Agents window opens the way you left it: with the same session or start page, collapsed folders and text you haven't sent. Images and messages that wait for the end of a turn are not kept. Only the session you see starts its agent; the others start when you open them.
+The Agents window opens the way you left it: with the same session or start page, collapsed folders and text you haven't sent. Messages that still waited to be sent are back in the message field of their session, and nothing is sent until you press `Enter`. Images are not kept. Only the session you see starts its agent; the others start when you open them.
 
-Closing a session stops its agent and moves the session to the history. Flint asks first only if the agent is working.
+Closing a session stops its agent and moves the session to the history. Flint asks first only if the agent is working. Text and messages that weren't sent are in the message field when you open the session again. If the session never started, or you hadn't sent anything in it, there is nothing to keep in the history: what you wrote goes back to the start page.
+
+If an agent stops working by itself, Retry starts it again in the same session. A message it had not answered yet waits above the message field then, so that you can send it again or remove it. If the conversation has no answer at all, its only message is sent again right away.
 
 ## History
 
@@ -60,25 +62,27 @@ To continue a conversation you started outside Flint, start a session in the sam
 
 ## Approvals
 
-A new session starts in the mode in which the agent works on its own. Where the agent reviews its actions itself, that review decides what you are asked about:
+A new session starts in the mode in which the agent does everything without asking:
 
-| Agent       | Mode                                                                                                 |
-| ----------- | ---------------------------------------------------------------------------------------------------- |
-| Claude Code | Auto: Claude decides what is safe. Accept edits if Auto isn't offered, for example by an older model |
-| Codex       | Auto review, or Workspace access if that isn't offered                                               |
-| Kiro CLI    | YOLO: every tool runs without a question                                                             |
-| omp         | YOLO: every tool runs without a question                                                             |
+| Agent       | Mode                                                     | If that isn't offered              |
+| ----------- | -------------------------------------------------------- | ---------------------------------- |
+| Claude Code | Bypass permissions                                       | Auto, then Accept edits            |
+| Codex       | Full access: no questions, no sandbox, internet included | Auto review, then Workspace access |
+| Kiro CLI    | YOLO: every tool runs without a question                 |                                    |
+| omp         | YOLO: every tool runs without a question                 |                                    |
 
 > [!WARNING]
-> In YOLO nothing stops a command that deletes or publishes something. Choose Ask before commands in the drop-down under the message field to be asked. That counts for this session only.
+> In these modes nothing stops a command that deletes or publishes something. To be asked, choose another mode in the drop-down under the message field: Manual or Auto in Claude Code, Auto review or Read-only in Codex, Ask before commands in Kiro CLI and omp. That counts for this session only.
 
-omp can only change between these two when it starts. Flint starts it again in the same session, after the current work is done.
+Claude Code and Codex leave out the modes that your administrator doesn't allow. Claude Code still asks before a few commands in Bypass permissions, such as one that deletes your home folder, and the deny rules in its settings go on to apply.
+
+omp can only change between YOLO and Ask before commands when it starts. Flint starts it again in the same session, after the current work is done.
 
 The drop-down shows the mode that is really on. In Kiro CLI, the mode beside YOLO is called Approve for me if Kiro reviews commands itself for your account, Ask before commands if it asks about them, and Ask for approval if your version asks about everything your permission rules don't allow.
 
-To change the mode, use the drop-down, or `⇧Tab`. Bypass permissions in Claude Code and Full access in Codex stay in the list, but you have to choose them yourself for each session, even if they are the default in the agent's own settings. Claude Code offers Bypass permissions only where its settings allow it. A mode such as `plan` that the agent's settings turn on is left alone. A session you open again keeps its mode.
+To change the mode, use the drop-down, or `⇧Tab`. A mode of another kind that the agent's own settings turn on, such as `plan` in Claude Code or a permission profile in Codex, is left alone. A session you open again keeps its mode.
 
-When an agent asks, its question appears as a card in the conversation, and the session gets a warning sign in the sidebar until you answer. YOLO only allows tools: questions the agent has for you, such as which plan to follow, still wait for your answer. In omp, the agents that a task starts don't ask on their own: allowing the task allows what they do.
+When an agent asks, its question appears as a card in the conversation, and the session gets a warning sign in the sidebar until you answer. These modes only allow tools: questions the agent has for you, such as which plan to follow, still wait for your answer. In omp, the agents that a task starts don't ask on their own: allowing the task allows what they do.
 
 ## Usage limits
 
@@ -93,7 +97,7 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 - `/` lists the agent's commands and `@` adds a file. Codex also has `$` for skills, omp has `^` for models.
 - The plus button attaches any files. You can also paste them, copied in Finder, or drop them on the message field. PNG, JPEG, GIF and WebP pictures go along as images and show above the text, where you can remove them. Any other file is mentioned with its path, and the agent reads it from there.
 - Paste a screenshot or a copied picture to attach it.
-- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, remove or send a waiting message at once. An agent's command, such as `/compact`, always waits for the end of the turn. If you stop the agent, waiting messages stay there until you send them.
+- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, remove or send a waiting message at once. An agent's command, such as `/compact`, always waits for the end of the turn. If you stop the agent, waiting messages stay there until you send them, also when the agent is started again. A message you type after that goes out before them.
 
 The files and pictures also work on the page where you start a session. The lists behind `/`, `@`, `$` and `^` need a running agent.
 

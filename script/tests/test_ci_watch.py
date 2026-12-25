@@ -261,7 +261,49 @@ class BuildTest(unittest.TestCase):
         )
 
 
+class CallsToGitHubTest(unittest.TestCase):
+    REFUSAL = (
+        "the response contains terminal escape sequences; "
+        "pass --allow-escape-sequences to output it anyway"
+    )
+
+    def call(self, *answers):
+        with mock.patch.object(ci_watch.subprocess, "run", side_effect=answers) as run:
+            try:
+                return ci_watch.github("jobs/7/logs"), [call.args[0] for call in run.call_args_list]
+            except RuntimeError as error:
+                return error, [call.args[0] for call in run.call_args_list]
+
+    def test_reads_a_log_with_colors_that_gh_holds_back(self):
+        answer, commands = self.call(
+            mock.Mock(returncode=1, stdout="", stderr=self.REFUSAL),
+            mock.Mock(returncode=0, stdout="\x1b[31merror: the reason\x1b[0m", stderr=""),
+        )
+        self.assertEqual(answer, "\x1b[31merror: the reason\x1b[0m")
+        self.assertEqual(
+            commands,
+            [
+                ["gh", "api", "jobs/7/logs"],
+                ["gh", "api", "--allow-escape-sequences", "jobs/7/logs"],
+            ],
+        )
+
+    def test_does_not_pass_the_option_to_a_gh_that_needs_none(self):
+        answer, commands = self.call(mock.Mock(returncode=0, stdout="log", stderr=""))
+        self.assertEqual(answer, "log")
+        self.assertEqual(commands, [["gh", "api", "jobs/7/logs"]])
+
+    def test_reports_any_other_error(self):
+        answer, commands = self.call(mock.Mock(returncode=1, stdout="", stderr="HTTP 404"))
+        self.assertEqual(str(answer), "HTTP 404")
+        self.assertEqual(len(commands), 1)
+
+
 class ExcerptTest(unittest.TestCase):
+    def test_takes_out_everything_a_terminal_would_act_on(self):
+        log = "\x1b[1;31merror: \x1b]0;a title\x07the\x1b[2K \x1b]8;;https://example.com\x1b\\reason\x1b[0m\x1b"
+        self.assertEqual(ci_watch.failure_excerpt(log), "error: the reason")
+
     def test_prefers_the_failure_summary(self):
         log = "\n".join(
             [
