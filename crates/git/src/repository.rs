@@ -6403,8 +6403,13 @@ impl GitRepository for RealGitRepository {
                 use_askpass_session(&mut fetch, ask_pass, &env);
                 use_askpass_session(&mut pull, ask_pass, &env);
             }
+            let reuse_answers = ask_pass.as_ref().map(AskPassSession::reuse_answers);
             run_askpass_command(ask_pass, async {
                 let fetched = remote_command_output(fetch.output().await?)?;
+                // The pull connects to the remote again.
+                if let Some(reuse_answers) = reuse_answers {
+                    reuse_answers();
+                }
                 match preference {
                     PullPreference::Rebase => {
                         ensure_rebase_keeps_local_files(&git, "pull", "FETCH_HEAD", None, &env)
