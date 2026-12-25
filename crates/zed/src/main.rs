@@ -1079,7 +1079,10 @@ async fn restorable_workspaces(
     app_state: &Arc<AppState>,
 ) -> Option<Vec<workspace::SerializedMultiWorkspace>> {
     let locations = restorable_workspace_locations(cx, app_state).await?;
-    Some(cx.update(|cx| workspace::read_serialized_multi_workspaces(locations, cx)))
+    let multi_workspaces =
+        cx.update(|cx| workspace::read_serialized_multi_workspaces(locations, cx));
+    workspace::move_to_current_session(&multi_workspaces, app_state, cx).await;
+    Some(multi_workspaces)
 }
 
 pub(crate) async fn restorable_workspace_locations(

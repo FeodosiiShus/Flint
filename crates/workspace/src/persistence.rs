@@ -19,7 +19,7 @@ use db::{
     sqlez::{connection::Connection, domain::Domain},
     sqlez_macros::sql,
 };
-use gpui::{Axis, Bounds, Task, WindowBounds, WindowId, point, size};
+use gpui::{AsyncApp, Axis, Bounds, Task, WindowBounds, WindowId, point, size};
 use project::{
     ProjectGroupKey,
     bookmark_store::SerializedBookmark,
@@ -40,7 +40,7 @@ use util::{ResultExt, maybe, rel_path::RelPath};
 use uuid::Uuid;
 
 use crate::{
-    WorkspaceId,
+    AppState, WorkspaceId,
     path_list::{PathList, SerializedPathList},
 };
 
@@ -370,6 +370,61 @@ pub fn read_serialized_multi_workspaces(
             })
         })
         .collect()
+}
+
+/// Stores the workspaces that are about to be restored under the current session, so that the next
+/// launch restores the ones that this one didn't get to before it ended.
+pub async fn move_to_current_session(
+    multi_workspaces: &[model::SerializedMultiWorkspace],
+    app_state: &AppState,
+    cx: &mut AsyncApp,
+) {
+    let (session_id, db, kvp) = cx.update(|cx| {
+        (
+            app_state.session.read(cx).id().to_string(),
+            WorkspaceDb::global(cx),
+            KeyValueStore::global(cx),
+        )
+    });
+    for multi_workspace in multi_workspaces {
+        let window_id = unopened_window_id(multi_workspace);
+        let mut state = multi_workspace.state.clone();
+        state.active_workspace_id = Some(multi_workspace.active_workspace.workspace_id);
+        write_multi_workspace_state(&kvp, window_id, state).await;
+        for workspace in multi_workspace.workspaces() {
+            db.set_session_binding(
+                workspace.workspace_id,
+                Some(session_id.clone()),
+                Some(window_id.as_u64()),
+            )
+            .await
+            .log_err();
+        }
+    }
+}
+
+/// Removes what [`move_to_current_session`] stored for a window that is open now.
+pub(crate) async fn forget_unopened_window(
+    multi_workspace: &model::SerializedMultiWorkspace,
+    cx: &mut AsyncApp,
+) {
+    let kvp = cx.update(|cx| KeyValueStore::global(cx));
+    kvp.scoped("multi_workspace_state")
+        .delete(unopened_window_id(multi_workspace).as_u64().to_string())
+        .await
+        .log_err();
+}
+
+/// The IDs from here on belong to windows that aren't open yet.
+const FIRST_UNOPENED_WINDOW: u64 = 1 << 62;
+
+/// An ID for a window that isn't open yet. The one it had in the last session can't be used,
+/// because every launch counts its windows from the same number.
+fn unopened_window_id(multi_workspace: &model::SerializedMultiWorkspace) -> WindowId {
+    // The lowest bit of the upper half is always set in a window's ID.
+    const WINDOW_VERSION: u64 = 1 << 32;
+    let WorkspaceId(workspace_id) = multi_workspace.active_workspace.workspace_id;
+    WindowId::from(FIRST_UNOPENED_WINDOW | WINDOW_VERSION | workspace_id as u64)
 }
 
 const DEFAULT_DOCK_STATE_KEY: &str = "default_dock_state";
@@ -1484,6 +1539,23 @@ impl WorkspaceDb {
                     .context("clearing out old locations")?;
                 }
 
+                // The first saved workspace of a restored window takes along the ones that the window
+                // is still going to open.
+                conn.exec_bound(sql!(
+                    UPDATE workspaces
+                    SET window_id = ?1
+                    WHERE
+                        session_id = ?2 AND
+                        window_id >= ?3 AND
+                        window_id = (SELECT window_id FROM workspaces WHERE workspace_id = ?4)
+                ))?((
+                    workspace.window_id,
+                    workspace.session_id.clone(),
+                    FIRST_UNOPENED_WINDOW,
+                    workspace.id,
+                ))
+                .context("moving the workspaces of a restored window")?;
+
                 // Upsert
                 let query = sql!(
                     INSERT INTO workspaces(
@@ -2069,6 +2141,15 @@ impl WorkspaceDb {
             UPDATE workspaces
             SET session_id = ?2, window_id = ?3
             WHERE workspace_id = ?1
+        }
+    }
+
+    query! {
+        // Leaves a workspace that is already in the session in its window.
+        pub(crate) async fn move_to_session(workspace_id: WorkspaceId, session_id: Option<String>, window_id: Option<u64>) -> Result<()> {
+            UPDATE workspaces
+            SET session_id = ?2, window_id = ?3
+            WHERE workspace_id = ?1 AND session_id IS NOT ?2
         }
     }
 

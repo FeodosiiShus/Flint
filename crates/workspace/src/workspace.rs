@@ -99,7 +99,7 @@ pub use persistence::{
         DockData, DockStructure, ItemId, MultiWorkspaceState, SerializedMultiWorkspace,
         SerializedProjectGroup, SerializedWorkspaceLocation, SessionWorkspace,
     },
-    read_serialized_multi_workspaces,
+    move_to_current_session, read_serialized_multi_workspaces,
 };
 use persistence::{SerializedWindowBounds, model::SerializedWorkspace};
 use postage::stream::Stream;
@@ -2390,7 +2390,8 @@ impl Workspace {
 
             let opened_items = window
                 .update(cx, |_, window, cx| {
-                    workspace.update(cx, |_workspace: &mut Workspace, cx| {
+                    workspace.update(cx, |workspace: &mut Workspace, cx| {
+                        workspace.restoring_workspace = serialized_workspace.is_some();
                         open_items(serialized_workspace, project_paths, window, cx)
                     })
                 })?
@@ -6904,6 +6905,19 @@ impl Workspace {
             return Task::ready(());
         };
 
+        if self.restoring_workspace {
+            // The panes that are still being loaded are not here yet, and saving without them
+            // would lose their files, also the unsaved ones.
+            let db = WorkspaceDb::global(cx);
+            let session_id = self.session_id.clone();
+            let window_id = window.window_handle().window_id().as_u64();
+            return cx.background_spawn(async move {
+                db.move_to_session(database_id, session_id, Some(window_id))
+                    .await
+                    .log_err();
+            });
+        }
+
         fn build_serialized_pane_group(
             pane_group: &Member,
             window: &mut Window,
@@ -9291,7 +9305,7 @@ pub async fn restore_multiworkspace(
         active_workspace,
         other_workspaces,
         state,
-    } = multi_workspace;
+    } = multi_workspace.clone();
 
     let workspace_result = if active_workspace.paths.is_empty() {
         cx.update(|cx| {
@@ -9364,6 +9378,7 @@ pub async fn restore_multiworkspace(
 
     restore_other_workspaces(window_handle, other_workspaces, &state, &app_state, cx).await;
     apply_restored_multiworkspace_state(window_handle, &state, app_state.fs.clone(), cx).await;
+    persistence::forget_unopened_window(&multi_workspace, cx).await;
 
     window_handle
         .update(cx, |_, window, _cx| {
@@ -10021,7 +10036,8 @@ pub fn open_workspace_by_id(
         // Restore items from the serialized workspace
         window
             .update(cx, |_, window, cx| {
-                workspace.update(cx, |_workspace, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.restoring_workspace = true;
                     open_items(Some(serialized_workspace), vec![], window, cx)
                 })
             })?
