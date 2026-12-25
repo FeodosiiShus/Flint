@@ -1139,3 +1139,46 @@ async fn where_windows_cannot_swap_the_shortcut_still_switches(cx: &mut TestAppC
         assert_eq!(visibility, WindowVisibility::Visible, "neither is hidden");
     }
 }
+
+#[gpui::test]
+async fn the_agents_come_up_with_what_the_user_left(cx: &mut TestAppContext) {
+    let Setup { editor, .. } = setup(cx).await;
+    press(editor, "cmd-i", cx);
+    let agents = agents_window(cx);
+    start_session(agents, "/code/app", "quick fix", cx);
+    let session = agents
+        .read_with(cx, |this, _| this.active_session)
+        .expect("the agents window is open");
+    assert!(session.is_some());
+    cx.executor().advance_clock(STATE_SAVE_DELAY);
+    cx.run_until_parked();
+    agents
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the agents window is open");
+    cx.run_until_parked();
+    crate::thread_store::tests::flush(cx);
+    cx.update(crate::thread_store::ThreadStore::restart);
+
+    let keystroke = gpui::Keystroke::parse("cmd-i").expect("a keystroke");
+    cx.dispatch_keystroke(editor, keystroke);
+    let agents = agents_window(cx);
+    let deadline = cx.executor().now() + CONTENT_HOLD;
+    while !cx.is_window_on_screen(agents.into()) {
+        assert!(
+            cx.is_window_on_screen(editor),
+            "one of them is always there"
+        );
+        if !cx.executor().tick() {
+            assert!(
+                cx.executor().now() <= deadline,
+                "the window is not kept waiting"
+            );
+            cx.executor().advance_clock(CONTENT_HOLD / 10);
+        }
+    }
+    let shown = agents
+        .read_with(cx, |this, _| this.active_session)
+        .expect("the agents window is open");
+    assert_eq!(shown, session, "it never shows the start page first");
+    cx.run_until_parked();
+}

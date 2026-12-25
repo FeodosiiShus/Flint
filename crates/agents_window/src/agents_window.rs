@@ -359,11 +359,7 @@ pub fn open_agents_window(
                 if code_window.is_some() {
                     agents_window.set_code_window(code_window, window, cx);
                 }
-                match code_window {
-                    Some(code_window) => window.take_place_of(code_window),
-                    None => window.activate_window(),
-                }
-                cx.activate(true);
+                agents_window.show_window(code_window, window, cx);
             })
             .is_ok()
     {
@@ -422,11 +418,7 @@ pub fn open_agents_window(
             handle
                 .update(cx, |agents_window, window, cx| {
                     agents_window.set_code_window(code_window, window, cx);
-                    match code_window {
-                        Some(code_window) => window.take_place_of(code_window),
-                        None => window.activate_window(),
-                    }
-                    cx.activate(true);
+                    agents_window.show_when_restored(code_window, window, cx);
                 })
                 .log_err();
         }
@@ -569,6 +561,13 @@ struct HeldContent {
     _release: Task<()>,
 }
 
+/// A new window that is not on screen yet, because it still reads what the user left in it.
+struct Opening {
+    restored: Option<oneshot::Sender<()>>,
+    _show: Task<()>,
+    _subscription: Subscription,
+}
+
 #[derive(Default)]
 struct FolderCheckouts {
     is_repository: bool,
@@ -706,6 +705,7 @@ pub struct AgentsWindow {
     active_session: Option<ThreadId>,
     session_load: Option<SessionLoad>,
     held_content: Option<HeldContent>,
+    opening: Option<Opening>,
     /// The sessions the user opened, the last one first.
     recent_sessions: Vec<ThreadId>,
     /// The session the user turned to since a folder or harness was last chosen. A new session
@@ -884,6 +884,7 @@ impl AgentsWindow {
             active_session: None,
             session_load: None,
             held_content: None,
+            opening: None,
             recent_sessions: Vec::new(),
             new_session_follows: None,
             state_restored: false,
@@ -948,6 +949,64 @@ impl AgentsWindow {
         this
     }
 
+    /// Shows this window, in the place of `code_window` if there is one.
+    fn show_window(
+        &mut self,
+        code_window: Option<AnyWindowHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.opening = None;
+        match code_window.filter(|code_window| cx.windows().contains(code_window)) {
+            Some(code_window) => window.take_place_of(code_window),
+            None => window.activate_window(),
+        }
+        cx.activate(true);
+    }
+
+    /// Shows this window once it has what the user left in it, so that it does not come up with
+    /// the start page and turn to the last session a moment later.
+    fn show_when_restored(
+        &mut self,
+        code_window: Option<AnyWindowHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_restored() {
+            self.show_window(code_window, window, cx);
+            return;
+        }
+        let (sender, restored) = oneshot::channel();
+        self.opening = Some(Opening {
+            restored: Some(sender),
+            _show: cx.spawn_in(window, async move |this, cx| {
+                let deadline = cx.background_executor().timer(CONTENT_HOLD);
+                futures::future::select(restored, deadline).await;
+                this.update_in(cx, |this, window, cx| {
+                    this.show_window(code_window, window, cx)
+                })
+                .ok();
+            }),
+            _subscription: cx.observe_self(|this, _| {
+                if this.is_restored()
+                    && let Some(opening) = &mut this.opening
+                    && let Some(restored) = opening.restored.take()
+                {
+                    // Nobody waits any more once the window is shown.
+                    restored.send(()).ok();
+                }
+            }),
+        });
+    }
+
+    fn is_restored(&self) -> bool {
+        self.state_restored
+            && self
+                .session_load
+                .as_ref()
+                .is_none_or(|load| load.problem.is_some())
+    }
+
     /// Shows what the user left when the window was closed: the session or the page that starts
     /// one, with what they wrote there. Only the session shown gets an agent.
     fn restore_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -987,6 +1046,7 @@ impl AgentsWindow {
                 self.new_session_follows = None;
             }
         }
+        cx.notify();
     }
 
     /// Chooses the folder of the last session when the window is opened from none.
