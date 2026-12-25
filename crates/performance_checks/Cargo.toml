@@ -57,5 +57,6 @@ tree-sitter-rust.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+log.workspace = true
 bench_metrics.workspace = true
 gungraun.workspace = true

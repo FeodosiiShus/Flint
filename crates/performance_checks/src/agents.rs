@@ -1,6 +1,9 @@
-use std::sync::{Arc, OnceLock};
+use std::{
+    os::unix::fs::PermissionsExt as _,
+    sync::{Arc, OnceLock},
+};
 
-use agents_window::bench_support::AgentsScenario;
+use agents_window::{OpenAgentsWindow, ToggleAgentsWindow, bench_support::AgentsScenario};
 use client::{Client, UserStore};
 use db::{AppDatabase, kvp::KeyValueStore};
 use fs::{Fs, RealFs};
@@ -16,6 +19,7 @@ use crate::{AppContext, start_app, wait_for};
 
 const STREAMED_TEXT: &str = "The next part of the answer explains `add` a little more. ";
 const ROWS_PER_STEP: usize = 5;
+static DIRECTORY: OnceLock<tempfile::TempDir> = OnceLock::new();
 
 /// The agents window with a session whose agent answered in so many steps.
 pub struct OpenAgents {
@@ -23,7 +27,85 @@ pub struct OpenAgents {
     scenario: AgentsScenario,
 }
 
+/// The app after a restart, with a long session shown when it was left.
+pub struct ClosedAgents {
+    app: AppContext,
+}
+
+impl ClosedAgents {
+    pub fn with_last_session(steps: usize, stored_count: usize) -> Self {
+        let mut agents = OpenAgents::with_steps(steps);
+        let directory = DIRECTORY
+            .get()
+            .expect("the data directory is there")
+            .path()
+            .to_path_buf();
+        let programs = directory.join("programs");
+        std::fs::create_dir_all(&programs).expect("a directory can be made");
+        for name in ["codex", "codex-acp", "claude", "claude-agent-acp"] {
+            let program = programs.join(name);
+            std::fs::write(&program, "#!/bin/sh\n").expect("a file can be written");
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+                .expect("a file can be made a program");
+        }
+        agents
+            .app
+            .update(|cx| agents.scenario.store_sessions(stored_count, cx))
+            .expect("the window is open");
+        agents
+            .app
+            .update(|cx| agents.scenario.add_session_in(directory, cx))
+            .expect("the window is open");
+        agents.app.settle();
+        let saved = agents
+            .app
+            .update(|cx| agents.scenario.save(cx))
+            .expect("the window is open");
+        wait_for(saved, &agents.app);
+        let OpenAgents { mut app, scenario } = agents;
+        app.update(|cx| scenario.close(cx))
+            .expect("the window is open");
+        app.settle();
+        app.update(|cx| {
+            let search_path = std::env::var_os("PATH").unwrap_or_default();
+            let folders = std::env::split_paths(&search_path).chain([programs]);
+            let search_path = std::env::join_paths(folders).expect("the folders can be joined");
+            AgentsScenario::restart_app(search_path, steps, cx)
+        });
+        app.settle();
+        Self { app }
+    }
+
+    /// Opens the window with its shortcut and waits until it shows the session.
+    pub fn open(mut self) -> OpenAgents {
+        self.toggle();
+        let scenario = self
+            .app
+            .run_until(|| self.app.read(AgentsScenario::opened));
+        OpenAgents {
+            app: self.app,
+            scenario,
+        }
+    }
+
+    fn toggle(&mut self) {
+        self.app
+            .update(|cx| cx.dispatch_action(&ToggleAgentsWindow));
+    }
+}
+
 impl OpenAgents {
+    pub fn show_again(&mut self) {
+        self.app
+            .update(|cx| cx.dispatch_action(&OpenAgentsWindow));
+        self.app
+            .run_until(|| self.app.read(AgentsScenario::opened));
+    }
+
+    pub fn settle(&mut self) {
+        self.app.settle();
+    }
+
     pub fn with_conversation(steps: usize) -> Self {
         let mut this = Self::with_steps(steps);
         this.add_session();
@@ -212,7 +294,6 @@ fn new_app_state(session: Session, cx: &mut App) -> Arc<AppState> {
 
 /// Keeps the database of the benchmarks apart from the one of the user.
 fn use_empty_data_directory() {
-    static DIRECTORY: OnceLock<tempfile::TempDir> = OnceLock::new();
     DIRECTORY.get_or_init(|| {
         let directory = tempfile::tempdir().expect("a temporary directory can be made");
         paths::set_custom_data_dir(&directory.path().to_string_lossy());
