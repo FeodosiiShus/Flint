@@ -2144,7 +2144,7 @@ mod tests {
         App, AssetSource, BorrowAppContext, Modifiers, OwnedMenuItem, TestAppContext, UpdateGlobal,
         VisualTestContext, WindowHandle, point, px,
     };
-    use language::LanguageRegistry;
+    use language::{LanguageRegistry, Point};
     use languages::{markdown_lang, rust_lang};
     use pretty_assertions::{assert_eq, assert_ne};
     use project::{Project, ProjectPath};
