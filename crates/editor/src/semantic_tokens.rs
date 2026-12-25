@@ -230,12 +230,9 @@ impl Editor {
             let all_semantic_tokens = join_all(all_semantic_tokens_task).await;
             editor
                 .update(cx, |editor, cx| {
-                    editor.display_map.update(cx, |display_map, _| {
-                        for buffer_id in invalidate_semantic_highlights_for_buffers {
-                            display_map.invalidate_semantic_highlights(buffer_id);
-                            editor.semantic_token_state.invalidate_buffer(&buffer_id);
-                        }
-                    });
+                    for buffer_id in invalidate_semantic_highlights_for_buffers {
+                        editor.semantic_token_state.invalidate_buffer(&buffer_id);
+                    }
 
                     if all_semantic_tokens.is_empty() {
                         return;
@@ -246,8 +243,9 @@ impl Editor {
                         let tokens = match tokens {
                             Ok(BufferSemanticTokens {
                                 tokens: Some(tokens),
+                                ..
                             }) => tokens,
-                            Ok(BufferSemanticTokens { tokens: None }) => {
+                            Ok(BufferSemanticTokens { tokens: None, .. }) => {
                                 editor.display_map.update(cx, |display_map, _| {
                                     display_map.invalidate_semantic_highlights(buffer_id);
                                 });
