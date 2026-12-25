@@ -1003,8 +1003,9 @@ impl ProjectPanel {
                     | GitStoreEvent::RepositoryAdded
                     | GitStoreEvent::DiffBaseChanged(_)
                     | GitStoreEvent::RepositoryRemoved(_) => {
+                        // Not notified here: the panel draws the entries once they are built,
+                        // and until then it would draw the old ones again.
                         this.update_visible_entries(None, false, false, window, cx);
-                        cx.notify();
                     }
                     _ => {}
                 },
@@ -1070,7 +1071,6 @@ impl ProjectPanel {
                     project::Event::WorktreeUpdatedEntries(worktree_id, changes) => {
                         if this.changes_visible_entries(*worktree_id, changes, cx) {
                             this.update_visible_entries(None, false, false, window, cx);
-                            cx.notify();
                         }
                     }
                     project::Event::WorktreeAdded(_) | project::Event::WorktreeOrderChanged => {

@@ -6,8 +6,10 @@ use gpui::{TestAppContext, VisualTestContext};
 use project::{Entry, EntryKind, FakeFs, GitEntry, Project, ProjectEntryId};
 use serde_json::{Value, json};
 use settings::{ProjectPanelSortMode, ProjectPanelSortOrder, SettingsStore};
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use util::path;
 use util::rel_path::{RelPath, rel_path};
 use workspace::MultiWorkspace;
@@ -1448,6 +1450,23 @@ async fn files_that_stop_being_ignored_appear_in_the_tree(cx: &mut TestAppContex
         assert_eq!(paths.iter().any(|path| path == "a.log"), is_shown);
         assert!(paths.iter().any(|path| path == "b.txt"));
     }
+}
+
+#[gpui::test]
+async fn a_new_file_draws_the_tree_once(cx: &mut TestAppContext) {
+    let (panel, fs, cx) = open_panel_with_tree(simple_tree(), cx).await;
+    let draws = Rc::new(Cell::new(0));
+    cx.update(|_, cx| {
+        let draws = draws.clone();
+        cx.observe(&panel, move |_, _| draws.set(draws.get() + 1))
+            .detach();
+    });
+
+    fs.insert_file(path!("/root/new.txt"), Vec::new()).await;
+    cx.run_until_parked();
+
+    assert!(shown_paths(&panel, cx).contains(&"new.txt".to_string()));
+    assert_eq!(draws.get(), 1);
 }
 
 /// Each file is replaced in a batch of events of its own, so that the tree can't be built again
