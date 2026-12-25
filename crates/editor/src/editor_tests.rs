@@ -186,6 +186,7 @@ fn test_highlighted_display_rows_in_range(cx: &mut TestAppContext) {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod property_test;
+mod typing_tests;
 
 #[gpui::test]
 fn test_edit_events(cx: &mut TestAppContext) {
@@ -22589,6 +22590,58 @@ async fn test_external_formatter_with_no_output_leaves_buffer_unchanged(cx: &mut
     );
 }
 
+#[cfg(not(windows))]
+#[gpui::test]
+async fn test_external_formatter_keeps_windows_line_endings(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.formatter = Some(FormatterList::Single(Formatter::External {
+            command: "sed".into(),
+            arguments: Some(vec!["s/one/1/".to_string()]),
+        }));
+    });
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_file(path!("/file.rs"), "one\r\ntwo\r\n".into())
+        .await;
+    let project = Project::test(fs.clone(), [path!("/").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/file.rs"), cx)
+        })
+        .await
+        .unwrap();
+    let multi_buffer = cx.new(|cx| MultiBuffer::singleton(buffer.clone(), cx));
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        build_editor_with_project(project.clone(), multi_buffer, window, cx)
+    });
+
+    // The formatter is a real process, which the scheduler of the test doesn't know.
+    cx.executor().allow_parking();
+    editor
+        .update_in(cx, |editor, window, cx| {
+            editor.perform_format(
+                project.clone(),
+                FormatTrigger::Manual,
+                FormatTarget::Buffers(editor.buffer().read(cx).all_buffers()),
+                window,
+                cx,
+            )
+        })
+        .unwrap()
+        .await;
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer, cx))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fs.load(path!("/file.rs").as_ref()).await.unwrap(),
+        "1\r\ntwo\r\n"
+    );
+}
+
 #[gpui::test]
 async fn test_concurrent_format_requests(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
@@ -29252,7 +29305,9 @@ async fn test_on_type_formatting_preserves_cursor_position(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-async fn test_on_type_formatting_does_not_rewind_over_intervening_edits(cx: &mut TestAppContext) {
+async fn test_on_type_formatting_is_dropped_when_the_text_changed_meanwhile(
+    cx: &mut TestAppContext,
+) {
     init_test(cx, |_| {});
 
     let mut cx = EditorLspTestContext::new_rust(
@@ -29292,7 +29347,7 @@ async fn test_on_type_formatting_does_not_rewind_over_intervening_edits(cx: &mut
     respond_tx.send(()).unwrap();
     cx.run_until_parked();
 
-    cx.assert_editor_state("let a = b.cxˇ;\n");
+    cx.assert_editor_state("let a = b.xˇ;\n");
 }
 
 #[gpui::test]
@@ -34641,6 +34696,142 @@ async fn test_partially_staged_hunk(cx: &mut TestAppContext) {
         FOUR
         five
     "}));
+}
+
+#[gpui::test]
+async fn test_restore_hunk_after_staging_older_version(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let head_text = indoc! {"
+        one
+        two
+        three
+    "};
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text(head_text);
+    cx.set_index_text(indoc! {"
+        one
+        staged
+        three
+    "});
+    cx.set_state(indoc! {"
+        one
+        ˇnewer
+        three
+    "});
+    cx.run_until_parked();
+
+    cx.dispatch_action(::git::Restore);
+    cx.run_until_parked();
+
+    cx.assert_editor_state(indoc! {"
+        one
+        two
+        ˇthree
+    "});
+    cx.assert_index_text(Some(head_text));
+}
+
+#[gpui::test]
+async fn test_restore_hunk_keeps_other_lines_in_index(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text(indoc! {"
+        one
+        two
+        three
+    "});
+    let index_text = indoc! {"
+        one
+        TWO
+        three
+    "};
+    cx.set_index_text(index_text);
+    cx.set_state(indoc! {"
+        ˇONE
+        two
+        three
+    "});
+    cx.run_until_parked();
+
+    cx.dispatch_action(::git::Restore);
+    cx.run_until_parked();
+
+    cx.assert_editor_state(indoc! {"
+        one
+        ˇtwo
+        three
+    "});
+    cx.assert_index_text(Some(index_text));
+}
+
+#[gpui::test]
+async fn test_restore_twice_before_diff_is_recalculated(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let head_text = indoc! {"
+        one
+        two
+        three
+        four
+        five
+    "};
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text(head_text);
+    cx.set_index_text(head_text);
+    cx.set_state(indoc! {"
+        ˇone
+        three
+        FOUR
+        five
+        added
+    "});
+    cx.run_until_parked();
+
+    cx.update_editor(|editor, window, cx| {
+        editor.select_all(&SelectAll, window, cx);
+        editor.git_restore(&Default::default(), window, cx);
+        assert_eq!(editor.text(cx), head_text);
+        editor.git_restore(&Default::default(), window, cx);
+        assert_eq!(editor.text(cx), head_text);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.buffer_text(), head_text);
+    cx.assert_index_text(Some(head_text));
+}
+
+#[gpui::test]
+async fn test_restore_hunk_right_after_joining_it_with_next_line(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let head_text = indoc! {"
+        one
+        two
+        three
+        four
+    "};
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text(head_text);
+    cx.set_index_text(head_text);
+
+    for (state, expected_text) in [
+        ("one\nTWO\nˇthree\nfour\n", head_text),
+        // Joining the lines around a deleted hunk hides it until the diff is recalculated, so
+        // there is nothing to restore yet.
+        ("one\nˇthree\nfour\n", "onethree\nfour\n"),
+    ] {
+        cx.set_state(state);
+        cx.run_until_parked();
+        cx.update_editor(|editor, window, cx| {
+            editor.backspace(&Backspace, window, cx);
+            editor.git_restore(&Default::default(), window, cx);
+            assert_eq!(editor.text(cx), expected_text);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.buffer_text(), expected_text);
+        cx.assert_index_text(Some(head_text));
+    }
 }
 
 #[gpui::test]
@@ -40668,7 +40859,7 @@ async fn test_linked_edits_on_typing_punctuation(cx: &mut TestAppContext) {
     cx.update_editor(|editor, _, cx| {
         set_linked_edit_ranges(
             (Point::new(0, 1), Point::new(0, 10)),
-            (Point::new(0, 13), Point::new(0, 21)),
+            (Point::new(0, 13), Point::new(0, 22)),
             editor,
             cx,
         );
@@ -44269,6 +44460,97 @@ async fn test_end_of_editor_context(cx: &mut TestAppContext) {
         assert!(!e.key_context(window, cx).contains("start_of_input"));
         assert!(!e.key_context(window, cx).contains("end_of_input"));
     });
+}
+
+#[gpui::test]
+async fn test_enter_at_the_end_of_lines_does_not_search_for_brackets(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(rust_lang()), cx));
+    cx.set_state(&"fn foo() {ˇ\n    bar();ˇ\n}ˇ\n".repeat(100));
+    cx.run_until_parked();
+
+    let searches_before = crate::input::BRACKET_SEARCHES.get();
+    cx.update_editor(|editor, window, cx| editor.newline(&Newline, window, cx));
+    cx.run_until_parked();
+    assert_eq!(crate::input::BRACKET_SEARCHES.get(), searches_before);
+    assert_eq!(cx.buffer_text().matches('\n').count(), 600);
+}
+
+#[gpui::test]
+async fn test_enter_between_tags_puts_the_closing_tag_on_its_own_line(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    let tsx = languages::language("tsx", tree_sitter_typescript::LANGUAGE_TSX.into());
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(tsx), cx));
+
+    for (before, after) in [
+        ("let a = <div>ˇ</div>;", "let a = <div>\n    ˇ\n</div>;"),
+        ("let a = <div> ˇ </div>;", "let a = <div> \n    ˇ\n</div>;"),
+    ] {
+        cx.set_state(before);
+        cx.run_until_parked();
+        cx.update_editor(|editor, window, cx| editor.newline(&Newline, window, cx));
+        cx.run_until_parked();
+        cx.assert_editor_state(after);
+    }
+}
+
+#[gpui::test]
+async fn test_no_sticky_header_for_a_wrapped_first_line(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    let calls = "call(); ".repeat(100);
+    cx.set_state(&format!("fn foo() {{ {calls}ˇ{calls}}}\n"));
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(rust_lang()), cx));
+    cx.update_editor(|editor, _, cx| {
+        editor.set_soft_wrap_mode(language_settings::SoftWrap::EditorWidth, cx)
+    });
+    cx.run_until_parked();
+
+    cx.update_editor(|editor, window, cx| {
+        let snapshot = editor.snapshot(window, cx);
+        let caret = editor.selections.newest_display(&snapshot).head();
+        assert!(caret.row() > DisplayRow(0), "the line wraps");
+        assert!(EditorElement::sticky_headers(editor, &snapshot).is_empty());
+        assert_eq!(
+            editor.visible_sticky_header_count_for_point(&snapshot, caret, cx),
+            0
+        );
+    });
+}
+
+#[gpui::test]
+async fn test_typing_places_only_the_blocks_around_the_edit(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_state(&format!("ˇ{}", "line\n".repeat(1_000)));
+    cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let blocks = (0..1_000).map(|row| BlockProperties {
+            style: BlockStyle::Fixed,
+            placement: BlockPlacement::Below(snapshot.anchor_before(Point::new(row, 0))),
+            height: Some(1),
+            render: Arc::new(|_| div().into_any()),
+            priority: 0,
+        });
+        editor.insert_blocks(blocks, None, cx);
+    });
+    cx.run_until_parked();
+
+    let placed_blocks =
+        |editor: &Editor, cx: &App| editor.display_map.read(cx).placed_block_count();
+    let before = cx.update_editor(|editor, _, cx| placed_blocks(editor, cx));
+    cx.simulate_keystroke("x");
+    cx.run_until_parked();
+    let after = cx.update_editor(|editor, _, cx| placed_blocks(editor, cx));
+
+    assert!(cx.buffer_text().starts_with("xline\n"));
+    assert!(
+        after - before <= 10,
+        "one letter placed {} of 1000 blocks again",
+        after - before
+    );
 }
 
 #[gpui::test]

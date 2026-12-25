@@ -480,6 +480,7 @@ lru = "0.19"
 lsp-types = { git = "https://github.com/zed-industries/lsp-types", rev = "f1783e63a7f4eb4397bf51d4148b4895a1f7ab16" }
 mach2 = "0.5"
 markup5ever_rcdom = "0.40"
+memchr = "2.8"
 metal = "0.33"
 moka = { version = "0.12.10", features = ["sync"] }
 nix = "0.30"

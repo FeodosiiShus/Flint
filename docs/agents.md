@@ -24,6 +24,10 @@ If omp has no account yet, the card appears after your first message. "Set up om
 
 If Flint says that Claude Code or Codex was not found although it is installed, check that `npx` or the adapter is on your `PATH` too.
 
+If the adapter is not on your `PATH`, `npx` runs it the first time. Flint then installs the adapter for itself in the background, about 400 MB for each agent, and starts it directly from then on, also when the npm registry cannot be reached. Flint looks for a newer adapter once a day and uses it from the next start on.
+
+After Flint starts, the agents wait until your login shell has run, for ten seconds at most. You can read the conversation and write a message meanwhile.
+
 ## Start a session
 
 1. Choose the agent, the model and the folder. The folder is filled in with the project you came from in the editor, or else with the one you used last.

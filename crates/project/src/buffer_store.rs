@@ -862,10 +862,19 @@ impl LocalBufferStore {
         push_to_history: bool,
         cx: &mut Context<BufferStore>,
     ) -> Task<Result<ProjectTransaction>> {
+        // Started right away: what is typed before a buffer starts to reload would be taken for
+        // text to replace.
+        let reloads = buffers
+            .into_iter()
+            .map(|buffer| {
+                let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
+                (buffer, reload)
+            })
+            .collect::<Vec<_>>();
         cx.spawn(async move |_, cx| {
             let mut project_transaction = ProjectTransaction::default();
-            for buffer in buffers {
-                let transaction = buffer.update(cx, |buffer, cx| buffer.reload(cx)).await?;
+            for (buffer, reload) in reloads {
+                let transaction = reload.await?;
                 buffer.update(cx, |buffer, cx| {
                     if let Some(transaction) = transaction {
                         if !push_to_history {
@@ -882,6 +891,14 @@ impl LocalBufferStore {
 }
 
 impl BufferStore {
+    /// Whether the buffer is being written to a local file right now.
+    pub fn is_saving(&self, buffer_id: BufferId) -> bool {
+        match &self.state {
+            BufferStoreState::Local(local) => local.running_saves.contains_key(&buffer_id),
+            BufferStoreState::Remote(_) => false,
+        }
+    }
+
     pub fn init(client: &AnyProtoClient) {
         client.add_entity_message_handler(Self::handle_buffer_reloaded);
         client.add_entity_message_handler(Self::handle_buffer_saved);

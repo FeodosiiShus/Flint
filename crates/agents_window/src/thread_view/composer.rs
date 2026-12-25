@@ -47,6 +47,7 @@ use super::{
 use crate::{
     COMPOSER_CONTROL_RADIUS, SendMessage, StopTurn, composer_card,
     harness::Harness,
+    shell_environment,
     text_style::{AgentText, text_field},
     thread::{
         AgentThread, OptionCategory, PendingPermission, PlanItem, ThreadEvent, ThreadOption,
@@ -94,12 +95,15 @@ pub(crate) struct ComposerDraft {
     images: Vec<PastedImage>,
 }
 
+impl ComposerDraft {
+    pub(crate) fn new(text: String, images: Vec<PastedImage>) -> Self {
+        Self { text, images }
+    }
+}
+
 impl From<String> for ComposerDraft {
     fn from(text: String) -> Self {
-        Self {
-            text,
-            images: Vec::new(),
-        }
+        Self::new(text, Vec::new())
     }
 }
 
@@ -673,6 +677,17 @@ impl ComposerArea {
 
     fn render_options(&self, cx: &App) -> Vec<AnyElement> {
         let thread = self.thread.read(cx);
+        if let Some(model) = thread.stored_model() {
+            // The agent has to run before another one can be chosen.
+            let label = model_button_label(&model.choices, &model.current).text();
+            return vec![
+                div()
+                    .min_w_0()
+                    .debug_selector(|| "stored-model".into())
+                    .child(option_trigger("stored-model", label).disabled(true))
+                    .into_any_element(),
+            ];
+        }
         let is_kiro = thread.harness == Harness::KiroCli;
         let mut options = thread
             .options
@@ -1003,11 +1018,24 @@ impl ComposerArea {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn footer_status(&self, cx: &App) -> Option<SharedString> {
+        self.footer_parts(cx)
+            .into_iter()
+            .find(|part| part.selector == "footer-status")
+            .map(|part| part.text)
+    }
+
     /// Reads like omp's status line: what runs and what is left of the
     /// subscription on the left, what the session holds and spent on the right.
     fn footer_parts(&self, cx: &App) -> Vec<FooterPart> {
         let thread = self.thread.read(cx);
         let status: SharedString = match &thread.status {
+            ThreadStatus::Starting
+                if !thread.has_agent_command() && shell_environment::is_slow(cx) =>
+            {
+                "Waiting for your shell to start…".into()
+            }
             ThreadStatus::Starting => format!("Starting {}…", thread.harness.name()).into(),
             ThreadStatus::Idle if thread.last_turn_failed() => "Last turn failed".into(),
             ThreadStatus::Idle => "Ready".into(),
@@ -1306,13 +1334,19 @@ impl ComposerArea {
             .get_or_insert_with(|| ReadyGate::new(cx));
         gate.reveal_when(!is_loading);
         let is_revealed = gate.is_revealed();
-        Some(self.harness_panel_presence.present(
-            "harness-panel",
-            SurfaceMotion::INLINE_CARD,
-            is_revealed,
-            v_flex().min_h_0().child(panel).hidden_until(is_revealed),
-            cx,
-        ))
+        Some(
+            self.harness_panel_presence.present(
+                "harness-panel",
+                SurfaceMotion::INLINE_CARD,
+                is_revealed,
+                v_flex()
+                    .debug_selector(|| "harness-panel".into())
+                    .min_h_0()
+                    .child(panel)
+                    .hidden_until(is_revealed),
+                cx,
+            ),
+        )
     }
 
     /// Brings in the cards that were not there before. An answered card goes at once: what it

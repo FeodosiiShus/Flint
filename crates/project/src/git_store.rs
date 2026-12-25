@@ -93,7 +93,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use sum_tree::{Edit, SumTree, TreeMap};
-use text::{Bias, BufferId, OffsetRangeExt, Rope, ToOffset};
+use text::{Bias, BufferId, Rope, ToOffset};
 use util::{
     ResultExt, debug_panic,
     paths::{PathStyle, SanitizedPath},
@@ -1654,20 +1654,10 @@ impl GitStore {
             // The worktree file is gone: staging removes it from the index.
             None
         } else {
-            Some(
-                unstaged_hunks
-                    .iter()
-                    .map(|hunk| {
-                        let worktree_range = hunk.buffer_range.to_offset(&buffer_snapshot);
-                        let replacement: Arc<str> = Arc::from(
-                            buffer_snapshot
-                                .text_for_range(worktree_range)
-                                .collect::<String>(),
-                        );
-                        (hunk.diff_base_byte_range.clone(), replacement)
-                    })
-                    .collect::<Vec<_>>(),
-            )
+            Some(unstaged_snapshot.edits_to_stage(
+                unstaged_hunks.iter().map(|hunk| hunk.buffer_range.clone()),
+                &buffer_snapshot,
+            ))
         };
 
         let version = buffer_snapshot.version().clone();
@@ -14580,12 +14570,14 @@ mod tests {
                 .max()
         };
 
-        assert_eq!(most_paths(5).await, Some(4));
-        for path_count in [100, 1_000] {
-            let most_paths = most_paths(path_count).await;
-            assert!(
-                most_paths.is_some_and(|count| count < 100),
-                "git was given {most_paths:?} of {path_count} paths"
+        for path_count in [5, 50] {
+            assert_eq!(most_paths(path_count).await, Some(path_count - 1));
+        }
+        for path_count in [51, 100, 1_000] {
+            assert_eq!(
+                most_paths(path_count).await,
+                Some(0),
+                "git must read the whole repository instead of {path_count} paths"
             );
         }
     }

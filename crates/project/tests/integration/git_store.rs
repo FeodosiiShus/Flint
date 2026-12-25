@@ -1419,6 +1419,63 @@ mod git_traversal {
         );
     }
 
+    #[gpui::test]
+    async fn test_git_traversal_inside_a_subfolder_of_a_repo(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/repo"),
+            json!({
+                ".git": {},
+                "a.txt": "outside of the project",
+                "packages": {
+                    "app": {
+                        "a.txt": "",
+                        "b.txt": "",
+                        "vendor": { ".git": {}, "a.txt": "", "b.txt": "" },
+                        "vendored.txt": "",
+                    },
+                },
+            }),
+        )
+        .await;
+        fs.set_status_for_repo(
+            Path::new(path!("/repo/.git")),
+            &[
+                ("a.txt", CONFLICT),
+                ("packages/app/b.txt", StatusCode::Modified.index()),
+                ("packages/app/vendored.txt", StatusCode::Added.index()),
+            ],
+        );
+        fs.set_status_for_repo(
+            Path::new(path!("/repo/packages/app/vendor/.git")),
+            &[("a.txt", StatusCode::Added.index())],
+        );
+
+        let project = Project::test(fs, [path!("/repo/packages/app").as_ref()], cx).await;
+        cx.executor().run_until_parked();
+
+        let (repo_snapshots, worktree_snapshot) = project.read_with(cx, |project, cx| {
+            (
+                project.git_store().read(cx).repo_snapshots(cx),
+                project.worktrees(cx).next().unwrap().read(cx).snapshot(),
+            )
+        });
+        check_git_statuses(
+            &repo_snapshots,
+            &worktree_snapshot,
+            &[
+                ("", MODIFIED + ADDED),
+                ("a.txt", GitSummary::UNCHANGED),
+                ("b.txt", MODIFIED),
+                ("vendor", ADDED),
+                ("vendor/a.txt", ADDED),
+                ("vendor/b.txt", GitSummary::UNCHANGED),
+                ("vendored.txt", ADDED),
+            ],
+        );
+    }
+
     #[track_caller]
     fn check_git_statuses(
         repo_snapshots: &HashMap<RepositoryId, RepositorySnapshot>,
@@ -3341,6 +3398,66 @@ mod repository_operation_tests {
         assert_eq!(
             index_text().as_deref(),
             Some("ONE\ntwo\nthree\nfour\nfive\n")
+        );
+    }
+
+    #[gpui::test]
+    async fn test_staging_a_restored_deletion_before_the_diff_is_recalculated(
+        cx: &mut TestAppContext,
+    ) {
+        crate::init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/root"),
+            json!({
+                ".git": {},
+                "file.txt": "one\nthree\nFOUR\nfive\n",
+            }),
+        )
+        .await;
+        fs.set_head_and_index_for_repo(
+            path!("/root/.git").as_ref(),
+            &[("file.txt", "one\ntwo\nthree\nfour\nfive\n".into())],
+        );
+        let project = Project::test(fs.clone(), [path!("/root").as_ref()], cx).await;
+        cx.executor().run_until_parked();
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(path!("/root/file.txt"), cx)
+            })
+            .await
+            .unwrap();
+        let uncommitted_diff = project
+            .update(cx, |project, cx| {
+                project.open_uncommitted_diff(buffer.clone(), cx)
+            })
+            .await
+            .unwrap();
+        cx.executor().run_until_parked();
+
+        project
+            .update(cx, |project, cx| {
+                buffer.update(cx, |buffer, cx| {
+                    buffer.edit([(Point::new(1, 0)..Point::new(1, 0), "two\n")], None, cx);
+                });
+                let snapshot = buffer.read(cx).snapshot();
+                let whole_file =
+                    snapshot.anchor_before(Point::zero())..snapshot.anchor_after(snapshot.len());
+                let unstaged_diff = uncommitted_diff.read(cx).secondary_diff().unwrap();
+                project.stage_hunks(buffer.clone(), unstaged_diff, vec![whole_file], cx)
+            })
+            .unwrap();
+        cx.executor().run_until_parked();
+
+        let staged_text = fs
+            .with_git_state(path!("/root/.git").as_ref(), false, |state| {
+                state.index_contents.get(&repo_path("file.txt")).cloned()
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(staged_text).unwrap(),
+            "one\ntwo\nthree\nFOUR\nfive\n"
         );
     }
 

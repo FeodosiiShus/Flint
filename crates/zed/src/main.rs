@@ -24,7 +24,11 @@ use db::kvp::KeyValueStore;
 use editor::Editor;
 use extension::ExtensionHostProxy;
 use fs::{Fs, RealFs};
-use futures::{FutureExt, StreamExt, channel::oneshot};
+use futures::{
+    FutureExt, StreamExt,
+    channel::{mpsc, oneshot},
+    future::Shared,
+};
 use git::GitHostingProviderRegistry;
 use git_ui::clone::clone_and_open;
 use gpui::{App, AppContext, Application, AsyncApp, QuitMode, Task, TaskExt, UpdateGlobal as _};
@@ -58,7 +62,10 @@ use util::ResultExt;
 use uuid::Uuid;
 use workspace::{
     AppState, MultiWorkspace, SessionWorkspace, Toast, WorkspaceSettings, WorkspaceStore,
-    notifications::NotificationId, restore_multiworkspace,
+    notifications::{
+        NotificationId, show_app_notification, simple_message_notification::MessageNotification,
+    },
+    restore_multiworkspace,
 };
 use zed::{
     OpenListener, OpenRequest, RawOpenRequest, app_menus, build_window_options,
@@ -144,9 +151,22 @@ fn fail_to_open_window_async(e: anyhow::Error, cx: &mut AsyncApp) {
     cx.update(|cx| fail_to_open_window(e, cx));
 }
 
-fn fail_to_open_window(e: anyhow::Error, _cx: &mut App) {
-    eprintln!("Flint failed to open a window: {e:?}.");
-    process::exit(1);
+/// Without any window nobody would notice that Flint runs, so it ends. Otherwise it goes on, because
+/// the open windows can have unsaved files.
+fn fail_to_open_window(e: anyhow::Error, cx: &mut App) {
+    log::error!("Failed to open a window: {e:?}");
+    if cx.windows().is_empty() {
+        eprintln!("Flint failed to open a window: {e:?}.");
+        process::exit(1);
+    }
+
+    struct FailedToOpenWindow;
+    let message = format!("Failed to open: {e:#}");
+    show_app_notification(
+        NotificationId::unique::<FailedToOpenWindow>(),
+        cx,
+        move |cx| cx.new(|cx| MessageNotification::new(message.clone(), cx)),
+    );
 }
 static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
@@ -309,16 +329,19 @@ fn main() {
     );
 
     let (shell_env_loaded_tx, shell_env_loaded_rx) = oneshot::channel();
+    let (agents_env_loaded_tx, agents_env_loaded_rx) = oneshot::channel::<()>();
     if !stdout_is_a_pty() {
         app.background_executor()
             .spawn(async {
                 #[cfg(unix)]
                 util::load_login_shell_environment().await.log_err();
                 shell_env_loaded_tx.send(()).ok();
+                agents_env_loaded_tx.send(()).ok();
             })
             .detach();
     } else {
-        drop(shell_env_loaded_tx)
+        drop(shell_env_loaded_tx);
+        drop(agents_env_loaded_tx);
     }
 
     app.on_open_urls({
@@ -527,6 +550,13 @@ fn main() {
         terminal_view::init(cx);
         terminal_view::terminal_panel::use_ghostty_when_installed(cx);
         agents_window::init(cx);
+        agents_window::wait_for_shell_environment(
+            async move {
+                // A sender that is gone has nothing to wait for either.
+                agents_env_loaded_rx.await.ok();
+            },
+            cx,
+        );
         encoding_selector::init(cx);
         language_selector::init(cx);
         line_ending_selector::init(cx);
@@ -682,32 +712,53 @@ fn main() {
 
         cx.spawn(async move |cx| {
             let _first_window_subscription = _first_window_subscription;
-            let first_window_placed = first_window_rx.shared();
-            while let Some(urls) = open_rx.next().await {
-                // On a macOS cold launch, `zed <path>` arrives here after startup already
-                // began restoring the session, so wait for a restored window to exist before
-                // matching. Otherwise this open sees no windows and spawns a redundant one (#61346).
-                futures::select_biased! {
-                    _ = restore_finished.clone() => {}
-                    _ = first_window_placed.clone() => {}
-                }
-                cx.update(|cx| {
-                    if let Some(request) = OpenRequest::parse(urls).log_err() {
-                        handle_open_request(request, app_state.clone(), cx);
-                    }
-                });
-            }
+            serve_open_requests(
+                open_rx,
+                restore_finished,
+                first_window_rx.shared(),
+                app_state,
+                cx,
+            )
+            .await;
         })
         .detach();
     });
+}
+
+async fn serve_open_requests(
+    mut open_rx: mpsc::UnboundedReceiver<RawOpenRequest>,
+    restore_finished: Shared<Task<()>>,
+    first_window_placed: Shared<oneshot::Receiver<()>>,
+    app_state: Arc<AppState>,
+    cx: &mut AsyncApp,
+) {
+    while let Some(request) = open_rx.next().await {
+        let arrived_during_launch = restore_finished.clone().now_or_never().is_none();
+        // On a macOS cold launch, `zed <path>` arrives here after startup already
+        // began restoring the session, so wait for a restored window to exist before
+        // matching. Otherwise this open sees no windows and spawns a redundant one (#61346).
+        futures::select_biased! {
+            _ = restore_finished.clone() => {}
+            _ = first_window_placed.clone() => {}
+        }
+        cx.update(|cx| {
+            if let Some(mut request) = OpenRequest::parse(request).log_err() {
+                request.arrived_during_launch = arrived_during_launch;
+                handle_open_request(request, app_state.clone(), cx);
+            }
+        });
+    }
 }
 
 fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut App) {
     if let Some(kind) = request.kind {
         match kind {
             OpenRequestKind::CliConnection(connection) => {
-                cx.spawn(async move |cx| handle_cli_connection(connection, app_state, cx).await)
-                    .detach();
+                let arrived_during_launch = request.arrived_during_launch;
+                cx.spawn(async move |cx| {
+                    handle_cli_connection(connection, arrived_during_launch, app_state, cx).await
+                })
+                .detach();
             }
             OpenRequestKind::FocusApp => {
                 cx.spawn(async move |cx| {
@@ -973,6 +1024,7 @@ pub(crate) async fn restore_or_create_workspace(
     cx: &mut AsyncApp,
 ) -> Result<()> {
     if let Some(multi_workspaces) = restorable_workspaces(cx, &app_state).await {
+        let restoring = zed::RestoringProjects::start(&multi_workspaces, cx);
         let mut error_count = 0;
         for multi_workspace in multi_workspaces {
             let result = restore_multiworkspace(multi_workspace, app_state.clone(), cx)
@@ -984,6 +1036,7 @@ pub(crate) async fn restore_or_create_workspace(
                 error_count += 1;
             }
         }
+        drop(restoring);
 
         if error_count > 0 {
             let message = if error_count == 1 {

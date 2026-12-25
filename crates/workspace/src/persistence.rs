@@ -1743,6 +1743,26 @@ impl WorkspaceDb {
         }
     }
 
+    /// The workspaces with a tab whose edits are only stored here.
+    fn workspaces_with_unsaved_files(&self) -> Result<HashSet<WorkspaceId>> {
+        // The table belongs to the editor, which not every user of this database has.
+        let has_editors =
+            self.select_row::<i64>("SELECT 1 FROM sqlite_master WHERE name = 'editors'")?()?
+                .is_some();
+        if !has_editors {
+            return Ok(HashSet::default());
+        }
+        let workspace_ids = self.select::<WorkspaceId>(
+            "SELECT DISTINCT editors.workspace_id
+             FROM editors
+             JOIN items ON
+                items.item_id = editors.item_id AND
+                items.workspace_id = editors.workspace_id
+             WHERE items.kind = 'Editor' AND editors.contents IS NOT NULL",
+        )?()?;
+        Ok(workspace_ids.into_iter().collect())
+    }
+
     async fn all_paths_exist_with_a_directory(paths: &[PathBuf], fs: &dyn Fs) -> bool {
         let mut any_dir = false;
         for path in paths {
@@ -1832,6 +1852,7 @@ impl WorkspaceDb {
         last_session_id: Option<&str>,
     ) -> Result<()> {
         let now = Utc::now();
+        let workspaces_with_unsaved_files = self.workspaces_with_unsaved_files()?;
         let mut workspaces_to_delete = Vec::new();
         for (id, paths, _identity_paths_hint, session_id, timestamp) in self.recent_workspaces()? {
             if let Some(session_id) = session_id.as_deref() {
@@ -1840,7 +1861,8 @@ impl WorkspaceDb {
                 }
             }
 
-            if !Self::all_paths_exist_with_a_directory(paths.paths(), fs).await
+            if !workspaces_with_unsaved_files.contains(&id)
+                && !Self::all_paths_exist_with_a_directory(paths.paths(), fs).await
                 && now - timestamp >= chrono::Duration::days(7)
             {
                 workspaces_to_delete.push(id);
@@ -1870,6 +1892,10 @@ impl WorkspaceDb {
         last_session_window_stack: Option<Vec<WindowId>>,
         fs: &dyn Fs,
     ) -> Result<Vec<SessionWorkspace>> {
+        let workspaces_with_unsaved_files = self
+            .workspaces_with_unsaved_files()
+            .log_err()
+            .unwrap_or_default();
         let mut workspaces = Vec::new();
 
         for (workspace_id, paths, window_id) in
@@ -1877,7 +1903,11 @@ impl WorkspaceDb {
         {
             let window_id = window_id.map(WindowId::from);
 
-            if paths.is_empty() || Self::all_paths_exist_with_a_directory(paths.paths(), fs).await {
+            // A folder can be gone or not mounted, but the edits of its files are still here.
+            if paths.is_empty()
+                || workspaces_with_unsaved_files.contains(&workspace_id)
+                || Self::all_paths_exist_with_a_directory(paths.paths(), fs).await
+            {
                 workspaces.push(SessionWorkspace {
                     workspace_id,
                     location: SerializedWorkspaceLocation::Local,
@@ -2071,6 +2101,14 @@ impl WorkspaceDb {
             WHERE pane_id = ?
                 ORDER BY position
         ))?(pane_id)
+    }
+
+    /// The IDs of all items that the stored panes of a workspace name.
+    pub(crate) fn stored_item_ids(&self, workspace_id: WorkspaceId) -> Result<HashSet<ItemId>> {
+        let item_ids = self.select_bound(sql!(
+            SELECT item_id FROM items WHERE workspace_id = ?
+        ))?(workspace_id)?;
+        Ok(item_ids.into_iter().collect())
     }
 
     fn save_items(
@@ -2423,8 +2461,13 @@ pub fn delete_unloaded_items(
             .collect::<Vec<&str>>()
             .join(", ");
 
+        // The stored panes can still name other items, if storing the new panes failed.
         let query = format!(
-            "DELETE FROM {table} WHERE workspace_id = ? AND item_id NOT IN ({placeholders})"
+            "DELETE FROM {table}
+             WHERE
+                workspace_id = ?1 AND
+                item_id NOT IN ({placeholders}) AND
+                item_id NOT IN (SELECT item_id FROM items WHERE workspace_id = ?1)"
         );
 
         db.write(move |conn| {
@@ -2445,6 +2488,7 @@ mod tests {
     use crate::PathList;
     use crate::ProjectGroupKey;
     use crate::RemovalIntent;
+    use crate::item::{Item, SerializableItem};
     use crate::{
         multi_workspace::MultiWorkspace,
         persistence::{
@@ -2455,9 +2499,10 @@ mod tests {
             read_multi_workspace_state,
         },
     };
-    use gpui::TaskExt;
-
-    use gpui::AppContext as _;
+    use gpui::{
+        AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
+        IntoElement, Render, TaskExt, WeakEntity, Window,
+    };
     use pretty_assertions::assert_eq;
     use project::Project;
     use serde_json::json;
@@ -3385,6 +3430,181 @@ mod tests {
             user_toolchains: Default::default(),
             recent_navigation_history: Default::default(),
         }
+    }
+
+    /// Stands in for the table with the texts of an item, and hands out prepared items so that a
+    /// test decides which IDs restored items get.
+    #[derive(Default)]
+    struct StoredTexts {
+        texts: HashMap<ItemId, String>,
+        prepared_items: Vec<Entity<StoredTextItem>>,
+    }
+
+    impl Global for StoredTexts {}
+
+    struct StoredTextItem {
+        text: String,
+        focus_handle: FocusHandle,
+    }
+
+    impl StoredTextItem {
+        fn new(cx: &mut Context<Self>) -> Self {
+            Self {
+                text: String::new(),
+                focus_handle: cx.focus_handle(),
+            }
+        }
+    }
+
+    impl EventEmitter<()> for StoredTextItem {}
+
+    impl Focusable for StoredTextItem {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for StoredTextItem {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::Empty
+        }
+    }
+
+    impl Item for StoredTextItem {
+        type Event = ();
+
+        fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+            self.text.clone().into()
+        }
+    }
+
+    impl SerializableItem for StoredTextItem {
+        fn serialized_item_kind() -> &'static str {
+            "StoredTextItem"
+        }
+
+        fn cleanup(
+            workspace_id: WorkspaceId,
+            alive_items: Vec<ItemId>,
+            _: &mut Window,
+            cx: &mut App,
+        ) -> Task<Result<()>> {
+            let stored_items = stored_item_ids(workspace_id, cx);
+            cx.global_mut::<StoredTexts>()
+                .texts
+                .retain(|id, _| alive_items.contains(id) || stored_items.contains(id));
+            Task::ready(Ok(()))
+        }
+
+        fn deserialize(
+            _: Entity<Project>,
+            _: WeakEntity<crate::Workspace>,
+            _: WorkspaceId,
+            item_id: ItemId,
+            _: &mut Window,
+            cx: &mut App,
+        ) -> Task<Result<Entity<Self>>> {
+            let stored = cx.global_mut::<StoredTexts>();
+            let Some(text) = stored.texts.get(&item_id).cloned() else {
+                return Task::ready(Err(anyhow::anyhow!("no text for {item_id}")));
+            };
+            let item = stored.prepared_items.pop();
+            let item = item.unwrap_or_else(|| cx.new(Self::new));
+            item.update(cx, |item, _| item.text = text);
+            Task::ready(Ok(item))
+        }
+
+        fn serialize(
+            &mut self,
+            _: &mut crate::Workspace,
+            item_id: ItemId,
+            _: bool,
+            cx: &mut Context<Self>,
+        ) -> Option<Task<Result<()>>> {
+            let text = self.text.clone();
+            Some(cx.spawn(async move |_, cx| {
+                cx.update(|cx| {
+                    cx.global_mut::<StoredTexts>().texts.insert(item_id, text);
+                });
+                Ok(())
+            }))
+        }
+
+        fn should_serialize(&self, _: &()) -> bool {
+            false
+        }
+    }
+
+    fn stored_item_ids(workspace_id: WorkspaceId, cx: &App) -> Vec<ItemId> {
+        WorkspaceDb::global(cx)
+            .select_bound::<WorkspaceId, ItemId>(
+                "SELECT item_id FROM items WHERE workspace_id = ? ORDER BY position",
+            )
+            .unwrap()(workspace_id)
+        .unwrap()
+    }
+
+    #[gpui::test(iterations = 5)]
+    async fn test_restored_items_with_ids_of_stored_ones_do_not_replace_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        crate::tests::init_test(cx);
+        let app_state = cx.update(|cx| {
+            cx.set_global(db::AppDatabase::test_new());
+            cx.set_global(StoredTexts::default());
+            crate::register_serializable_item::<StoredTextItem>(cx);
+            AppState::test(cx)
+        });
+        let db = cx.update(|cx| WorkspaceDb::global(cx));
+        let workspace_id = db.next_id().await.unwrap();
+
+        // Each item is restored with the ID that the other one is stored under.
+        let first = cx.new(StoredTextItem::new);
+        let second = cx.new(StoredTextItem::new);
+        let first_id = first.entity_id().as_u64();
+        let second_id = second.entity_id().as_u64();
+        cx.update(|cx| {
+            let stored = cx.global_mut::<StoredTexts>();
+            stored.texts.insert(first_id, "first".to_string());
+            stored.texts.insert(second_id, "second".to_string());
+            stored.prepared_items = vec![first, second];
+        });
+        let mut workspace = default_workspace::<&Path>(
+            &[],
+            &SerializedPaneGroup::Pane(SerializedPane::new(
+                vec![
+                    SerializedItem::new("StoredTextItem", first_id, true, false),
+                    SerializedItem::new("StoredTextItem", second_id, false, false),
+                ],
+                true,
+                0,
+            )),
+        );
+        workspace.id = workspace_id;
+        db.save_workspace(workspace).await;
+
+        let stored_texts = |cx: &mut gpui::TestAppContext| {
+            cx.read(|cx| {
+                stored_item_ids(workspace_id, cx)
+                    .into_iter()
+                    .map(|id| cx.global::<StoredTexts>().texts.get(&id).cloned())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let expected = [Some("first".to_string()), Some("second".to_string())];
+        assert_eq!(stored_texts(cx), expected);
+
+        let restore =
+            cx.update(|cx| crate::open_workspace_by_id(workspace_id, app_state, None, cx));
+        while cx.executor().tick() {
+            assert_eq!(
+                stored_texts(cx),
+                expected,
+                "a crash now would mix up the tabs"
+            );
+        }
+        assert!(restore.is_ready());
+        assert_eq!(stored_texts(cx), expected);
     }
 
     #[gpui::test]

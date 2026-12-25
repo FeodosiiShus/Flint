@@ -3,7 +3,11 @@ use collections::HashSet;
 use fs::{Fs, PathEventKind};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, BackgroundExecutor, ReadGlobal};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 #[cfg(test)]
 mod tests {
@@ -12,7 +16,6 @@ mod tests {
 
     use gpui::TestAppContext;
     use serde_json::json;
-    use std::path::Path;
 
     #[gpui::test]
     async fn test_watch_config_dir_reloads_tracked_file_on_rescan(cx: &mut TestAppContext) {
@@ -93,6 +96,81 @@ mod tests {
         fs.insert_file(&target_settings_path, b"B".to_vec()).await;
         assert_eq!(rx.next().await.as_deref(), Some("B"));
     }
+
+    #[gpui::test]
+    async fn test_watch_config_file_reports_a_deleted_file_as_empty(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.background_executor.clone());
+        let path = Path::new("/config/settings.json");
+        fs.insert_tree("/config", json!({ "settings.json": "A" }))
+            .await;
+        let (mut rx, _task) =
+            watch_config_file(&cx.background_executor, fs.clone(), path.to_path_buf());
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv().ok().as_deref(), Some("A"));
+
+        fs.remove_file(path, Default::default()).await.unwrap();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv().ok().as_deref(), Some(""));
+
+        fs.insert_file(path, b"B".to_vec()).await;
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv().ok().as_deref(), Some("B"));
+    }
+
+    #[gpui::test]
+    async fn test_watch_config_file_ignores_an_empty_file_while_it_is_written(
+        cx: &mut TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.background_executor.clone());
+        let path = Path::new("/config/settings.json");
+        fs.insert_tree("/config", json!({ "settings.json": "A" }))
+            .await;
+        let (mut rx, _task) =
+            watch_config_file(&cx.background_executor, fs.clone(), path.to_path_buf());
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv().ok().as_deref(), Some("A"));
+
+        fs.insert_file(path, Vec::new()).await;
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert!(rx.try_recv().is_err());
+
+        fs.insert_file(path, b"B".to_vec()).await;
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv().ok().as_deref(), Some("B"));
+    }
+
+    #[gpui::test]
+    async fn test_watch_config_file_ignores_the_gap_while_a_file_is_replaced(
+        cx: &mut TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.background_executor.clone());
+        let path = Path::new("/config/settings.json");
+        fs.insert_tree("/config", json!({ "settings.json": "A" }))
+            .await;
+        let (mut rx, _task) =
+            watch_config_file(&cx.background_executor, fs.clone(), path.to_path_buf());
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv().ok().as_deref(), Some("A"));
+
+        // Some editors delete the file and then write it again.
+        fs.remove_file(path, Default::default()).await.unwrap();
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        fs.insert_file(path, b"B".to_vec()).await;
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+
+        let mut received = Vec::new();
+        while let Ok(contents) = rx.try_recv() {
+            received.push(contents);
+        }
+        assert_eq!(received.last().map(String::as_str), Some("B"));
+        assert!(!received.contains(&String::new()), "received {received:?}");
+    }
 }
 
 pub const EMPTY_THEME_NAME: &str = "empty-theme";
@@ -168,13 +246,20 @@ pub fn test_settings() -> &'static str {
     &CACHED
 }
 
+/// How long a config file may be missing or empty before it counts as deleted. Some programs save a
+/// file by deleting or truncating it first, and that shouldn't reset the config for a moment.
+const DELETED_CONFIG_FILE_DELAY: Duration = Duration::from_millis(500);
+
+/// Sends the contents of a config file now and after every change. A deleted file is sent as empty.
 pub fn watch_config_file(
     executor: &BackgroundExecutor,
     fs: Arc<dyn Fs>,
     path: PathBuf,
 ) -> (mpsc::UnboundedReceiver<String>, gpui::Task<()>) {
     let (tx, rx) = mpsc::unbounded();
+    let timer_executor = executor.clone();
     let task = executor.spawn(async move {
+        let is_missing = async |path: &Path| matches!(fs.metadata(path).await, Ok(None));
         let path = fs.canonicalize(&path).await.unwrap_or_else(|_| path);
         let (events, _) = fs.watch(&path, Duration::from_millis(100)).await;
         futures::pin_mut!(events);
@@ -189,9 +274,24 @@ pub fn watch_config_file(
                 break;
             }
 
-            if let Ok(contents) = fs.load(&path).await
-                && tx.unbounded_send(contents).is_err()
-            {
+            let mut loaded = fs.load(&path).await;
+            let is_replaced = match &loaded {
+                Ok(contents) => contents.trim().is_empty(),
+                Err(_) => is_missing(&path).await,
+            };
+            if is_replaced {
+                timer_executor.timer(DELETED_CONFIG_FILE_DELAY).await;
+                loaded = fs.load(&path).await;
+            }
+            let contents = match loaded {
+                Ok(contents) => contents,
+                Err(_) if is_missing(&path).await => String::new(),
+                Err(error) => {
+                    log::error!("Failed to read {path:?}, keeping its last contents: {error:#}");
+                    continue;
+                }
+            };
+            if tx.unbounded_send(contents).is_err() {
                 break;
             }
         }

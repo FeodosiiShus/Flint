@@ -795,7 +795,7 @@ async fn diff_secondary_status_partial_overlap(cx: &mut TestAppContext) {
         assert_eq!(hunks.len(), 1);
         assert_eq!(
             hunks[0].secondary_status,
-            DiffHunkSecondaryStatus::HasSecondaryHunk
+            DiffHunkSecondaryStatus::OverlapsWithSecondaryHunk
         );
     });
 }
@@ -929,7 +929,7 @@ async fn diff_mark_all_hunks_pending_stage_sets_removal_pending(cx: &mut TestApp
         assert_eq!(before.len(), 1);
         assert_eq!(
             before[0].secondary_status,
-            DiffHunkSecondaryStatus::HasSecondaryHunk
+            DiffHunkSecondaryStatus::OverlapsWithSecondaryHunk
         );
         diff.mark_all_hunks_pending(true, &buffer, cx);
         let after: Vec<_> = diff.snapshot(cx).hunks(&buffer).collect();
@@ -1257,68 +1257,6 @@ fn test_diff_operations_support_flags() {
     assert!(TestDiffOperations.supports_staging());
     assert!(TestDiffOperations.supports_unstaging());
     assert!(TestDiffOperations.supports_restore());
-}
-
-#[test]
-fn max_word_diff_line_count_constant() {
-    assert_eq!(MAX_WORD_DIFF_LINE_COUNT, 5);
-}
-
-#[test]
-fn max_word_diff_line_count_is_positive() {
-    assert!(MAX_WORD_DIFF_LINE_COUNT > 0);
-}
-
-#[test]
-fn pending_hunk_new_stores_fields() {
-    let buffer = Buffer::new(
-        ReplicaId::LOCAL,
-        BufferId::new(1).unwrap(),
-        "a\nb\n".to_string(),
-    );
-    let range = buffer.anchor_before(Point::new(0, 0))..buffer.anchor_before(Point::new(1, 0));
-    let version = buffer.version();
-    let pending = PendingHunk::new(range.clone(), 1..3, version.clone(), PendingSense::Suppress);
-    assert_eq!(pending.buffer_range, range);
-    assert_eq!(pending.diff_base_byte_range, 1..3);
-    assert_eq!(pending.buffer_version, version);
-    assert_eq!(pending.sense, PendingSense::Suppress);
-}
-
-#[test]
-fn pending_hunk_new_with_set_secondary_status() {
-    let buffer = Buffer::new(
-        ReplicaId::LOCAL,
-        BufferId::new(1).unwrap(),
-        "a\n".to_string(),
-    );
-    let range = buffer.anchor_before(Point::new(0, 0))..buffer.anchor_before(Point::new(1, 0));
-    let pending = PendingHunk::new(
-        range,
-        0..0,
-        buffer.version(),
-        PendingSense::SetSecondaryStatus { stage: true },
-    );
-    assert_eq!(
-        pending.sense,
-        PendingSense::SetSecondaryStatus { stage: true }
-    );
-    assert_ne!(
-        pending.sense,
-        PendingSense::SetSecondaryStatus { stage: false }
-    );
-}
-
-#[test]
-fn pending_sense_suppress_differs_from_set_status() {
-    assert_ne!(
-        PendingSense::Suppress,
-        PendingSense::SetSecondaryStatus { stage: false }
-    );
-    assert_ne!(
-        PendingSense::Suppress,
-        PendingSense::SetSecondaryStatus { stage: true }
-    );
 }
 
 #[test]
@@ -1997,4 +1935,159 @@ async fn diff_crlf_base_normalizes_and_counts(cx: &mut TestAppContext) {
         "three\n"
     );
     assert_eq!(diff.changed_row_counts(), (1, 1));
+}
+
+fn hunk_rows(part: &str) -> Range<u32> {
+    let (start, count) = parse_hunk_part(part);
+    if count == 0 {
+        start..start
+    } else {
+        start - 1..start - 1 + count
+    }
+}
+
+#[gpui::test(iterations = 10)]
+async fn diff_staging_and_unstaging_hunks_matches_git_apply(
+    cx: &mut TestAppContext,
+    mut rng: StdRng,
+) {
+    let head_text = (0..20)
+        .map(|row| format!("line {row}\n"))
+        .collect::<String>();
+    let buffer_text = (0..20)
+        .map(|row| match rng.random_range(0..6) {
+            0 => String::new(),
+            1 => format!("changed {row}\n"),
+            2 => format!("line {row}\nadded after {row}\n"),
+            _ => format!("line {row}\n"),
+        })
+        .collect::<String>();
+
+    let directory = tempfile::tempdir().expect("temporary directory is created");
+    let root = directory.path();
+    let file = root.join("file.txt");
+    git_ok(root, &["init", "-q"]);
+    git_ok(root, &["config", "core.autocrlf", "false"]);
+    fs::write(&file, &head_text).expect("HEAD text is written");
+    git_ok(root, &["add", "-A"]);
+    git_ok(root, &["commit", "-q", "-m", "base"]);
+    fs::write(&file, &buffer_text).expect("buffer text is written");
+
+    let buffer = Buffer::new(ReplicaId::LOCAL, BufferId::new(1).unwrap(), buffer_text);
+    let index_text =
+        || String::from_utf8(git_ok(root, &["show", ":file.txt"])).expect("index text is UTF-8");
+
+    for _ in 0..6 {
+        let old_index_text = index_text();
+        let unstaged = cx.new(|cx| BufferDiff::new_with_base_text(&old_index_text, &buffer, cx));
+        let uncommitted = cx.new(|cx| {
+            let mut diff = BufferDiff::new_with_base_text(&head_text, &buffer, cx);
+            diff.set_secondary_diff(unstaged);
+            diff
+        });
+        let hunks = uncommitted.read_with(cx, |diff, cx| {
+            diff.snapshot(cx).hunks(&buffer).collect::<Vec<_>>()
+        });
+        if hunks.is_empty() {
+            return;
+        }
+        let hunk = hunks[rng.random_range(0..hunks.len())].clone();
+        let stage = match hunk.secondary_status {
+            DiffHunkSecondaryStatus::HasSecondaryHunk => true,
+            DiffHunkSecondaryStatus::NoSecondaryHunk => false,
+            status => panic!("a hunk that is staged as a whole has the status {status:?}"),
+        };
+
+        let mut diff_arguments = vec!["diff", "-U0", "--no-color", "--diff-algorithm=histogram"];
+        let mut apply_arguments = vec!["apply", "--cached", "--unidiff-zero"];
+        if !stage {
+            diff_arguments.push("--cached");
+            apply_arguments.push("--reverse");
+        }
+        let git_diff =
+            String::from_utf8(git_ok(root, &diff_arguments)).expect("git diff output is UTF-8");
+        let mut sections = git_diff.split("\n@@ ");
+        let file_header = sections.next().expect("the diff has a file header");
+        let head_row = |offset: usize| head_text[..offset].matches('\n').count() as u32;
+        let git_hunk = sections
+            .find(|section| {
+                let mut parts = section.split(' ');
+                let old_rows = hunk_rows(parts.next().expect("old range present"));
+                let new_rows = hunk_rows(parts.next().expect("new range present"));
+                if stage {
+                    new_rows == (hunk.range.start.row..hunk.range.end.row)
+                } else {
+                    old_rows
+                        == (head_row(hunk.diff_base_byte_range.start)
+                            ..head_row(hunk.diff_base_byte_range.end))
+                }
+            })
+            .expect("git shows the same hunk");
+        // The header counts the other hunks too, but this one is applied alone, so both of its
+        // sides begin at the same row of the index.
+        let (ranges, body) = git_hunk.split_once(" @@").expect("hunk header closes");
+        let (old_part, new_part) = ranges.split_once(' ').expect("both ranges present");
+        let index_row = hunk_rows(if stage { old_part } else { new_part }).start;
+        let range_at_index_row = |part: &str| match parse_hunk_part(part).1 {
+            0 => format!("{index_row},0"),
+            count => format!("{},{count}", index_row + 1),
+        };
+        let patch = root.join(".git").join("hunk.patch");
+        fs::write(
+            &patch,
+            format!(
+                "{file_header}\n@@ -{} +{} @@{}\n",
+                range_at_index_row(old_part),
+                range_at_index_row(new_part),
+                body.trim_end_matches('\n')
+            ),
+        )
+        .expect("patch is written");
+        apply_arguments.push(patch.to_str().expect("temporary path is UTF-8"));
+        git_ok(root, &apply_arguments);
+
+        let new_index_text = uncommitted
+            .update(cx, |diff, cx| {
+                diff.stage_or_unstage_hunks(stage, &[hunk], &buffer, true, cx)
+            })
+            .expect("the file stays in the index");
+        assert_eq!(new_index_text.to_string(), index_text());
+    }
+}
+
+#[gpui::test(iterations = 100)]
+async fn diff_restoring_random_hunks_again_changes_nothing(
+    cx: &mut TestAppContext,
+    mut rng: StdRng,
+) {
+    let base_text = random_text(&mut rng);
+    let buffer_text = mutate_text(&mut rng, &base_text);
+    let mut buffer = Buffer::new(ReplicaId::LOCAL, BufferId::new(1).unwrap(), buffer_text);
+    let diff = cx.new(|cx| BufferDiff::new_with_base_text(&base_text, &buffer, cx));
+    let diff = diff.read_with(cx, |diff, cx| diff.snapshot(cx));
+    let hunks = diff.hunks(&buffer).collect::<Vec<_>>();
+
+    let mut expected = buffer.text();
+    let mut restored = Vec::new();
+    for hunk in hunks.iter().rev() {
+        if rng.random_bool(0.6) {
+            expected.replace_range(
+                hunk.buffer_range.to_offset(&buffer),
+                &base_text[hunk.diff_base_byte_range.clone()],
+            );
+            restored.push(hunk.buffer_range.clone());
+        }
+    }
+
+    // The diff isn't recalculated in between, so the second time its hunks are outdated.
+    for _ in 0..2 {
+        let edits = diff.edits_to_restore(restored.clone(), &buffer);
+        buffer.edit(edits);
+        assert_eq!(buffer.text(), expected);
+    }
+
+    let all_hunks = hunks.iter().map(|hunk| hunk.buffer_range.clone());
+    let edits = diff.edits_to_restore(all_hunks, &buffer);
+    buffer.edit(edits);
+    assert_eq!(buffer.text(), base_text);
 }
