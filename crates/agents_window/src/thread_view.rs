@@ -146,11 +146,7 @@ pub(crate) fn present_island(
     content: impl IntoElement,
     cx: &App,
 ) -> AnyElement {
-    if presence.is_shown() {
-        ui::island(presence.present_side_panel(id, edge, content, cx), cx).into_any_element()
-    } else {
-        presence.present_side_panel(id, edge, ui::island(content, cx), cx)
-    }
+    presence.present_side_panel(id, edge, ui::island(content, cx), cx)
 }
 
 /// The chat for one agent: what it did, what it asks, and the box to answer. It only places its
@@ -412,7 +408,7 @@ impl ThreadView {
             },
         ));
         if let Some(folder) = self.folder.take() {
-            inspector.update(cx, |inspector, _| inspector.show_folder(folder));
+            drop(folder);
         }
         self.inspector = Some(inspector.clone());
         Some(inspector)

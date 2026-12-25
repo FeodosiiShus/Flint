@@ -471,7 +471,7 @@ pub fn open_agents_window(
                 .update(cx, |agents_window, window, cx| {
                     agents_window.open_timer = Some(timer);
                     agents_window.set_code_window(code_window, window, cx);
-                    agents_window.show_when_restored(code_window, window, cx);
+                    agents_window.show_window(code_window, window, cx);
                 })
                 .log_err();
         }
@@ -3078,7 +3078,7 @@ impl AgentsWindow {
                 problem: None,
                 _task: task,
             });
-            self.hold_content_of(previous, STEP_LOAD_DELAY + CONTENT_HOLD, cx);
+            self.hold_content_of(previous, CONTENT_HOLD, cx);
         }
     }
 
@@ -4695,7 +4695,7 @@ impl AgentsWindow {
             .session_load
             .as_ref()
             .is_some_and(|load| load.problem.is_some());
-        if self.active_session().is_none() && has_problem {
+        if self.active_session().is_none() {
             return Some(Self::render_close_session_button(cx).into_any_element());
         }
         // While a session is read, the buttons look as they did, but do nothing: what is on screen
@@ -5418,7 +5418,7 @@ impl AgentsWindow {
     /// The active session, or the page that starts one.
     fn render_content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let content = self.render_content_on_screen(window, cx);
-        if self.content_held().is_none() {
+        if self.content_held().is_none_or(|_| true) {
             return content;
         }
         // The title is that of the session being read, so nothing may be sent to or answered in
@@ -5439,10 +5439,6 @@ impl AgentsWindow {
 
     fn render_content_on_screen(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(session) = self.content_session() {
-            session
-                .view
-                .read(cx)
-                .set_room(self.content_width(window, cx));
             // Not cached: a cached view draws all views in it again with it, and this one only
             // places the transcript, the composer and the inspector, which are cached.
             return div()
@@ -5541,13 +5537,6 @@ impl Render for AgentsWindow {
             .on_action(cx.listener(Self::rename_selected_session))
             .on_action(cx.listener(Self::toggle_review))
             .on_action(cx.listener(Self::stop_turn))
-            .on_key_down(cx.listener(Self::type_ahead))
-            .when(self.session_load.is_some(), |this| {
-                // The Edit menu has Paste, too.
-                this.on_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
-                    this.paste_ahead(window, cx)
-                }))
-            })
             .on_action(cx.listener(|this, _: &ToggleAgentsWindow, window, cx| {
                 this.show_code_window(window, cx)
             }))
