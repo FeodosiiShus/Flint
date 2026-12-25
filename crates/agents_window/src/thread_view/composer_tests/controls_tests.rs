@@ -7,8 +7,8 @@ use parking_lot::Mutex;
 
 use super::{
     view_tests::{
-        answer, copied, edit_tool, open_popover, queued_messages, read_tool, sent_messages,
-        show_inspector, user,
+        answer, copied, edit_tool, open_popover, opened_editor, queued_messages, read_tool,
+        sent_messages, show_inspector, user,
     },
     *,
 };
@@ -1094,6 +1094,33 @@ async fn a_tools_file_opens_in_the_editor(cx: &mut TestAppContext) {
         })
         .expect("the window is open");
     assert_eq!(title, "/code/app/b.rs");
+}
+
+#[gpui::test]
+async fn a_steps_file_opens_at_the_line_the_agent_sent(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    cx.update(|cx| workspace::init(app_state.clone(), cx));
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code/app", json!({"a.rs": "one\ntwo\nthree\nfour\n"}))
+        .await;
+    let launcher = idle_agent();
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "read", "title": "Read a.rs",
+            "kind": "read", "status": "completed",
+            "locations": [{"path": "/code/app/a.rs", "line": 2}]}),
+    );
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "read",
+            "locations": [{"path": "/code/app/a.rs", "line": 3}]}),
+    );
+    cx.run_until_parked();
+    click_at(cx, "thread-tool-location-0");
+    assert_eq!(opened_editor(cx), ("a.rs".to_string(), 2), "the third line");
 }
 
 #[gpui::test]

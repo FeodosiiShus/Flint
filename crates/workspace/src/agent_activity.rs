@@ -12,6 +12,7 @@ enum Phase {
     Working,
     NeedsApproval,
     Completed,
+    TurnFailed,
     Failed,
     Closed,
     Idle,
@@ -53,8 +54,20 @@ impl Session {
         }
     }
 
+    fn has_unseen_result(&self) -> bool {
+        match self.phase {
+            Phase::Completed | Phase::TurnFailed => true,
+            Phase::Starting
+            | Phase::Working
+            | Phase::NeedsApproval
+            | Phase::Failed
+            | Phase::Closed
+            | Phase::Idle => false,
+        }
+    }
+
     fn visit(&mut self) {
-        if self.phase == Phase::Completed {
+        if self.has_unseen_result() {
             self.phase = Phase::Idle;
         }
     }
@@ -118,6 +131,18 @@ impl AgentActivity {
         }
     }
 
+    /// The session is idle again because its turn ended with an error. The agent still runs, so
+    /// unlike [`Self::session_failed`] this is over once the user has seen it.
+    pub fn session_turn_failed(&mut self, id: AgentActivityId) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.phase = match session.phase {
+                Phase::Starting => Phase::Idle,
+                Phase::Working | Phase::NeedsApproval => Phase::TurnFailed,
+                phase => phase,
+            };
+        }
+    }
+
     pub fn session_failed(&mut self, id: AgentActivityId) {
         self.set_phase(id, Phase::Failed);
     }
@@ -129,14 +154,23 @@ impl AgentActivity {
     pub fn session_turn_finished(&mut self, id: AgentActivityId) {
         if let Some(session) = self.sessions.get_mut(&id) {
             session.phase = match session.phase {
-                Phase::Starting | Phase::Working | Phase::NeedsApproval | Phase::Completed => {
-                    Phase::Completed
-                }
+                Phase::Starting
+                | Phase::Working
+                | Phase::NeedsApproval
+                | Phase::Completed
+                | Phase::TurnFailed => Phase::Completed,
                 Phase::Failed => Phase::Failed,
                 Phase::Closed => Phase::Closed,
                 Phase::Idle => Phase::Idle,
             };
         }
+    }
+
+    /// Whether [`Self::visit_session`] would clear something.
+    pub fn has_unseen_result(&self, id: AgentActivityId) -> bool {
+        self.sessions
+            .get(&id)
+            .is_some_and(Session::has_unseen_result)
     }
 
     pub fn visit_session(&mut self, id: AgentActivityId) {
@@ -167,7 +201,7 @@ impl AgentActivity {
             Phase::Starting | Phase::Working => Some(ActivityIndicatorKind::Running),
             Phase::NeedsApproval => Some(ActivityIndicatorKind::NeedsAttention),
             Phase::Completed => Some(ActivityIndicatorKind::Completed),
-            Phase::Failed => Some(ActivityIndicatorKind::Failed),
+            Phase::TurnFailed | Phase::Failed => Some(ActivityIndicatorKind::Failed),
             Phase::Closed => Some(ActivityIndicatorKind::Closed),
             Phase::Idle => None,
         }
@@ -207,7 +241,7 @@ impl AgentActivity {
                 Phase::NeedsApproval => {
                     activity = Some(ActivityIndicatorKind::NeedsAttention);
                 }
-                Phase::Failed => {
+                Phase::TurnFailed | Phase::Failed => {
                     if activity != Some(ActivityIndicatorKind::NeedsAttention) {
                         activity = Some(ActivityIndicatorKind::Failed);
                     }
@@ -516,6 +550,46 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_turn_shows_until_it_is_visited() {
+        let mut activity = AgentActivity::default();
+        let repo = Path::new("/repo");
+        let id = activity.register_session(project("/repo"));
+        activity.session_turn_failed(id);
+        assert_eq!(activity.session_activity(id), None, "no turn ran yet");
+
+        for visit in [
+            AgentActivity::visit_session as fn(&mut AgentActivity, AgentActivityId),
+            |activity, _| activity.visit_project(Path::new("/repo")),
+        ] {
+            activity.session_working(id);
+            activity.session_turn_failed(id);
+            assert_eq!(
+                activity.session_activity(id),
+                Some(ActivityIndicatorKind::Failed)
+            );
+            assert_eq!(
+                activity.project_activity(repo),
+                Some(ActivityIndicatorKind::Failed)
+            );
+            activity.session_idle(id);
+            assert!(activity.has_unseen_result(id));
+
+            visit(&mut activity, id);
+            assert!(!activity.has_unseen_result(id));
+            assert_eq!(activity.session_activity(id), None);
+            activity.session_turn_failed(id);
+            assert_eq!(
+                activity.session_activity(id),
+                None,
+                "what was seen does not come back"
+            );
+        }
+
+        activity.session_failed(id);
+        assert!(!activity.has_unseen_result(id), "the agent is still dead");
+    }
+
+    #[test]
     fn visit_project_clears_completed_sessions_in_project_tree() {
         let mut activity = AgentActivity::default();
         let root = activity.register_session(project("/repo"));
@@ -647,6 +721,7 @@ mod tests {
         activity.session_working(id);
         activity.session_needs_approval(id);
         activity.session_idle(id);
+        activity.session_turn_failed(id);
         activity.session_failed(id);
         activity.session_closed(id);
         activity.session_turn_finished(id);

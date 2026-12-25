@@ -440,6 +440,105 @@ async fn stopping_closes_the_tools_that_still_ran(cx: &mut TestAppContext) {
     });
 }
 
+const REFUSED_BY_CLAUDE: &str = "The user doesn't want to proceed with this tool use. The tool use \
+    was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
+
+#[gpui::test]
+async fn a_command_that_the_user_stopped_stays_stopped(cx: &mut TestAppContext) {
+    let output =
+        |text: &str| json!({"terminal_output_delta": {"terminal_id": "bash", "data": text}});
+    let update = |meta: Value| json!({"sessionUpdate": "tool_call_update", "toolCallId": "bash", "_meta": meta});
+    let stopped_by_claude = format!(
+        "{REFUSED_BY_CLAUDE} Correction to the text above: this call was stopped while running."
+    );
+    let mut failed_in_claude =
+        update(json!({"claudeCode": {"toolName": "Bash", "nonExecutionKind": "user-rejected"}}));
+    failed_in_claude["status"] = json!("failed");
+    let mut failed_in_codex = update(output("partial\n"));
+    failed_in_codex["status"] = json!("failed");
+    let cases = [
+        (
+            vec![update(output("partial\n"))],
+            vec![update(output(&stopped_by_claude)), failed_in_claude],
+        ),
+        (Vec::new(), vec![failed_in_codex]),
+        // omp and Kiro
+        (
+            vec![update(output("partial\n"))],
+            vec![
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "bash", "status": "failed"}),
+            ],
+        ),
+    ];
+    for (before, after) in cases {
+        let launcher = agent(|_, _| false);
+        let thread = start(&launcher, cx);
+        send(&thread, "build", cx);
+        start_tools(&launcher);
+        for update in before {
+            launcher.agent().update("session-1", update);
+        }
+        cx.run_until_parked();
+        thread.update(cx, |thread, cx| thread.cancel(cx));
+        for update in after {
+            launcher.agent().update("session-1", update);
+        }
+        answer_prompt(&launcher, 0, "cancelled");
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            let tool = thread.tool("bash").unwrap();
+            assert_eq!(tool.status, ToolCallStatus::Failed);
+            assert_eq!(tool.failure, Some(ToolFailure::Cancelled));
+            assert_eq!(tool.output.as_deref(), Some("partial\n"));
+        });
+    }
+}
+
+#[gpui::test]
+async fn a_loaded_step_that_the_user_refused_says_so(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "edit", "title": "Edit", "kind": "edit",
+            "status": "failed", "content": [
+                {"type": "content", "content": {"type": "text", "text": REFUSED_BY_CLAUDE}}]}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tool = thread.tool("edit").unwrap();
+        assert_eq!(tool.failure, Some(ToolFailure::Denied));
+        assert_eq!(tool.output, None);
+    });
+}
+
+#[gpui::test]
+async fn the_reason_of_a_failed_turn_has_no_terminal_codes(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "build", cx);
+    let id = requests(&launcher, "session/prompt")[0]["id"].clone();
+    launcher.agent().fail(
+        &id,
+        "The app-server was killed.\n\u{1b}[2m17:49\u{1b}[0m \u{1b}[31mERROR\u{1b}[0m out of memory",
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let notice = thread.entries.iter().find_map(|entry| match entry {
+            ThreadEntry::Notice {
+                text,
+                is_error: true,
+            } => Some(text.to_string()),
+            _ => None,
+        });
+        let notice = notice.expect("the failure is shown");
+        assert!(
+            notice.contains("The app-server was killed.\n17:49 ERROR out of memory"),
+            "{notice:?}"
+        );
+    });
+}
+
 #[gpui::test]
 async fn a_crash_closes_the_tools_that_still_ran(cx: &mut TestAppContext) {
     let launcher = agent(|_, _| false);
@@ -1507,6 +1606,28 @@ async fn a_message_typed_after_stop_waits_for_the_turn_to_end(cx: &mut TestAppCo
             .collect::<Vec<_>>(),
         ["one", "two"]
     );
+}
+
+#[gpui::test]
+async fn a_message_typed_after_stop_goes_before_the_ones_that_waited(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "one", cx);
+    send(&thread, "queued", cx);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    send(&thread, "two", cx);
+    let sent = || {
+        prompts(&launcher)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+    };
+    answer_prompt(&launcher, 0, "cancelled");
+    cx.run_until_parked();
+    assert_eq!(sent(), ["one", "two"]);
+    answer_prompt(&launcher, 1, "end_turn");
+    cx.run_until_parked();
+    assert_eq!(sent(), ["one", "two", "queued"]);
 }
 
 fn report(launcher: &FakeLauncher, update: Value) {

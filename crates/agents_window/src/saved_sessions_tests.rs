@@ -454,8 +454,14 @@ async fn a_session_whose_folder_is_gone_says_so(cx: &mut TestAppContext) {
     .await
     .expect("the folder is removed");
     window.click(&row(id));
-    assert!(window.bounds("agents-session-problem").is_some());
+    let kept = ["user: fix the build", "agent: It builds again."];
+    assert_eq!(shown(&window), kept, "what was said can still be read");
+    window.expect_bounds("timeline-row-0");
+    window.expect_bounds("thread-failure");
+    assert!(matches!(status(&window), Some(ThreadStatus::Failed(reason))
+            if reason.contains("/code/app is gone")));
     assert_eq!(launch_count(&launcher), 0);
+    window.type_text("and the tests");
 
     window
         .app_state
@@ -463,9 +469,11 @@ async fn a_session_whose_folder_is_gone_says_so(cx: &mut TestAppContext) {
         .as_fake()
         .insert_tree("/code/app", json!({"main.rs": ""}))
         .await;
-    window.click("retry-session-load");
-    assert_eq!(window.bounds("agents-session-problem"), None);
+    window.click("retry-session");
+    assert_eq!(window.bounds("thread-failure"), None);
     assert_eq!(status(&window), Some(ThreadStatus::Idle));
+    assert_eq!(transcript(&window), kept);
+    assert_eq!(composer_text(&window), "and the tests");
 }
 
 #[gpui::test]
@@ -480,7 +488,14 @@ async fn a_session_whose_harness_is_gone_says_so(cx: &mut TestAppContext) {
         }
     });
     window.click(&row(id));
-    assert!(window.bounds("agents-session-problem").is_some());
+    assert_eq!(
+        shown(&window),
+        ["user: fix the build", "agent: It builds again."],
+        "what was said can still be read"
+    );
+    window.expect_bounds("thread-failure");
+    assert!(matches!(status(&window), Some(ThreadStatus::Failed(reason))
+            if reason.contains("Codex was not found")));
 
     window.click("CLOSE_BUTTON-close-session");
     assert_eq!(
@@ -492,6 +507,54 @@ async fn a_session_whose_harness_is_gone_says_so(cx: &mut TestAppContext) {
     install_every_harness(&mut window);
     assert!(stored(&window, id).is_some_and(|stored| stored.archived));
     assert_eq!(launch_count(&launcher), 0);
+}
+
+#[gpui::test]
+async fn retry_opens_a_session_whose_harness_is_installed_again(cx: &mut TestAppContext) {
+    let launcher = agent(Harness::Codex, |_, _| false);
+    let (mut window, id) = restarted(Harness::Codex, launcher.clone(), cx).await;
+    window.view.update(&mut window.cx, |this, _| {
+        for (_, command) in &mut this.installed {
+            *command = None;
+        }
+    });
+    window.click(&row(id));
+    window.type_text("and the tests");
+    window.click("retry-session");
+    window.expect_bounds("thread-failure");
+    assert_eq!(launch_count(&launcher), 0);
+
+    install_every_harness(&mut window);
+    window.click("retry-session");
+    assert_eq!(window.bounds("thread-failure"), None);
+    assert_eq!(status(&window), Some(ThreadStatus::Idle));
+    assert_eq!(composer_text(&window), "and the tests");
+    assert_eq!(requests(&launcher, "session/load").len(), 1);
+    assert_eq!(requests(&launcher, "session/new").len(), 0);
+}
+
+#[gpui::test]
+async fn going_back_to_a_session_whose_harness_is_installed_again_starts_it(
+    cx: &mut TestAppContext,
+) {
+    let launcher = agent(Harness::Codex, |_, _| false);
+    let (mut window, id) = restarted(Harness::Codex, launcher.clone(), cx).await;
+    window.view.update(&mut window.cx, |this, _| {
+        for (_, command) in &mut this.installed {
+            *command = None;
+        }
+    });
+    window.click(&row(id));
+    window.type_text("and the tests");
+    window.expect_bounds("thread-failure");
+    window.press("cmd-n");
+
+    install_every_harness(&mut window);
+    window.click(&row(id));
+    assert_eq!(window.bounds("thread-failure"), None);
+    assert_eq!(status(&window), Some(ThreadStatus::Idle));
+    assert_eq!(composer_text(&window), "and the tests");
+    assert_eq!(requests(&launcher, "session/load").len(), 1);
 }
 
 #[gpui::test]
@@ -945,6 +1008,46 @@ async fn session_and_history_rows_have_context_menus(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_history_menu_offers_what_can_be_done_with_the_session(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
+    let id = add_session(
+        &window.view,
+        Harness::Codex,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.click("toggle-agents-history");
+    right_click(&mut window, &history_row(id));
+    window.expect_bounds("MENU_ITEM-Archive");
+    assert_eq!(
+        window.bounds("MENU_ITEM-Restore"),
+        None,
+        "it is still in the sidebar"
+    );
+    window.click("MENU_ITEM-Archive");
+    assert!(stored(&window, id).is_some_and(|stored| stored.archived));
+
+    right_click(&mut window, &history_row(id));
+    window.expect_bounds("MENU_ITEM-Restore");
+    assert_eq!(window.bounds("MENU_ITEM-Archive"), None);
+}
+
+#[gpui::test]
+async fn f2_while_a_title_is_typed_keeps_it(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let mut window = open(app_state, echo_agent(), cx);
+    add_session(&window.view, Harness::Omp, "first", &mut window.cx);
+    window.press("cmd-f down down f2");
+    window.type_text("renamed");
+    window.press("f2");
+    window.type_text("again");
+    window.press("enter");
+    assert_eq!(window.rows(), ["app", "  renamedagain"]);
+    assert_eq!(window.selected_row().as_deref(), Some("  renamedagain"));
+}
+
+#[gpui::test]
 async fn a_session_is_renamed_from_the_keyboard(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
     let mut window = open(app_state, echo_agent(), cx);
@@ -1085,7 +1188,7 @@ async fn a_row_chosen_before_the_harnesses_are_known_loads_once_they_are(cx: &mu
         }
     });
     window.click(&row(id));
-    assert_eq!(window.bounds("agents-session-problem"), None);
+    assert_eq!(window.bounds("thread-failure"), None);
     assert_eq!(launch_count(&launcher), 0);
 
     // The search path of the tests is empty, so what is detected is that nothing is there.
@@ -1093,7 +1196,11 @@ async fn a_row_chosen_before_the_harnesses_are_known_loads_once_they_are(cx: &mu
         .view
         .update(&mut window.cx, |this, cx| this.detect_harnesses(cx));
     window.draw();
-    assert!(window.bounds("agents-session-problem").is_some());
+    window.expect_bounds("thread-failure");
+    assert_eq!(
+        shown(&window),
+        ["user: fix the build", "agent: It builds again."]
+    );
 }
 
 #[gpui::test]
@@ -1707,16 +1814,20 @@ async fn the_keyboard_never_leaves_the_window(cx: &mut TestAppContext) {
 
 /// A search path on which Codex is found, as it is on a user's machine.
 fn path_with_codex() -> tempfile::TempDir {
+    let programs = tempfile::tempdir().expect("a folder for the programs");
+    install_programs(&programs, &["codex", "codex-acp"]);
+    programs
+}
+
+fn install_programs(folder: &tempfile::TempDir, programs: &[&str]) {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let programs = tempfile::tempdir().expect("a folder for the programs");
-    for program in ["codex", "codex-acp"] {
-        let path = programs.path().join(program);
+    for program in programs {
+        let path = folder.path().join(program);
         std::fs::write(&path, "").expect("the program is written");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
             .expect("the program can be run");
     }
-    programs
 }
 
 /// Closes the window and starts the app again, opening the window from `folders` with the
@@ -2853,6 +2964,127 @@ async fn cmd_n_leaves_a_folder_that_was_deleted(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_new_session_in_a_deleted_project_starts_nowhere_else(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let fs = app_state.fs.clone();
+    fs.as_fake()
+        .insert_tree("/code/other", json!({"main.rs": ""}))
+        .await;
+    let launcher = agent(Harness::Codex, |_, _| false);
+    let mut window = open(app_state, launcher.clone(), cx);
+    add_session(&window.view, Harness::Codex, "first", &mut window.cx);
+    window.view.update(&mut window.cx, |this, cx| {
+        this.select_folder(PathBuf::from("/code/other"), cx)
+    });
+    window.cx.executor().advance_clock(STATE_SAVE_DELAY);
+    window.cx.run_until_parked();
+    fs.remove_dir(
+        std::path::Path::new("/code/app"),
+        fs::RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: false,
+        },
+    )
+    .await
+    .expect("the folder is deleted");
+
+    window.hover("agent-project-/code/app");
+    window.click("agent-project-new-/code/app");
+    assert_eq!(chosen_folder(&window), None, "nobody chose another folder");
+    window.expect_bounds("start-session-error");
+    let error = window
+        .view
+        .read_with(&window.cx, |this, _| this.error.clone())
+        .expect("the folder is missing");
+    assert!(error.contains("/code/app is gone"), "{error}");
+
+    window.type_text("fix the build");
+    window.press("cmd-enter");
+    assert_eq!(window.rows(), ["app", "  first"]);
+    assert_eq!(prompts(&launcher), [("first".to_string(), 0)]);
+    assert_eq!(prompt_text(&window), "fix the build");
+
+    window.click("agent-folder");
+    window.click("MENU_ITEM-/code/other");
+    assert_eq!(window.bounds("start-session-error"), None);
+    window.click("start-agent-session");
+    assert_eq!(
+        window.rows(),
+        ["app", "  first", "other", "  fix the build"]
+    );
+}
+
+async fn the_error_about_a_missing_agent_goes_once_there_is_one(
+    installed: &[&str],
+    cx: &mut TestAppContext,
+) {
+    let programs = tempfile::tempdir().expect("a folder for the programs");
+    let app_state = app(cx).await;
+    let mut window = open_from(
+        app_state,
+        agent(Harness::Omp, |_, _| false),
+        &["/code/app"],
+        programs.path(),
+        cx,
+    );
+    window.click("harness-pill-omp");
+    window.type_text_in_prompt("fix the build");
+    window.click("start-agent-session");
+    window.expect_bounds("missing-harness");
+    window.expect_bounds("start-session-error");
+
+    install_programs(&programs, installed);
+    // The user comes back from the terminal.
+    window.cx.update(|window, _| window.activate_window());
+    window.cx.run_until_parked();
+    window.draw();
+    assert_eq!(window.bounds("missing-harness"), None);
+    assert_eq!(window.bounds("start-session-error"), None);
+    assert_eq!(prompt_text(&window), "fix the build");
+}
+
+#[gpui::test]
+async fn installing_the_missing_agent_takes_the_error_away(cx: &mut TestAppContext) {
+    the_error_about_a_missing_agent_goes_once_there_is_one(&["omp"], cx).await;
+}
+
+#[gpui::test]
+async fn installing_another_agent_takes_the_error_away(cx: &mut TestAppContext) {
+    the_error_about_a_missing_agent_goes_once_there_is_one(&["codex", "codex-acp"], cx).await;
+}
+
+#[gpui::test]
+async fn a_start_that_waits_for_the_agents_goes_on_behind_another_session(cx: &mut TestAppContext) {
+    let programs = path_with_codex();
+    let app_state = app(cx).await;
+    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
+    let first = add_session(&window.view, Harness::Codex, "first", &mut window.cx);
+    window.press("cmd-n");
+    let launcher = agent(Harness::Codex, |_, _| false);
+    let mut window = restart_from(window, launcher.clone(), &["/code/app"], programs.path());
+    window.view.update(&mut window.cx, |this, _| {
+        this.harnesses_detected = false;
+        for (_, command) in &mut this.installed {
+            *command = None;
+        }
+    });
+    window.type_text_in_prompt("write docs");
+    window.click("start-agent-session");
+    window.click(&row(first));
+    assert_eq!(window.rows(), ["app", "  first"]);
+
+    window
+        .view
+        .update(&mut window.cx, |this, cx| this.detect_harnesses(cx));
+    window.cx.run_until_parked();
+    window.draw();
+    assert_eq!(window.rows(), ["app", "  write docs", "  first"]);
+    assert_eq!(prompts(&launcher), [("write docs".to_string(), 0)]);
+    assert_eq!(window.active(), Some(first), "the user stays there");
+    assert_eq!(prompt_text(&window), "");
+}
+
+#[gpui::test]
 async fn the_folder_of_a_closed_session_is_filled_in(cx: &mut TestAppContext) {
     let programs = path_with_codex();
     let app_state = app(cx).await;
@@ -3240,4 +3472,543 @@ async fn a_message_that_waits_for_a_sign_in_is_kept_as_a_draft(cx: &mut TestAppC
         Some("and third!".to_string()),
         "a message that was sent is no draft"
     );
+}
+
+/// Agents that answer the first prompt and work on the others until the test ends them. They take
+/// no messages during a turn.
+fn agent_with_long_turns(harness: Harness) -> Arc<FakeLauncher> {
+    let has_answered = Mutex::new(false);
+    agent(harness, move |message, agent| match method(message) {
+        Some("_session/steering") => {
+            agent.respond(&message["id"], json!({"outcome": "promptRequired"}));
+            true
+        }
+        Some("session/list") => {
+            agent.respond(
+                &message["id"],
+                json!({"sessions": [{"sessionId": "old", "cwd": "/code/app", "title": "old"}]}),
+            );
+            true
+        }
+        Some("session/prompt") => std::mem::replace(&mut *has_answered.lock(), true),
+        _ => false,
+    })
+}
+
+fn send(window: &mut TestWindow, text: &str) {
+    window.type_text(text);
+    window.press("enter");
+}
+
+/// Stops the turn with the keyboard, and the agent obeys.
+fn stop_turn(window: &mut TestWindow, launcher: &FakeLauncher) {
+    window.press("escape");
+    let agent = launcher.agent();
+    let prompt = agent
+        .received
+        .lock()
+        .iter()
+        .rev()
+        .find(|message| method(message) == Some("session/prompt"))
+        .map(|message| message["id"].clone())
+        .expect("the agent works");
+    agent.respond(&prompt, json!({"stopReason": "cancelled"}));
+    window.cx.run_until_parked();
+    window.draw();
+}
+
+/// The messages above the composer, and whether they wait for the user.
+fn waiting(window: &TestWindow) -> (Vec<String>, bool) {
+    thread_of(window).read_with(&window.cx, |thread, _| {
+        let queue = thread.queue();
+        let texts = queue.iter().map(|queued| queued.message.text.to_string());
+        (texts.collect(), queue.is_paused())
+    })
+}
+
+fn stored_draft(window: &TestWindow, id: ThreadId) -> Option<String> {
+    stored(window, id).and_then(|stored| stored.draft)
+}
+
+#[gpui::test]
+async fn omp_starting_again_for_its_approvals_sends_nothing_that_waits_for_the_user(
+    cx: &mut TestAppContext,
+) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::Omp, |message, _| {
+        method(message) == Some("session/prompt")
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    install_omp(&mut window);
+    window.click("harness-pill-omp");
+    window.type_text_in_prompt("fix the build");
+    window.click("start-agent-session");
+    send(&mut window, "/queue delete the old files");
+    stop_turn(&mut window, &launcher);
+    let held = (vec!["delete the old files".to_string()], true);
+    assert_eq!(waiting(&window), held);
+
+    choose_mode(&mut window, "default");
+    window.draw();
+    assert_eq!(
+        approval_modes(&launcher),
+        ["--approval-mode=yolo", "--approval-mode=write"]
+    );
+    assert_eq!(status(&window), Some(ThreadStatus::Idle));
+    assert_eq!(prompted_texts(&launcher), ["fix the build"]);
+    assert_eq!(waiting(&window), held, "it still waits for the user");
+
+    window.click("thread-queue-send-0");
+    assert_eq!(
+        prompted_texts(&launcher),
+        ["fix the build", "delete the old files"]
+    );
+}
+
+#[gpui::test]
+async fn retry_sends_nothing_that_stop_held_back(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent_with_long_turns(Harness::Codex);
+    let mut window = open(app_state, launcher.clone(), cx);
+    add_session(
+        &window.view,
+        Harness::Codex,
+        "fix the build",
+        &mut window.cx,
+    );
+    send(&mut window, "long task");
+    send(&mut window, "write the docs");
+    stop_turn(&mut window, &launcher);
+
+    launcher.agent().exit();
+    window.draw();
+    window.click("retry-session");
+    assert_eq!(status(&window), Some(ThreadStatus::Idle));
+    assert_eq!(prompted_texts(&launcher), ["fix the build", "long task"]);
+    assert_eq!(
+        waiting(&window),
+        (vec!["write the docs".to_string()], true),
+        "what the user stopped does not come back"
+    );
+}
+
+#[gpui::test]
+async fn a_message_whose_agent_died_waits_for_the_user_after_retry(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent_with_long_turns(Harness::Codex);
+    let mut window = open(app_state, launcher.clone(), cx);
+    add_session(
+        &window.view,
+        Harness::Codex,
+        "fix the build",
+        &mut window.cx,
+    );
+    paste_image(&mut window, b"pixels");
+    send(&mut window, "now the tests");
+    let sent = [
+        ("fix the build".to_string(), 0),
+        ("[Image #1] now the tests".to_string(), 1),
+    ];
+    assert_eq!(prompts(&launcher), sent);
+
+    launcher.agent().exit();
+    window.draw();
+    window.click("retry-session");
+    assert_eq!(status(&window), Some(ThreadStatus::Idle));
+    assert_eq!(requests(&launcher, "session/new").len(), 1);
+    assert_eq!(requests(&launcher, "session/load").len(), 1);
+    assert_eq!(
+        waiting(&window),
+        (vec!["[Image #1] now the tests".to_string()], true)
+    );
+    assert_eq!(prompts(&launcher), sent, "it is not sent unasked");
+
+    window.click("thread-queue-send-0");
+    assert_eq!(prompts(&launcher).last(), sent.last());
+    assert_eq!(prompts(&launcher).len(), 3);
+}
+
+#[gpui::test]
+async fn retry_keeps_the_change_of_a_message_that_waits(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent_with_long_turns(Harness::Codex);
+    let mut window = open(app_state, launcher.clone(), cx);
+    add_session(
+        &window.view,
+        Harness::Codex,
+        "fix the build",
+        &mut window.cx,
+    );
+    send(&mut window, "long task");
+    send(&mut window, "second");
+    say(
+        &launcher.agent(),
+        "session-1",
+        "agent_message_chunk",
+        "On it.",
+    );
+    window.draw();
+    window.click("thread-queue-change-0");
+    window.type_text(" with care");
+
+    launcher.agent().exit();
+    window.draw();
+    window.click("retry-session");
+    assert_eq!(status(&window), Some(ThreadStatus::Idle));
+    assert_eq!(prompted_texts(&launcher), ["fix the build", "long task"]);
+    assert_eq!(
+        waiting(&window),
+        (vec!["second with care".to_string()], true)
+    );
+}
+
+#[gpui::test]
+async fn a_closed_session_keeps_the_messages_that_wait_as_its_draft(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent_with_long_turns(Harness::Codex);
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(
+        &window.view,
+        Harness::Codex,
+        "fix the build",
+        &mut window.cx,
+    );
+    for message in ["long task", "second", "third"] {
+        send(&mut window, message);
+    }
+    window.type_text("not sent");
+    stop_turn(&mut window, &launcher);
+    window.click("thread-queue-change-1");
+    window.type_text(" with care");
+
+    window.press("cmd-w");
+    assert!(!window.cx.has_pending_prompt());
+    let draft = "second\n\nthird with care\n\nnot sent";
+    assert_eq!(stored_draft(&window, id).as_deref(), Some(draft));
+
+    window.click("toggle-agents-history");
+    window.click(&history_row(id));
+    assert_eq!(status(&window), Some(ThreadStatus::Idle));
+    assert_eq!(composer_text(&window), draft);
+    assert_eq!(prompted_texts(&launcher), ["fix the build", "long task"]);
+}
+
+#[gpui::test]
+async fn quitting_keeps_the_messages_that_wait_for_the_turn(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let mut window = open(app_state, agent_with_long_turns(Harness::Codex), cx);
+    let id = add_session(
+        &window.view,
+        Harness::Codex,
+        "fix the build",
+        &mut window.cx,
+    );
+    for message in ["long task", "second", "third"] {
+        send(&mut window, message);
+    }
+
+    let launcher = agent(Harness::Codex, |_, _| false);
+    let mut window = restart(window, launcher.clone());
+    window.click(&row(id));
+    assert_eq!(status(&window), Some(ThreadStatus::Idle));
+    assert_eq!(composer_text(&window), "second\n\nthird");
+    assert_eq!(prompted_texts(&launcher), Vec::<String>::new());
+}
+
+#[gpui::test]
+async fn messages_stay_with_the_conversation_they_were_written_for(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent_with_long_turns(Harness::ClaudeCode);
+    let mut window = open(app_state, launcher.clone(), cx);
+    let first = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    send(&mut window, "long task");
+    send(&mut window, "second");
+    stop_turn(&mut window, &launcher);
+
+    resume_first_past_session(&mut window);
+    assert_ne!(window.active(), Some(first));
+    assert_eq!(status(&window), Some(ThreadStatus::Idle));
+    assert_eq!(waiting(&window), (Vec::new(), false));
+    assert_eq!(composer_text(&window), "");
+    assert_eq!(stored_draft(&window, first).as_deref(), Some("second"));
+
+    window.click(&row(first));
+    assert_eq!(composer_text(&window), "second");
+    assert_eq!(prompted_texts(&launcher), ["fix the build", "long task"]);
+}
+
+#[gpui::test]
+async fn messages_that_go_along_to_a_cleared_conversation_leave_no_draft(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent_with_long_turns(Harness::ClaudeCode);
+    let mut window = open(app_state, launcher.clone(), cx);
+    let first = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    send(&mut window, "long task");
+    send(&mut window, "second");
+    stop_turn(&mut window, &launcher);
+    window.cx.executor().advance_clock(STATE_SAVE_DELAY);
+    window.draw();
+    assert_eq!(stored_draft(&window, first).as_deref(), Some("second"));
+
+    window.type_text("/clear");
+    window.press("enter enter");
+    assert_ne!(window.active(), Some(first));
+    assert_eq!(waiting(&window), (vec!["second".to_string()], true));
+    assert_eq!(stored_draft(&window, first), None);
+
+    window.press("cmd-w");
+    assert_eq!(prompt_text(&window), "second", "nothing else keeps it");
+    assert_eq!(prompted_texts(&launcher), ["fix the build", "long task"]);
+}
+
+#[gpui::test]
+async fn a_conversation_opened_again_keeps_its_draft_beside_what_is_typed(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::ClaudeCode, |message, agent| {
+        let is_list = method(message) == Some("session/list");
+        if is_list {
+            let session_id = recorded(Harness::ClaudeCode).1["sessionId"].clone();
+            agent.respond(
+                &message["id"],
+                json!({"sessions": [
+                    {"sessionId": session_id, "cwd": "/code/app", "title": "fix the build"}
+                ]}),
+            );
+        }
+        is_list
+    });
+    let mut window = open(app_state, launcher, cx);
+    let first = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.type_text("kept");
+    window.press("cmd-w");
+    let second = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "write the docs",
+        &mut window.cx,
+    );
+    window.type_text("typed");
+
+    resume_first_past_session(&mut window);
+    assert_eq!(window.active(), Some(first));
+    assert_eq!(composer_text(&window), "kept\n\ntyped");
+    assert_eq!(stored_draft(&window, second), None);
+}
+
+/// A Codex that opens no session, for `reason`, while the test says that it is broken.
+fn broken_codex(reason: &'static str) -> (Arc<FakeLauncher>, Arc<Mutex<bool>>) {
+    let is_broken = Arc::new(Mutex::new(true));
+    let launcher = agent(Harness::Codex, {
+        let is_broken = is_broken.clone();
+        move |message, agent| {
+            let fails = method(message) == Some("session/new") && *is_broken.lock();
+            if fails {
+                agent.fail(&message["id"], reason);
+            }
+            fails
+        }
+    });
+    (launcher, is_broken)
+}
+
+async fn a_session_that_never_opened_gives_its_task_back(
+    reason: &'static str,
+    cx: &mut TestAppContext,
+) {
+    let app_state = app(cx).await;
+    let (launcher, is_broken) = broken_codex(reason);
+    let mut window = open(app_state, launcher.clone(), cx);
+    window.click("harness-pill-codex");
+    window.type_text_in_prompt("look at ");
+    paste_image(&mut window, b"pixels");
+    window.click("start-agent-session");
+    assert!(matches!(status(&window), Some(ThreadStatus::Failed(_))));
+    assert_eq!(prompt_text(&window), "");
+    window.type_text("and the tests");
+
+    window.press("cmd-w");
+    assert!(!window.cx.has_pending_prompt());
+    assert_eq!(window.active(), None);
+    assert_eq!(window.rows(), Vec::<String>::new());
+    let task = "look at [Image #1]\n\nand the tests";
+    assert_eq!(prompt_text(&window), task);
+    window.expect_bounds("attached-image-1");
+
+    *is_broken.lock() = false;
+    window.click("start-agent-session");
+    assert_eq!(prompts(&launcher), [(task.to_string(), 1)]);
+}
+
+#[gpui::test]
+async fn a_closed_session_that_failed_to_open_gives_its_task_back(cx: &mut TestAppContext) {
+    a_session_that_never_opened_gives_its_task_back("the service is down", cx).await;
+}
+
+#[gpui::test]
+async fn a_closed_session_that_waits_for_a_sign_in_gives_its_task_back(cx: &mut TestAppContext) {
+    a_session_that_never_opened_gives_its_task_back("Authentication required", cx).await;
+}
+
+#[gpui::test]
+async fn a_task_that_comes_back_goes_below_the_one_on_the_start_page(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let (launcher, is_broken) = broken_codex("the service is down");
+    let mut window = open(app_state, launcher.clone(), cx);
+    *is_broken.lock() = false;
+    add_session(&window.view, Harness::Codex, "other", &mut window.cx);
+    *is_broken.lock() = true;
+    window.press("cmd-n");
+    window.click("harness-pill-codex");
+    window.type_text_in_prompt("");
+    paste_image(&mut window, b"first");
+    window.type_text("fix the build");
+    window.click("start-agent-session");
+    let failed = window.active().expect("the session is shown");
+
+    window.press("cmd-n");
+    paste_image(&mut window, b"second");
+    window.type_text("write the docs");
+    assert_eq!(prompt_text(&window), "[Image #1] write the docs");
+    window.click(&row(failed));
+    window.press("cmd-w");
+    assert_eq!(window.active(), None, "the user sees where the text went");
+    assert_eq!(
+        prompt_text(&window),
+        "[Image #1] write the docs\n\n[Image #2] fix the build"
+    );
+    window.expect_bounds("attached-image-1");
+    window.expect_bounds("attached-image-2");
+
+    *is_broken.lock() = false;
+    window.click("start-agent-session");
+    let sent = requests(&launcher, "session/prompt");
+    let images = sent
+        .last()
+        .and_then(|params| params["prompt"].as_array())
+        .expect("the task is sent")
+        .iter()
+        .filter_map(|block| block["data"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(images, ["c2Vjb25k", "Zmlyc3Q="], "second, then first");
+}
+
+#[gpui::test]
+async fn a_session_stopped_while_it_starts_gives_its_task_back(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::Codex, |message, _| {
+        method(message) == Some("session/new")
+    });
+    let mut window = open(app_state, launcher, cx);
+    window.click("harness-pill-codex");
+    window.type_text_in_prompt("fix the build");
+    window.click("start-agent-session");
+    assert_eq!(status(&window), Some(ThreadStatus::Starting));
+
+    window.press("cmd-w");
+    let (_, detail) = window.cx.pending_prompt().expect("closing asks first");
+    assert!(
+        !detail.contains("history"),
+        "the history does not get this session: {detail}"
+    );
+    window.cx.simulate_prompt_answer("Stop Agent");
+    window.cx.run_until_parked();
+    window.draw();
+    assert_eq!(prompt_text(&window), "fix the build");
+}
+
+#[gpui::test]
+async fn quitting_keeps_the_task_of_a_session_that_never_opened(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let (launcher, _) = broken_codex("Authentication required");
+    let mut window = open(app_state, launcher.clone(), cx);
+    window.click("harness-pill-codex");
+    window.type_text_in_prompt("fix the build");
+    window.click("start-agent-session");
+    assert_eq!(prompt_text(&window), "");
+
+    let window = restart(window, launcher);
+    assert_eq!(window.active(), None);
+    assert_eq!(prompt_text(&window), "fix the build");
+}
+
+#[gpui::test]
+async fn a_task_is_kept_for_the_start_page_only_until_its_session_opens(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let opening = Arc::new(Mutex::new(None::<Value>));
+    let launcher = agent(Harness::Codex, {
+        let opening = opening.clone();
+        move |message, _| {
+            let opens = method(message) == Some("session/new");
+            if opens {
+                *opening.lock() = Some(message["id"].clone());
+            }
+            opens
+        }
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let kept = |window: &mut TestWindow| {
+        window.cx.executor().advance_clock(STATE_SAVE_DELAY);
+        window.draw();
+        window.view.read_with(&window.cx, |this, cx| {
+            let state = this.store.read(cx).window_state();
+            state.map(|state| state.draft.clone())
+        })
+    };
+    window.click("harness-pill-codex");
+    window.type_text_in_prompt("fix the build");
+    window.click("start-agent-session");
+    assert_eq!(kept(&mut window).as_deref(), Some("fix the build"));
+
+    let request = opening.lock().take().expect("the session is asked for");
+    launcher
+        .agent()
+        .respond(&request, recorded(Harness::Codex).1);
+    window.cx.run_until_parked();
+    let id = window.active().expect("the session is shown");
+    assert_eq!(prompted_texts(&launcher), ["fix the build"]);
+    assert_eq!(kept(&mut window).as_deref(), Some(""));
+    assert_eq!(stored_draft(&window, id), None);
+}
+
+#[gpui::test]
+async fn closing_a_session_without_a_message_gives_its_text_back(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
+    window.click("harness-pill-codex");
+    window.click("start-agent-session");
+    window.type_text("a long message");
+    window.press("cmd-w");
+    assert!(!window.cx.has_pending_prompt());
+    assert_eq!(window.active(), None);
+    assert_eq!(prompt_text(&window), "a long message");
+    assert_eq!(stored_count(&window), 0);
+}
+
+#[gpui::test]
+async fn quitting_keeps_the_text_of_a_session_without_a_message(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::Codex, |_, _| false);
+    let mut window = open(app_state, launcher.clone(), cx);
+    window.click("harness-pill-codex");
+    window.click("start-agent-session");
+    window.type_text("a long message");
+
+    let window = restart(window, launcher);
+    assert_eq!(window.active(), None);
+    assert_eq!(prompt_text(&window), "a long message");
 }

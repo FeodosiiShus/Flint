@@ -44,17 +44,20 @@ pub(crate) fn silent_agent() -> Arc<FakeLauncher> {
     ))
 }
 
-/// Answers the last prompt of a silent agent.
-pub(crate) fn end_turn(agent: &FakeAgentHandle) {
-    let prompt = agent
+fn last_prompt(agent: &FakeAgentHandle) -> Value {
+    agent
         .received
         .lock()
         .iter()
         .rev()
         .find(|message| method(message) == Some("session/prompt"))
         .map(|message| message["id"].clone())
-        .expect("the agent received a prompt");
-    agent.respond(&prompt, json!({"stopReason": "end_turn"}));
+        .expect("the agent received a prompt")
+}
+
+/// Answers the last prompt of a silent agent.
+pub(crate) fn end_turn(agent: &FakeAgentHandle) {
+    agent.respond(&last_prompt(agent), json!({"stopReason": "end_turn"}));
 }
 
 impl TestWindow {
@@ -144,16 +147,26 @@ impl TestWindow {
         id
     }
 
-    /// Ends the turn of the `index`th agent that was started.
-    pub(crate) fn finish_turn(&mut self, index: usize) {
-        let agent = self
-            .launcher
+    /// The `index`th agent that was started.
+    fn agent(&self, index: usize) -> FakeAgentHandle {
+        self.launcher
             .agents
             .lock()
             .get(index)
             .cloned()
-            .expect("the agent was launched");
-        end_turn(&agent);
+            .expect("the agent was launched")
+    }
+
+    /// Ends the turn of the `index`th agent that was started.
+    pub(crate) fn finish_turn(&mut self, index: usize) {
+        end_turn(&self.agent(index));
+        self.cx.run_until_parked();
+    }
+
+    /// Ends the turn of the `index`th agent that was started with an error.
+    fn fail_turn(&mut self, index: usize) {
+        let agent = self.agent(index);
+        agent.fail(&last_prompt(&agent), "overloaded");
         self.cx.run_until_parked();
     }
 
@@ -464,6 +477,73 @@ async fn a_click_on_a_project_folds_its_sessions(cx: &mut TestAppContext) {
     assert_eq!(window.bounds(&format!("agent-session-row-{id}")), None);
     window.click("agent-project-/code/app");
     assert_eq!(window.rows(), ["app", "  work"]);
+}
+
+/// The marks painted beside the name of a folded project.
+fn project_marks(window: &mut TestWindow, project: &str) -> Vec<&'static str> {
+    window.draw();
+    ["waiting", "failed", "running", "finished"]
+        .into_iter()
+        .filter(|mark| {
+            window
+                .bounds(&format!("agent-project-{mark}-{project}"))
+                .is_some()
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn a_folded_project_shows_that_a_session_waits_while_another_works(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "first");
+    window.add("/code/app", "second");
+    assert_eq!(project_marks(&mut window, "/code/app"), [""; 0]);
+    window.click("agent-project-/code/app");
+    assert_eq!(project_marks(&mut window, "/code/app"), ["running"]);
+
+    window.agent(0).ask(
+        "run",
+        "session/request_permission",
+        json!({
+            "sessionId": "s",
+            "toolCall": {"toolCallId": "run", "title": "cargo test", "kind": "execute",
+                "status": "pending"},
+            "options": [
+                {"optionId": "yes", "name": "Allow once", "kind": "allow_once"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+            ],
+        }),
+    );
+    window.cx.run_until_parked();
+    assert_eq!(project_marks(&mut window, "/code/app"), ["waiting"]);
+}
+
+#[gpui::test]
+async fn a_folded_project_shows_that_a_session_failed(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "first");
+    window.add("/code/app", "second");
+    window.add("/code/lib", "elsewhere");
+    window.click("agent-project-/code/app");
+
+    window.fail_turn(0);
+    assert_eq!(
+        project_marks(&mut window, "/code/app"),
+        ["failed"],
+        "though the other session still works"
+    );
+    window.finish_turn(1);
+    assert_eq!(project_marks(&mut window, "/code/app"), ["failed"]);
+}
+
+#[gpui::test]
+async fn a_folded_project_shows_that_a_session_finished(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "first");
+    window.add("/code/lib", "elsewhere");
+    window.click("agent-project-/code/app");
+    window.finish_turn(0);
+    assert_eq!(project_marks(&mut window, "/code/app"), ["finished"]);
 }
 
 fn focus_composer(window: &mut TestWindow) {
@@ -878,6 +958,53 @@ async fn a_turn_that_ends_unwatched_is_marked_until_the_user_is_back(cx: &mut Te
 }
 
 #[gpui::test]
+async fn a_turn_that_fails_unwatched_is_marked_as_failed(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    bring_window_to_front(&mut window);
+    let first = window.add("/code/app", "first");
+    let second = window.add("/code/app", "second");
+
+    window.fail_turn(0);
+    window.draw();
+    assert_eq!(
+        activity(&window, first),
+        Some(ui::ActivityIndicatorKind::Failed),
+        "that session is not shown"
+    );
+    window.expect_bounds(&format!("agent-session-failed-{first}"));
+    assert_eq!(
+        window.bounds(&format!("agent-session-completed-{first}")),
+        None
+    );
+    window.click("hide-agents-sidebar");
+    window.view.read_with(&window.cx, |this, _| {
+        assert!(
+            this.hidden_sidebar_wants_attention,
+            "a turn failed out of sight"
+        );
+    });
+    window.click("show-agents-sidebar");
+
+    window.click(&format!("agent-session-row-{first}"));
+    assert_eq!(activity(&window, first), None, "the user has seen it");
+    let status = |window: &TestWindow, id| {
+        window.sidebar().read_with(&window.cx, |sidebar, _| {
+            sidebar.summary(id).map(|session| session.status)
+        })
+    };
+    assert_eq!(
+        status(&window, first),
+        Some(AgentThreadStatus::Error),
+        "the row still says how the last turn ended"
+    );
+
+    window.click(&format!("agent-session-row-{second}"));
+    window.fail_turn(1);
+    assert_eq!(activity(&window, second), None, "the user watched it fail");
+    assert_eq!(status(&window, second), Some(AgentThreadStatus::Error));
+}
+
+#[gpui::test]
 async fn going_through_sessions_with_no_mark_redraws_no_title_bar(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     bring_window_to_front(&mut window);
@@ -949,6 +1076,32 @@ async fn the_sidebar_hides_and_comes_back(cx: &mut TestAppContext) {
     window.press("cmd-alt-j");
     window.type_text("x");
     assert_eq!(window.filter_text(), "fir", "a hidden search takes no keys");
+}
+
+#[gpui::test]
+async fn a_hidden_sidebar_tells_of_an_agent_that_failed(cx: &mut TestAppContext) {
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") if message["params"]["cwd"] == "/code/broken" => {
+                agent.fail(id, "the folder cannot be read")
+            }
+            Some("session/new") => agent.respond(id, json!({"sessionId": "s"})),
+            _ => {}
+        }
+    }));
+    let mut window = TestWindow::open_with(init(cx), launcher, cx);
+    let failed = window.add("/code/broken", "first");
+    window.add("/code/app", "second");
+    assert_eq!(
+        activity(&window, failed),
+        Some(ui::ActivityIndicatorKind::Failed)
+    );
+    window.click("hide-agents-sidebar");
+    window.view.read_with(&window.cx, |this, _| {
+        assert!(this.hidden_sidebar_wants_attention);
+    });
 }
 
 #[gpui::test]

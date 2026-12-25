@@ -1,10 +1,14 @@
 //! Where a link in an answer leads: web pages go to the browser, files to Flint's editor.
 
-use std::path::Path;
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Context as _;
 use editor::Editor;
-use gpui::{App, TaskExt as _, Window};
+use gpui::{App, Entity, SharedString, TaskExt as _, Window};
 use language::Point;
 use url::Url;
 use util::paths::PathWithPosition;
@@ -42,7 +46,7 @@ fn link_target(link: &str, directory: &Path) -> Option<LinkTarget> {
     }
     let (link, fragment) = link.split_once('#').unwrap_or((link, ""));
     // `main.rs:12` would read as a URL with the scheme `main.rs`, so the line comes off first.
-    let with_position = PathWithPosition::parse_str(link);
+    let with_position = PathWithPosition::parse_str(without_last_line(link));
     let written_path = with_position.path.to_string_lossy();
     let path = if is_file_url {
         Url::parse(&written_path).ok()?.to_file_path().ok()?
@@ -60,6 +64,76 @@ fn link_target(link: &str, directory: &Path) -> Option<LinkTarget> {
         None => (line_of_fragment(fragment), None),
     };
     Some(LinkTarget::File(PathWithPosition { path, row, column }))
+}
+
+/// `main.rs:12-20` as `main.rs:12`: the editor opens a file at one line.
+fn without_last_line(link: &str) -> &str {
+    let is_number =
+        |text: &str| !text.is_empty() && text.bytes().all(|character| character.is_ascii_digit());
+    match link.rsplit_once('-') {
+        Some((start, last_line))
+            if is_number(last_line)
+                && start
+                    .rsplit_once(':')
+                    .is_some_and(|(_, line)| is_number(line)) =>
+        {
+            start
+        }
+        _ => link,
+    }
+}
+
+/// The file that code in an answer may name, such as `src/main.rs` or `main.rs:12`. A single word
+/// is more often a command or a name in the code.
+fn named_file(code: &str, directory: &Path) -> Option<PathBuf> {
+    match link_target(code, directory)? {
+        LinkTarget::File(file) if file.row.is_some() || code.contains('/') => Some(file.path),
+        LinkTarget::File(_) | LinkTarget::Web(_) => None,
+    }
+}
+
+/// Which code in the answers of a session names a file that exists.
+#[derive(Default)]
+pub(super) struct NamedFiles {
+    /// `false` also while a file is looked up.
+    known: RefCell<HashMap<String, bool>>,
+}
+
+impl NamedFiles {
+    /// The link of `code`, if it names a file. The first time it is only looked up.
+    pub(super) fn link(
+        this: &Entity<Self>,
+        code: &str,
+        directory: &Path,
+        cx: &App,
+    ) -> Option<SharedString> {
+        let known = this.read(cx).known.borrow().get(code).copied();
+        if let Some(exists) = known {
+            return exists.then(|| code.to_string().into());
+        }
+        let code = code.to_string();
+        this.read(cx).known.borrow_mut().insert(code.clone(), false);
+        let path = named_file(&code, directory)?;
+        let fs = AppState::try_global(cx)?.fs.clone();
+        let this = this.downgrade();
+        cx.spawn(async move |cx| {
+            let metadata = fs.metadata(&path).await;
+            if matches!(metadata, Ok(Some(metadata)) if !metadata.is_dir) {
+                this.update(cx, |this, cx| {
+                    this.known.get_mut().insert(code, true);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        None
+    }
+
+    /// Has the files that were missing looked up again, as the agent may have written them.
+    pub(super) fn forget_missing(&mut self) {
+        self.known.get_mut().retain(|_, exists| *exists);
+    }
 }
 
 /// The line of a `#L12` or `#L12-L20` fragment, as code hosts write them.
@@ -118,7 +192,6 @@ pub(super) fn open_file(file: PathWithPosition, window: &mut Window, cx: &mut Ap
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn file(path: &str, row: Option<u32>, column: Option<u32>) -> Option<LinkTarget> {
         Some(LinkTarget::File(PathWithPosition {
@@ -146,6 +219,22 @@ mod tests {
         assert_eq!(
             target("./src/main.rs#L7-L9"),
             file("/code/app/src/main.rs", Some(7), None)
+        );
+        assert_eq!(
+            target("main.rs:12-20"),
+            file("/code/app/main.rs", Some(12), None)
+        );
+        assert_eq!(
+            target("src/main.rs:12-20"),
+            file("/code/app/src/main.rs", Some(12), None)
+        );
+        assert_eq!(
+            target("file:///etc/hosts:3-4"),
+            file("/etc/hosts", Some(3), None)
+        );
+        assert_eq!(
+            target("2026-12-25.md"),
+            file("/code/app/2026-12-25.md", None, None)
         );
         assert_eq!(
             target("../lib/a%20b.rs"),

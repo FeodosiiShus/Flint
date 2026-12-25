@@ -20,6 +20,8 @@ fn tool_steps_read_like_a_log_of_what_happened() {
         raw_input: None,
         tool_name: None,
         failure: None,
+        line: None,
+        images: Vec::new(),
         readings: Default::default(),
     };
     let label = |entry: thread::ToolEntry| thread_view::tool_label(&entry).to_string();
@@ -6712,6 +6714,23 @@ pub(crate) mod shell {
     }
 
     #[gpui::test]
+    async fn choosing_a_folder_answers_the_error_that_asked_for_one(cx: &mut TestAppContext) {
+        let mut window = TestWindow::new(cx);
+        install_every_harness(&mut window);
+        window.view.update(&mut window.cx, |this, cx| {
+            this.selected_folder = None;
+            cx.notify();
+        });
+        window.click("start-agent-session");
+        window.expect_bounds("start-session-error");
+
+        window.click("agent-folder");
+        window.click("MENU_ITEM-/code/app");
+        assert_eq!(window.bounds("start-session-error"), None);
+        assert_eq!(window.active(), None, "Start is pressed again to start");
+    }
+
+    #[gpui::test]
     async fn the_checkout_menu_changes_where_the_agent_works(cx: &mut TestAppContext) {
         let app_state = window::init(cx);
         app_state
@@ -7249,6 +7268,8 @@ fn simple_tool() -> thread::ToolEntry {
         raw_input: None,
         tool_name: None,
         failure: None,
+        line: None,
+        images: Vec::new(),
         readings: Default::default(),
     }
 }

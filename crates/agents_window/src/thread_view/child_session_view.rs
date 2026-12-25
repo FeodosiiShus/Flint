@@ -1266,6 +1266,8 @@ mod tests {
                         raw_input: None,
                         tool_name: None,
                         failure: None,
+                        line: None,
+                        images: Vec::new(),
                         readings: Default::default(),
                     })
                 })
