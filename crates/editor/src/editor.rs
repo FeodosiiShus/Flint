@@ -9785,6 +9785,12 @@ impl Editor {
                 self.refresh_inlay_hints(InlayHintRefreshReason::NewLinesShown, cx);
                 self.bracket_fetched_tree_sitter_chunks
                     .retain(|range, _| range.start.buffer_id != buffer_id);
+                jsx_tag_auto_close::refresh_enabled_after_buffer_change(
+                    self,
+                    multibuffer,
+                    buffer_id,
+                    cx,
+                );
                 self.colorize_brackets(false, cx);
                 self.refresh_selected_text_highlights(&self.display_snapshot(cx), true, window, cx);
                 self.semantic_token_state.invalidate_buffer(&buffer_id);
@@ -9818,7 +9824,9 @@ impl Editor {
                     display_map.unfold_buffers(removed_buffer_ids.iter().copied(), cx);
                 });
 
-                jsx_tag_auto_close::refresh_enabled_in_any_buffer(self, multibuffer, cx);
+                if self.jsx_tag_auto_close_enabled_in_any_buffer {
+                    jsx_tag_auto_close::refresh_enabled_in_any_buffer(self, multibuffer, cx);
+                }
                 cx.emit(EditorEvent::BuffersRemoved {
                     removed_buffer_ids: removed_buffer_ids.clone(),
                 });
@@ -9837,7 +9845,12 @@ impl Editor {
                 }
                 self.refresh_selected_text_highlights(&self.display_snapshot(cx), true, window, cx);
                 self.colorize_brackets(true, cx);
-                jsx_tag_auto_close::refresh_enabled_in_any_buffer(self, multibuffer, cx);
+                jsx_tag_auto_close::refresh_enabled_after_buffer_change(
+                    self,
+                    multibuffer,
+                    *buffer_id,
+                    cx,
+                );
 
                 cx.emit(EditorEvent::Reparsed(*buffer_id));
             }
@@ -9857,7 +9870,12 @@ impl Editor {
                     self.refresh_inlay_hints(InlayHintRefreshReason::ServerRemoved, cx);
                     self.refresh_document_highlights(cx);
                 }
-                jsx_tag_auto_close::refresh_enabled_in_any_buffer(self, multibuffer, cx);
+                jsx_tag_auto_close::refresh_enabled_after_buffer_change(
+                    self,
+                    multibuffer,
+                    *buffer_id,
+                    cx,
+                );
                 self.schedule_collapse_fold_regions_on_first_open(window, cx);
                 cx.emit(EditorEvent::Reparsed(*buffer_id));
                 cx.notify();
