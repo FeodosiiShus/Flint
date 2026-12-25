@@ -268,7 +268,8 @@ impl AgentsWindow {
             h_flex()
                 .absolute()
                 .top_12()
-                .inset_x_0()
+                .left_0()
+                .right_0()
                 .justify_center()
                 .child(
                     floating_card(cx)
