@@ -254,16 +254,6 @@ fn main() {
         .with_assets(Assets)
         .with_restart_arguments(restart_arguments);
 
-    let app_db = db::AppDatabase::new();
-    let installation_id = app
-        .background_executor()
-        .spawn(installation_id(KeyValueStore::from_app_db(&app_db)));
-    let session_id = Uuid::new_v4().to_string();
-    let session = app.background_executor().spawn(Session::new(
-        session_id,
-        KeyValueStore::from_app_db(&app_db),
-    ));
-
     let (open_listener, mut open_rx) = OpenListener::new();
 
     let failed_single_instance_check = if *zed_env_vars::ZED_STATELESS
@@ -286,6 +276,18 @@ fn main() {
         println!("flint is already running");
         return;
     }
+
+    // Only now: a second copy must not write to the database of the running one.
+    let app_db = db::AppDatabase::new();
+    let installation_id = app
+        .background_executor()
+        .spawn(installation_id(KeyValueStore::from_app_db(&app_db)));
+
+    let session = app.background_executor().spawn({
+        let db = KeyValueStore::from_app_db(&app_db);
+        async move { Session::new(Uuid::new_v4().to_string(), &db) }
+    });
+
     let git_hosting_provider_registry = Arc::new(GitHostingProviderRegistry::new());
     let git_binary_path =
         if cfg!(target_os = "macos") && option_env!("ZED_BUNDLE").as_deref() == Some("true") {
@@ -619,6 +621,9 @@ fn main() {
                 session.last_session_id().map(|id| id.to_owned()),
             )
         };
+
+        let session_started = app_state.session.read(cx).start(cx);
+        cx.foreground_executor().block_on(session_started);
 
         let restore_task = match open_rx
             .try_recv()

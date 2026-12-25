@@ -15,12 +15,9 @@ const SESSION_ID_KEY: &str = "session_id";
 const SESSION_WINDOW_STACK_KEY: &str = "session_window_stack";
 
 impl Session {
-    pub async fn new(session_id: String, db: KeyValueStore) -> Self {
+    /// Reads what the last session stored. Its ID stays in place until [`AppSession::start`].
+    pub fn new(session_id: String, db: &KeyValueStore) -> Self {
         let old_session_id = db.read_kvp(SESSION_ID_KEY).ok().flatten();
-
-        db.write_kvp(SESSION_ID_KEY.to_string(), session_id.clone())
-            .await
-            .log_err();
 
         let old_window_ids = db
             .read_kvp(SESSION_WINDOW_STACK_KEY)
@@ -104,6 +101,19 @@ impl AppSession {
             _subscriptions,
             _serialization_task,
         }
+    }
+
+    /// Makes this the session that the next launch restores. Call it right before restoring the
+    /// last one, and only in the copy of the app that keeps running: after a launch that ends
+    /// earlier, the next one still has to find the last session.
+    pub fn start(&self, cx: &App) -> Task<()> {
+        let db = KeyValueStore::global(cx);
+        let session_id = self.session.session_id.clone();
+        cx.background_spawn(async move {
+            db.write_kvp(SESSION_ID_KEY.to_string(), session_id)
+                .await
+                .log_err();
+        })
     }
 
     fn app_will_quit(&mut self, cx: &mut Context<Self>) -> Task<()> {
