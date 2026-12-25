@@ -578,10 +578,18 @@ impl SettingsStore {
                 async move {
                     let res = async move {
                         let old_text = Self::load_settings(&fs).await?;
-                        let new_text = update(old_text, cx.clone())?;
+                        let new_text = update(old_text.clone(), cx.clone())?;
 
                         let settings_path = paths::settings_file().as_path();
                         if fs.is_file(settings_path).await {
+                            if migrated_text(&old_text).is_some() {
+                                fs.atomic_write(
+                                    paths::settings_backup_file().to_path_buf(),
+                                    old_text,
+                                )
+                                .await
+                                .context("Failed to back up settings before updating them")?;
+                            }
                             let resolved_path =
                                 fs.canonicalize(settings_path).await.with_context(|| {
                                     format!(
@@ -860,6 +868,9 @@ impl SettingsStore {
         old_text: String,
         update: &mut dyn FnMut(&mut SettingsContent),
     ) -> Result<String> {
+        // The update sees settings by their current names. Under an old name it could neither
+        // change nor remove them.
+        let old_text = migrated_text(&old_text).unwrap_or(old_text);
         let edits = self.edits_for_update_inner(&old_text, update)?;
         let mut new_text = old_text;
         for (range, replacement) in edits.into_iter() {
@@ -1397,6 +1408,11 @@ impl SettingsStore {
     }
 }
 
+/// The settings in the current format, or `None` if they already are, or can't be migrated.
+fn migrated_text(text: &str) -> Option<String> {
+    migrator::migrate_settings(text).ok().flatten()
+}
+
 /// The result of parsing settings, including any migration attempts
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsParseResult {
@@ -1830,10 +1846,7 @@ mod tests {
                     .folder_indicator
             })
         };
-        assert_eq!(
-            folder_indicator(cx),
-            Some(crate::FolderIndicator::Chevron)
-        );
+        assert_eq!(folder_indicator(cx), Some(crate::FolderIndicator::Chevron));
 
         cx.update(|cx| {
             cx.global::<SettingsStore>()

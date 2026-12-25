@@ -888,6 +888,23 @@ impl KeymapFile {
         }
     }
 
+    /// Writes a keymap that [`Self::update_keybinding`] returned for `old_contents`. If that also
+    /// brought the keymap to the current format, the old one is backed up first.
+    pub async fn write_updated_keymap_file(
+        fs: &Arc<dyn Fs>,
+        old_contents: String,
+        new_contents: &str,
+    ) -> Result<()> {
+        if migrated_keymap(&old_contents).is_some() {
+            fs.atomic_write(paths::keymap_backup_file().to_path_buf(), old_contents)
+                .await
+                .context("Failed to back up the keymap file")?;
+        }
+        fs.write(paths::keymap_file().as_path(), new_contents.as_bytes())
+            .await
+            .context("Failed to write keymap file")
+    }
+
     pub fn update_keybinding<'a>(
         mut operation: KeybindUpdateOperation<'a>,
         mut keymap_contents: String,
@@ -923,6 +940,12 @@ impl KeymapFile {
                 suppression_unbind = Some(target.clone());
             }
             _ => {}
+        }
+
+        // The bindings to change were loaded from the migrated file, so an old file doesn't
+        // contain them in the same form.
+        if let Some(migrated_contents) = migrated_keymap(&keymap_contents) {
+            keymap_contents = migrated_contents;
         }
 
         // Sanity check that keymap contents are valid, even though we only use it for Replace.
@@ -1282,6 +1305,20 @@ impl KeymapFile {
         }
 
         impl BindingLocation<'_> {
+            fn section_contains(&self, keymap: &KeymapFile, keystrokes: &str) -> bool {
+                let section = &keymap.0[self.index];
+                match self.kind {
+                    BindingKind::Binding => section
+                        .bindings
+                        .as_ref()
+                        .is_some_and(|bindings| bindings.contains_key(keystrokes)),
+                    BindingKind::Unbind => section
+                        .unbind
+                        .as_ref()
+                        .is_some_and(|unbind| unbind.contains_key(keystrokes)),
+                }
+            }
+
             fn is_only_entry_in_section(&self, keymap: &KeymapFile) -> bool {
                 let section = &keymap.0[self.index];
                 let binding_count = section.bindings.as_ref().map_or(0, IndexMap::len);
@@ -1290,6 +1327,11 @@ impl KeymapFile {
             }
         }
     }
+}
+
+/// The keymap in the current format, or `None` if it already is, or can't be migrated.
+fn migrated_keymap(contents: &str) -> Option<String> {
+    migrator::migrate_keymap(contents).ok().flatten()
 }
 
 #[derive(Clone, Debug)]
@@ -1305,20 +1347,6 @@ pub enum KeybindUpdateOperation<'a> {
         source: KeybindUpdateTarget<'a>,
         from: Option<KeybindUpdateTarget<'a>>,
     },
-            fn section_contains(&self, keymap: &KeymapFile, keystrokes: &str) -> bool {
-                let section = &keymap.0[self.index];
-                match self.kind {
-                    BindingKind::Binding => section
-                        .bindings
-                        .as_ref()
-                        .is_some_and(|bindings| bindings.contains_key(keystrokes)),
-                    BindingKind::Unbind => section
-                        .unbind
-                        .as_ref()
-                        .is_some_and(|unbind| unbind.contains_key(keystrokes)),
-                }
-            }
-
     Remove {
         target: KeybindUpdateTarget<'a>,
         target_keybind_source: KeybindSource,
