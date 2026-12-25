@@ -141,10 +141,13 @@ pub struct MarkdownPreview {
     pending_update_task: Option<Task<Result<()>>>,
     pending_update_waits_for_debounce: bool,
     is_stale: bool,
+    /// Set when the text changed during a parse: whether the next one aligns to the editor's top.
+    refresh_after_parse: Option<bool>,
     last_synced_source_index: Option<usize>,
     hovered_url: Option<SharedString>,
     _editor_subscription: Subscription,
     _project_subscription: Option<Subscription>,
+    _markdown_subscription: Subscription,
 }
 
 impl MarkdownPreview {
@@ -171,6 +174,13 @@ impl MarkdownPreview {
                     cx,
                 )
             });
+            let markdown_subscription = cx.observe(&markdown, |this: &mut Self, markdown, cx| {
+                if !markdown.read(cx).is_parsing()
+                    && let Some(align_to_editor_top) = this.refresh_after_parse.take()
+                {
+                    this.refresh_markdown(align_to_editor_top, cx);
+                }
+            });
             let project_subscription = project
                 .as_ref()
                 .map(|project| cx.subscribe(project, Self::handle_project_event));
@@ -186,6 +196,7 @@ impl MarkdownPreview {
                 pending_update_task: None,
                 pending_update_waits_for_debounce: false,
                 is_stale: false,
+                refresh_after_parse: None,
                 last_synced_source_index: None,
                 hovered_url: None,
                 _editor_subscription: cx.subscribe_in(
@@ -194,6 +205,7 @@ impl MarkdownPreview {
                     Self::handle_editor_event,
                 ),
                 _project_subscription: project_subscription,
+                _markdown_subscription: markdown_subscription,
             };
             this.update_markdown(false, true, window, cx);
             this
@@ -306,6 +318,13 @@ impl MarkdownPreview {
         };
         if !is_preview_visible(&editor, cx) {
             self.is_stale = true;
+            return;
+        }
+        // Replacing the text would throw the running parse away, but not stop it. Edits that follow
+        // each other faster than a large document is parsed would never reach the preview.
+        if self.markdown.read(cx).is_parsing() {
+            let align_to_editor_top = align_to_editor_top || self.refresh_after_parse == Some(true);
+            self.refresh_after_parse = Some(align_to_editor_top);
             return;
         }
         let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
