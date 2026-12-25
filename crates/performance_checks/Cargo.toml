@@ -26,6 +26,11 @@ harness = false
 required-features = ["bench-support"]
 
 [[test]]
+name = "frames"
+harness = false
+required-features = ["bench-support"]
+
+[[test]]
 name = "memory"
 harness = false
 required-features = ["bench-support"]

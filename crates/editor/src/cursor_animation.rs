@@ -779,6 +779,30 @@ mod tests {
         assert!((state.corners[2].animation_length - 0.02).abs() < f32::EPSILON);
     }
 
+    /// Every frame of the animation redraws the editor, and the performance checks run without it.
+    #[test]
+    fn typing_a_character_animates_a_fixed_number_of_frames() {
+        const FRAMES_PER_SECOND: u32 = 120;
+        let now = Instant::now();
+        let mut state = CursorAnimationState::default();
+        state.update(logical_position(0, 0), bounds(0.0, 0.0), viewport(0.0), now);
+
+        let animated_frames = (0..FRAMES_PER_SECOND)
+            .filter(|frame| {
+                state
+                    .update(
+                        logical_position(0, 1),
+                        bounds(8.0, 0.0),
+                        viewport(0.0),
+                        now + Duration::from_secs(1) * *frame / FRAMES_PER_SECOND,
+                    )
+                    .is_some()
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(animated_frames, (0..7).collect::<Vec<_>>());
+    }
+
     #[test]
     fn short_mid_flight_retarget_preserves_momentum() {
         let now = Instant::now();
