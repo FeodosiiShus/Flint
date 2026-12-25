@@ -30,8 +30,8 @@ use std::time::Duration;
 use collections::{HashMap, HashSet};
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ClipboardItem, CursorStyle, DispatchPhase, Edges, Entity,
-    FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId, Hitbox, Hsla, Image,
-    ImageFormat, ImageSource, InputHandler, KeyContext, Length, MouseButton, MouseDownEvent,
+    FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox, Hsla,
+    Image, ImageFormat, ImageSource, InputHandler, KeyContext, Length, MouseButton, MouseDownEvent,
     MouseEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, Stateful,
     StrikethroughStyle, StyleRefinement, StyledImage, StyledText, Task, TextAlign, TextLayout,
     TextRun, TextStyle, TextStyleRefinement, UTF16Selection, WrappedLineLayout, actions, canvas,
@@ -847,7 +847,6 @@ impl Markdown {
         self.parse(cx);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn parsed_markdown(&self) -> &ParsedMarkdown {
         &self.parsed_markdown
     }
@@ -1493,6 +1492,7 @@ pub struct MarkdownElement {
     markdown: Entity<Markdown>,
     style: MarkdownStyle,
     code_block_renderer: CodeBlockRenderer,
+    text_highlights: Vec<(Range<usize>, HighlightStyle)>,
     input_focus_handle: Option<FocusHandle>,
     on_url_click: Option<Rc<dyn Fn(SharedString, &mut Window, &mut App)>>,
     on_url_hover: Option<UrlHoverCallback>,
@@ -1513,6 +1513,7 @@ impl MarkdownElement {
                 wrap_button_visibility: WrapButtonVisibility::Hidden,
                 border: false,
             },
+            text_highlights: Vec::new(),
             input_focus_handle: None,
             on_url_click: None,
             on_url_hover: None,
@@ -1552,6 +1553,14 @@ impl MarkdownElement {
 
     pub fn input_focus_handle(mut self, focus_handle: FocusHandle) -> Self {
         self.input_focus_handle = Some(focus_handle);
+        self
+    }
+
+    pub fn text_highlights(
+        mut self,
+        highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
+    ) -> Self {
+        self.text_highlights = highlights.into_iter().collect();
         self
     }
 
@@ -2364,6 +2373,7 @@ impl Element for MarkdownElement {
             self.style.syntax.clone(),
             highlights,
             parsed_markdown.code_block_highlights.clone(),
+            self.text_highlights.clone(),
         );
         let markdown_end = if let Some(last) = parsed_markdown.events.last() {
             last.0.end
@@ -3404,6 +3414,7 @@ struct MarkdownElementBuilder {
     text_style_stack: Vec<TextStyleRefinement>,
     code_block_stack: Vec<Option<Arc<Language>>>,
     code_block_highlights: Arc<CodeBlockHighlights>,
+    text_highlights: Vec<(Range<usize>, HighlightStyle)>,
     link_depth: usize,
     list_stack: Vec<ListStackEntry>,
     table: TableState,
@@ -3506,6 +3517,7 @@ impl MarkdownElementBuilder {
         syntax_theme: Arc<SyntaxTheme>,
         highlights: MarkdownHighlights,
         code_block_highlights: Arc<CodeBlockHighlights>,
+        text_highlights: Vec<(Range<usize>, HighlightStyle)>,
     ) -> Self {
         Self {
             div_stack: vec![{
@@ -3525,6 +3537,7 @@ impl MarkdownElementBuilder {
             text_style_stack: Vec::new(),
             code_block_stack: Vec::new(),
             code_block_highlights,
+            text_highlights,
             link_depth: 0,
             list_stack: Vec::new(),
             table: TableState::default(),
@@ -3725,6 +3738,7 @@ impl MarkdownElementBuilder {
 
         // Compute the base text style once
         let text_style = self.text_style();
+        let first_run = self.pending_line.runs.len();
 
         if let Some(language) = self.code_block_stack.last().and_then(Option::as_ref)
             && let Some(resolved) = self.code_block_highlights.get(&source_range.start)
@@ -3763,6 +3777,59 @@ impl MarkdownElementBuilder {
             }
         } else {
             self.pending_line.runs.push(text_style.to_run(text.len()));
+        }
+
+        if !self.text_highlights.is_empty() {
+            self.highlight_runs(first_run, text, &source_range, &text_style);
+        }
+    }
+
+    /// Splits the runs from `first_run` on, which are those of `text`, where a highlight begins or
+    /// ends.
+    fn highlight_runs(
+        &mut self,
+        first_run: usize,
+        text: &str,
+        source_range: &Range<usize>,
+        text_style: &TextStyle,
+    ) {
+        let highlights = self
+            .text_highlights
+            .iter()
+            .filter_map(|(range, highlight)| {
+                let start = range.start.saturating_sub(source_range.start);
+                let end = range
+                    .end
+                    .min(source_range.end)
+                    .saturating_sub(source_range.start);
+                (start < end && text.get(start..end).is_some()).then_some((start..end, *highlight))
+            })
+            .collect::<Vec<_>>();
+        if highlights.is_empty() {
+            return;
+        }
+        let mut start = 0;
+        for run in self.pending_line.runs.split_off(first_run) {
+            let run_end = start + run.len;
+            while start < run_end {
+                let highlighted = highlights.iter().find(|(range, _)| range.contains(&start));
+                let end = match highlighted {
+                    Some((range, _)) => range.end,
+                    None => highlights
+                        .iter()
+                        .map(|(range, _)| range.start)
+                        .filter(|next| *next > start)
+                        .min()
+                        .unwrap_or(run_end),
+                }
+                .min(run_end);
+                let len = end - start;
+                self.pending_line.runs.push(match highlighted {
+                    Some((_, highlight)) => text_style.clone().highlight(*highlight).to_run(len),
+                    None => TextRun { len, ..run.clone() },
+                });
+                start = end;
+            }
         }
     }
 

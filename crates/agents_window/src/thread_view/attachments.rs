@@ -350,6 +350,23 @@ pub(crate) fn attached_images_strip(
     (!thumbnails.is_empty()).then(|| h_flex().flex_wrap().gap_2().children(thumbnails))
 }
 
+pub(super) fn sent_images(row: usize, images: &[Arc<Image>]) -> Div {
+    h_flex()
+        .gap_2()
+        .children(images.iter().enumerate().map(|(index, image)| {
+            let number = index + 1;
+            div()
+                .debug_selector(move || format!("sent-image-{row}-{number}"))
+                .flex_none()
+                .child(
+                    img(image.clone())
+                        .size(THUMBNAIL_SIZE)
+                        .rounded_md()
+                        .object_fit(ObjectFit::Cover),
+                )
+        }))
+}
+
 fn thumbnail(pasted: &PastedImage, editor: Entity<Editor>, backdrop: Hsla) -> Div {
     let number = pasted.number;
     div()

@@ -150,6 +150,10 @@ A path in an answer, such as `src/main.rs:12`, is a link if the file exists: cli
 
 To copy the address of a link in an answer, right-click it and choose Copy Link.
 
+Text in your messages, commands and output can be selected and copied with the menu like an answer. Long messages start folded under Show more, and pictures you sent stay above their message.
+
+`⌘F` finds text in the conversation while you are in it: `Enter` or `⌘G` goes to the next match, `⇧Enter` or `⇧⌘G` to the previous one, and `Esc` closes the bar. Elsewhere `⌘F` still searches the sessions. What you type or paste after a click on the conversation goes to the message field.
+
 ### Review the changes
 
 `⇧⌘R` opens a panel with the changed files, whole diffs included, and the files of the session's folder. `A` stands for an added file, `M` for a changed one and `D` for a deleted one. Open files and folders are read again after each command of the agent, and when you come back to the window, the session or the panel.

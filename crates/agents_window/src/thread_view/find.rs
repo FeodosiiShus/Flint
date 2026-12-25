@@ -1,0 +1,433 @@
+use std::{ops::Range, time::Duration};
+
+use editor::{Editor, EditorEvent};
+use gpui::{
+    App, Context, DismissEvent, Entity, EventEmitter, Focusable as _, Render, Subscription, Task,
+    Window,
+};
+use markdown::{
+    Markdown,
+    parser::{MarkdownEvent, MarkdownTag, MarkdownTagEnd},
+};
+use menu::Cancel;
+use regex::Regex;
+use ui::{IconButton, IconName, IconSize, Tooltip, prelude::*};
+
+use super::{
+    named,
+    timeline::{Timeline, TimelineEvent},
+};
+use crate::{
+    field,
+    text_style::{AgentText, text_field},
+};
+
+const REFRESH_DELAY: Duration = Duration::from_millis(300);
+const FIND_BAR_WIDTH: gpui::Pixels = gpui::px(380.);
+
+#[derive(Clone)]
+struct TextMatch {
+    row: usize,
+    markdown: Entity<Markdown>,
+    range: Range<usize>,
+}
+
+struct Segment {
+    rendered: Range<usize>,
+    source: Range<usize>,
+    equal: bool,
+}
+
+struct ShownText {
+    text: String,
+    segments: Vec<Segment>,
+}
+
+impl ShownText {
+    fn from_parsed(parsed: &markdown::ParsedMarkdown) -> Self {
+        let source = parsed.source();
+        let mut text = String::new();
+        let mut segments = Vec::new();
+        let mut image_depth = 0usize;
+        for (range, event) in parsed.events().iter() {
+            match event {
+                MarkdownEvent::Start(MarkdownTag::Image { .. }) => image_depth += 1,
+                MarkdownEvent::End(MarkdownTagEnd::Image) => {
+                    image_depth = image_depth.saturating_sub(1);
+                }
+                _ if image_depth > 0 => {}
+                MarkdownEvent::Text | MarkdownEvent::Code => {
+                    let chunk = source.get(range.clone()).unwrap_or_default();
+                    push_segment(&mut text, &mut segments, chunk, range.clone());
+                }
+                MarkdownEvent::SubstitutedText(chunk) | MarkdownEvent::SubstitutedCode(chunk) => {
+                    push_segment(&mut text, &mut segments, chunk.as_str(), range.clone());
+                }
+                MarkdownEvent::SoftBreak | MarkdownEvent::HardBreak => {
+                    push_segment(&mut text, &mut segments, "\n", range.clone());
+                }
+                MarkdownEvent::RootEnd(_) => {
+                    if !text.is_empty() && !text.ends_with('\n') {
+                        push_segment(&mut text, &mut segments, "\n", range.end..range.end);
+                    }
+                }
+                MarkdownEvent::Start(_)
+                | MarkdownEvent::End(_)
+                | MarkdownEvent::Html
+                | MarkdownEvent::InlineHtml
+                | MarkdownEvent::FootnoteReference(_)
+                | MarkdownEvent::Rule
+                | MarkdownEvent::TaskListMarker(_)
+                | MarkdownEvent::RootStart => {}
+            }
+        }
+        Self { text, segments }
+    }
+
+    fn source_range(&self, range: Range<usize>) -> Option<Range<usize>> {
+        let mut source_start = None;
+        let mut source_end = None;
+        for segment in &self.segments {
+            if segment.rendered.end <= range.start || segment.rendered.start >= range.end {
+                continue;
+            }
+            let start_in = range.start.max(segment.rendered.start) - segment.rendered.start;
+            let end_in = range.end.min(segment.rendered.end) - segment.rendered.start;
+            let (start, end) = if segment.equal {
+                (
+                    segment.source.start + start_in,
+                    segment.source.start + end_in,
+                )
+            } else {
+                (segment.source.start, segment.source.end)
+            };
+            if source_start.is_none() {
+                source_start = Some(start);
+            }
+            source_end = Some(end);
+        }
+        let start = source_start?;
+        let end = source_end?;
+        (start < end).then_some(start..end)
+    }
+}
+
+fn push_segment(text: &mut String, segments: &mut Vec<Segment>, chunk: &str, source: Range<usize>) {
+    if chunk.is_empty() {
+        return;
+    }
+    let start = text.len();
+    text.push_str(chunk);
+    segments.push(Segment {
+        rendered: start..text.len(),
+        source: source.clone(),
+        equal: chunk.len() == source.len(),
+    });
+}
+
+fn query_regex(query: &str) -> Option<Regex> {
+    if query.trim().is_empty() {
+        return None;
+    }
+    let mut pattern = String::from("(?i)");
+    let mut chars = query.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character.is_whitespace() {
+            while chars.peek().is_some_and(|next| next.is_whitespace()) {
+                chars.next();
+            }
+            pattern.push_str(r"\s+");
+        } else {
+            match character {
+                '\'' | '’' | '‘' => pattern.push_str("['’‘]"),
+                '"' | '“' | '”' => pattern.push_str("[\"“”]"),
+                _ => pattern.push_str(&regex::escape(&character.to_string())),
+            }
+        }
+    }
+    Regex::new(&pattern).ok()
+}
+
+fn matches_in(markdown: &Entity<Markdown>, row: usize, regex: &Regex, cx: &App) -> Vec<TextMatch> {
+    let parsed = markdown.read(cx).parsed_markdown();
+    let shown = ShownText::from_parsed(parsed);
+    regex
+        .find_iter(&shown.text)
+        .filter_map(|found| {
+            let range = shown.source_range(found.start()..found.end())?;
+            Some(TextMatch {
+                row,
+                markdown: markdown.clone(),
+                range,
+            })
+        })
+        .collect()
+}
+
+pub(crate) struct FindBar {
+    timeline: Entity<Timeline>,
+    query: Entity<Editor>,
+    matches: Vec<TextMatch>,
+    active: Option<usize>,
+    highlighted: Vec<Entity<Markdown>>,
+    _refresh: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<DismissEvent> for FindBar {}
+
+impl FindBar {
+    pub(super) fn new(
+        timeline: Entity<Timeline>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let query = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("Find in conversation…", window, cx);
+            editor
+        });
+        let subscriptions = vec![
+            cx.subscribe(&query, |this, _, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    this.refresh_matches(true, cx);
+                }
+            }),
+            cx.subscribe(&timeline, |this, _, event: &TimelineEvent, cx| {
+                if matches!(
+                    event,
+                    TimelineEvent::TextsChanged | TimelineEvent::OpenedSubagent(_)
+                ) {
+                    this.schedule_refresh(cx);
+                }
+            }),
+        ];
+        let this = Self {
+            timeline,
+            query,
+            matches: Vec::new(),
+            active: None,
+            highlighted: Vec::new(),
+            _refresh: None,
+            _subscriptions: subscriptions,
+        };
+        window.focus(&this.query.focus_handle(cx), cx);
+        this
+    }
+
+    pub(super) fn focus_and_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.query.focus_handle(cx), cx);
+        self.query.update(cx, |editor, cx| {
+            editor.select_all(&editor::actions::SelectAll, window, cx)
+        });
+    }
+
+    pub(super) fn next_match(&mut self, cx: &mut Context<Self>) {
+        self.step(1, cx);
+    }
+
+    pub(super) fn previous_match(&mut self, cx: &mut Context<Self>) {
+        self.step(-1, cx);
+    }
+
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let count = self.matches.len();
+        if count == 0 {
+            return;
+        }
+        let next = match self.active {
+            Some(active) => ((active as isize + delta).rem_euclid(count as isize)) as usize,
+            None if delta >= 0 => 0,
+            None => count - 1,
+        };
+        self.active = Some(next);
+        self.apply_highlights(cx);
+        self.reveal(next, cx);
+        cx.notify();
+    }
+
+    fn reveal(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(text_match) = self.matches.get(index).cloned() else {
+            return;
+        };
+        self.timeline.update(cx, |timeline, cx| {
+            timeline.reveal_text(text_match.row, text_match.range.start, cx)
+        });
+    }
+
+    /// Searches again soon, also while an answer grows without a pause.
+    fn schedule_refresh(&mut self, cx: &mut Context<Self>) {
+        if self._refresh.is_some() {
+            return;
+        }
+        self._refresh = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REFRESH_DELAY).await;
+            this.update(cx, |this, cx| {
+                this._refresh = None;
+                this.refresh_matches(false, cx)
+            })
+            .ok();
+        }));
+    }
+
+    fn refresh_matches(&mut self, reset: bool, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).text(cx);
+        let Some(regex) = query_regex(&query) else {
+            self.matches.clear();
+            self.active = None;
+            self.apply_highlights(cx);
+            cx.notify();
+            return;
+        };
+        let previous_active = if reset {
+            None
+        } else {
+            self.active
+                .and_then(|active| self.matches.get(active))
+                .map(|text_match| (text_match.row, text_match.range.start))
+        };
+        let texts = self.timeline.read(cx).searchable_texts(cx);
+        let mut matches = Vec::new();
+        for (row, markdown) in texts {
+            markdown.update(cx, |markdown, cx| markdown.parse_before_first_draw(cx));
+            matches.extend(matches_in(&markdown, row, &regex, cx));
+        }
+        self.matches = matches;
+        self.active = if let Some((row, start)) = previous_active {
+            self.matches
+                .iter()
+                .position(|text_match| text_match.row == row && text_match.range.start == start)
+                .or_else(|| self.first_in_sight(cx))
+        } else {
+            self.first_in_sight(cx)
+        };
+        self.apply_highlights(cx);
+        if reset && let Some(active) = self.active {
+            self.reveal(active, cx);
+        }
+        cx.notify();
+    }
+
+    fn first_in_sight(&self, cx: &App) -> Option<usize> {
+        if self.matches.is_empty() {
+            return None;
+        }
+        let timeline = self.timeline.read(cx);
+        self.matches
+            .iter()
+            .position(|text_match| timeline.row_in_sight(text_match.row))
+            .or(Some(0))
+    }
+
+    fn apply_highlights(&mut self, cx: &mut Context<Self>) {
+        let active = self
+            .active
+            .and_then(|active| self.matches.get(active).cloned());
+        let mut by_markdown: Vec<(Entity<Markdown>, Vec<Range<usize>>)> = Vec::new();
+        for text_match in &self.matches {
+            if let Some((_, ranges)) = by_markdown
+                .iter_mut()
+                .find(|(markdown, _)| *markdown == text_match.markdown)
+            {
+                ranges.push(text_match.range.clone());
+            } else {
+                by_markdown.push((text_match.markdown.clone(), vec![text_match.range.clone()]));
+            }
+        }
+        for (_, ranges) in &mut by_markdown {
+            ranges
+                .sort_by(|left, right| left.start.cmp(&right.start).then(left.end.cmp(&right.end)));
+            ranges.dedup();
+        }
+        for old in &self.highlighted {
+            if !by_markdown.iter().any(|(markdown, _)| markdown == old) {
+                old.update(cx, |markdown, cx| markdown.clear_search_highlights(cx));
+            }
+        }
+        for (markdown, ranges) in &by_markdown {
+            let active_local = active
+                .as_ref()
+                .filter(|active| active.markdown == *markdown)
+                .and_then(|active| ranges.iter().position(|range| *range == active.range));
+            markdown.update(cx, |markdown, cx| {
+                markdown.set_search_highlights(ranges.clone(), active_local, cx)
+            });
+        }
+        self.highlighted = by_markdown
+            .into_iter()
+            .map(|(markdown, _)| markdown)
+            .collect();
+    }
+
+    fn dismiss(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        for markdown in self.highlighted.drain(..) {
+            markdown.update(cx, |markdown, cx| markdown.clear_search_highlights(cx));
+        }
+        self.matches.clear();
+        self.active = None;
+        self._refresh = None;
+        cx.emit(DismissEvent);
+    }
+}
+
+impl Render for FindBar {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.query.read(cx).text(cx);
+        let count = (!query.trim().is_empty()).then(|| {
+            let total = self.matches.len();
+            let active = self.active.map_or(0, |active| active + 1);
+            format!("{active}/{total}")
+        });
+        field(cx)
+            .w(FIND_BAR_WIDTH)
+            .debug_selector(|| "thread-find".into())
+            .occlude()
+            .key_context("AgentFind")
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| this.dismiss(window, cx)))
+            .child(
+                Icon::new(IconName::MagnifyingGlass)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .child(text_field(&self.query, AgentText::Body, cx)),
+            )
+            .children(count.map(|label| {
+                let selector_label = label.clone();
+                div()
+                    .debug_selector(move || format!("thread-find-count-{selector_label}"))
+                    .flex_none()
+                    .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
+            }))
+            .child(named(
+                "thread-find-previous",
+                IconButton::new("thread-find-previous", IconName::ChevronUp)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .aria_label("Previous Match")
+                    .tooltip(Tooltip::text("Previous Match"))
+                    .on_click(cx.listener(|this, _, _, cx| this.previous_match(cx))),
+            ))
+            .child(named(
+                "thread-find-next",
+                IconButton::new("thread-find-next", IconName::ChevronDown)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .aria_label("Next Match")
+                    .tooltip(Tooltip::text("Next Match"))
+                    .on_click(cx.listener(|this, _, _, cx| this.next_match(cx))),
+            ))
+            .child(named(
+                "thread-find-close",
+                IconButton::new("thread-find-close", IconName::Close)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .aria_label("Close Find")
+                    .tooltip(Tooltip::text("Close"))
+                    .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
+            ))
+    }
+}

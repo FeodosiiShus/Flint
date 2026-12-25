@@ -1329,7 +1329,7 @@ impl StateInner {
                                 item_ix,
                                 offset_in_item,
                             });
-                        } else if autoscroll_bounds.bottom() > bounds.bottom() {
+                        } else if autoscroll_bounds.bottom() > bounds.bottom() - padding.bottom {
                             let mut cursor = self.items.cursor::<Count>(());
                             cursor.seek(&Count(item.index), Bias::Right);
                             let mut height = bounds.size.height - padding.top - padding.bottom;

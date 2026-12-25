@@ -856,6 +856,23 @@ async fn messages_with_keywords_are_set_like_the_others(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn a_message_with_a_keyword_in_front_of_a_link_is_drawn(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    let message = |word: &str| user(&format!("{word} on https://zed.dev/docs and more"));
+    push_entries(
+        &view,
+        cx,
+        vec![user("first"), message("ultrathonk"), message("ultrathink")],
+    );
+    draw(cx);
+    let plain = assert_bounds(cx, "message-text-1");
+    let keyword = assert_bounds(cx, "message-text-2");
+    assert_eq!(plain.size, keyword.size);
+}
+
+#[gpui::test]
 async fn the_way_back_to_the_end_shows_while_rows_below_are_unmeasured(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
@@ -1794,7 +1811,7 @@ async fn an_unchanged_tool_is_worked_out_once(cx: &mut TestAppContext) {
 const TRANSCRIPTS: &str =
     "/nonexistent/agents-window-test-home/.omp/agent/sessions/-code-app/2026-01-01_session-1";
 
-fn two_running_subagents() -> ThreadEntry {
+pub(super) fn two_running_subagents() -> ThreadEntry {
     ThreadEntry::Tool(tool_entry(
         "task",
         "task",
@@ -2007,6 +2024,89 @@ async fn a_claude_code_subagent_opens_from_the_bar_and_the_conversation_and_stop
     draw(cx);
     assert!(!has_bounds(cx, "subagent-view"));
     assert_bounds(cx, "thread-child-1-child-1");
+}
+
+#[gpui::test]
+async fn an_opened_subagent_has_the_way_to_its_end_and_the_menu(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child-1", "title": "Scout",
+            "state": {"background": [], "state": "running"}}),
+    );
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "session_message", "messageId": "m1",
+            "senderSessionId": "session-1", "recipientSessionId": "child-1",
+            "content": [{"type": "text", "text": "Read the spec"}]}),
+    );
+    let report = "A paragraph of the report.\n\n".repeat(80);
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": report}}),
+    );
+    cx.run_until_parked();
+    click_at(cx, "thread-subagent-row-child-1");
+    draw(cx);
+    draw(cx);
+    assert!(
+        !has_bounds(cx, "thread-jump-to-latest"),
+        "the end of a running subagent is followed"
+    );
+
+    let timeline = assert_bounds(cx, "thread-timeline");
+    scroll_wheel(cx, timeline.center(), 0., 400.);
+    click_at(cx, "thread-jump-to-latest");
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-jump-to-latest"));
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "ls", "title": "ls",
+            "kind": "execute", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "a.rs"}}]}),
+    );
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+
+    controls_tests::right_click(cx, "thread-child-tool-child-1-1");
+    click_at(cx, "MENU_ITEM-Copy Output");
+    assert_eq!(copied(cx).as_deref(), Some("a.rs"));
+    let above_the_tool = assert_bounds(cx, "thread-child-tool-child-1-1");
+    controls_tests::right_click_at(
+        cx,
+        gpui::point(above_the_tool.center().x, above_the_tool.top() - px(60.)),
+    );
+    click_at(cx, "MENU_ITEM-Copy Message");
+    assert_eq!(
+        copied(cx).as_deref().map(str::trim_end),
+        Some(report.trim_end())
+    );
+
+    controls_tests::right_click(cx, "thread-child-tool-child-1-1");
+    click_at(cx, "MENU_ITEM-Copy Conversation as Markdown");
+    let conversation = copied(cx).expect("the conversation is copied");
+    let position = |text: &str| conversation.find(text).expect("it is all there");
+    assert!(position("Read the spec") < position("A paragraph of the report."));
+
+    controls_tests::right_click(cx, "thread-child-tool-child-1-1");
+    click_at(cx, "MENU_ITEM-Scroll to Top");
+    draw(cx);
+    assert_bounds(cx, "thread-child-task-child-1");
+    assert!(!has_bounds(cx, "thread-child-tool-child-1-1"));
+    controls_tests::right_click(cx, "thread-child-task-text-child-1");
+    click_at(cx, "MENU_ITEM-Scroll to Bottom");
+    draw(cx);
+    draw(cx);
+    assert_bounds(cx, "thread-child-tool-child-1-1");
+    view.read_with(cx, |view, cx| {
+        let opened = view.timeline.read(cx).opened.as_ref();
+        assert!(opened.is_some_and(|opened| opened.list.is_following_tail()));
+    });
 }
 
 #[gpui::test]

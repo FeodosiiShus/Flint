@@ -687,6 +687,7 @@ pub(crate) mod window {
                     .map(<[_]>::len)
             });
             assert_eq!(shown_images, Some(1), "{harness:?}");
+            assert!(painted(&mut cx, "sent-image-0-1"), "{harness:?}");
 
             cx.dispatch_action(NewSession);
             cx.run_until_parked();
@@ -7091,6 +7092,39 @@ pub(crate) mod shell {
     }
 
     #[gpui::test]
+    async fn cmd_f_finds_in_a_session_and_filters_the_sessions_elsewhere(cx: &mut TestAppContext) {
+        let mut window = TestWindow::new(cx);
+        let session = window.add("/code/app", "one");
+        window.draw();
+
+        window.press("cmd-f");
+        assert!(!window.filter_is_focused(), "from the message field");
+        window.expect_bounds("thread-find");
+        window.press("cmd-alt-;");
+        assert!(window.filter_is_focused());
+        window.press("cmd-f");
+        assert!(window.filter_is_focused(), "from the search itself");
+        window.press("escape cmd-f");
+        assert!(window.filter_is_focused(), "from the list of sessions");
+
+        window.press("cmd-shift-h");
+        window.press("cmd-f");
+        assert!(window.filter_is_focused(), "from the history");
+        window.press("cmd-n");
+        assert_eq!(window.active(), None);
+        window.press("cmd-f");
+        assert!(window.filter_is_focused(), "from the start page");
+        assert_eq!(window.bounds("thread-find"), None);
+
+        window.click(&format!("agent-session-row-{session}"));
+        assert_eq!(window.active(), Some(session));
+        window.click("thread-timeline");
+        window.press("cmd-f");
+        assert!(!window.filter_is_focused(), "from the conversation");
+        window.expect_bounds("thread-find");
+    }
+
+    #[gpui::test]
     async fn the_window_keys_work_from_every_editor(cx: &mut TestAppContext) {
         let mut window = TestWindow::new(cx);
         let first = window.add("/code/app", "one");
@@ -7098,12 +7132,12 @@ pub(crate) mod shell {
 
         window.press("cmd-}");
         assert_eq!(window.active(), Some(first), "from a session's composer");
-        window.press("cmd-f");
+        window.press("cmd-alt-;");
         assert!(window.filter_is_focused());
         window.press("cmd-{");
         assert_eq!(window.active(), Some(second), "from the search");
 
-        window.press("cmd-f cmd-n");
+        window.press("cmd-alt-; cmd-n");
         assert_eq!(window.active(), None);
         window.press("cmd-f");
         assert!(window.filter_is_focused(), "from the start page's prompt");
@@ -7122,7 +7156,7 @@ pub(crate) mod shell {
             .expect("a session is shown");
         window.press("cmd-shift-r");
         assert!(session.read_with(&window.cx, |view, _| view.review_open));
-        window.press("cmd-f cmd-shift-r");
+        window.press("cmd-alt-; cmd-shift-r");
         assert!(!session.read_with(&window.cx, |view, _| view.review_open));
 
         window.press("cmd-.");

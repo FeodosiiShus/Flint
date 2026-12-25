@@ -89,16 +89,6 @@ impl Extend<ThreadEntry> for Transcript {
 
 impl Transcript {
     pub fn push(&mut self, entry: ThreadEntry) {
-        if matches!(
-            entry,
-            ThreadEntry::Assistant { .. }
-                | ThreadEntry::Thought { .. }
-                | ThreadEntry::Tool(_)
-                | ThreadEntry::Subagent(_)
-                | ThreadEntry::TurnEnd(_)
-        ) {
-            self.user_images.clear();
-        }
         self.index(self.entries.len(), &entry);
         self.entries.push(entry);
     }

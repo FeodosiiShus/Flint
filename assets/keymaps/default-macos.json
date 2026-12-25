@@ -1844,6 +1844,10 @@
     "context": "AgentThread",
     "use_key_equivalents": true,
     "bindings": {
+      "cmd-f": "agents_window::FindInConversation",
+      "cmd-g": "agents_window::FindNextMatch",
+      "cmd-shift-g": "agents_window::FindPreviousMatch",
+      "cmd-v": "editor::Paste",
       "cmd-y": "agents_window::AllowOnce",
       "cmd-alt-y": "agents_window::AllowAlways",
       "cmd-alt-z": "agents_window::RejectOnce",
@@ -1880,6 +1884,15 @@
     "use_key_equivalents": true,
     "bindings": {
       "escape": "agents_window::StopTurn"
+    }
+  },
+  {
+    "context": "AgentFind > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "agents_window::FindNextMatch",
+      "shift-enter": "agents_window::FindPreviousMatch",
+      "escape": "menu::Cancel"
     }
   },
   {
