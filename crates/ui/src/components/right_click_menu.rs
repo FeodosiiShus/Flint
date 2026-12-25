@@ -261,49 +261,58 @@ impl<M: ManagedView> Element for RightClickMenu<M> {
                         cx.stop_propagation();
                         window.prevent_default();
 
-                        let Some(new_menu) = (builder)(window, cx) else {
-                            return;
-                        };
-                        let menu2 = menu.clone();
-                        let owner2 = owner.clone();
-                        let previous_focus_handle = window.focused(cx);
+                        let position_in_window = child_bounds
+                            .zip(attach)
+                            .map(|(child_bounds, attach)| child_bounds.corner(attach))
+                            .unwrap_or_else(|| window.mouse_position());
+                        let builder = builder.clone();
+                        let menu = menu.clone();
+                        let position = position.clone();
+                        let owner = owner.clone();
+                        // The same click dismisses a menu that is already open. That happens
+                        // first, so that it neither takes the new menu with it nor is left as
+                        // what gets the focus back.
+                        window.defer(cx, move |window, cx| {
+                            let Some(new_menu) = (builder)(window, cx) else {
+                                return;
+                            };
+                            let menu2 = menu.clone();
+                            let owner2 = owner.clone();
+                            let previous_focus_handle = window.focused(cx);
 
-                        window
-                            .subscribe(&new_menu, cx, move |modal, _: &DismissEvent, window, cx| {
-                                if modal.focus_handle(cx).contains_focused(window, cx)
-                                    && let Some(previous_focus_handle) =
-                                        previous_focus_handle.as_ref()
-                                {
-                                    window.focus(previous_focus_handle, cx);
-                                }
-                                *menu2.borrow_mut() = None;
-                                invalidate_owner(&owner2, window, cx);
-                            })
-                            .detach();
+                            window
+                                .subscribe(
+                                    &new_menu,
+                                    cx,
+                                    move |modal, _: &DismissEvent, window, cx| {
+                                        if modal.focus_handle(cx).contains_focused(window, cx)
+                                            && let Some(previous_focus_handle) =
+                                                previous_focus_handle.as_ref()
+                                        {
+                                            window.focus(previous_focus_handle, cx);
+                                        }
+                                        *menu2.borrow_mut() = None;
+                                        invalidate_owner(&owner2, window, cx);
+                                    },
+                                )
+                                .detach();
 
-                        // Since menus are rendered in a deferred fashion, their focus handles are
-                        // not linked in the dispatch tree until after the deferred draw callback
-                        // runs. We need to wait for that to happen before focusing it, so that
-                        // calling `contains_focused` on the parent's focus handle returns `true`
-                        // when the menu is focused. This prevents the pane's tab bar buttons from
-                        // flickering when opening menus.
-                        let focus_handle = new_menu.focus_handle(cx);
-                        window.on_next_frame(move |window, _cx| {
-                            window.on_next_frame(move |window, cx| {
-                                window.focus(&focus_handle, cx);
+                            // Since menus are rendered in a deferred fashion, their focus handles
+                            // are not linked in the dispatch tree until after the deferred draw
+                            // callback runs. We need to wait for that to happen before focusing it,
+                            // so that calling `contains_focused` on the parent's focus handle
+                            // returns `true` when the menu is focused. This prevents the pane's tab
+                            // bar buttons from flickering when opening menus.
+                            let focus_handle = new_menu.focus_handle(cx);
+                            window.on_next_frame(move |window, _cx| {
+                                window.on_next_frame(move |window, cx| {
+                                    window.focus(&focus_handle, cx);
+                                });
                             });
+                            *menu.borrow_mut() = Some(new_menu);
+                            *position.borrow_mut() = position_in_window;
+                            invalidate_owner(&owner, window, cx);
                         });
-                        *menu.borrow_mut() = Some(new_menu);
-                        *position.borrow_mut() = if let Some(child_bounds) = child_bounds {
-                            if let Some(attach) = attach {
-                                child_bounds.corner(attach)
-                            } else {
-                                window.mouse_position()
-                            }
-                        } else {
-                            window.mouse_position()
-                        };
-                        invalidate_owner(&owner, window, cx);
                     }
                 });
             },
