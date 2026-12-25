@@ -6087,6 +6087,41 @@ fn test_changing_the_language_during_a_parse_leaves_only_the_new_language(cx: &m
 }
 
 #[gpui::test]
+fn test_changing_the_language_and_the_text_during_a_parse(cx: &mut TestAppContext) {
+    cx.update(|cx| init_settings(cx, |_| {}));
+    let (rust, json) = (rust_lang(), json_lang());
+
+    for languages in [vec![&rust, &json], vec![&rust, &json, &rust]] {
+        let buffer = cx.new(|cx| {
+            let mut buffer = Buffer::local("fn a() {}", cx);
+            buffer.set_sync_parse_timeout(None);
+            for language in &languages {
+                buffer.set_language(Some((*language).clone()), cx);
+                buffer.set_text("[1, 2]", cx);
+            }
+            assert!(buffer.is_parsing());
+            buffer
+        });
+        cx.run_until_parked();
+
+        let expected = cx.new(|cx| {
+            Buffer::local("[1, 2]", cx).with_language((*languages.last().unwrap()).clone(), cx)
+        });
+        cx.run_until_parked();
+        let layers = |buffer: &Entity<Buffer>, cx: &mut TestAppContext| {
+            buffer.read_with(cx, |buffer, _| {
+                buffer
+                    .snapshot()
+                    .syntax_layers()
+                    .map(|layer| (layer.language.name(), layer.node().to_sexp()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(layers(&buffer, cx), layers(&expected, cx));
+    }
+}
+
+#[gpui::test]
 fn test_removing_the_language_during_a_parse_ends_the_parse(cx: &mut TestAppContext) {
     cx.update(|cx| init_settings(cx, |_| {}));
     let buffer = cx.new(|cx| {
