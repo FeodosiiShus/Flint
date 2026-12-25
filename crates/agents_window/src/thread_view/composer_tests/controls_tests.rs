@@ -2646,6 +2646,64 @@ async fn a_narrow_window_cuts_nothing_off_what_the_agent_asks(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn an_omp_command_that_waits_for_approval_is_shown_once(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(
+        |message: &Value, agent: &FakeAgentHandle| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+                Some("session/prompt") => {
+                    let call = json!({"toolCallId": "bash", "title": "$ cargo test", "kind": "execute",
+                    "status": "pending", "rawInput": {"command": "cargo test"},
+                    "content": [{"type": "content",
+                        "content": {"type": "text", "text": "$ cargo test"}}]});
+                    let mut update = call.clone();
+                    update["sessionUpdate"] = "tool_call".into();
+                    update["name"] = "bash".into();
+                    agent.update("session-1", update);
+                    agent.ask(
+                        "ask-1",
+                        "session/request_permission",
+                        json!({"sessionId": "session-1", "toolCall": call, "options": [
+                        {"optionId": "yes", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}),
+                    );
+                }
+                _ => {}
+            }
+        },
+    ));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.restore_options(vec![crate::thread::sessions::ChosenOption {
+                option: "flint_approvals".into(),
+                value: "ask".into(),
+            }]);
+            cx.notify();
+        })
+    });
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    draw(cx);
+    assert_bounds(cx, "permission-option-0-0");
+    assert_bounds(cx, "omp-command");
+    assert!(!has_bounds(cx, "thread-output"));
+
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "bash",
+            "content": [{"type": "content", "content": {"type": "text", "text": "running 3 tests"}}]}),
+    );
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "thread-output");
+}
+
+#[gpui::test]
 async fn a_narrow_window_keeps_every_permission_answer_in_sight(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = careful_agent(Value::Null);

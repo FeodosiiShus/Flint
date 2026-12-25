@@ -72,6 +72,8 @@ A new session starts in the mode in which the agent works on its own. Where the 
 > [!WARNING]
 > In YOLO nothing stops a command that deletes or publishes something. Choose Ask before commands in the drop-down under the message field to be asked. That counts for this session only.
 
+omp can only change between these two when it starts. Flint starts it again in the same session, after the current work is done.
+
 The drop-down shows the mode that is really on. In Kiro CLI, the mode beside YOLO is called Approve for me if Kiro reviews commands itself for your account, Ask before commands if it asks about them, and Ask for approval if your version asks about everything your permission rules don't allow.
 
 To change the mode, use the drop-down, or `⇧Tab`. Bypass permissions in Claude Code and Full access in Codex stay in the list, but you have to choose them yourself for each session, even if they are the default in the agent's own settings. Claude Code offers Bypass permissions only where its settings allow it. A mode such as `plan` that the agent's settings turn on is left alone. A session you open again keeps its mode.

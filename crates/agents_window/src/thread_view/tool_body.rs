@@ -146,7 +146,18 @@ fn single_location(tool: &ToolEntry) -> Option<PathBuf> {
 fn shown_output(tool: &ToolEntry) -> Option<&SharedString> {
     tool.output
         .as_ref()
-        .filter(|output| !output.trim().is_empty())
+        .filter(|output| !output.trim().is_empty() && !repeats_command(tool, output))
+}
+
+fn repeats_command(tool: &ToolEntry, output: &str) -> bool {
+    let command = tool
+        .raw_input
+        .as_ref()
+        .and_then(|input| input.get("command"))
+        .and_then(serde_json::Value::as_str);
+    command.is_some_and(|command| {
+        output.trim().strip_prefix("$ ").map(str::trim) == Some(command.trim())
+    })
 }
 
 pub(super) fn tool_sections(look: ToolLook, tool: &ToolEntry) -> Vec<ToolSection> {

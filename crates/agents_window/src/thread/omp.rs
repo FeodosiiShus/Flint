@@ -17,16 +17,71 @@ use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, FileDiff, OptionCategory, ThreadEntry, ThreadOption, ToolCallStatus, ToolEntry,
+    AgentThread, FileDiff, OptionCategory, ThreadEntry, ThreadOption, ThreadStatus, ToolCallStatus,
+    ToolEntry,
     activity::{Loading, LoadingEnd},
     sessions::{AgentFeatures, SignIn, shell_quote},
 };
-use crate::acp::AgentCommand;
+use crate::{acp::AgentCommand, harness::Harness};
 
 pub(crate) mod change_log;
 pub(crate) mod session_file;
 mod settled_subagents;
 pub(crate) mod subagent_transcript;
+
+const APPROVAL_MODE_FLAG: &str = "--approval-mode=";
+const ASKING_APPROVAL_MODE: &str = "--approval-mode=write";
+pub(crate) const YOLO_APPROVAL_MODE: &str = "--approval-mode=yolo";
+
+fn asks_before_commands(command: &AgentCommand) -> Option<bool> {
+    command
+        .arguments
+        .iter()
+        .find(|argument| argument.starts_with(APPROVAL_MODE_FLAG))
+        .map(|argument| argument == ASKING_APPROVAL_MODE)
+}
+
+pub(super) fn starts_in_yolo(command: &AgentCommand) -> bool {
+    asks_before_commands(command) != Some(true)
+}
+
+pub(crate) fn set_approval_mode(command: &mut AgentCommand, approves_all_tools: bool) {
+    let mode = if approves_all_tools {
+        YOLO_APPROVAL_MODE
+    } else {
+        ASKING_APPROVAL_MODE
+    };
+    for argument in &mut command.arguments {
+        if argument.starts_with(APPROVAL_MODE_FLAG) {
+            *argument = mode.to_string();
+        }
+    }
+}
+
+impl AgentThread {
+    fn runs_in_other_approval_mode(&self) -> bool {
+        self.harness == Harness::Omp
+            && self.connection.is_some()
+            && !self.omp.in_terminal
+            && asks_before_commands(&self.agent_command) == Some(self.approves_all_tools)
+    }
+
+    pub(crate) fn should_restart_for_approvals(&self) -> bool {
+        self.runs_in_other_approval_mode()
+            && self.status == ThreadStatus::Idle
+            && self.loading.is_none()
+            && !self.has_unfinished_subagents()
+    }
+
+    pub(super) fn note_later_approval_mode(&mut self) {
+        if self.runs_in_other_approval_mode()
+            && !self.approves_all_tools
+            && !self.should_restart_for_approvals()
+        {
+            self.push_notice("omp asks before commands once this work is done.", false);
+        }
+    }
+}
 
 /// How one of omp's tools reads, as its terminal shows it.
 #[derive(Debug, Clone, PartialEq)]

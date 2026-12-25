@@ -1701,7 +1701,7 @@ impl AgentThread {
             effort_raise: None,
             pending_choices: Vec::new(),
             option_changes: 0,
-            approves_all_tools: false,
+            approves_all_tools: harness == Harness::Omp && omp::starts_in_yolo(&command),
             options_have_changed: false,
             kiro: (harness == Harness::KiroCli).then(|| {
                 kiro::KiroState::new(Arc::new(kiro::commands::ProcessKiroCli::new(
@@ -1736,12 +1736,15 @@ impl AgentThread {
 
     /// Starts the agent of a [`Self::stored`] session. Its process is made in the background, as
     /// that copies the memory map of the whole app.
-    pub fn start_stored(&mut self, command: AgentCommand, cx: &mut Context<Self>) {
+    pub fn start_stored(&mut self, mut command: AgentCommand, cx: &mut Context<Self>) {
         let launcher = self.launcher.clone();
         let harness = self.harness;
         let directory = self.directory.clone();
         let fs = self.fs.clone();
         let executor = cx.background_executor().clone();
+        if harness == Harness::Omp {
+            omp::set_approval_mode(&mut command, self.approves_all_tools);
+        }
         self._turn = cx.spawn(async move |this, cx| {
             let (command, transport) = cx
                 .background_spawn(async move {
@@ -2635,6 +2638,7 @@ impl AgentThread {
     pub fn set_option(&mut self, option_id: &str, value: SharedString, cx: &mut Context<Self>) {
         if let Some(change) = self.change_option(option_id, value, None, cx) {
             change.detach();
+            self.note_later_approval_mode();
         }
     }
 
@@ -2894,8 +2898,7 @@ impl AgentThread {
                 (option.id.clone(), SharedString::from(value))
             }
             Harness::Omp => {
-                let option = self.options.iter().find(|option| offers_yolo(option))?;
-                if Some(option.current.as_ref()) == asking_value(self.harness) {
+                if self.approves_all_tools {
                     self.set_auto_approval(true, cx);
                 }
                 return None;

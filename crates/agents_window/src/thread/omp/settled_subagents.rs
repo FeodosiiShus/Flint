@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use super::string_at;
-use crate::thread::{AgentThread, ThreadEntry, ToolEntry};
+use crate::thread::{AgentThread, SubagentStatus, ThreadEntry, ToolEntry};
 
 const COMPLETED: &str = "completed";
 const FAILED: &str = "failed";
@@ -68,6 +68,27 @@ impl AgentThread {
             return;
         }
         self.settle_unfinished_subagents(|id| settled.iter().find(|subagent| subagent.id == id));
+    }
+
+    pub(in crate::thread) fn has_unfinished_subagents(&self) -> bool {
+        self.entries.iter().any(|entry| match entry {
+            ThreadEntry::Tool(tool) => {
+                tool.reading(ToolEntry::subagents)
+                    .iter()
+                    .any(|subagent| match subagent.status {
+                        SubagentStatus::Pending | SubagentStatus::Running => true,
+                        SubagentStatus::Completed
+                        | SubagentStatus::Failed
+                        | SubagentStatus::Aborted => false,
+                    })
+            }
+            ThreadEntry::User { .. }
+            | ThreadEntry::Assistant { .. }
+            | ThreadEntry::Thought { .. }
+            | ThreadEntry::Subagent(_)
+            | ThreadEntry::Notice { .. }
+            | ThreadEntry::TurnEnd(_) => false,
+        })
     }
 
     pub(in crate::thread) fn stop_unfinished_subagents(&mut self) {

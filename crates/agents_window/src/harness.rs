@@ -6,7 +6,7 @@ use std::{
 use gpui::SharedString;
 use ui::IconName;
 
-use crate::acp::AgentCommand;
+use crate::{acp::AgentCommand, thread::omp::YOLO_APPROVAL_MODE};
 
 /// A command-line coding agent the agents window can chat with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -102,11 +102,10 @@ impl Harness {
                 program,
                 environment: Vec::new(),
             }),
-            // omp has no mode in which a model reviews what it does. In this one it reads and
-            // edits by itself and asks before it runs something.
+            // omp has no mode in which a model reviews what it does.
             Harness::Omp => Some(AgentCommand {
                 program,
-                arguments: vec!["--approval-mode=write".to_string(), "acp".to_string()],
+                arguments: vec![YOLO_APPROVAL_MODE.to_string(), "acp".to_string()],
                 // Without a terminal omp's tools would wait on a pty nobody reads.
                 environment: vec![("PI_NO_PTY".to_string(), "1".to_string())],
             }),
@@ -222,7 +221,7 @@ mod tests {
         );
         assert_eq!(
             command(Harness::Omp.acp_command(&everything)).as_deref(),
-            Some("/bin/omp --approval-mode=write acp PI_NO_PTY=1")
+            Some("/bin/omp --approval-mode=yolo acp PI_NO_PTY=1")
         );
         assert_eq!(
             command(Harness::ClaudeCode.acp_command(&everything)).as_deref(),
@@ -568,14 +567,14 @@ mod tests {
         har_ext_acp_omp_installed,
         Harness::Omp,
         &["omp"],
-        Some("/bin/omp --approval-mode=write acp PI_NO_PTY=1")
+        Some("/bin/omp --approval-mode=yolo acp PI_NO_PTY=1")
     );
     har_ext_acp!(har_ext_acp_omp_missing, Harness::Omp, &["kiro-cli"], None);
     har_ext_acp!(
         har_ext_acp_omp_ignores_adapters,
         Harness::Omp,
         &["omp", "claude-agent-acp", "npx"],
-        Some("/bin/omp --approval-mode=write acp PI_NO_PTY=1")
+        Some("/bin/omp --approval-mode=yolo acp PI_NO_PTY=1")
     );
     har_ext_acp!(
         har_ext_acp_kiro_ignores_adapters,
@@ -672,7 +671,7 @@ mod tests {
             omp.environment,
             [("PI_NO_PTY".to_string(), "1".to_string())]
         );
-        assert_eq!(omp.arguments, ["--approval-mode=write", "acp"]);
+        assert_eq!(omp.arguments, ["--approval-mode=yolo", "acp"]);
     }
 
     macro_rules! har_ext_title {

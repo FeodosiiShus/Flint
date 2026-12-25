@@ -4687,6 +4687,12 @@ impl AgentsWindow {
                     this.save_transcript(id, cx);
                 }
                 this.sync_changed_session(id, cx);
+                let restarts = this
+                    .session(id)
+                    .is_some_and(|session| session.thread.read(cx).should_restart_for_approvals());
+                if restarts {
+                    this.restart_session(id, window, cx);
+                }
                 cx.notify();
             }),
             // A thread and its view change with every streamed word, so what they show elsewhere
@@ -4803,18 +4809,24 @@ impl AgentsWindow {
             }
             return;
         };
-        let thread = session.thread.read(cx);
-        if is_alive(&thread.status) {
-            return;
+        if !is_alive(&session.thread.read(cx).status) {
+            self.restart_session(session.id, window, cx);
         }
-        let id = session.id;
+    }
+
+    fn restart_session(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        let is_active = self.active_session == Some(id);
+        let thread = session.thread.read(cx);
         let history = session.history.clone();
         let harness = session.harness;
         let project = session.project.to_path_buf();
         let directory = session.directory.clone();
         let branch = session.branch.clone();
         let is_linked_worktree = session.view.read(cx).is_linked_worktree();
-        let command = if thread.has_agent_command() {
+        let mut command = if thread.has_agent_command() {
             thread.agent_command().clone()
         } else if let Some(command) = self.agent_command(harness) {
             command.clone()
@@ -4822,6 +4834,9 @@ impl AgentsWindow {
             self.detect_harnesses(cx);
             return;
         };
+        if harness == Harness::Omp {
+            thread::omp::set_approval_mode(&mut command, thread.approves_all_tools());
+        }
         let unanswered = thread.unanswered_messages();
         let message = match unanswered.as_slice() {
             [message] => Some(message.clone()),
@@ -4918,7 +4933,9 @@ impl AgentsWindow {
                 composer_area.restore_draft(draft, window, cx)
             });
         }
-        self.activate_session(Some(id), window, cx);
+        if is_active {
+            self.activate_session(Some(id), window, cx);
+        }
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {

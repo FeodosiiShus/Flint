@@ -9,8 +9,11 @@ use serde_json::{Value, json};
 use workspace::AppState;
 
 use crate::{
-    AgentsServices, AgentsWindow, STATE_SAVE_DELAY, STEP_LOAD_DELAY,
-    acp::tests::{FakeAgentHandle, FakeLauncher, method},
+    AgentsServices, AgentsWindow, NewAgentSession, STATE_SAVE_DELAY, STEP_LOAD_DELAY,
+    acp::{
+        AgentCommand,
+        tests::{FakeAgentHandle, FakeLauncher, method},
+    },
     harness::Harness,
     sidebar::tests::{TestWindow, end_turn, silent_agent},
     tests::{
@@ -2660,6 +2663,142 @@ async fn a_new_session_runs_commands_until_it_is_told_to_ask(
         names("yolo", "YOLO"),
         "it is chosen for one session"
     );
+}
+
+fn install_omp(window: &mut TestWindow) -> AgentCommand {
+    let command = AgentCommand {
+        program: PathBuf::from("/bin/omp"),
+        arguments: vec!["--approval-mode=yolo".into(), "acp".into()],
+        environment: Vec::new(),
+    };
+    window.view.update(&mut window.cx, |this, _| {
+        this.installed = vec![(Harness::Omp, Some(command.clone()))];
+    });
+    command
+}
+
+fn approval_modes(launcher: &FakeLauncher) -> Vec<String> {
+    launcher
+        .launched
+        .lock()
+        .iter()
+        .map(|(command, _)| command.arguments[0].clone())
+        .collect()
+}
+
+fn choose_mode(window: &mut TestWindow, mode: &'static str) {
+    window.view.update(&mut window.cx, |this, cx| {
+        let thread = this.active_session().expect("the session").thread.clone();
+        thread.update(cx, |thread, cx| thread.set_option("mode", mode.into(), cx));
+    });
+    window.cx.run_until_parked();
+}
+
+fn mode_name(window: &TestWindow) -> Option<String> {
+    window.view.read_with(&window.cx, |this, cx| {
+        let thread = this.active_session()?.thread.read(cx);
+        Some(
+            thread
+                .option(OptionCategory::Mode)?
+                .current_name()
+                .to_string(),
+        )
+    })
+}
+
+#[gpui::test]
+async fn omp_starts_again_in_its_session_when_its_approvals_change(cx: &mut TestAppContext) {
+    const YOLO: &str = "--approval-mode=yolo";
+    const WRITE: &str = "--approval-mode=write";
+
+    let app_state = app(cx).await;
+    let held_prompt = Arc::new(Mutex::new(None::<Value>));
+    let launcher = agent(Harness::Omp, {
+        let held_prompt = held_prompt.clone();
+        move |message, _| {
+            let mut held_prompt = held_prompt.lock();
+            let holds = method(message) == Some("session/prompt") && held_prompt.is_none();
+            if holds {
+                *held_prompt = Some(message["id"].clone());
+            }
+            holds
+        }
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let command = install_omp(&mut window);
+    let id = window.view.update_in(&mut window.cx, |this, window, cx| {
+        let thread = this.start_thread(
+            thread::StartOptions {
+                harness: Harness::Omp,
+                command,
+                directory: PathBuf::from("/code/app"),
+                model: None,
+                effort: None,
+                client_version: "0.0.0".into(),
+            },
+            Some("fix the build".into()),
+            cx,
+        );
+        this.add_session(
+            NewAgentSession {
+                harness: Harness::Omp,
+                project: PathBuf::from("/code/app"),
+                directory: PathBuf::from("/code/app"),
+                branch: None,
+                is_linked_worktree: false,
+                thread,
+            },
+            window,
+            cx,
+        );
+        this.active_session.expect("the new session is active")
+    });
+    window.cx.run_until_parked();
+    assert_eq!(approval_modes(&launcher), [YOLO], "omp itself asks nothing");
+    assert_eq!(mode_name(&window).as_deref(), Some("YOLO"));
+
+    choose_mode(&mut window, "default");
+    assert_eq!(
+        approval_modes(&launcher),
+        [YOLO],
+        "the running turn is not cut off"
+    );
+    let prompt = held_prompt.lock().clone().expect("the prompt was sent");
+    launcher
+        .agent()
+        .respond(&prompt, json!({"stopReason": "end_turn"}));
+    window.cx.run_until_parked();
+    assert_eq!(approval_modes(&launcher), [YOLO, WRITE]);
+    assert_eq!(window.active(), Some(id));
+    assert_eq!(mode_name(&window).as_deref(), Some("Ask before commands"));
+    let session_id = recorded(Harness::Omp).1["sessionId"].clone();
+    assert_eq!(
+        requests(&launcher, "session/load")
+            .iter()
+            .map(|request| request["sessionId"].clone())
+            .collect::<Vec<_>>(),
+        [session_id]
+    );
+    assert_eq!(
+        transcript(&window),
+        ["user: fix the build", "agent: It builds again."]
+    );
+
+    let launcher = agent(Harness::Omp, |_, _| false);
+    let mut window = restart(window, launcher.clone());
+    install_omp(&mut window);
+    window.click(&row(id));
+    window.cx.run_until_parked();
+    assert_eq!(
+        approval_modes(&launcher),
+        [WRITE],
+        "a session that asks goes on asking"
+    );
+    assert_eq!(mode_name(&window).as_deref(), Some("Ask before commands"));
+
+    choose_mode(&mut window, "yolo");
+    assert_eq!(approval_modes(&launcher), [WRITE, YOLO]);
+    assert_eq!(mode_name(&window).as_deref(), Some("YOLO"));
 }
 
 #[gpui::test]
