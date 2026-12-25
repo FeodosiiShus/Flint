@@ -11665,6 +11665,7 @@ dependencies = [
  "release_channel",
  "schemars 1.2.3",
  "serde",
+ "serde_json",
  "settings",
  "sysinfo",
  "theme",
