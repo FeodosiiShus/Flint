@@ -767,6 +767,7 @@ impl Editor {
                                                             ..cached_hint.position,
                                                         lsp_action: LspAction::Command(command),
                                                         resolved: true,
+                                                        open_buffer_versions: None,
                                                     },
                                                 });
                                         }
@@ -1350,6 +1351,7 @@ pub mod tests {
                     arguments: None,
                 }),
                 resolved: true,
+                open_buffer_versions: None,
             },
         });
         let multi_buffer = cx.new(|_| MultiBuffer::new(Capability::ReadWrite));

@@ -2979,3 +2979,214 @@ async fn test_answers_of_rust_analyzer_while_it_loads_do_not_replace_kept_diagno
     );
     assert_eq!(test.stale_diagnostics(cx), None);
 }
+
+/// Offers to rename `main` to `start` in `fn main() {}`.
+fn rename_edit(document_version: Option<i32>) -> lsp::WorkspaceEdit {
+    let uri = Uri::from_file_path(path!("/project/main.rs")).unwrap();
+    let edit = lsp::TextEdit::new(
+        lsp::Range::new(lsp::Position::new(0, 3), lsp::Position::new(0, 7)),
+        "start".to_string(),
+    );
+    if document_version.is_some() {
+        lsp::WorkspaceEdit {
+            document_changes: Some(lsp::DocumentChanges::Edits(vec![lsp::TextDocumentEdit {
+                text_document: lsp::OptionalVersionedTextDocumentIdentifier {
+                    uri,
+                    version: document_version,
+                },
+                edits: vec![lsp::Edit::Plain(edit)],
+            }])),
+            ..lsp::WorkspaceEdit::default()
+        }
+    } else {
+        lsp::WorkspaceEdit {
+            changes: Some([(uri, vec![edit])].into_iter().collect()),
+            ..lsp::WorkspaceEdit::default()
+        }
+    }
+}
+
+fn code_action_adapter() -> FakeLspAdapter {
+    FakeLspAdapter {
+        capabilities: lsp::ServerCapabilities {
+            code_action_provider: Some(lsp::CodeActionProviderCapability::Options(
+                lsp::CodeActionOptions {
+                    resolve_provider: Some(true),
+                    ..lsp::CodeActionOptions::default()
+                },
+            )),
+            completion_provider: Some(lsp::CompletionOptions::default()),
+            document_formatting_provider: Some(lsp::OneOf::Left(true)),
+            ..lsp::ServerCapabilities::default()
+        },
+        ..FakeLspAdapter::default()
+    }
+}
+
+/// Requests a code action, restarts the server, optionally with a line added at the top of the
+/// file meanwhile, and returns the outcome of applying the action together with the text.
+async fn apply_action_of_a_stopped_server(
+    edit: Option<lsp::WorkspaceEdit>,
+    changes_file: bool,
+    cx: &mut TestAppContext,
+) -> (Result<(), String>, String) {
+    let mut test = PauseTest::with_adapter(code_action_adapter(), cx).await;
+    test.server
+        .set_request_handler::<lsp::request::CodeActionRequest, _, _>(move |_, _| {
+            let edit = edit.clone();
+            async move {
+                Ok(Some(vec![lsp::CodeActionOrCommand::CodeAction(
+                    lsp::CodeAction {
+                        title: "Rename to start".into(),
+                        data: edit.is_none().then(|| json!({ "id": 1 })),
+                        edit,
+                        ..lsp::CodeAction::default()
+                    },
+                )]))
+            }
+        });
+    let action = test
+        .project
+        .update(cx, |project, cx| {
+            project.code_actions(&test.buffer, 0..0, None, cx)
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .remove(0);
+
+    assert!(test.pause(cx));
+    if changes_file {
+        test.fs
+            .insert_file(
+                path!("/project/main.rs"),
+                b"// a comment\nfn main() {}".to_vec(),
+            )
+            .await;
+        cx.run_until_parked();
+    }
+    test.resume(cx);
+    let server = test.started_server().unwrap();
+    server.set_request_handler::<lsp::request::CodeActionResolveRequest, _, _>(
+        |mut action, _| async move {
+            if action.edit.is_none() {
+                action.edit = Some(rename_edit(None));
+            }
+            Ok(action)
+        },
+    );
+
+    let result = test
+        .project
+        .update(cx, |project, cx| {
+            project.apply_code_action(test.buffer.clone(), action, true, cx)
+        })
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("{error:#}"));
+    let text = test.buffer.read_with(cx, |buffer, _| buffer.text());
+    (result, text)
+}
+
+#[gpui::test]
+async fn test_edits_of_a_stopped_server_follow_the_text_of_their_version(cx: &mut TestAppContext) {
+    let (result, text) =
+        apply_action_of_a_stopped_server(Some(rename_edit(Some(0))), true, cx).await;
+    assert_eq!(
+        text, "// a comment\nfn start() {}",
+        "the edit is for the text before the restart, not for the first text of the new server"
+    );
+    assert_eq!(result, Ok(()));
+}
+
+#[gpui::test]
+async fn test_edits_of_a_stopped_server_without_a_version_are_refused_after_a_change(
+    cx: &mut TestAppContext,
+) {
+    let (result, text) = apply_action_of_a_stopped_server(Some(rename_edit(None)), true, cx).await;
+    assert_eq!(text, "// a comment\nfn main() {}");
+    assert!(result.unwrap_err().contains("changed in the meantime"));
+}
+
+#[gpui::test]
+async fn test_actions_of_a_stopped_server_are_not_completed_after_a_change(
+    cx: &mut TestAppContext,
+) {
+    let (result, text) = apply_action_of_a_stopped_server(None, true, cx).await;
+    assert_eq!(text, "// a comment\nfn main() {}");
+    assert!(result.unwrap_err().contains("changed in the meantime"));
+}
+
+#[gpui::test]
+async fn test_actions_of_a_stopped_server_work_while_the_file_is_unchanged(
+    cx: &mut TestAppContext,
+) {
+    let (result, text) = apply_action_of_a_stopped_server(Some(rename_edit(None)), false, cx).await;
+    assert_eq!((result, text.as_str()), (Ok(()), "fn start() {}"));
+}
+
+#[gpui::test]
+async fn test_completion_and_formatting_work_after_the_servers_were_paused(
+    cx: &mut TestAppContext,
+) {
+    let mut test = PauseTest::with_adapter(code_action_adapter(), cx).await;
+    assert!(test.pause(cx));
+    test.resume(cx);
+    let server = test.started_server().unwrap();
+    server.set_request_handler::<lsp::request::Completion, _, _>(|_, _| async move {
+        Ok(Some(lsp::CompletionResponse::Array(vec![
+            lsp::CompletionItem {
+                label: "new_server".into(),
+                ..lsp::CompletionItem::default()
+            },
+        ])))
+    });
+    server.set_request_handler::<lsp::request::Formatting, _, _>(|_, _| async move {
+        Ok(Some(vec![lsp::TextEdit::new(
+            lsp::Range::new(lsp::Position::new(1, 0), lsp::Position::new(1, 0)),
+            "// formatted\n".to_string(),
+        )]))
+    });
+
+    // Typed after the return: the server has to know the text to format it in the right place.
+    test.buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "// typed\n")], None, cx)
+    });
+    let completions = test
+        .project
+        .update(cx, |project, cx| {
+            project.completions(
+                &test.buffer,
+                0,
+                lsp::CompletionContext {
+                    trigger_kind: lsp::CompletionTriggerKind::INVOKED,
+                    trigger_character: None,
+                },
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    let labels = completions
+        .iter()
+        .flat_map(|response| &response.completions)
+        .map(|completion| completion.label.text.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["new_server"]);
+
+    test.project
+        .update(cx, |project, cx| {
+            project.format(
+                [test.buffer.clone()].into_iter().collect(),
+                LspFormatTarget::Buffers,
+                false,
+                FormatTrigger::Save,
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    test.buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.text(), "// typed\n// formatted\nfn main() {}")
+    });
+}

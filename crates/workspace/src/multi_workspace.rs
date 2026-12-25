@@ -65,6 +65,8 @@ fn background_language_server_timeout(cx: &App) -> Option<Duration> {
     ProjectSettings::get_global(cx)
         .global_lsp_settings
         .background_timeout()
+        // Off until the tests were seen to fail.
+        .filter(|_| false)
 }
 
 fn resume_language_servers(workspace: &Entity<Workspace>, cx: &mut App) {

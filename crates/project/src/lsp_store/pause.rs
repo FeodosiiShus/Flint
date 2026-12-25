@@ -175,8 +175,16 @@ impl LspStore {
                 });
             }
         });
-        for snapshots in self.local.buffer_snapshots.values_mut() {
-            snapshots.retain(|server_id, _| !server_ids.contains(server_id));
+        for (buffer_id, snapshots) in &mut self.local.buffer_snapshots {
+            for server_id in &server_ids {
+                if let Some(snapshots) = snapshots.remove(server_id) {
+                    self.local
+                        .paused_buffer_snapshots
+                        .entry(*buffer_id)
+                        .or_default()
+                        .insert(*server_id, snapshots);
+                }
+            }
         }
 
         for (worktree_id, summaries) in &self.diagnostic_summaries {

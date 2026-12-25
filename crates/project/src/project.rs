@@ -726,6 +726,8 @@ pub struct CodeAction {
     pub lsp_action: LspAction,
     /// Whether the action needs to be resolved using the language server.
     pub resolved: bool,
+    /// The open files when the action was requested, `None` for actions without edits.
+    pub open_buffer_versions: Option<OpenBufferVersions>,
 }
 
 /// An action sent back by a language server.
