@@ -70,10 +70,10 @@ use thread::{
     ThreadOption, ThreadStatus, message_queue::UserMessage, sessions::PastSession,
     transcript_tail::TranscriptTail,
 };
-use thread_store::{ThreadId, ThreadMetadata, ThreadStore, WindowState};
+use thread_store::{ModelCatalog, ThreadId, ThreadMetadata, ThreadStore, WindowState};
 use thread_view::ThreadView;
 use thread_view::composer::ComposerDraft;
-use thread_view::model_picker::{ModelPickerDelegate, OnPick, model_button_label};
+use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
 use worktree::{CheckoutChoice, FolderWorktreeFormBackend, WorktreeEntry};
 
@@ -137,6 +137,17 @@ const SESSION_TITLE_MAX_WIDTH: Pixels = px(560.);
 const STEP_LOAD_DELAY: Duration = Duration::from_millis(300);
 /// How often timers of working agents update.
 const CLOCK_TICK: Duration = Duration::from_secs(1);
+/// How old the stored models of the chosen agent get before the start page fetches them again.
+/// That starts the agent for a moment, so it is not done more often than needed.
+const MODELS_MAX_AGE: Duration = Duration::from_secs(60 * 60);
+/// The same for when the user opens the list and may look for a new model or account.
+const OPENED_MODELS_MAX_AGE: Duration = Duration::from_secs(5 * 60);
+/// The same for when the sign-in of the agent changed after it listed them. omp keeps it in a file
+/// that changes with its other work too.
+const CHANGED_SIGN_IN_MODELS_MAX_AGE: Duration = Duration::from_secs(60);
+/// How long an agent that did not list its models is left alone. It doubles with every failure.
+const MODELS_RETRY_DELAY: Duration = Duration::from_secs(15);
+const MAX_MODELS_RETRY_DELAY: Duration = Duration::from_secs(10 * 60);
 const DEFAULT_MODEL_LABEL: &str = "Default";
 const AGENTS_DEFAULT_MODEL: &str = "default";
 const DEFAULT_MODEL_VALUE: &str = "";
@@ -301,17 +312,8 @@ fn toggle_agents_window(active_window: Option<AnyWindowHandle>, cx: &mut App) {
     {
         return;
     }
-    let code_window = active_window.and_then(|handle| handle.downcast::<MultiWorkspace>());
-    let folders = code_window
-        .and_then(|code_window| {
-            code_window
-                .read_with(cx, |multi_workspace, cx| {
-                    folders_of(multi_workspace.workspace().read(cx), cx)
-                })
-                .log_err()
-        })
-        .unwrap_or_default();
-    open_agents_window(folders, code_window.map(Into::into), cx);
+    let code_window = active_window.filter(|handle| handle.downcast::<MultiWorkspace>().is_some());
+    open_agents_window(Vec::new(), code_window, cx);
 }
 
 /// Goes to the window `offset` places after the active one. macOS has the same shortcut, but it
@@ -712,6 +714,7 @@ pub struct AgentsWindow {
     hidden_sidebar_wants_attention: bool,
     traffic_light_y: Option<Pixels>,
     store: Entity<ThreadStore>,
+    is_window_active: bool,
     /// The sessions with an agent. The store has the others.
     sessions: Vec<AgentSession>,
     active_session: Option<ThreadId>,
@@ -746,6 +749,13 @@ pub struct AgentsWindow {
     is_model_menu_refreshing: Rc<Cell<bool>>,
     probed_model_harnesses: HashSet<Harness>,
     probing_model_harness: Option<Harness>,
+    failed_model_probes: HashMap<Harness, FailedModelProbe>,
+    /// Whether the open list shows what the agent answers, as after the user pressed Retry.
+    is_model_menu_waiting: bool,
+    /// When the sign-in of the harnesses was changed last.
+    sign_ins_changed_at: HashMap<Harness, DateTime<Utc>>,
+    /// What [`harness::installed_version`] says of the installed harnesses.
+    agent_versions: HashMap<Harness, String>,
     checkout_mode: CheckoutMode,
     selected_worktree: Option<PathBuf>,
     prompt_editor: Entity<Editor>,
@@ -773,6 +783,21 @@ pub struct AgentsWindow {
     _restore_folder: Task<()>,
     _worktree_form_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// How the last tries to list the models of an agent went.
+struct FailedModelProbe {
+    error: SharedString,
+    failed_at: std::time::Instant,
+    failures: u32,
+}
+
+impl FailedModelProbe {
+    fn retry_delay(&self) -> Duration {
+        MODELS_RETRY_DELAY
+            .saturating_mul(2u32.saturating_pow(self.failures.saturating_sub(1)))
+            .min(MAX_MODELS_RETRY_DELAY)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -842,6 +867,7 @@ impl AgentsWindow {
                 this.restore_state(window, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                this.is_window_active = window.is_window_active();
                 if window.is_window_active() {
                     this.detect_harnesses(cx);
                     this.visit_watched_session(window, cx);
@@ -890,6 +916,7 @@ impl AgentsWindow {
             hidden_sidebar_wants_attention: false,
             traffic_light_y: None,
             store,
+            is_window_active: window.is_window_active(),
             sessions: Vec::new(),
             active_session: None,
             session_load: None,
@@ -916,6 +943,10 @@ impl AgentsWindow {
             is_model_menu_refreshing: Rc::default(),
             probed_model_harnesses: HashSet::new(),
             probing_model_harness: None,
+            failed_model_probes: HashMap::new(),
+            is_model_menu_waiting: false,
+            sign_ins_changed_at: HashMap::new(),
+            agent_versions: HashMap::new(),
             checkout_mode: CheckoutMode::Local,
             selected_worktree: None,
             prompt_editor,
@@ -964,6 +995,15 @@ impl AgentsWindow {
             return;
         }
         self.state_restored = true;
+        for harness in Harness::ALL {
+            if !self.model_catalogs.contains_key(&harness)
+                && let Some(catalog) = self.store.read(cx).model_catalog(harness)
+            {
+                self.model_catalogs.insert(harness, catalog.models.clone());
+            }
+        }
+        self.refresh_open_model_menu(cx);
+        cx.notify();
         let state = self
             .store
             .read(cx)
@@ -1388,11 +1428,12 @@ impl AgentsWindow {
     /// fetched here: only harnesses with a live session are watched.
     fn detect_harnesses(&mut self, cx: &mut Context<Self>) {
         let search_path = self.services.search_path.clone();
+        let environment = self.services.usage_environment.clone();
         self._detect_harnesses = cx.spawn(async move |this, cx| {
-            let installed = cx
+            let (installed, versions, sign_ins) = cx
                 .background_spawn(async move {
                     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                    Harness::ALL
+                    let installed = Harness::ALL
                         .iter()
                         .map(|harness| {
                             let command = harness.acp_command(|program| {
@@ -1400,13 +1441,28 @@ impl AgentsWindow {
                             });
                             (*harness, command)
                         })
-                        .collect::<Vec<_>>()
+                        .collect::<Vec<_>>();
+                    let versions = installed
+                        .iter()
+                        .filter_map(|(harness, command)| {
+                            Some((*harness, harness::installed_version(command.as_ref()?)))
+                        })
+                        .collect();
+                    let sign_ins = Harness::ALL
+                        .iter()
+                        .filter_map(|harness| {
+                            Some((*harness, sign_in_changed_at(*harness, &environment)?))
+                        })
+                        .collect();
+                    (installed, versions, sign_ins)
                 })
                 .await;
             let resumed = this
                 .update(cx, |this, cx| {
                     let installed_changed = this.installed != installed || !this.harnesses_detected;
                     this.installed = installed;
+                    this.agent_versions = versions;
+                    this.sign_ins_changed_at = sign_ins;
                     this.harnesses_detected = true;
                     let previous_harness = this.selected_harness;
                     if !this.is_installed(this.selected_harness)
@@ -1546,7 +1602,7 @@ impl AgentsWindow {
     }
 
     fn start_model_option(&self, harness: Harness, catalog: Option<&ThreadOption>) -> ThreadOption {
-        let remembered = self.remembered_models.get(&harness);
+        let remembered = self.start_model(harness, catalog);
         let names_its_default = catalog.is_some_and(|catalog| {
             catalog
                 .choices
@@ -1582,6 +1638,7 @@ impl AgentsWindow {
         let current = match remembered {
             Some(remembered) if !remembered.is_empty() => SharedString::clone(remembered),
             _ => catalog
+                .filter(|catalog| lists_model(catalog, &catalog.current))
                 .map(|catalog| catalog.current.clone())
                 .unwrap_or_else(|| DEFAULT_MODEL_VALUE.into()),
         };
@@ -1613,10 +1670,24 @@ impl AgentsWindow {
             return DEFAULT_MODEL_LABEL.into();
         };
         let value = self
-            .remembered_models
-            .get(&harness)
+            .start_model(harness, Some(catalog))
             .unwrap_or(&catalog.current);
+        if !lists_model(catalog, value) {
+            return DEFAULT_MODEL_LABEL.into();
+        }
         model_button_label(&catalog.choices, value).text()
+    }
+
+    /// The model the user picked for `harness`. One the agent does not list any more is kept, as
+    /// it may come back with another account, but the session starts with the agent's own.
+    fn start_model(
+        &self,
+        harness: Harness,
+        catalog: Option<&ThreadOption>,
+    ) -> Option<&SharedString> {
+        self.remembered_models
+            .get(&harness)
+            .filter(|model| catalog.is_none_or(|catalog| lists_model(catalog, model)))
     }
 
     fn is_loading_models(&self, harness: Harness) -> bool {
@@ -1635,7 +1706,9 @@ impl AgentsWindow {
         option: ThreadOption,
         current: SharedString,
         is_loading: bool,
+        problem: Option<SharedString>,
     ) -> Rc<dyn Fn(&mut Window, &mut App) -> Option<Entity<Picker<ModelPickerDelegate>>>> {
+        let weak_this_for_retry = weak_this.clone();
         Rc::new(move |window, cx| {
             let weak_this = weak_this.clone();
             let option = option.clone();
@@ -1645,8 +1718,22 @@ impl AgentsWindow {
                     .update(cx, |this, cx| this.choose_start_model(harness, value, cx))
                     .ok();
             });
-            let delegate =
-                ModelPickerDelegate::picking(&option, current, on_pick).loading(is_loading);
+            let retry_weak_this = weak_this_for_retry.clone();
+            let problem = problem.clone().map(|text| ModelsProblem {
+                text,
+                on_retry: Rc::new(move |cx| {
+                    let weak_this = retry_weak_this.clone();
+                    // Deferred because the list that is clicked is drawn anew.
+                    cx.defer(move |cx| {
+                        weak_this
+                            .update(cx, |this, cx| this.retry_models(harness, cx))
+                            .ok();
+                    });
+                }),
+            });
+            let delegate = ModelPickerDelegate::picking(&option, current, on_pick)
+                .loading(is_loading)
+                .problem(problem);
             Some(cx.new(|cx| {
                 Picker::list(delegate, window, cx)
                     .popover()
@@ -1667,8 +1754,10 @@ impl AgentsWindow {
         let option = self.start_model_option(harness, catalog);
         let current = option.current.clone();
         let is_loading = self.is_loading_models(harness);
-        let builder =
-            Self::start_model_menu_builder(weak_this, harness, option, current, is_loading);
+        let problem = self.models_problem(harness);
+        let builder = Self::start_model_menu_builder(
+            weak_this, harness, option, current, is_loading, problem,
+        );
         self.is_model_menu_refreshing.set(true);
         self.model_menu.refresh_menu(window, cx, builder);
         self.is_model_menu_refreshing.set(false);
@@ -1693,9 +1782,81 @@ impl AgentsWindow {
         self.probed_model_harnesses.remove(&harness);
     }
 
-    fn ensure_model_catalog(&mut self, cx: &mut Context<Self>) {
+    /// Whether the models of `harness` were listed by another version of it or longer ago than
+    /// `max_age`.
+    fn are_models_stale(&self, harness: Harness, max_age: Duration, cx: &App) -> bool {
+        let Some(catalog) = self.store.read(cx).model_catalog(harness) else {
+            return true;
+        };
+        let version = self.agent_versions.get(&harness);
+        let age = Utc::now().signed_duration_since(catalog.fetched_at);
+        version.is_some_and(|version| *version != catalog.agent_version)
+            // A time to come is of a clock that was wrong.
+            || age.to_std().map_or(true, |age| {
+                let sign_in = self.sign_ins_changed_at.get(&harness);
+                let is_changed = sign_in.is_some_and(|sign_in| *sign_in > catalog.fetched_at);
+                age > max_age || is_changed && age > CHANGED_SIGN_IN_MODELS_MAX_AGE
+            })
+    }
+
+    /// Fetches the models of the chosen agent while the start page shows, if they are missing or
+    /// old. What is shown stays until the agent answers.
+    fn keep_models_fresh(&mut self, cx: &mut Context<Self>) {
         let harness = self.selected_harness;
-        if self.model_catalogs.contains_key(&harness) || self.probing_model_harness == Some(harness)
+        let failed_lately = self
+            .failed_model_probes
+            .get(&harness)
+            .is_some_and(|failed| {
+                let now = cx.background_executor().now();
+                now.duration_since(failed.failed_at) < failed.retry_delay()
+            });
+        if self.is_window_active
+            && self.active_session.is_none()
+            && self.state_restored
+            && !self.starting
+            && !failed_lately
+            && !self.model_menu.is_deployed()
+        {
+            self.fetch_models(MODELS_MAX_AGE, cx);
+        }
+    }
+
+    fn ensure_model_catalog(&mut self, cx: &mut Context<Self>) {
+        self.is_model_menu_waiting = false;
+        self.fetch_models(OPENED_MODELS_MAX_AGE, cx);
+    }
+
+    fn retry_models(&mut self, harness: Harness, cx: &mut Context<Self>) {
+        if self.selected_harness != harness {
+            return;
+        }
+        self.failed_model_probes.remove(&harness);
+        self.fetch_models(Duration::ZERO, cx);
+        self.is_model_menu_waiting = true;
+        self.refresh_open_model_menu(cx);
+    }
+
+    /// What the list of models says of the last try to fetch it, if that failed.
+    fn models_problem(&self, harness: Harness) -> Option<SharedString> {
+        let error = &self.failed_model_probes.get(&harness)?.error;
+        let has_models = self.model_catalogs.contains_key(&harness);
+        let name = harness.name();
+        Some(
+            match (thread::sessions::is_auth_error(error), has_models) {
+                (true, false) => format!("Start a session to sign in to {name}"),
+                (true, true) => format!("Not updated: start a session to sign in to {name}"),
+                (false, false) => format!("Could not load the models: {error}"),
+                (false, true) => format!("Not updated: {error}"),
+            }
+            .into(),
+        )
+    }
+
+    fn fetch_models(&mut self, max_age: Duration, cx: &mut Context<Self>) {
+        let harness = self.selected_harness;
+        let has_models = self.model_catalogs.contains_key(&harness);
+        if self.probing_model_harness == Some(harness)
+            || has_models && !self.are_models_stale(harness, max_age, cx)
         {
             return;
         }
@@ -1710,11 +1871,11 @@ impl AgentsWindow {
         let executor = cx.background_executor().clone();
         let is_retry = !self.probed_model_harnesses.insert(harness);
         self.probing_model_harness = Some(harness);
-        if is_retry {
+        if is_retry && !has_models {
             self.refresh_open_model_menu(cx);
         }
         self._probe_models = cx.spawn(async move |this, cx| {
-            let model = thread::probe_model_option(
+            let models = thread::probe_model_option(
                 harness,
                 command,
                 directory,
@@ -1723,22 +1884,66 @@ impl AgentsWindow {
                 &executor,
             )
             .await
-            .log_err()
-            .flatten();
+            .and_then(|models| {
+                models
+                    .filter(|models| !models.choices.is_empty())
+                    .context("the agent lists no models")
+            });
             this.update(cx, |this, cx| {
                 if this.probing_model_harness == Some(harness) {
                     this.probing_model_harness = None;
                 }
-                if let Some(model) = model {
-                    this.model_catalogs.insert(harness, model);
-                    this.remember_model_label(harness, cx);
+                // A list the user looks at stays as it is until it is opened again.
+                let shows_models = this.model_catalogs.contains_key(&harness);
+                match models {
+                    Ok(models) => {
+                        this.failed_model_probes.remove(&harness);
+                        this.keep_models(harness, models, cx);
+                    }
+                    Err(error) => {
+                        log::warn!("{} did not list its models: {error:#}", harness.name());
+                        let failures = this
+                            .failed_model_probes
+                            .get(&harness)
+                            .map_or(0, |failed| failed.failures);
+                        this.failed_model_probes.insert(
+                            harness,
+                            FailedModelProbe {
+                                error: format!("{error:#}").into(),
+                                failed_at: cx.background_executor().now(),
+                                failures: failures.saturating_add(1),
+                            },
+                        );
+                        cx.notify();
+                    }
                 }
-                this.refresh_open_model_menu(cx);
-                cx.notify();
+                if !shows_models || std::mem::take(&mut this.is_model_menu_waiting) {
+                    this.refresh_open_model_menu(cx);
+                    cx.notify();
+                }
             })
             .ok();
         });
         cx.notify();
+    }
+
+    fn keep_models(&mut self, harness: Harness, models: ThreadOption, cx: &mut Context<Self>) {
+        let catalog = ModelCatalog {
+            models: models.clone(),
+            agent_version: self
+                .agent_versions
+                .get(&harness)
+                .cloned()
+                .unwrap_or_default(),
+            fetched_at: Utc::now(),
+        };
+        self.store
+            .update(cx, |store, _| store.save_model_catalog(harness, catalog));
+        if self.model_catalogs.get(&harness) != Some(&models) {
+            self.model_catalogs.insert(harness, models);
+            self.remember_model_label(harness, cx);
+            cx.notify();
+        }
     }
 
     /// Remembers the model when the user picks another one inside a session.
@@ -1757,10 +1962,11 @@ impl AgentsWindow {
             Some(std::mem::replace(&mut session.model, model.clone()))
         };
         if let Some(option) = option.as_ref()
-            && self.model_catalogs.get(&harness) != Some(option)
+            && !option.choices.is_empty()
+            && (self.model_catalogs.get(&harness) != Some(option)
+                || self.are_models_stale(harness, OPENED_MODELS_MAX_AGE, cx))
         {
-            self.model_catalogs.insert(harness, option.clone());
-            self.remember_model_label(harness, cx);
+            self.keep_models(harness, option.clone(), cx);
         }
         let Some(previous) = previous else {
             return;
@@ -3717,6 +3923,7 @@ impl AgentsWindow {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
+        self.keep_models_fresh(cx);
         for session in &self.sessions {
             if thread_view::needs_ticks(session.thread.read(cx)) {
                 session.view.update(cx, |view, cx| view.tick(cx));
@@ -4106,6 +4313,7 @@ impl AgentsWindow {
             option,
             current,
             self.is_loading_models(harness),
+            self.models_problem(harness),
         );
         let open_weak_this = weak_this;
         let is_refreshing = self.is_model_menu_refreshing.clone();
@@ -4969,6 +5177,38 @@ fn unanswered_prompt(entries: &[thread::ThreadEntry]) -> Option<String> {
 fn worktree_label(worktree: &WorktreeEntry) -> SharedString {
     let branch = worktree.branch.as_deref().unwrap_or("detached");
     format!("{branch} — {}", worktree.path.display()).into()
+}
+
+/// When the user last signed in to `harness` or out of it, if a file tells that.
+fn sign_in_changed_at(harness: Harness, environment: &UsageEnvironment) -> Option<DateTime<Utc>> {
+    let files = match harness {
+        Harness::Codex => {
+            let home = environment.codex_home.clone();
+            vec![
+                home.unwrap_or_else(|| environment.home.join(".codex"))
+                    .join("auth.json"),
+            ]
+        }
+        Harness::Omp => {
+            let agent = environment.home.join(".omp/agent");
+            vec![agent.join("agent.db"), agent.join("agent.db-wal")]
+        }
+        // Their own sessions tell of another account: Claude Code keeps its sign-in in the
+        // Keychain, and Kiro in a database that changes all the time.
+        Harness::ClaudeCode | Harness::KiroCli => Vec::new(),
+    };
+    files
+        .iter()
+        .filter_map(|file| file.metadata().ok()?.modified().ok())
+        .max()
+        .map(DateTime::<Utc>::from)
+}
+
+fn lists_model(models: &ThreadOption, model: &str) -> bool {
+    models
+        .choices
+        .iter()
+        .any(|choice| choice.value == model || choice.name == model)
 }
 
 fn folder_name(path: &Path) -> SharedString {

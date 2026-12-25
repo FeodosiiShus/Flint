@@ -339,3 +339,53 @@ async fn an_end_that_cannot_be_read_is_left_out(cx: &mut TestAppContext) {
         assert_eq!(after.await, None, "{query}");
     }
 }
+
+#[gpui::test]
+async fn models_come_back_and_broken_ones_are_left_out(cx: &mut TestAppContext) {
+    let catalog = ModelCatalog {
+        models: ThreadOption {
+            id: "model".into(),
+            name: "Model".into(),
+            category: crate::thread::OptionCategory::Model,
+            current: "opus".into(),
+            choices: vec![crate::thread::OptionChoice {
+                value: "opus".into(),
+                name: "Opus".into(),
+                description: None,
+                group: Some("anthropic".into()),
+            }],
+            source: crate::thread::OptionSource::ConfigOption,
+        },
+        agent_version: "/bin/claude@1".to_string(),
+        fetched_at: Utc::now(),
+    };
+    let store = open(cx);
+    store.update(cx, |store, cx| {
+        for harness in Harness::ALL {
+            store.save_model_catalog(harness, catalog.clone());
+        }
+        store.save(thread("a"), cx);
+    });
+    flush(cx);
+    let database = cx.update(|cx| ThreadDatabase::global(cx));
+    futures::executor::block_on(database.write(|connection| {
+        for query in [
+            "UPDATE agents_window_models SET models = '{' WHERE harness = 'omp'",
+            "UPDATE agents_window_models SET fetched_at = 'soon' WHERE harness = 'codex'",
+            "UPDATE agents_window_models SET format = 0 WHERE harness = 'kiro-cli'",
+        ] {
+            connection
+                .exec(query)
+                .and_then(|mut update| update())
+                .expect("the row is changed");
+        }
+    }));
+    let store = restart(cx);
+    store.read_with(cx, |store, _| {
+        assert_eq!(store.model_catalog(Harness::ClaudeCode), Some(&catalog));
+        for harness in [Harness::Omp, Harness::Codex, Harness::KiroCli] {
+            assert_eq!(store.model_catalog(harness), None, "{harness:?}");
+        }
+        assert_eq!(store.entries().count(), 1, "the sessions are still listed");
+    });
+}

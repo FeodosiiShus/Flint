@@ -123,6 +123,39 @@ pub fn find_program(program: &str, search_path: Option<OsString>, cwd: &Path) ->
     which::which_in(program, search_path, cwd).ok()
 }
 
+/// Tells the installed `command` from the versions before it without running it. Package managers
+/// set the time a file was modified to the same date in every version, so it is told by when the
+/// file changed on this disk.
+pub fn installed_version(command: &AgentCommand) -> String {
+    let programs = std::iter::once(command.program.as_path())
+        .chain(
+            command
+                .environment
+                .iter()
+                .map(|(_, value)| Path::new(value)),
+        )
+        .filter(|program| program.is_absolute());
+    let mut version = String::new();
+    for program in programs {
+        let Ok(program) = program.canonicalize() else {
+            continue;
+        };
+        version.push_str(&program.to_string_lossy());
+        #[cfg(unix)]
+        if let Ok(metadata) = program.metadata() {
+            use std::os::unix::fs::MetadataExt as _;
+            version.push_str(&format!(
+                "@{}.{}+{}",
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+                metadata.size()
+            ));
+        }
+        version.push('\n');
+    }
+    version
+}
+
 pub fn session_title(prompt: Option<&str>) -> SharedString {
     const MAX_TITLE_CHARS: usize = 200;
     let Some(prompt) =

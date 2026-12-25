@@ -793,7 +793,7 @@ impl ContextUsage {
 }
 
 /// One choice the agent lets the user make, such as its model or mode.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ThreadOption {
     pub id: SharedString,
     pub name: SharedString,
@@ -804,7 +804,7 @@ pub struct ThreadOption {
 }
 
 /// How the agent is told about a new value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum OptionSource {
     /// `session/set_config_option`.
     ConfigOption,
@@ -814,7 +814,7 @@ pub enum OptionSource {
     LegacyModel,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OptionChoice {
     pub value: SharedString,
     pub name: SharedString,
@@ -823,7 +823,7 @@ pub struct OptionChoice {
     pub group: Option<SharedString>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum OptionCategory {
     Model,
     Mode,

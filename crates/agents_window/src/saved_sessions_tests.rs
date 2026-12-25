@@ -2576,3 +2576,206 @@ async fn the_folder_of_a_closed_session_is_filled_in(cx: &mut TestAppContext) {
     );
     assert_eq!(chosen_folder(&window), Some(PathBuf::from("/code/app")));
 }
+
+/// Makes the stored models of Claude Code look `age` old.
+fn age_models(window: &mut TestWindow, age: Duration) {
+    window.view.update(&mut window.cx, |this, cx| {
+        this.store.update(cx, |store, _| {
+            let mut catalog = store
+                .model_catalog(Harness::ClaudeCode)
+                .cloned()
+                .expect("the models are stored");
+            catalog.fetched_at = chrono::Utc::now() - age;
+            store.save_model_catalog(Harness::ClaudeCode, catalog);
+        });
+    });
+}
+
+fn wait(window: &mut TestWindow, time: Duration) {
+    window.cx.executor().advance_clock(time);
+    window.cx.run_until_parked();
+    window.draw();
+}
+
+/// A window that starts Claude Code, whose stored models are `default` and `opus`, and whose
+/// agent is now `launcher`.
+async fn window_with_stored_models(
+    launcher: Arc<FakeLauncher>,
+    cx: &mut TestAppContext,
+) -> TestWindow {
+    let app_state = app(cx).await;
+    let first = agent_with_models(Harness::ClaudeCode, &["default", "opus"]);
+    let mut window = open(app_state, first, cx);
+    window.click("harness-pill-claude");
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    window.click("model-choice-opus");
+    let mut window = restart(window, launcher);
+    window.cx.update(|window, _| window.activate_window());
+    window.click("harness-pill-claude");
+    window
+}
+
+fn start_label(window: &TestWindow) -> String {
+    window.view.read_with(&window.cx, |this, _| {
+        let harness = this.selected_harness;
+        this.start_model_label(harness, this.model_catalogs.get(&harness))
+            .to_string()
+    })
+}
+
+#[gpui::test]
+async fn old_models_are_fetched_without_touching_the_open_list(cx: &mut TestAppContext) {
+    let launcher = agent_with_models(Harness::ClaudeCode, &["default", "sonnet"]);
+    let mut window = window_with_stored_models(launcher.clone(), cx).await;
+    assert_eq!(start_label(&window), "Model opus");
+    wait(&mut window, crate::CLOCK_TICK * 3);
+    assert_eq!(launch_count(&launcher), 0, "they were listed just now");
+
+    age_models(&mut window, crate::OPENED_MODELS_MAX_AGE * 2);
+    wait(&mut window, crate::CLOCK_TICK * 3);
+    assert_eq!(launch_count(&launcher), 0, "nobody looks at them");
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    assert_eq!(launch_count(&launcher), 1);
+    assert_eq!(
+        listed_models(&mut window),
+        ["default", "opus"],
+        "the open list stays as it is"
+    );
+    window
+        .view
+        .update(&mut window.cx, |this, cx| this.model_menu.hide(cx));
+    window.draw();
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    assert_eq!(listed_models(&mut window), ["default", "sonnet"]);
+    assert_eq!(launch_count(&launcher), 1);
+    assert_eq!(
+        start_label(&window),
+        "Model default",
+        "the chosen model is gone"
+    );
+}
+
+#[gpui::test]
+async fn old_models_are_fetched_while_the_start_page_shows(cx: &mut TestAppContext) {
+    let launcher = agent_with_models(Harness::ClaudeCode, &["default", "opus", "sonnet"]);
+    let mut window = window_with_stored_models(launcher.clone(), cx).await;
+    age_models(&mut window, crate::MODELS_MAX_AGE * 2);
+    wait(&mut window, crate::CLOCK_TICK);
+    assert_eq!(launch_count(&launcher), 1);
+    wait(&mut window, crate::CLOCK_TICK * 5);
+    assert_eq!(launch_count(&launcher), 1);
+    assert_eq!(start_label(&window), "Model opus", "the choice is kept");
+
+    // Another version of the program is installed.
+    window.view.update(&mut window.cx, |this, _| {
+        this.agent_versions
+            .insert(Harness::ClaudeCode, "2".to_string());
+    });
+    wait(&mut window, crate::CLOCK_TICK);
+    assert_eq!(launch_count(&launcher), 2);
+    wait(&mut window, crate::CLOCK_TICK);
+    assert_eq!(launch_count(&launcher), 2);
+}
+
+#[gpui::test]
+async fn an_agent_that_does_not_list_its_models_keeps_the_old_ones(cx: &mut TestAppContext) {
+    let launcher = agent(Harness::ClaudeCode, |message, agent| {
+        let fails = method(message) == Some("session/new");
+        if fails {
+            agent.fail(&message["id"], "Authentication required");
+        }
+        fails
+    });
+    let mut window = window_with_stored_models(launcher.clone(), cx).await;
+    age_models(&mut window, crate::MODELS_MAX_AGE * 2);
+    wait(&mut window, crate::CLOCK_TICK);
+    wait(&mut window, crate::CLOCK_TICK * 5);
+    assert_eq!(launch_count(&launcher), 1, "it is left alone for a while");
+    assert_eq!(start_label(&window), "Model opus");
+    wait(&mut window, crate::MODELS_RETRY_DELAY);
+    assert_eq!(launch_count(&launcher), 2);
+
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    assert_eq!(launch_count(&launcher), 3, "opening the list tries again");
+    assert_eq!(listed_models(&mut window), ["default", "opus"]);
+    window.expect_bounds("model-picker-problem");
+    window.click("model-picker-retry");
+    let_menu_open(&mut window);
+    assert_eq!(launch_count(&launcher), 4);
+    assert_eq!(listed_models(&mut window), ["default", "opus"]);
+    window.expect_bounds("model-picker-problem");
+}
+
+#[gpui::test]
+async fn the_list_says_why_there_are_no_models(cx: &mut TestAppContext) {
+    let is_signed_in = Arc::new(Mutex::new(false));
+    let launcher = agent(Harness::ClaudeCode, {
+        let is_signed_in = is_signed_in.clone();
+        move |message, agent| {
+            let fails = method(message) == Some("session/new") && !*is_signed_in.lock();
+            if fails {
+                agent.fail(&message["id"], "Authentication required");
+            }
+            fails
+        }
+    });
+    let app_state = app(cx).await;
+    let mut window = open(app_state, launcher, cx);
+    window.click("harness-pill-claude");
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    window.expect_bounds("model-picker-problem");
+    window.view.read_with(&window.cx, |this, _| {
+        assert_eq!(
+            this.models_problem(Harness::ClaudeCode).as_deref(),
+            Some("Start a session to sign in to Claude Code")
+        );
+    });
+
+    *is_signed_in.lock() = true;
+    window.click("model-picker-retry");
+    let_menu_open(&mut window);
+    assert_eq!(window.bounds("model-picker-problem"), None);
+    assert!(listed_models(&mut window).len() > 1);
+}
+
+#[gpui::test]
+async fn a_new_sign_in_makes_the_models_old(cx: &mut TestAppContext) {
+    let launcher = agent_with_models(Harness::ClaudeCode, &["default", "sonnet"]);
+    let mut window = window_with_stored_models(launcher.clone(), cx).await;
+    age_models(&mut window, crate::CHANGED_SIGN_IN_MODELS_MAX_AGE * 2);
+    wait(&mut window, crate::CLOCK_TICK);
+    assert_eq!(launch_count(&launcher), 0);
+    window.view.update(&mut window.cx, |this, _| {
+        this.sign_ins_changed_at
+            .insert(Harness::ClaudeCode, chrono::Utc::now());
+    });
+    wait(&mut window, crate::CLOCK_TICK);
+    assert_eq!(launch_count(&launcher), 1);
+}
+
+#[test]
+fn the_sign_in_of_codex_and_omp_is_told_from_their_files() {
+    let home = tempfile::tempdir().expect("a home folder");
+    let environment = crate::usage::UsageEnvironment {
+        home: home.path().to_path_buf(),
+        claude_config_dir: None,
+        codex_home: None,
+        data_home: None,
+        use_keychain: false,
+    };
+    for (harness, file) in [
+        (Harness::Codex, ".codex/auth.json"),
+        (Harness::Omp, ".omp/agent/agent.db"),
+    ] {
+        assert_eq!(crate::sign_in_changed_at(harness, &environment), None);
+        let file = home.path().join(file);
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("the folder is made");
+        std::fs::write(&file, "").expect("the file is written");
+        assert!(crate::sign_in_changed_at(harness, &environment).is_some());
+    }
+}
