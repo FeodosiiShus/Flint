@@ -1001,6 +1001,11 @@ pub enum AutoIndentExclusion {
     FollowingLine,
 }
 
+/// How long an open file has to stay empty before the editor shows it as empty. A command like
+/// `format > file` empties the file first and writes to it later. Showing that would lose the
+/// cursor, the scroll position and the folds.
+const EMPTY_FILE_DELAY: Duration = Duration::from_secs(1);
+
 struct CurrentText {
     rope: Rope,
     encoding: &'static Encoding,
@@ -1811,11 +1816,20 @@ impl Buffer {
                     ))
                 })
             };
-            let Some((new_mtime, load_bytes_task, current_text)) = load(cx)? else {
+            let Some((mut new_mtime, load_bytes_task, mut current_text)) = load(cx)? else {
                 return Ok(());
             };
 
-            let bytes = load_bytes_task.await?;
+            let mut bytes = load_bytes_task.await?;
+            if bytes.is_empty() && !current.is_empty() {
+                cx.background_executor().timer(EMPTY_FILE_DELAY).await;
+                let Some((mtime, load_bytes_task, text)) = load(cx)? else {
+                    return Ok(());
+                };
+                bytes = load_bytes_task.await?;
+                new_mtime = mtime;
+                current_text = text;
+            }
             let (decoded, digest) = cx
                 .background_spawn(futures::future::lazy(move |_| {
                     let digest = ContentDigest::of_bytes(&bytes);
