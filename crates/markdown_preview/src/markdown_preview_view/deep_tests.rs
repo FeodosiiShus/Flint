@@ -903,7 +903,7 @@ fn open_preview_url_without_workspace_opens_tel_url(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn open_preview_url_without_workspace_opens_decoded_path(cx: &mut TestAppContext) {
+fn open_preview_url_without_workspace_keeps_the_path_encoded(cx: &mut TestAppContext) {
     struct TestWindow;
     impl Render for TestWindow {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {

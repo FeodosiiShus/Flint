@@ -34,4 +34,5 @@ fs.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 language.workspace = true
 serde_json.workspace = true
+theme.workspace = true
 workspace = { workspace = true, features = ["test-support"] }

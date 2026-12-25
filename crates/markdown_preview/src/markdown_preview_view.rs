@@ -438,6 +438,9 @@ impl MarkdownPreview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> MarkdownElement {
+        #[cfg(test)]
+        tests::LAID_OUT_DOCUMENTS.with(|count| count.set(count.get() + 1));
+
         let workspace_directory = self.project.as_ref().and_then(|project| {
             project
                 .read(cx)
@@ -1069,10 +1072,11 @@ impl Render for MarkdownPreview {
 mod tests {
     use super::*;
     use buffer_diff::BufferDiff;
-    use fs::FakeFs;
-    use gpui::{TestAppContext, WindowHandle};
+    use fs::{FakeFs, Fs as _};
+    use gpui::{TestAppContext, UpdateGlobal as _, WindowHandle};
     use language::{Buffer, DiskState, Point};
     use serde_json::json;
+    use std::cell::Cell;
     use util::path;
     use util::rel_path::rel_path;
     use util::test::TempTree;
@@ -1718,6 +1722,429 @@ mod tests {
             guide_preview.read_with(cx, |preview, _| preview.scroll_handle.offset().y) < px(0.),
             "the linked file's preview should scroll down to the heading named by the fragment"
         );
+    }
+
+    thread_local! {
+        pub(super) static LAID_OUT_DOCUMENTS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn long_document() -> String {
+        (0..200)
+            .map(|index| format!("Paragraph {index}\n\n"))
+            .collect()
+    }
+
+    #[gpui::test]
+    async fn web_links_open_exactly_as_they_are_written(cx: &mut TestAppContext) {
+        let previews = capture_previews(cx);
+        let (project, _, multi_workspace) =
+            markdown_workspace(cx, json!({ "note.md": "# Note\n" })).await;
+        open_project_editor(cx, &project, &multi_workspace, "note.md").await;
+        let preview = single_preview(&previews).downgrade();
+        let cx = &mut gpui::VisualTestContext::from_window(multi_workspace.into(), cx);
+
+        for url in [
+            "https://example.com/search?q=salt%26pepper&page=2",
+            "https://example.com/issues?q=is%3Aopen%20label%3A%22good%20first%22",
+            "https://example.com/a%2Fb/100%25#c%23",
+            "mailto:someone@example.com?subject=salt%26pepper",
+        ] {
+            cx.update(|window, cx| handle_url_click(url.into(), &preview, window, cx));
+            cx.run_until_parked();
+            assert_eq!(cx.opened_url().as_deref(), Some(url));
+        }
+    }
+
+    #[gpui::test]
+    async fn percent_encoded_anchors_scroll_to_their_heading(cx: &mut TestAppContext) {
+        let previews = capture_previews(cx);
+        let anchor = "#%D1%86%D0%B5%D0%BB%D1%8C-%D1%80%D0%B0%D0%B1%D0%BE%D1%82%D1%8B";
+        let (project, workspace, multi_workspace) = markdown_workspace(
+            cx,
+            json!({
+                "index.md": format!("[Цель]({anchor})\n\n{}## Цель работы\n", long_document()),
+                "мой гайд.md": format!("# Гайд\n\n{}## Цель работы\n", long_document()),
+            }),
+        )
+        .await;
+        open_project_editor(cx, &project, &multi_workspace, "index.md").await;
+        let index_preview = single_preview(&previews);
+        let cx = &mut gpui::VisualTestContext::from_window(multi_workspace.into(), cx);
+        let scroll_top = |preview: &Entity<MarkdownPreview>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            preview.read_with(cx, |preview, _| preview.scroll_handle.offset().y)
+        };
+        // The headings are thousands of pixels down.
+        let far_down = px(-1000.);
+        assert!(scroll_top(&index_preview, cx) > px(-100.));
+
+        cx.update(|window, cx| {
+            handle_url_click(anchor.into(), &index_preview.downgrade(), window, cx)
+        });
+        cx.run_until_parked();
+        assert!(
+            scroll_top(&index_preview, cx) < far_down,
+            "a link inside the document scrolls to its heading"
+        );
+
+        cx.update(|window, cx| {
+            handle_url_click(
+                format!("%D0%BC%D0%BE%D0%B9%20%D0%B3%D0%B0%D0%B9%D0%B4.md{anchor}").into(),
+                &index_preview.downgrade(),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let guide_preview = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .and_then(|editor| cx.update(|_, cx| attached_markdown_preview(&editor, cx)))
+            .expect("the linked file is open with a preview");
+        assert_ne!(guide_preview, index_preview);
+        assert!(
+            scroll_top(&guide_preview, cx) < far_down,
+            "a link to another document scrolls to its heading"
+        );
+    }
+
+    #[gpui::test]
+    async fn images_follow_their_file_on_disk(cx: &mut TestAppContext) {
+        // Images are read from the real file system, the project from the fake one.
+        let tree = TempTree::new(json!({ "pictures": { "photo.svg": "" } }));
+        let root = tree.path().canonicalize().unwrap();
+        let image_path = root.join("pictures/photo.svg");
+        let square = |size: usize| {
+            format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{size}\" height=\"{size}\">\
+                 <rect width=\"{size}\" height=\"{size}\" fill=\"red\"/></svg>"
+            )
+        };
+
+        std::fs::write(&image_path, square(20)).unwrap();
+        let app_state = init_test(cx);
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree(
+            &root,
+            json!({
+                "note.md": "![](pictures/photo.svg)\n",
+                "pictures": { "photo.svg": square(20) }
+            }),
+        )
+        .await;
+        let project = Project::test(fs.clone(), [root.as_path()], cx).await;
+        register_markdown_language(&project, cx);
+        let multi_workspace =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        open_project_editor(cx, &project, &multi_workspace, "note.md").await;
+        let cx = &mut gpui::VisualTestContext::from_window(multi_workspace.into(), cx);
+
+        // The view is never refreshed here: it has to notice the changes itself.
+        let image_width = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.debug_bounds("markdown_image_0")
+                .map(|bounds| f32::from(bounds.size.width).round())
+        };
+        let write_image = async |contents: String| {
+            std::fs::write(&image_path, &contents).unwrap();
+            fs.insert_file(&image_path, contents.into_bytes()).await;
+        };
+        let small = image_width(cx).expect("the image is shown");
+
+        write_image(square(120)).await;
+        assert_eq!(
+            image_width(cx),
+            Some(small + 100.),
+            "the new version of the image is shown"
+        );
+
+        write_image("<svg".into()).await;
+        assert_ne!(image_width(cx), Some(small + 100.));
+        write_image(square(20)).await;
+        assert_eq!(
+            image_width(cx),
+            Some(small),
+            "an image that could not be loaded is loaded again once it is repaired"
+        );
+
+        std::fs::remove_file(&image_path).unwrap();
+        fs.remove_file(&image_path, Default::default())
+            .await
+            .unwrap();
+        assert_eq!(image_width(cx), None);
+        write_image(square(120)).await;
+        assert_eq!(
+            image_width(cx),
+            Some(small + 100.),
+            "an image that comes back is shown"
+        );
+    }
+
+    #[gpui::test]
+    async fn animated_images_play_beside_the_editor(cx: &mut TestAppContext) {
+        // Two frames of one pixel, 100 ms each.
+        const GIF: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\0\xff\
+            \x21\xf9\x04\0\x0a\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\
+            \x21\xf9\x04\0\x0a\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x4c\x01\0\x3b";
+        let tree = TempTree::new(json!({ "moving.gif": "" }));
+        let root = tree.path().canonicalize().unwrap();
+        std::fs::write(root.join("moving.gif"), GIF).unwrap();
+        let app_state = init_test(cx);
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree(
+            &root,
+            json!({ "note.md": "![](moving.gif)\n", "moving.gif": "" }),
+        )
+        .await;
+        let project = Project::test(fs, [root.as_path()], cx).await;
+        register_markdown_language(&project, cx);
+        let multi_workspace =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let editor = open_project_editor(cx, &project, &multi_workspace, "note.md").await;
+        let cx = &mut gpui::VisualTestContext::from_window(multi_workspace.into(), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            window.activate_window();
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+
+        for _ in 0..3 {
+            for _ in 0..10 {
+                cx.dispatch_action(editor::actions::MoveRight);
+                cx.run_until_parked();
+            }
+            let before = LAID_OUT_DOCUMENTS.with(Cell::get);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            assert!(
+                LAID_OUT_DOCUMENTS.with(Cell::get) > before,
+                "every frame of the display asks for the next picture"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn redrawing_the_editor_does_not_lay_out_the_preview_again(cx: &mut TestAppContext) {
+        let previews = capture_previews(cx);
+        let (project, _, multi_workspace) =
+            markdown_workspace(cx, json!({ "note.md": "# Note\n\nBody\n" })).await;
+        let editor = open_project_editor(cx, &project, &multi_workspace, "note.md").await;
+        let preview = single_preview(&previews);
+        let cx = &mut gpui::VisualTestContext::from_window(multi_workspace.into(), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            assert_eq!(
+                editor.preview_layout(),
+                Some(PreviewLayout::EditorAndPreview)
+            );
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+
+        let laid_out = || LAID_OUT_DOCUMENTS.with(Cell::get);
+        let before = laid_out();
+        assert!(before > 0, "the preview is on screen");
+        for _ in 0..5 {
+            cx.dispatch_action(editor::actions::MoveRight);
+            cx.run_until_parked();
+        }
+        editor.update_in(cx, |editor, window, cx| {
+            let snapshot = editor.snapshot(window, cx);
+            assert_eq!(
+                editor.selections.newest::<Point>(&snapshot).head(),
+                Point::new(0, 5)
+            );
+        });
+        assert_eq!(
+            laid_out() - before,
+            0,
+            "moving the cursor changes nothing in the preview"
+        );
+
+        cx.simulate_input("s");
+        cx.executor().advance_clock(REPARSE_DEBOUNCE);
+        cx.run_until_parked();
+        assert_eq!(preview_source(cx, &preview), "# Notse\n\nBody\n");
+        assert!(laid_out() > before, "an edit is drawn in the preview");
+
+        let before = laid_out();
+        preview.update(cx, |preview, cx| {
+            preview.scroll_handle.set_offset(point(px(0.), px(-1.)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(laid_out() > before, "the preview still redraws itself");
+    }
+
+    #[gpui::test]
+    async fn the_preview_beside_the_editor_answers_to_input(cx: &mut TestAppContext) {
+        let previews = capture_previews(cx);
+        let note = format!("Plain text\n\n{}", long_document());
+        let (project, _, multi_workspace) = markdown_workspace(cx, json!({ "note.md": "" })).await;
+        let editor = open_project_editor(cx, &project, &multi_workspace, "note.md").await;
+        let preview = single_preview(&previews);
+        let cx = &mut gpui::VisualTestContext::from_window(multi_workspace.into(), cx);
+        cx.run_until_parked();
+
+        let show = |text: &str, cx: &mut gpui::VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx);
+                editor.set_text(text, window, cx);
+                editor.move_to_beginning(&Default::default(), window, cx);
+            });
+            cx.executor().advance_clock(REPARSE_DEBOUNCE);
+            cx.run_until_parked();
+            // The preview has to answer after many frames that reused it.
+            let before = LAID_OUT_DOCUMENTS.with(Cell::get);
+            for _ in 0..10 {
+                cx.dispatch_action(editor::actions::MoveRight);
+                cx.run_until_parked();
+            }
+            assert_eq!(LAID_OUT_DOCUMENTS.with(Cell::get), before);
+        };
+        let viewport = |cx: &mut gpui::VisualTestContext| {
+            preview.read_with(cx, |preview, _| preview.scroll_handle.bounds())
+        };
+        let first_line = |cx: &mut gpui::VisualTestContext| {
+            let scrolled = preview.read_with(cx, |preview, _| preview.scroll_handle.offset());
+            viewport(cx).origin + scrolled + point(px(20.), px(28.))
+        };
+        let laid_out = || LAID_OUT_DOCUMENTS.with(Cell::get);
+
+        show(&note, cx);
+        let start = first_line(cx);
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(
+            start + point(px(300.), px(0.)),
+            gpui::MouseButton::Left,
+            Default::default(),
+        );
+        cx.simulate_mouse_up(
+            start + point(px(300.), px(0.)),
+            gpui::MouseButton::Left,
+            Default::default(),
+        );
+        cx.dispatch_action(markdown::Copy);
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("the selected text is copied");
+        assert!(copied.ends_with("text"), "copied {copied:?}");
+
+        let before = laid_out();
+        let start = first_line(cx);
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: start,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-100.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(first_line(cx).y - start.y, px(-100.));
+        assert!(laid_out() > before, "scrolling is drawn");
+
+        let before = laid_out();
+        cx.update(|_, cx| theme_settings::adjust_markdown_preview_font_size(cx, |s| s + px(4.)));
+        cx.run_until_parked();
+        assert!(laid_out() > before, "another font size is drawn");
+        cx.update(|_, cx| theme_settings::reset_markdown_preview_font_size(cx));
+
+        let before = laid_out();
+        cx.update(|_, cx| {
+            let mut other_theme = theme::Theme::clone(cx.theme());
+            other_theme.name = "Other".into();
+            theme::ThemeRegistry::global(cx).insert_themes([other_theme]);
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.theme = Some(settings::ThemeSelection::Static(
+                        settings::ThemeName("Other".into()),
+                    ));
+                });
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| cx.theme().name.clone()), "Other");
+        assert!(laid_out() > before, "another theme is drawn");
+
+        let before = laid_out();
+        cx.simulate_scale_factor_change(1.);
+        cx.run_until_parked();
+        assert!(laid_out() > before, "another scale of the display is drawn");
+
+        let (before, old_width) = (laid_out(), viewport(cx).size.width);
+        cx.simulate_resize(gpui::size(px(1200.), px(700.)));
+        cx.run_until_parked();
+        assert_ne!(viewport(cx).size.width, old_width);
+        assert!(laid_out() > before, "another width is drawn");
+
+        show("[link](https://example.com)\n", cx);
+        let link = first_line(cx);
+        cx.simulate_mouse_move(link, None, Default::default());
+        cx.run_until_parked();
+        let before = laid_out();
+        assert_eq!(
+            preview.read_with(cx, |preview, _| preview.hovered_url.clone()),
+            Some("https://example.com".into())
+        );
+        cx.simulate_mouse_move(point(px(1.), px(1.)), None, Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            preview.read_with(cx, |preview, _| preview.hovered_url.clone()),
+            None
+        );
+        assert!(laid_out() > before, "the address of the link disappears");
+
+        show("```\nlet code;\n```\n", cx);
+        let bounds = viewport(cx);
+        let copy_button = bounds.top_right() + point(px(-30.), px(30.));
+        cx.simulate_mouse_move(copy_button, None, Default::default());
+        cx.run_until_parked();
+        cx.simulate_click(copy_button, Default::default());
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("let code;\n".into())
+        );
+
+        show("- [ ] task\n", cx);
+        let checkbox = first_line(cx) + point(px(14.), px(0.));
+        cx.simulate_click(checkbox, Default::default());
+        cx.executor().advance_clock(REPARSE_DEBOUNCE);
+        cx.run_until_parked();
+        assert_eq!(
+            editor.read_with(cx, |editor, cx| editor.text(cx)),
+            "- [x] task\n"
+        );
+        assert_eq!(preview_source(cx, &preview), "- [x] task\n");
+    }
+
+    #[gpui::test]
+    async fn edits_do_not_throw_away_a_running_parse(cx: &mut TestAppContext) {
+        let previews = capture_previews(cx);
+        let (project, _, multi_workspace) =
+            markdown_workspace(cx, json!({ "note.md": "# Note\n" })).await;
+        let editor = open_project_editor(cx, &project, &multi_workspace, "note.md").await;
+        let preview = single_preview(&previews);
+        let edit_and_refresh = |text: &str, cx: &mut TestAppContext| {
+            editor.update(cx, |editor, cx| {
+                editor.edit([(MultiBufferOffset(0)..MultiBufferOffset(0), text)], cx);
+            });
+            preview.update(cx, |preview, cx| preview.refresh_markdown(false, cx));
+        };
+
+        // Parsing a large document takes longer than the pause between two keys.
+        edit_and_refresh("a", cx);
+        edit_and_refresh("b", cx);
+        edit_and_refresh("c", cx);
+        assert_eq!(
+            preview_source(cx, &preview),
+            "a# Note\n",
+            "the parse that runs is finished before the next one starts"
+        );
+
+        cx.run_until_parked();
+        assert_eq!(preview_source(cx, &preview), "cba# Note\n");
+        preview.read_with(cx, |preview, cx| {
+            let markdown = preview.markdown.read(cx);
+            assert_eq!(markdown.parsed_markdown().source(), markdown.source());
+        });
     }
 
     fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
