@@ -71,9 +71,9 @@ use thread::{
     transcript_tail::TranscriptTail,
 };
 use thread_store::{ThreadId, ThreadMetadata, ThreadStore, WindowState};
-use thread_view::ThreadView;
 use thread_view::composer::ComposerDraft;
 use thread_view::model_picker::{ModelPickerDelegate, OnPick, model_button_label};
+use thread_view::{KnownCounts, ThreadView};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
 use worktree::{CheckoutChoice, FolderWorktreeFormBackend, WorktreeEntry};
 
@@ -447,13 +447,20 @@ fn is_alive(status: &ThreadStatus) -> bool {
     !matches!(status, ThreadStatus::Failed(_) | ThreadStatus::Closed(_))
 }
 
-fn changed_lines(thread: &AgentThread) -> (usize, usize) {
-    thread
-        .changed_diffs()
-        .iter()
-        .fold((0, 0), |(added, removed), diff| {
-            (added + diff.added, removed + diff.removed)
-        })
+/// The lines added and removed in the session, `None` until every change has been compared.
+fn changed_lines(thread: &AgentThread) -> Option<(usize, usize)> {
+    let mut sum = (0, 0);
+    for diff in thread.changed_diffs() {
+        match KnownCounts::of(diff) {
+            KnownCounts::Lines(added, removed) => {
+                sum.0 += added;
+                sum.1 += removed;
+            }
+            KnownCounts::NotYet => return None,
+            KnownCounts::TooLarge => {}
+        }
+    }
+    Some(sum)
 }
 
 struct AgentSession {
@@ -1787,13 +1794,21 @@ impl AgentsWindow {
         let thread = session.thread.read(cx);
         // Until its agent has loaded the conversation, the session counts as it was left.
         let is_loaded = thread.status != ThreadStatus::Starting && thread.session_id().is_some();
-        let stored = (!is_loaded)
-            .then(|| self.store.read(cx).entry(session.id))
-            .flatten();
-        let (lines_added, lines_removed) = match stored {
-            Some(stored) => (stored.lines_added, stored.lines_removed),
-            None => changed_lines(thread),
+        let stored = || {
+            let stored = self.store.read(cx).entry(session.id)?;
+            Some((stored.lines_added, stored.lines_removed))
         };
+        // While changes are compared, the numbers stay as they are.
+        let shown = || {
+            let shown = self.sidebar.read(cx).summary(session.id)?;
+            Some((shown.lines_added, shown.lines_removed))
+        };
+        let lines = if is_loaded {
+            changed_lines(thread).or_else(shown).or_else(stored)
+        } else {
+            stored().or_else(|| changed_lines(thread))
+        };
+        let (lines_added, lines_removed) = lines.unwrap_or_default();
         SessionSummary {
             id: session.id,
             project: session.project.clone(),
@@ -1859,6 +1874,21 @@ impl AgentsWindow {
             });
         if changed {
             self.sync_sidebar(cx);
+            self.store_changed_lines(id, cx);
+        }
+    }
+
+    /// Diffs can be worked out after the turn they belong to has ended.
+    fn store_changed_lines(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let lines = self.session(id).and_then(|session| {
+            let thread = session.thread.read(cx);
+            let is_idle = thread.status == ThreadStatus::Idle && thread.session_id().is_some();
+            is_idle.then(|| changed_lines(thread)).flatten()
+        });
+        if let Some((added, removed)) = lines {
+            self.store.update(cx, |store, cx| {
+                store.set_changed_lines(id, added, removed, cx)
+            });
         }
     }
 
@@ -3409,7 +3439,7 @@ impl AgentsWindow {
                 if thread.status != ThreadStatus::Starting {
                     let title = thread.title.clone();
                     // One that did not load knows of no changes, though there may be some.
-                    let lines = thread.session_id().is_some().then(|| changed_lines(thread));
+                    let lines = thread.session_id().and_then(|_| changed_lines(thread));
                     this.store.update(cx, |store, cx| {
                         store.set_title(id, title, cx);
                         if let Some((added, removed)) = lines {
