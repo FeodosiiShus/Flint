@@ -2073,6 +2073,10 @@ impl Pane {
                     .collect::<Vec<_>>()
             })?;
 
+            // Closing a tab says nothing about a file that stays open in another one, and the prompt
+            // doesn't list it.
+            let leaves_files_that_stay_open =
+                matches!(save_intent, SaveIntent::Close | SaveIntent::Skip);
             if save_intent == SaveIntent::Close && dirty_items.len() > 1 {
                 let answer = pane.update_in(cx, |_, window, cx| {
                     let detail = Self::file_names_for_prompt(&mut dirty_items.iter(), cx);
@@ -2095,7 +2099,7 @@ impl Pane {
             for item_to_close in items_to_close {
                 let mut should_close = true;
                 let mut should_save = true;
-                if save_intent == SaveIntent::Close {
+                if leaves_files_that_stay_open {
                     workspace.update(cx, |workspace, cx| {
                         if Self::skip_save_on_close(item_to_close.as_ref(), workspace, cx) {
                             should_save = false;
@@ -2546,12 +2550,15 @@ impl Pane {
                             force_format,
                             autosave: false,
                         },
-                        project,
+                        project.clone(),
                         window,
                         cx,
                     )
                 })?
                 .await?;
+                if matches!(save_intent, SaveIntent::Close | SaveIntent::SaveAll) {
+                    Self::save_edits_made_while_saving(item, &project, &pane, cx).await?;
+                }
             } else if can_save_as && is_singleton {
                 let suggested_name =
                     cx.update(|_window, cx| item.suggested_filename(cx).to_string())?;
@@ -2587,8 +2594,10 @@ impl Pane {
                     let new_path = ProjectPath { worktree_id, path };
 
                     pane.update_in(cx, |pane, window, cx| {
-                        if let Some(item) = pane.item_for_path(new_path.clone(), cx) {
-                            pane.remove_item(item.item_id(), false, false, window, cx);
+                        if let Some(replaced_item) = pane.item_for_path(new_path.clone(), cx)
+                            && replaced_item.item_id() != item.item_id()
+                        {
+                            pane.remove_item(replaced_item.item_id(), false, false, window, cx);
                         }
 
                         item.save_as(project.clone(), new_path, window, cx)
@@ -2607,12 +2616,15 @@ impl Pane {
                                 autosave: false,
                                 force_format,
                             },
-                            project,
+                            project.clone(),
                             window,
                             cx,
                         )
                     })?
                     .await?;
+                }
+                if matches!(save_intent, SaveIntent::Close | SaveIntent::SaveAll) {
+                    Self::save_edits_made_while_saving(item, &project, &pane, cx).await?;
                 }
                 return Ok(true);
             }
@@ -2625,6 +2637,47 @@ impl Pane {
             });
             true
         }))
+    }
+
+    /// The tab closes as soon as its item is saved, and what the user typed in the meantime would
+    /// be gone with it.
+    async fn save_edits_made_while_saving(
+        item: &dyn ItemHandle,
+        project: &Entity<Project>,
+        pane: &Entity<Pane>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<()> {
+        const MAX_ATTEMPTS: usize = 10;
+
+        for _ in 0..MAX_ATTEMPTS {
+            let (is_dirty, has_conflict) =
+                cx.update(|_, cx| (item.is_dirty(cx), item.has_conflict(cx)))?;
+            if !is_dirty {
+                return Ok(());
+            }
+            // Saving a conflicting item means that the user chose to overwrite the file.
+            if has_conflict {
+                break;
+            }
+            pane.update_in(cx, |_, window, cx| {
+                item.save(
+                    SaveOptions {
+                        format: false,
+                        force_format: false,
+                        autosave: false,
+                    },
+                    project.clone(),
+                    window,
+                    cx,
+                )
+            })?
+            .await?;
+        }
+        anyhow::ensure!(
+            !cx.update(|_, cx| item.is_dirty(cx))?,
+            "it still has unsaved changes"
+        );
+        Ok(())
     }
 
     pub fn autosave_item(
