@@ -47,6 +47,7 @@ use super::{
 use crate::{
     COMPOSER_CONTROL_RADIUS, SendMessage, StopTurn, composer_card,
     harness::Harness,
+    shell_environment,
     text_style::{AgentText, text_field},
     thread::{
         AgentThread, OptionCategory, PendingPermission, PlanItem, ThreadEvent, ThreadOption,
@@ -987,11 +988,21 @@ impl ComposerArea {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn footer_status(&self, cx: &App) -> Option<SharedString> {
+        Some(self.footer_parts(cx).first()?.text.clone())
+    }
+
     /// Reads like omp's status line: what runs and what is left of the
     /// subscription on the left, what the session holds and spent on the right.
     fn footer_parts(&self, cx: &App) -> Vec<FooterPart> {
         let thread = self.thread.read(cx);
         let status: SharedString = match &thread.status {
+            ThreadStatus::Starting
+                if !thread.has_agent_command() && shell_environment::is_slow(cx) =>
+            {
+                "Waiting for your shell to start…".into()
+            }
             ThreadStatus::Starting => format!("Starting {}…", thread.harness.name()).into(),
             ThreadStatus::Idle if thread.last_turn_failed() => "Last turn failed".into(),
             ThreadStatus::Idle => "Ready".into(),

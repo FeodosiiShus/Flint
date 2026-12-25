@@ -8,16 +8,31 @@ use util::ResultExt as _;
 
 use crate::{agents_window_handle, services_for_new_window};
 
+/// How long the shell takes before the window says that it is waited for.
+const QUIET_WAIT: Duration = Duration::from_secs(1);
 /// How long a slow shell may keep the agents from starting.
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
 
-struct ShellEnvironmentPending;
+#[derive(Default)]
+struct ShellEnvironmentPending {
+    is_slow: bool,
+}
 
 impl Global for ShellEnvironmentPending {}
 
 /// Looks for the agents once `loaded` resolves, also for a window that is open by then.
 pub fn wait_for_shell_environment(loaded: impl Future<Output = ()> + 'static, cx: &mut App) {
-    cx.set_global(ShellEnvironmentPending);
+    cx.set_global(ShellEnvironmentPending::default());
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(QUIET_WAIT).await;
+        cx.update(|cx| {
+            if is_pending(cx) {
+                cx.global_mut::<ShellEnvironmentPending>().is_slow = true;
+                cx.refresh_windows();
+            }
+        });
+    })
+    .detach();
     let started = std::time::Instant::now();
     let log_loaded = move || {
         log::info!(
@@ -51,6 +66,12 @@ pub fn wait_for_shell_environment(loaded: impl Future<Output = ()> + 'static, cx
 
 pub(crate) fn is_pending(cx: &App) -> bool {
     cx.has_global::<ShellEnvironmentPending>()
+}
+
+/// Whether the agents have waited so long that the user should know why.
+pub(crate) fn is_slow(cx: &App) -> bool {
+    cx.try_global::<ShellEnvironmentPending>()
+        .is_some_and(|pending| pending.is_slow)
 }
 
 fn find_agents_again(cx: &mut App) {

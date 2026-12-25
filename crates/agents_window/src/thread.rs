@@ -1663,9 +1663,17 @@ impl AgentThread {
         }
         let program = self.agent_command.program.clone();
         let client_version = self.client_version.clone();
+        let started = Instant::now();
+        let is_npx = program.file_name().is_some_and(|name| name == "npx");
+        let through = if is_npx { "npx" } else { "its own program" };
         self._turn = cx.spawn(async move |this, cx| {
             let opened = async {
                 let initialize = connection.initialize(client_version, client_meta).await?;
+                log::info!(
+                    "{} answered {} ms after it was started through {through}",
+                    harness.name(),
+                    started.elapsed().as_millis()
+                );
                 acp::ensure_supported_protocol(&initialize)?;
                 // Kept even when the session fails: a missing login is
                 // answered with the sign-ins it lists.
@@ -1695,6 +1703,16 @@ impl AgentThread {
                 .await
             }
             .await;
+            log::info!(
+                "{} {} its session {} ms after it was started",
+                harness.name(),
+                if opened.is_ok() {
+                    "opened"
+                } else {
+                    "did not open"
+                },
+                started.elapsed().as_millis()
+            );
             Self::enter_first_session(this, opened, |error| format!("{error:#}"), cx).await;
         });
     }

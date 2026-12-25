@@ -338,6 +338,14 @@ async fn an_agent_waits_for_the_path_of_the_shell(cx: &mut TestAppContext) {
     let agents = agents_window(cx);
     cx.executor().advance_clock(Duration::from_secs(3));
     cx.run_until_parked();
+    let footer = agents
+        .read_with(cx, |this, cx| {
+            let session = this.active_session()?;
+            let composer_area = session.view.read(cx).composer_area.read(cx);
+            composer_area.footer_status(cx)
+        })
+        .expect("the agents window is open");
+    assert_eq!(footer.as_deref(), Some("Waiting for your shell to start…"));
     let status = active_thread(agents, cx).read_with(cx, |thread, _| thread.status.clone());
     assert_eq!(status, ThreadStatus::Starting, "nothing is called missing");
     assert!(left.launcher.launched.lock().is_empty());
