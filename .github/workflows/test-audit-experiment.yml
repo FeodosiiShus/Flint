@@ -10,9 +10,8 @@ concurrency:
 jobs:
   reading:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
-      - run: echo "DEADLINE=$(( $(date +%s) + 56 * 60 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -20,16 +19,6 @@ jobs:
         with:
           cache-key: linux-tests
           test-environment: "true"
-      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
-        with:
-          tool: cargo-mutants@27.1.0
       - run: python3 script/experiment/run_git_ui.py
       - if: always()
-        run: python3 script/experiment/reading.py "${GITHUB_SHA:0:11}"
-      - if: always()
-        run: >-
-          timeout --signal=INT "$(( DEADLINE - $(date +%s) ))"
-          cargo mutants --in-place -p git_ui
-          -f crates/git_ui/src/merge_tool/conflicts_dialog/hand_edits.rs
-          --test-tool nextest --baseline skip --timeout 180 --colors never --shuffle --caught --unviable
-          -- --locked --profile ci -E 'test(hand_edits) | test(merge_tool::scenario_tests)'
+        run: python3 script/experiment/run_agents.py

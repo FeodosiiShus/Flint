@@ -1,0 +1,111 @@
+diff --git a/crates/agents_window/src/inspector/tests.rs b/crates/agents_window/src/inspector/tests.rs
+index 8d40bc6..7b74c14 100644
+--- a/crates/agents_window/src/inspector/tests.rs
++++ b/crates/agents_window/src/inspector/tests.rs
+@@ -464,6 +464,7 @@ async fn thread_updates_share_the_threads_diffs_instead_of_copying_them(cx: &mut
+             .map(|computed| computed.file.clone())
+             .collect::<Vec<_>>()
+     });
++    assert!(!thread_diffs.is_empty(), "the agent edits a file");
+     inspector.read_with(cx, |inspector, _| {
+         assert_eq!(inspector.changes.len(), thread_diffs.len());
+         for (change, thread_diff) in inspector.changes.iter().zip(&thread_diffs) {
+diff --git a/crates/agents_window/src/tests.rs b/crates/agents_window/src/tests.rs
+index f06c369..6de6ded 100644
+--- a/crates/agents_window/src/tests.rs
++++ b/crates/agents_window/src/tests.rs
+@@ -3466,6 +3466,10 @@ pub(crate) mod window {
+         assert!(before > 0);
+         cx.simulate_input("typing");
+         cx.run_until_parked();
++        let written = session_view.read_with(&cx, |view, cx| {
++            view.composer().read(cx).text(cx).to_string()
++        });
++        assert_eq!(written, "atyping");
+         assert_eq!(drawn(&mut cx), before);
+     }
+ 
+diff --git a/crates/agents_window/src/thread/keywords.rs b/crates/agents_window/src/thread/keywords.rs
+index f497907..fc11ad2 100644
+--- a/crates/agents_window/src/thread/keywords.rs
++++ b/crates/agents_window/src/thread/keywords.rs
+@@ -660,12 +660,14 @@ mod tests {
+     #[test]
+     fn keyword_letters_come_in_text_order() {
+         let letters = keyword_letters(Harness::Omp, "jevify ultrathink chillax");
++        assert!(!letters.is_empty());
+         assert!(
+             letters
+                 .windows(2)
+                 .all(|pair| pair[0].range.start < pair[1].range.start)
+         );
+         let letters = keyword_letters(Harness::ClaudeCode, "ultracode ultrathink");
++        assert!(!letters.is_empty());
+         assert!(
+             letters
+                 .windows(2)
+diff --git a/crates/agents_window/src/thread/lifecycle_tests.rs b/crates/agents_window/src/thread/lifecycle_tests.rs
+index 4569189..04c9952 100644
+--- a/crates/agents_window/src/thread/lifecycle_tests.rs
++++ b/crates/agents_window/src/thread/lifecycle_tests.rs
+@@ -933,6 +933,11 @@ async fn an_empty_replayed_user_chunk_adds_no_message(cx: &mut TestAppContext) {
+                     "_meta": {"kiro": {"messageId": "steer-1", "source": "steer",
+                         "steeringClearedIds": ["steer-1"]}}}),
+             );
++            agent.update(
++                "old",
++                json!({"sessionUpdate": "user_message_chunk",
++                    "content": {"type": "text", "text": "hello"}}),
++            );
+         }
+         false
+     });
+@@ -943,12 +948,12 @@ async fn an_empty_replayed_user_chunk_adds_no_message(cx: &mut TestAppContext) {
+     });
+     cx.run_until_parked();
+     thread.read_with(cx, |thread, _| {
+-        assert!(
+-            !thread
+-                .entries
+-                .iter()
+-                .any(|entry| matches!(entry, ThreadEntry::User { .. }))
+-        );
++        let messages = thread
++            .entries
++            .iter()
++            .filter(|entry| matches!(entry, ThreadEntry::User { .. }))
++            .count();
++        assert_eq!(messages, 1, "only the message with text is replayed");
+     });
+ }
+ 
+@@ -1688,6 +1693,7 @@ async fn only_claude_codes_words_and_tools_start_work_without_a_prompt(cx: &mut
+     }
+     cx.run_until_parked();
+     thread.read_with(cx, |thread, _| {
++        assert_eq!(thread.title, "Named", "the reports arrive");
+         assert_eq!(thread.status, ThreadStatus::Idle)
+     });
+ 
+diff --git a/crates/agents_window/src/thread/tests.rs b/crates/agents_window/src/thread/tests.rs
+index c83ccda..0e62ce4 100644
+--- a/crates/agents_window/src/thread/tests.rs
++++ b/crates/agents_window/src/thread/tests.rs
+@@ -1222,11 +1222,16 @@ async fn an_empty_todo_list_clears_the_plan(cx: &mut TestAppContext) {
+                 {"content": "Read", "priority": "high", "status": "completed"},
+             ]}),
+         );
+-        agent.update("session-1", json!({"sessionUpdate": "plan", "entries": []}));
+         agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+     });
+     let thread = start(&launcher, Some("go"), None, cx);
+     cx.run_until_parked();
++    thread.read_with(cx, |thread, _| assert_eq!(thread.plan.len(), 1));
++
++    launcher
++        .agent()
++        .update("session-1", json!({"sessionUpdate": "plan", "entries": []}));
++    cx.run_until_parked();
+     thread.read_with(cx, |thread, _| assert!(thread.plan.is_empty()));
+ }
+ 

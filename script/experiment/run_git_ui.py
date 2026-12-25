@@ -20,6 +20,14 @@ def restore(originals):
     for path, text in originals.items():
         Path(path).write_text(text)
 
+def outcomes(output, names):
+    output = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    found = {}
+    for name in names:
+        states = re.findall(rf"^\s*(PASS|FAIL|TIMEOUT|SIG\w+|ABORT) \[.*[: ]{name}$", output, re.M)
+        found[name] = "NOT RUN" if not states else "PASS" if set(states) == {"PASS"} else "FAIL"
+    return found
+
 def run(cases):
     names = sorted({name for case in cases for name in case[2]})
     command = ["cargo", "nextest", "run", "--locked", "--profile", "ci", "--no-fail-fast", "-p", "git_ui", "--tests",
@@ -28,8 +36,12 @@ def run(cases):
     output = process.stdout + process.stderr
     if "Summary" not in output:
         print(output[-6000:], flush=True)
-    return {name: ("FAIL" if re.search(rf"(FAIL|TIMEOUT|SIG\w+) \[.*{name}", output)
-                   else "PASS" if re.search(rf"PASS \[.*{name}", output) else "NOT RUN") for name in names}
+    seen = outcomes(output, names)
+    missing = [name for name, state in seen.items() if state == "NOT RUN"]
+    if missing:
+        print(output[-6000:], flush=True)
+        sys.exit(f"READING ERROR: no result for {missing}")
+    return seen
 
 def module(path):
     parts = path.split("/")
@@ -49,10 +61,13 @@ def groups():
     return shared + alone
 
 if __name__ == "__main__":
-    print("READING untouched:", run(CASES), flush=True)
+    untouched = run(CASES)
+    print("READING untouched:", untouched, flush=True)
+    if set(untouched.values()) != {"PASS"}:
+        sys.exit("the tests have to pass before anything is broken")
     for group in groups():
         originals = apply(group)
-        outcomes = run(group)
+        seen = run(group)
         restore(originals)
         for case in group:
-            print("READING", case[0], {name: outcomes[name] for name in case[2]}, flush=True)
+            print("READING", case[0], {name: seen[name] for name in case[2]}, flush=True)
