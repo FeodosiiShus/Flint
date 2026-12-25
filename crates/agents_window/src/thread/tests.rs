@@ -196,6 +196,20 @@ fn streaming_turn(message: &Value, agent: &FakeAgentHandle) {
 }
 
 #[gpui::test]
+async fn an_agent_process_is_started_in_the_background(cx: &mut TestAppContext) {
+    let launcher = agent(|message, agent| {
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let _thread = start(&launcher, None, None, cx);
+    assert!(
+        launcher.launched.lock().is_empty(),
+        "starting a thread does not make the process on the foreground"
+    );
+    cx.run_until_parked();
+    assert_eq!(launcher.launched.lock().len(), 1);
+}
+
+#[gpui::test]
 async fn a_turn_streams_into_the_thread(cx: &mut TestAppContext) {
     let launcher = agent(streaming_turn);
     let thread = start(&launcher, Some("use each customer's currency"), None, cx);
@@ -4153,6 +4167,36 @@ fn tool_output_reads_the_same_however_it_is_split() {
 }
 
 #[test]
+fn streamed_output_is_assembled_only_when_it_is_read() {
+    let mut tool = new_tool(&tool_update(json!({"toolCallId": "cmd"})));
+    for _ in 0..1_000 {
+        tool.append_streamed_output("a line of output\n");
+    }
+    let assemblies = |tool: &ToolEntry| {
+        tool.output
+            .as_ref()
+            .expect("the output has lines")
+            .assemblies()
+    };
+    assert_eq!(
+        assemblies(&tool),
+        0,
+        "pieces are appended without assembling the output"
+    );
+    assert_eq!(
+        tool.output.as_deref().unwrap_or_default().lines().count(),
+        1_000
+    );
+    assert_eq!(assemblies(&tool), 1);
+    tool.append_streamed_output("one more\n");
+    assert_eq!(
+        tool.output.as_deref().unwrap_or_default().lines().last(),
+        Some("one more")
+    );
+    assert_eq!(assemblies(&tool), 2);
+}
+
+#[test]
 fn output_that_goes_on_after_a_whole_one_keeps_its_place() {
     let mut tool = new_tool(&tool_update(json!({"toolCallId": "cmd"})));
     tool.replace_streamed_output("one\n50%\u{1b}[3");
@@ -4259,6 +4303,44 @@ fn tool_updates_replace_content_and_raw_data() {
         &tool_update(json!({"toolCallId": "t", "content": []})),
     );
     assert_eq!(tool.output, None, "new content replaces the old");
+}
+
+#[test]
+fn an_update_repeating_raw_data_does_not_copy_it_again() {
+    let update = || {
+        tool_update(json!({
+            "toolCallId": "t",
+            "rawInput": {"command": "run"},
+            "rawOutput": {"details": {"text": "x".repeat(2_048)}},
+        }))
+    };
+    let mut tool = new_tool(&update());
+    update_tool(&mut tool, &update());
+    let input = tool.raw_input.as_ref().unwrap()["command"]
+        .as_str()
+        .unwrap()
+        .as_ptr();
+    let output = tool.raw_output.as_ref().unwrap()["details"]["text"]
+        .as_str()
+        .unwrap()
+        .as_ptr();
+    update_tool(&mut tool, &update());
+    assert_eq!(
+        tool.raw_input.as_ref().unwrap()["command"]
+            .as_str()
+            .unwrap()
+            .as_ptr(),
+        input,
+        "the raw input is kept when the update repeats it"
+    );
+    assert_eq!(
+        tool.raw_output.as_ref().unwrap()["details"]["text"]
+            .as_str()
+            .unwrap()
+            .as_ptr(),
+        output,
+        "the raw output is kept when the update repeats it"
+    );
 }
 
 #[test]

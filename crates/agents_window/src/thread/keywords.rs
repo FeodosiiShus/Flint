@@ -69,6 +69,13 @@ pub fn has_keywords(harness: Harness) -> bool {
     matches!(harness, Harness::Omp | Harness::ClaudeCode)
 }
 
+/// Whether `text` has a keyword that only counts in a message which starts a turn: omp looks for
+/// them there and not in a message that joins a running one, and Claude Code's effort is raised
+/// for a whole turn.
+pub fn needs_own_turn(harness: Harness, text: &str) -> bool {
+    !keyword_letters(harness, text).is_empty()
+}
+
 /// The letters of every keyword `harness` acts on in `text`, in text order.
 pub fn keyword_letters(harness: Harness, text: &str) -> Vec<KeywordLetter> {
     match harness {

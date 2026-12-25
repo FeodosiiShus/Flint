@@ -1242,6 +1242,38 @@ fn acp_ext_routing_empty_method_is_refused() {
 }
 
 #[test]
+fn a_streamed_chunk_is_moved_into_its_event() {
+    let mut routing = Routing::new();
+    let text = "word ".repeat(1_000);
+    let pointer = text.as_ptr();
+    let mut message = json!({
+        "jsonrpc": "2.0", "method": "session/update",
+        "params": {
+            "sessionId": "session-1",
+            "update": {"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": ""}},
+        },
+    });
+    message["params"]["update"]["content"]["text"] = Value::String(text);
+    routing.handle(message);
+    let events = routing.events();
+    let AgentEvent::Update(notification) = &events[0] else {
+        panic!("expected an update");
+    };
+    let schema::SessionUpdate::AgentMessageChunk(chunk) = &notification.update else {
+        panic!("expected a message chunk");
+    };
+    let schema::ContentBlock::Text(text) = &chunk.content else {
+        panic!("expected text");
+    };
+    assert_eq!(
+        text.text.as_ptr(),
+        pointer,
+        "the chunk is moved out of the raw JSON, not copied"
+    );
+}
+
+#[test]
 fn acp_ext_routing_valid_session_update_reaches_window() {
     let mut routing = Routing::new();
     routing.handle(json!({

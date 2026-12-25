@@ -1194,6 +1194,43 @@ async fn a_status_or_title_change_moves_no_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn restoring_collapsed_projects_rebuilds_the_list_only_when_one_changes(
+    cx: &mut TestAppContext,
+) {
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "first");
+    window.draw();
+    let sidebar = window.sidebar();
+    let rebuilds =
+        |cx: &mut VisualTestContext| sidebar.read_with(cx, |sidebar, _| sidebar.rebuilds);
+    let before = rebuilds(&mut window.cx);
+    sidebar.update(&mut window.cx, |sidebar, cx| {
+        sidebar.restore_collapsed_projects(&[], cx)
+    });
+    assert_eq!(
+        rebuilds(&mut window.cx),
+        before,
+        "nothing was collapsed, so the list stays as it is"
+    );
+    sidebar.update(&mut window.cx, |sidebar, cx| {
+        sidebar.restore_collapsed_projects(&[PathBuf::from("/code/app")], cx)
+    });
+    assert_eq!(
+        rebuilds(&mut window.cx),
+        before + 1,
+        "a project that folds rebuilds the list"
+    );
+    sidebar.update(&mut window.cx, |sidebar, cx| {
+        sidebar.restore_collapsed_projects(&[PathBuf::from("/code/app")], cx)
+    });
+    assert_eq!(
+        rebuilds(&mut window.cx),
+        before + 1,
+        "a project that is already collapsed changes nothing"
+    );
+}
+
+#[gpui::test]
 async fn a_scrolled_project_keeps_its_header_in_view(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     window.cx.simulate_resize(size(px(1200.), px(300.)));
@@ -1306,6 +1343,39 @@ async fn a_session_out_of_sight_draws_only_its_row(cx: &mut TestAppContext) {
         let_time_pass(&mut window, 1);
     }
     assert_eq!(render_counts(&window), before);
+}
+
+#[gpui::test]
+async fn a_session_out_of_sight_editing_files_draws_only_its_row(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    keep_caret_still(&mut window);
+    window.cx.update(|_, cx| cx.set_reduce_motion(true));
+    window.add("/code/app", "works");
+    window.add("/code/app", "is shown");
+    window.finish_turn(1);
+    let_time_pass(&mut window, 5);
+    let agent = window.launcher.agents.lock()[0].clone();
+    let shown = |window: &TestWindow| {
+        let [_, content, timeline, composer, title] = render_counts(window);
+        (content, timeline, composer, title)
+    };
+    let before = shown(&window);
+    for index in 0..20 {
+        agent.update(
+            "s",
+            json!({"sessionUpdate": "tool_call",
+                "toolCallId": format!("edit-{index}"), "title": "Edit", "kind": "edit",
+                "status": "completed",
+                "content": [{"type": "diff", "path": "/code/app/a.rs",
+                    "oldText": "a\n", "newText": format!("b{index}\n")}]}),
+        );
+        window.cx.run_until_parked();
+    }
+    assert_eq!(
+        shown(&window),
+        before,
+        "an out-of-sight session's edits do not redraw the shown window"
+    );
 }
 
 #[gpui::test]

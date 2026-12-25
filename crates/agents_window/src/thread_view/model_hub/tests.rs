@@ -121,6 +121,9 @@ fn listing() -> Value {
 
 struct HubCli {
     listing: Option<Value>,
+    /// What omp's settings say now. Another session or omp's terminal may change it.
+    roles: Mutex<Value>,
+    fails_to_read: Mutex<bool>,
     written: Mutex<Vec<(String, Value)>>,
 }
 
@@ -128,6 +131,8 @@ impl HubCli {
     fn new(listing: Option<Value>) -> Arc<Self> {
         Arc::new(Self {
             listing,
+            roles: Mutex::new(json!({"default": SONNET, "task": format!("{SONNET}:low")})),
+            fails_to_read: Mutex::default(),
             written: Mutex::default(),
         })
     }
@@ -153,19 +158,23 @@ impl OmpCli for HubCli {
                 .as_ref()
                 .map(Value::to_string)
                 .ok_or_else(|| anyhow::anyhow!("unknown command models")),
+            ["config", "get", _, "--json"] if *self.fails_to_read.lock() => {
+                Err(anyhow::anyhow!("the settings are locked"))
+            }
             ["config", "get", key, "--json"] => {
                 let value = match *key {
-                    "modelRoles" => json!({"default": SONNET, "task": format!("{SONNET}:low")}),
+                    "modelRoles" => self.roles.lock().clone(),
                     "task.agentModelOverrides" => json!({}),
                     _ => json!([]),
                 };
                 Ok(json!({ "value": value }).to_string())
             }
             ["config", "set", key, value, "--json"] => {
-                self.written.lock().push((
-                    key.to_string(),
-                    serde_json::from_str(value).unwrap_or(Value::Null),
-                ));
+                let value: Value = serde_json::from_str(value).unwrap_or(Value::Null);
+                if *key == "modelRoles" {
+                    *self.roles.lock() = value.clone();
+                }
+                self.written.lock().push((key.to_string(), value));
                 Ok("{}".to_string())
             }
             _ => Ok("{}".to_string()),
@@ -485,6 +494,58 @@ async fn enter_switches_the_main_model_and_saves_the_default_role(cx: &mut TestA
         cli.saved_roles(),
         [json!({"default": OPUS, "task": format!("{SONNET}:low")})]
     );
+}
+
+#[gpui::test]
+async fn a_choice_keeps_what_was_changed_elsewhere(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    *cli.roles.lock() = json!({"default": SONNET, "task": CODEX, "smol": KIMI});
+    run_command("/model", cx);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(
+        selected(&view, cx),
+        CODEX,
+        "the card shows what omp's settings say now"
+    );
+
+    // Another session saves a model while the card is open.
+    *cli.roles.lock() = json!({"default": SONNET, "task": CODEX, "smol": KIMI, "slow": OPUS});
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("opus");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cli.saved_roles(),
+        [json!({"default": OPUS, "task": CODEX, "smol": KIMI, "slow": OPUS})]
+    );
+}
+
+#[gpui::test]
+async fn nothing_is_saved_over_settings_that_cannot_be_read(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+    *cli.fails_to_read.lock() = true;
+    cx.simulate_input("opus");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(cli.saved_roles(), Vec::<Value>::new());
+    view.read_with(cx, |view, cx| {
+        let error = view.thread.read(cx).omp.error.clone().unwrap_or_default();
+        assert!(error.contains("the settings are locked"), "{error}");
+    });
 }
 
 #[gpui::test]

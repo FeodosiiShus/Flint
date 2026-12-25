@@ -9,9 +9,9 @@ use std::{
 use chrono::{DateTime, Utc};
 use editor::{Editor, EditorEvent};
 use gpui::{
-    App, ClickEvent, ClipboardItem, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable,
-    KeyContext, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, Render,
-    SharedString, Subscription, Task, Window, list,
+    App, AppContext as _, ClickEvent, ClipboardItem, Context, Empty, Entity, EventEmitter,
+    FocusHandle, Focusable, KeyContext, ListAlignment, ListOffset, ListState, MouseButton,
+    MouseDownEvent, Render, SharedString, Subscription, Task, Window, list,
 };
 use menu::{
     Cancel, Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
@@ -204,9 +204,11 @@ pub(crate) struct AgentsSidebar {
     joined: HashMap<ThreadId, SurfacePresence>,
     _settle_joined: Task<()>,
     reveal_active_session: bool,
-    update_task: Option<Task<()>>,
+    update_scheduled: bool,
     #[cfg(test)]
     pub(crate) render_count: usize,
+    #[cfg(test)]
+    pub(crate) rebuilds: usize,
 }
 
 impl EventEmitter<AgentsSidebarEvent> for AgentsSidebar {}
@@ -255,9 +257,11 @@ impl AgentsSidebar {
             joined: HashMap::new(),
             _settle_joined: Task::ready(()),
             reveal_active_session: false,
-            update_task: None,
+            update_scheduled: false,
             #[cfg(test)]
             render_count: 0,
+            #[cfg(test)]
+            rebuilds: 0,
         }
     }
 
@@ -270,6 +274,14 @@ impl AgentsSidebar {
 
     pub(crate) fn shows_history(&self) -> bool {
         self.history.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reported_problem(&self, cx: &App) -> Option<SharedString> {
+        self.history
+            .as_ref()
+            .and_then(|(history, _)| history.read(cx).reported_problem())
+            .or_else(|| self.problem.clone())
     }
 
     pub(crate) fn rename_session(
@@ -369,26 +381,35 @@ impl AgentsSidebar {
 
     /// Rebuilds the list once for all the changes of one update.
     fn schedule_update_entries(&mut self, cx: &mut Context<Self>) {
-        if self.update_task.is_some() {
+        if self.update_scheduled {
             return;
         }
-        self.update_task = Some(cx.spawn(async move |this, cx| {
+        self.update_scheduled = true;
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
             this.update(cx, |this, cx| {
-                this.update_task = None;
+                if !this.update_scheduled {
+                    return;
+                }
+                this.update_scheduled = false;
                 this.update_entries(cx);
             })
             .ok();
-        }));
+        });
     }
 
     /// Rebuilds the list for a frame that is drawn before anything else runs.
     pub(crate) fn update_entries_now(&mut self, cx: &mut Context<Self>) {
-        if self.update_task.take().is_some() {
+        if std::mem::take(&mut self.update_scheduled) {
             self.update_entries(cx);
         }
     }
 
     fn update_entries(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.rebuilds += 1;
+        }
         let previous_ids = self.entries.iter().map(ListEntry::id).collect::<Vec<_>>();
         let previous_selection = self.selected_index();
         self.rebuild_entries(cx);
@@ -586,9 +607,13 @@ impl AgentsSidebar {
         projects: &[PathBuf],
         cx: &mut Context<Self>,
     ) {
-        self.collapsed_projects
-            .extend(projects.iter().map(|project| project.as_path().into()));
-        self.update_entries(cx);
+        let mut changed = false;
+        for project in projects {
+            changed |= self.collapsed_projects.insert(project.as_path().into());
+        }
+        if changed {
+            self.update_entries(cx);
+        }
     }
 
     fn has_filter_query(&self, cx: &App) -> bool {

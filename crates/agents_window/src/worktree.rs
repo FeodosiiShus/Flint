@@ -370,6 +370,66 @@ async fn resolve_symlinks(fs: &dyn Fs, path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+pub fn orphaned_worktree_path(
+    worktree: &Path,
+    other_sessions: &[PathBuf],
+    project_folders: &[PathBuf],
+) -> Option<PathBuf> {
+    let in_use = other_sessions
+        .iter()
+        .chain(project_folders)
+        .any(|path| path.starts_with(worktree));
+    (!in_use).then(|| worktree.to_path_buf())
+}
+
+pub async fn orphaned_worktree(
+    fs: &dyn Fs,
+    directory: &Path,
+    other_sessions: &[PathBuf],
+    project_folders: &[PathBuf],
+    git_binary: Option<&Path>,
+) -> Result<Option<PathBuf>> {
+    let Some(repository) = repository_for_folder(fs, directory, git_binary).await? else {
+        return Ok(None);
+    };
+    let work_directory = resolve_symlinks(fs, &repository.work_directory).await;
+    let mut candidate = None;
+    for worktree in list_worktrees(repository.repository.as_ref()).await? {
+        // Without a branch nothing would keep the commits made there.
+        if worktree.is_main || worktree.branch.is_none() {
+            continue;
+        }
+        let resolved = resolve_symlinks(fs, &worktree.path).await;
+        if resolved == work_directory {
+            candidate = Some((worktree.path, resolved));
+            break;
+        }
+    }
+    let Some((worktree_path, resolved_worktree)) = candidate else {
+        return Ok(None);
+    };
+    let mut resolved_sessions = Vec::with_capacity(other_sessions.len());
+    for session in other_sessions {
+        resolved_sessions.push(resolve_symlinks(fs, session).await);
+    }
+    let mut resolved_projects = Vec::with_capacity(project_folders.len());
+    for project in project_folders {
+        resolved_projects.push(resolve_symlinks(fs, project).await);
+    }
+    Ok(
+        orphaned_worktree_path(&resolved_worktree, &resolved_sessions, &resolved_projects)
+            .map(|_| worktree_path),
+    )
+}
+
+pub async fn remove_worktree(fs: &dyn Fs, path: &Path, git_binary: Option<&Path>) -> Result<()> {
+    let Some(repository) = repository_for_folder(fs, path, git_binary).await? else {
+        return Err(anyhow!("{} is not in a git repository", path.display()));
+    };
+    let repository = fs.open_repo(&repository.repository.main_repository_path(), git_binary)?;
+    repository.remove_worktree(path.to_path_buf(), false).await
+}
+
 pub fn session_directory(folder_repository: &FolderRepository, worktree: &Path) -> PathBuf {
     if folder_repository.relative_folder.as_os_str().is_empty() {
         worktree.to_path_buf()
@@ -1055,6 +1115,81 @@ mod tests {
         assert_eq!(
             session_directory(&repository, Path::new("/code/trees/one")),
             PathBuf::from("/code/trees/one/packages/web")
+        );
+    }
+
+    #[test]
+    fn orphaned_worktree_path_is_none_when_another_session_works_in_it() {
+        let worktree = Path::new("/tmp/repo/worktrees/feature-a");
+        for other in [
+            "/tmp/repo/worktrees/feature-a",
+            "/tmp/repo/worktrees/feature-a/",
+            "/tmp/repo/worktrees/feature-a/nested",
+        ] {
+            assert_eq!(
+                orphaned_worktree_path(worktree, &[PathBuf::from(other)], &[]),
+                None,
+                "{other}"
+            );
+        }
+    }
+
+    #[test]
+    fn orphaned_worktree_path_compares_trailing_separators() {
+        let with_separator = Path::new("/tmp/repo/worktrees/feature-a/");
+        assert_eq!(
+            orphaned_worktree_path(
+                with_separator,
+                &[PathBuf::from("/tmp/repo/worktrees/feature-a")],
+                &[],
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn orphaned_worktree_path_is_none_when_a_project_folder_is_in_it() {
+        let worktree = Path::new("/tmp/repo/worktrees/feature-a");
+        for project in [
+            "/tmp/repo/worktrees/feature-a/",
+            "/tmp/repo/worktrees/feature-a/packages/app",
+        ] {
+            assert_eq!(
+                orphaned_worktree_path(worktree, &[], &[PathBuf::from(project)]),
+                None,
+                "{project}"
+            );
+        }
+        assert_eq!(
+            orphaned_worktree_path(
+                worktree,
+                &[],
+                &[
+                    PathBuf::from("/tmp/repo"),
+                    PathBuf::from("/tmp/repo/worktrees/feature-a-2"),
+                ],
+            ),
+            Some(worktree.to_path_buf())
+        );
+    }
+
+    #[test]
+    fn orphaned_worktree_path_ignores_other_worktrees() {
+        let worktree = Path::new("/tmp/repo/worktrees/feature-a");
+        assert_eq!(
+            orphaned_worktree_path(
+                worktree,
+                &[
+                    PathBuf::from("/tmp/repo/worktrees/feature-a-2"),
+                    PathBuf::from("/tmp/repo/worktrees/feature-b"),
+                ],
+                &[],
+            ),
+            Some(worktree.to_path_buf())
+        );
+        assert_eq!(
+            orphaned_worktree_path(worktree, &[], &[]),
+            Some(worktree.to_path_buf())
         );
     }
 }

@@ -903,6 +903,43 @@ async fn a_command_sent_during_a_turn_waits_for_its_end(cx: &mut TestAppContext)
     assert_eq!(sent_texts(&launcher), ["first", "/status all"]);
 }
 
+/// omp 19.8 adds what a keyword asks for only to a message that starts a turn. One that it gets
+/// through `_session/steering` stays plain text.
+#[gpui::test]
+async fn a_message_with_a_keyword_sent_during_a_turn_waits_for_a_turn_of_its_own(
+    cx: &mut TestAppContext,
+) {
+    for (harness, text, has_keyword) in [
+        (Harness::Omp, "then orchestrate the tests", true),
+        (Harness::Omp, "ultrathink, workflowz and jevify", true),
+        (Harness::Omp, "chillax", true),
+        (Harness::Omp, "what does `orchestrate` do?", false),
+        (Harness::Omp, "Ultrathink", false),
+        (Harness::ClaudeCode, "Ultrathink about it", true),
+        (Harness::ClaudeCode, "ultracode the rest", true),
+        (Harness::ClaudeCode, "think about it", false),
+        (Harness::Codex, "ultrathink", false),
+    ] {
+        let launcher = steering_agent("injected");
+        let thread = start_with(harness, None, None, &launcher, cx);
+        cx.run_until_parked();
+        send(&thread, "first", cx);
+        send(&thread, text, cx);
+        let joined = requests(&launcher, "_session/steering").len();
+        if !has_keyword {
+            assert_eq!(joined, 1, "{harness:?} takes {text:?} at once");
+            continue;
+        }
+        assert_eq!(
+            joined, 0,
+            "{harness:?} would not notice the keyword in {text:?}"
+        );
+        assert_eq!(queued(&thread, cx), [text]);
+        end_turn(&launcher, cx);
+        assert_eq!(sent_texts(&launcher), ["first", text]);
+    }
+}
+
 fn agent_that_steers_late() -> (Arc<FakeLauncher>, Arc<Mutex<Option<Value>>>) {
     let steering = Arc::new(Mutex::new(None));
     let launcher = agent({
@@ -1135,6 +1172,37 @@ async fn a_long_session_is_replayed_in_batches(cx: &mut TestAppContext) {
         !events[opened..].contains(&ThreadEvent::NewEntry),
         "the session counts as open only once all of it is there"
     );
+}
+
+#[gpui::test]
+async fn output_that_changes_no_file_does_not_compare_changed_files(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "edit", cx);
+    update(&launcher, edit("a", "completed", "b\n"), cx);
+    let refreshes = thread.read_with(cx, |thread, _| thread.changed_file_refreshes);
+    for index in 0..20 {
+        launcher.agent().update(
+            "session-1",
+            json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "a",
+                "_meta": {"terminal_output_delta": {"data": format!("line {index}\n")}},
+            }),
+        );
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.changed_file_refreshes, refreshes,
+            "an update that streams output does not compare changed files"
+        );
+        assert!(
+            thread
+                .tool("a")
+                .and_then(|tool| tool.output.as_deref())
+                .is_some_and(|output| output.contains("line 19"))
+        );
+    });
 }
 
 #[gpui::test]

@@ -30,7 +30,7 @@ use super::{
 use crate::{
     harness::Harness,
     thread::{
-        AgentImage, ComputedDiff, Subagent, SubagentStatus, ToolEntry, ToolFailure,
+        AgentImage, ComputedDiff, Subagent, SubagentStatus, ToolEntry, ToolFailure, ToolOutput,
         command_summary::{cut_to, untitled_command},
         omp::{Answer, OmpToolBody, Source, TodoPhase},
     },
@@ -184,6 +184,7 @@ fn single_location(tool: &ToolEntry) -> Option<PathWithPosition> {
 fn shown_output(tool: &ToolEntry) -> Option<&SharedString> {
     tool.output
         .as_ref()
+        .and_then(ToolOutput::as_ref)
         .filter(|output| !output.trim().is_empty() && !repeats_command(tool, output))
 }
 

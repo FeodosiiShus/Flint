@@ -1,10 +1,10 @@
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash as _, Hasher as _},
-    ops::Range,
+    ops::{Deref, Range},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -46,6 +46,7 @@ pub mod elicitation;
 pub mod keywords;
 pub mod kiro;
 pub mod mentions;
+pub(crate) mod message_answer;
 pub mod message_queue;
 pub mod omp;
 mod printed_text;
@@ -203,7 +204,8 @@ pub struct ToolEntry {
     pub status: ToolCallStatus,
     pub paths: Vec<PathBuf>,
     pub diffs: Vec<ComputedDiff>,
-    pub output: Option<SharedString>,
+    /// What the agent printed, assembled only when read.
+    pub output: Option<ToolOutput>,
     /// The agent's own result data. omp's `task` tool reports its subagents
     /// here while they run.
     pub raw_output: Option<Value>,
@@ -227,7 +229,6 @@ pub struct ToolEntry {
 #[derive(Default)]
 pub struct ToolReadings {
     readings: RefCell<Vec<(TypeId, Rc<dyn Any>)>>,
-    streamed_output: RefCell<PrintedText>,
 }
 
 impl std::fmt::Debug for ToolReadings {
@@ -260,8 +261,153 @@ pub enum ToolFailure {
     Denied,
 }
 
+/// A tool's output as the agent streams it: pieces are appended to the printed text once and
+/// only assembled into a string when something reads it.
+pub struct ToolOutput {
+    printed: PrintedText,
+    shared: OnceCell<Option<SharedString>>,
+    #[cfg(test)]
+    assemblies: std::cell::Cell<u64>,
+}
+
+impl ToolOutput {
+    fn replace(&mut self, text: &str) {
+        self.printed.clear();
+        self.printed.push(text);
+        self.printed.keep_last(MAX_TOOL_OUTPUT_BYTES);
+        self.shared = OnceCell::new();
+    }
+
+    fn append(&mut self, delta: &str) {
+        if self.printed.as_str().is_empty()
+            && let Some(output) = self.shared.take().flatten()
+        {
+            self.printed.push(&output);
+        }
+        self.shared = OnceCell::new();
+        self.printed.push(delta);
+        let max = MAX_TOOL_OUTPUT_BYTES;
+        if self.printed.current_line_len() >= max || self.printed.len() > max + max / 2 {
+            self.printed.keep_last(max);
+        }
+    }
+
+    /// The output as it is shown, assembled at most once until it changes.
+    pub fn as_ref(&self) -> Option<&SharedString> {
+        self.shared
+            .get_or_init(|| {
+                #[cfg(test)]
+                self.assemblies.set(self.assemblies.get() + 1);
+                let text = self.printed.last(MAX_TOOL_OUTPUT_BYTES);
+                (!text.trim().is_empty()).then(|| SharedString::from(text))
+            })
+            .as_ref()
+    }
+
+    /// The output as it is shown, or `None` until it has anything to show.
+    pub fn as_deref(&self) -> Option<&str> {
+        self.as_ref().map(SharedString::as_str)
+    }
+
+    /// The output as it is shown, taken out of the tool.
+    pub fn into_shared(self) -> Option<SharedString> {
+        match self.shared.into_inner() {
+            Some(output) => output,
+            None => {
+                let text = self.printed.last(MAX_TOOL_OUTPUT_BYTES);
+                (!text.trim().is_empty()).then(|| SharedString::from(text))
+            }
+        }
+    }
+
+    fn is_empty_state(&self) -> bool {
+        self.printed.is_empty_state() && self.shared.get().is_none_or(Option::is_none)
+    }
+
+    #[cfg(test)]
+    pub(super) fn assemblies(&self) -> u64 {
+        self.assemblies.get()
+    }
+}
+
+impl Default for ToolOutput {
+    fn default() -> Self {
+        Self {
+            printed: PrintedText::default(),
+            shared: OnceCell::new(),
+            #[cfg(test)]
+            assemblies: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl Clone for ToolOutput {
+    fn clone(&self) -> Self {
+        let mut cloned = Self::default();
+        cloned.shared = OnceCell::from(
+            self.shared
+                .get()
+                .cloned()
+                .unwrap_or_else(|| self.as_ref().cloned()),
+        );
+        cloned
+    }
+}
+
+impl PartialEq for ToolOutput {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_ref() == other.as_ref()
+    }
+}
+
+impl std::fmt::Debug for ToolOutput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.as_ref(), formatter)
+    }
+}
+
+impl std::fmt::Display for ToolOutput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_deref().unwrap_or_default())
+    }
+}
+
+impl Deref for ToolOutput {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_deref().unwrap_or_default()
+    }
+}
+
+impl From<SharedString> for ToolOutput {
+    fn from(text: SharedString) -> Self {
+        Self {
+            shared: OnceCell::from(Some(text)),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<String> for ToolOutput {
+    fn from(text: String) -> Self {
+        Self::from(SharedString::from(text))
+    }
+}
+
+impl From<&str> for ToolOutput {
+    fn from(text: &str) -> Self {
+        Self::from(SharedString::from(text))
+    }
+}
+
+impl From<ToolOutput> for SharedString {
+    fn from(output: ToolOutput) -> Self {
+        output.into_shared().unwrap_or_default()
+    }
+}
+
 impl ToolEntry {
-    /// What `read` makes of the tool, worked out once until the tool changes.
     pub fn reading<Reading: 'static, Read: Fn(&Self) -> Reading + 'static>(
         &self,
         read: Read,
@@ -286,9 +432,7 @@ impl ToolEntry {
     }
 
     fn forget_readings(&mut self) {
-        let streamed = std::mem::take(&mut *self.readings.streamed_output.borrow_mut());
         self.readings = ToolReadings::default();
-        *self.readings.streamed_output.borrow_mut() = streamed;
     }
 
     /// Whether `text` is not output but tells the model that the user turned the tool down.
@@ -311,24 +455,23 @@ impl ToolEntry {
         if self.note_background_notice(text) || self.note_refusal(text) {
             return;
         }
-        let mut buffer = self.readings.streamed_output.borrow_mut();
-        buffer.clear();
-        buffer.push(text);
-        self.output = kept_output(&mut buffer);
+        let mut output = self.output.take().unwrap_or_default();
+        output.replace(text);
+        self.output = (!output.is_empty_state()).then_some(output);
     }
 
     fn append_streamed_output(&mut self, delta: &str) {
         if delta.is_empty() || self.note_background_notice(delta) || self.note_refusal(delta) {
             return;
         }
-        let mut buffer = self.readings.streamed_output.borrow_mut();
-        if buffer.as_str().is_empty()
-            && let Some(output) = &self.output
-        {
-            buffer.push(output);
+        let is_empty = {
+            let output = self.output.get_or_insert_with(ToolOutput::default);
+            output.append(delta);
+            output.is_empty_state()
+        };
+        if is_empty {
+            self.output = None;
         }
-        buffer.push(delta);
-        self.output = kept_output(&mut buffer);
     }
 
     pub fn subagents(&self) -> Vec<Subagent> {
@@ -1530,6 +1673,8 @@ pub struct AgentThread {
     /// omp's subscription reports for every account it can use; the footer
     /// picks the ones of the model's provider.
     pub quota_reports: Option<Value>,
+    pub quota_reports_stale: bool,
+    pub quota_reports_time: Option<chrono::DateTime<chrono::Utc>>,
     /// The limits an agent with the `quota` capability reports. `None` until it
     /// answered.
     pub agent_quota: Option<AgentQuota>,
@@ -1789,6 +1934,8 @@ impl AgentThread {
             cost: None,
             last_turn: None,
             quota_reports: None,
+            quota_reports_stale: false,
+            quota_reports_time: None,
             agent_quota: None,
             agent_quota_told_at: None,
             agent_quota_time: None,
@@ -1973,13 +2120,21 @@ impl AgentThread {
             self.start_stored(self.agent_command.clone(), cx);
             return;
         }
-        let transport = self.launcher.launch(
-            &self.agent_command,
-            &self.directory,
-            cx.background_executor(),
-        );
-        let program = self.agent_command.program.clone();
-        self.connect(transport.map(|transport| (program, transport)), cx);
+        let launcher = self.launcher.clone();
+        let command = self.agent_command.clone();
+        let directory = self.directory.clone();
+        let executor = cx.background_executor().clone();
+        let program = command.program.clone();
+        self._turn = cx.spawn(async move |this, cx| {
+            let launched = cx
+                .background_spawn(async move {
+                    launcher
+                        .launch(&command, &directory, &executor)
+                        .map(|transport| (program, transport))
+                })
+                .await;
+            this.update(cx, |this, cx| this.connect(launched, cx)).ok();
+        });
     }
 
     /// `launched` is the agent and the program it runs.
@@ -2144,13 +2299,14 @@ impl AgentThread {
             }
             return;
         }
+        let refused = self.refuse_message_request(&text, cx);
         if self.harness == Harness::Omp {
             self.capture_omp_loop_prompt(&text);
         }
         let message = self.message_with_images(text);
         // A message says that the user goes on, after a Stop too. It goes first then, whether or
         // not the turn has ended by now.
-        let goes_first = self.queue.waits_for_the_user() && self.is_stopping();
+        let goes_first = refused || (self.queue.waits_for_the_user() && self.is_stopping());
         self.queue.resume();
         if self.can_start_turn() {
             self.start_turn(message, cx);
@@ -2745,6 +2901,8 @@ impl AgentThread {
                 Ok(response) => {
                     this.update(cx, |this, cx| {
                         this.quota_reports = response.get("reports").cloned();
+                        this.quota_reports_time = Some(chrono::Utc::now());
+                        this.quota_reports_stale = false;
                         cx.notify();
                     })
                     .ok();
@@ -2758,6 +2916,12 @@ impl AgentThread {
                         this.update(cx, |this, _| {
                             this.quota_unsupported = true;
                             this._quota_timer = Task::ready(());
+                        })
+                        .ok();
+                    } else {
+                        this.update(cx, |this, cx| {
+                            this.quota_reports_stale = true;
+                            cx.notify();
                         })
                         .ok();
                     }
@@ -4111,15 +4275,17 @@ impl AgentThread {
         }
         let goes_on = self.stopped_on_restore.remove(id.as_str());
         if let Some(tool) = self.entries.tool_mut(&id) {
-            let changed_files = !tool.diffs.is_empty();
+            let before_status = tool.status;
             if goes_on && tool.failure == Some(ToolFailure::Cancelled) {
                 tool.failure = None;
                 if update.fields.status.is_none() {
                     tool.status = ToolCallStatus::InProgress;
                 }
             }
-            update_tool(tool, update);
-            self.changed_files_are_stale |= changed_files || !tool.diffs.is_empty();
+            let raw_changed = update_tool(tool, update);
+            let files_may_change =
+                update.fields.content.is_some() || tool.status != before_status || raw_changed;
+            self.changed_files_are_stale |= files_may_change;
             self.followed_changes.fall_behind();
         }
         if self.harness == Harness::Omp
@@ -4774,8 +4940,9 @@ fn new_tool(update: &schema::ToolCallUpdate) -> ToolEntry {
     }
 }
 
-fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
+fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) -> bool {
     let fields = &update.fields;
+    let mut raw_changed = false;
     if let Some(title) = &fields.title {
         tool.title = title.clone().into();
     }
@@ -4813,11 +4980,17 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
             tool.replace_streamed_output("");
         }
     }
-    if let Some(raw_output) = &fields.raw_output {
+    if let Some(raw_output) = &fields.raw_output
+        && tool.raw_output.as_ref() != Some(raw_output)
+    {
         tool.raw_output = Some(raw_output.clone());
+        raw_changed = true;
     }
-    if let Some(raw_input) = &fields.raw_input {
+    if let Some(raw_input) = &fields.raw_input
+        && tool.raw_input.as_ref() != Some(raw_input)
+    {
         tool.raw_input = Some(raw_input.clone());
+        raw_changed = true;
     }
     if starts_in_background(tool.raw_input.as_ref()) {
         tool.background = true;
@@ -4831,6 +5004,7 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
     }
     add_written_file(tool);
     tool.name_failed_edit();
+    raw_changed
 }
 
 fn add_written_file(tool: &mut ToolEntry) {
@@ -4882,12 +5056,6 @@ fn apply_tool_output_meta(tool: &mut ToolEntry, meta: Option<&schema::Meta>) {
 }
 
 const MAX_TOOL_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
-
-fn kept_output(printed: &mut PrintedText) -> Option<SharedString> {
-    printed.keep_last(MAX_TOOL_OUTPUT_BYTES);
-    let output = printed.as_str();
-    (!output.trim().is_empty()).then(|| SharedString::from(output))
-}
 
 /// Agents send a tool's whole content with every update, so a diff whose
 /// texts did not change keeps the lines worked out before.
