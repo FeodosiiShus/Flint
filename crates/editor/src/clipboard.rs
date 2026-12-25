@@ -1,5 +1,4 @@
 use super::*;
-use text::LineEnding;
 use util::rel_path::RelPath;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -318,21 +317,16 @@ impl Editor {
             ClipboardEntry::String(s) => Some(s),
             _ => None,
         });
-        let (text, clipboard_selections) = match clipboard_string {
-            Some(clipboard_string) => (
-                Cow::Borrowed(clipboard_string.text().as_str()),
+        match clipboard_string {
+            Some(clipboard_string) => self.do_paste(
+                clipboard_string.text(),
                 clipboard_string.metadata_json::<Vec<ClipboardSelection>>(),
+                true,
+                window,
+                cx,
             ),
-            None => (Cow::Owned(item.text().unwrap_or_default()), None),
-        };
-        // The lengths in the metadata belong to the text as it is. Flint wrote both, and buffers
-        // have no carriage returns.
-        let text = if clipboard_selections.is_none() {
-            LineEnding::normalize_cow(text)
-        } else {
-            text
-        };
-        self.do_paste(&text, clipboard_selections, true, window, cx);
+            _ => self.do_paste(&item.text().unwrap_or_default(), None, true, window, cx),
+        }
     }
 
     fn insert_image_snippet(
@@ -369,7 +363,6 @@ impl Editor {
             let max_point = buffer.max_point();
             let mut is_first = true;
             let mut prev_selection_was_entire_line = false;
-            let mut prev_range = None;
             for selection in &mut selections {
                 let is_entire_line =
                     (selection.is_empty() && cut_no_selection_line) || self.selections.line_mode();
@@ -384,10 +377,6 @@ impl Editor {
                         selection.end = cmp::min(max_point, next_line_start);
                     }
                     selection.goal = SelectionGoal::None;
-                    // Several cursors in one line take that line once.
-                    if prev_range.replace(selection.range()) == Some(selection.range()) {
-                        continue;
-                    }
                 }
                 if is_first {
                     is_first = false;
@@ -597,7 +586,6 @@ impl Editor {
         let max_point = buffer.max_point();
         let mut is_first = true;
         let mut prev_selection_was_entire_line = false;
-        let mut prev_range = None;
         for selection in &selections {
             let mut start = selection.start;
             let mut end = selection.end;
@@ -613,10 +601,6 @@ impl Editor {
                     // Copy to the end of the line and add a newline afterwards.
                     end = Point::new(end.row, buffer.line_len(MultiBufferRow(end.row)));
                     add_trailing_newline = true;
-                }
-                // Several cursors in one line copy that line once.
-                if prev_range.replace(start..end) == Some(start..end) {
-                    continue;
                 }
             }
 

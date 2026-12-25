@@ -2527,8 +2527,10 @@ fn comment_delimiter_for_newline(
             return Some(delimiter.clone());
         }
 
-        let line = snapshot.text_for_range(range).collect::<String>();
-        let line_content_after_cursor = line.get(start_point.column as usize..).unwrap_or_default();
+        let line_content_after_cursor: String = snapshot
+            .chars_for_range(range)
+            .skip(start_point.column as usize)
+            .collect();
 
         if line_content_after_cursor.trim().is_empty() {
             return None;
@@ -2560,36 +2562,73 @@ fn documentation_delimiter_for_newline(
     }
 
     let (snapshot, range) = buffer.buffer_line_for_row(MultiBufferRow(start_point.row))?;
-    let line = snapshot.text_for_range(range).collect::<String>();
-    let line_without_indent = line.trim_start();
-    let indent_len = line.len() - line_without_indent.len();
+
+    let num_of_whitespaces = snapshot
+        .chars_for_range(range.clone())
+        .take_while(|c| c.is_whitespace())
+        .count();
 
     // It is safe to use a column from MultiBufferPoint in context of a single buffer ranges, because we're only ever looking at a single line at a time.
-    // Columns count bytes, so everything they are compared with has to as well.
-    let column = start_point.column as usize;
-    let cursor_is_after_start_tag =
-        line_without_indent.starts_with(&**start_tag) && indent_len + start_tag.len() <= column;
+    let column = start_point.column;
+    let cursor_is_after_start_tag = {
+        let start_tag_len = start_tag.len();
+        let start_tag_line = snapshot
+            .chars_for_range(range.clone())
+            .skip(num_of_whitespaces)
+            .take(start_tag_len)
+            .collect::<String>();
+        if start_tag_line.starts_with(start_tag.as_ref()) {
+            num_of_whitespaces + start_tag_len <= column as usize
+        } else {
+            false
+        }
+    };
 
-    let delimiter_trim = delimiter.trim_end();
-    let cursor_is_after_delimiter = line_without_indent.starts_with(delimiter_trim)
-        && indent_len + delimiter_trim.len() <= column;
+    let cursor_is_after_delimiter = {
+        let delimiter_trim = delimiter.trim_end();
+        let delimiter_line = snapshot
+            .chars_for_range(range.clone())
+            .skip(num_of_whitespaces)
+            .take(delimiter_trim.len())
+            .collect::<String>();
+        if delimiter_line.starts_with(delimiter_trim) {
+            num_of_whitespaces + delimiter_trim.len() <= column as usize
+        } else {
+            false
+        }
+    };
 
     let mut needs_extra_line = false;
     let mut extra_line_additional_indent = IndentSize::spaces(0);
 
-    let cursor_is_before_end_tag_if_exists = if let Some(end_tag_offset) = line.find(&**end_tag) {
-        let cursor_is_before_end_tag = column <= end_tag_offset;
-        if cursor_is_after_start_tag {
-            if cursor_is_before_end_tag {
-                needs_extra_line = true;
+    let cursor_is_before_end_tag_if_exists = {
+        let mut char_position = 0u32;
+        let mut end_tag_offset = None;
+
+        'outer: for chunk in snapshot.text_for_range(range) {
+            if let Some(byte_pos) = chunk.find(&**end_tag) {
+                let chars_before_match = chunk[..byte_pos].chars().count() as u32;
+                end_tag_offset = Some(char_position + chars_before_match);
+                break 'outer;
             }
-            if column == end_tag_offset {
-                extra_line_additional_indent.len = *len;
-            }
+            char_position += chunk.chars().count() as u32;
         }
-        cursor_is_before_end_tag
-    } else {
-        true
+
+        if let Some(end_tag_offset) = end_tag_offset {
+            let cursor_is_before_end_tag = column <= end_tag_offset;
+            if cursor_is_after_start_tag {
+                if cursor_is_before_end_tag {
+                    needs_extra_line = true;
+                }
+                let cursor_is_at_start_of_end_tag = column == end_tag_offset;
+                if cursor_is_at_start_of_end_tag {
+                    extra_line_additional_indent.len = *len;
+                }
+            }
+            cursor_is_before_end_tag
+        } else {
+            true
+        }
     };
 
     if (cursor_is_after_start_tag || cursor_is_after_delimiter)
