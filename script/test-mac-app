@@ -4,6 +4,8 @@ set -euo pipefail
 # Tests the app inside a finished disk image: the exact files that are released.
 
 readonly timeout_seconds=240
+# The app logs here instead of to its output when that is not a terminal.
+readonly app_log="${HOME}/Library/Logs/Flint/Flint.log"
 
 fail() {
   echo "error: $*" >&2
@@ -33,6 +35,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
+started="${temporary_directory}/started"
+touch "${started}"
+
+fail_with_logs() {
+  tail -n 50 "${output}/app.log" >&2
+  if [[ "${app_log}" -nt "${started}" ]]; then
+    cp "${app_log}" "${output}/Flint.log"
+    tail -n 50 "${output}/Flint.log" >&2
+  fi
+  [[ ! -e "${output}/error.txt" ]] || cat "${output}/error.txt" >&2
+  fail "$@"
+}
+
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "${mount_point}" "${dmg}"
 apps=("${mount_point}/"*.app)
 [[ ${#apps[@]} -eq 1 && -d "${apps[0]}" ]] || fail "expected exactly one app in ${dmg}, found: ${apps[*]}"
@@ -55,8 +70,7 @@ app_process=$!
 deadline=$((SECONDS + timeout_seconds))
 while kill -0 "${app_process}" 2>/dev/null; do
   if ((SECONDS >= deadline)); then
-    tail -n 50 "${output}/app.log" >&2
-    fail "the app did not finish the UI script within ${timeout_seconds} seconds"
+    fail_with_logs "the app did not finish the UI script within ${timeout_seconds} seconds"
   fi
   sleep 1
 done
@@ -65,15 +79,13 @@ wait "${app_process}" || exit_status=$?
 app_process=""
 
 if [[ "${exit_status}" -ne 0 || -e "${output}/error.txt" ]]; then
-  tail -n 50 "${output}/app.log" >&2
-  [[ ! -e "${output}/error.txt" ]] || cat "${output}/error.txt" >&2
-  fail "the app failed the UI script, exit status ${exit_status}"
+  fail_with_logs "the app failed the UI script, exit status ${exit_status}"
 fi
 
 captures="$(sed -n 's/.*"capture": {"name": "\([^"]*\)".*/\1/p' "${ui_script}")"
 [[ -n "${captures}" ]] || fail "${ui_script} takes no screenshots"
 for capture in ${captures}; do
-  compgen -G "${output}/${capture}*.png" >/dev/null || fail "the app saved no screenshot named ${capture}"
+  compgen -G "${output}/${capture}*.png" >/dev/null || fail_with_logs "the app saved no screenshot named ${capture}"
 done
 
 echo "OK: ${dmg}. Screenshots are in ${output}"
