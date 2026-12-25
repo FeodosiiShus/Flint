@@ -1304,6 +1304,39 @@ mod tests {
     }
 
     #[test]
+    fn adding_the_first_key_keeps_every_comment() {
+        #[track_caller]
+        fn check(input: &str, key_path: &[&str], expected: &str) {
+            let (range, replacement) =
+                replace_value_in_json_text(input, key_path, 2, Some(&json!(1)), None);
+            let mut result = input.to_string();
+            result.replace_range(range, &replacement);
+            pretty_assertions::assert_eq!(expected, result);
+        }
+
+        check(
+            "// Flint settings\n// See https://zed.dev/docs\n{}\n",
+            &["a"],
+            "// Flint settings\n// See https://zed.dev/docs\n{\n  \"a\": 1\n}\n",
+        );
+        check(
+            "{\n  // See https://zed.dev/docs\n}\n",
+            &["a"],
+            "{\n  // See https://zed.dev/docs\n  \"a\": 1\n}\n",
+        );
+        check(
+            "{\n  /* \"b\": 2,\n     \"c\": 3 */\n}\n",
+            &["a"],
+            "{\n  /* \"b\": 2,\n     \"c\": 3 */\n  \"a\": 1\n}\n",
+        );
+        check(
+            "{\n  \"tabs\": {\n    /* \"git\": 2 */\n  } // about tabs\n} // end",
+            &["tabs", "a"],
+            "{\n  \"tabs\": {\n    /* \"git\": 2 */\n    \"a\": 1\n  } // about tabs\n} // end",
+        );
+    }
+
+    #[test]
     fn object_replace_array() {
         // Tests replacing values within arrays that are nested inside objects.
         // Uses "#N" syntax in key paths to indicate array indices.

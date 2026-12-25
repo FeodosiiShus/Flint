@@ -3964,6 +3964,10 @@ mod tests {
 
     async fn reload_keymap_from_file(fs: &Arc<FakeFs>, cx: &mut TestAppContext) {
         let content = fs.load(paths::keymap_file().as_path()).await.unwrap();
+        // The app loads old files the same way.
+        let content = migrator::migrate_keymap(&content)
+            .unwrap()
+            .unwrap_or(content);
         cx.update(|cx| {
             let mut key_bindings = match KeymapFile::load(&content, cx) {
                 KeymapFileLoadResult::Success { key_bindings } => key_bindings,
@@ -4461,6 +4465,40 @@ mod tests {
         assert!(cmp("a", "!(!a)"));
         assert!(cmp("!(!(!a))", "!a"));
         assert!(cmp("!(!(!(!a)))", "a"));
+    }
+
+    #[gpui::test]
+    async fn test_delete_binding_from_a_keymap_in_an_old_format(cx: &mut TestAppContext) {
+        let keymap_content = r#"[
+    {
+        "bindings": {
+            "alt-cmd-shift-c": ["workspace::ActivatePaneInDirection", "Up"],
+            // Kept
+            "alt-cmd-shift-d": "zed::OpenKeymap"
+        }
+    }
+]"#;
+        let (fs, keymap_editor, mut cx) = setup_keymap_editor(cx, keymap_content).await;
+        let cx = &mut cx;
+
+        keymap_editor.update_in(cx, |editor, window, cx| {
+            let rows = visible_rows_for_action(editor, "workspace::ActivatePaneUp");
+            assert_eq!(rows.len(), 1);
+            editor.selected_index = Some(rows[0]);
+            editor.delete_binding(&DeleteBinding, window, cx);
+        });
+        cx.run_until_parked();
+
+        let content = fs.load(paths::keymap_file().as_path()).await.unwrap();
+        assert!(!content.contains("ActivatePane"), "got:\n{content}");
+        assert!(content.contains("// Kept"), "got:\n{content}");
+        assert!(content.contains("zed::OpenKeymap"), "got:\n{content}");
+        assert_eq!(
+            fs.load(paths::keymap_backup_file().as_path())
+                .await
+                .unwrap(),
+            keymap_content
+        );
     }
 
     #[test]

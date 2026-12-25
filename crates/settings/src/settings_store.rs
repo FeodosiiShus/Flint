@@ -1750,6 +1750,131 @@ mod tests {
         );
     }
 
+    async fn watch_user_settings(
+        settings: &str,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Arc<FakeFs>, Rc<RefCell<Vec<SettingsParseResult>>>) {
+        let fs = FakeFs::new(cx.executor());
+        fs.create_dir(paths::settings_file().parent().unwrap())
+            .await
+            .unwrap();
+        fs.insert_file(paths::settings_file(), settings.as_bytes().to_vec())
+            .await;
+        cx.run_until_parked();
+
+        let results = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let mut store = SettingsStore::new(cx, &default_settings());
+            store.register_setting::<VimModeSetting>();
+            store.watch_settings_files(fs.clone(), cx, {
+                let results = results.clone();
+                move |file, result, _| {
+                    if file == SettingsFile::User {
+                        results.borrow_mut().push(result);
+                    }
+                }
+            });
+            cx.set_global(store);
+        });
+        (fs, results)
+    }
+
+    #[gpui::test]
+    async fn test_deleting_the_settings_file_restores_the_defaults(cx: &mut gpui::TestAppContext) {
+        let (fs, _) = watch_user_settings(r#"{ "vim_mode": true }"#, cx).await;
+        let vim_mode = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                cx.global::<SettingsStore>()
+                    .get::<VimModeSetting>(None)
+                    .vim_mode
+            })
+        };
+        assert!(vim_mode(cx));
+
+        fs.remove_file(paths::settings_file(), Default::default())
+            .await
+            .unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(!vim_mode(cx));
+    }
+
+    #[gpui::test]
+    async fn test_resetting_a_setting_stored_under_its_old_name(cx: &mut gpui::TestAppContext) {
+        let old_text = "{\n  // Kept\n  \"project_panel\": {\n    \"folder_icons\": false,\n    \"dock\": \"left\"\n  }\n}\n";
+        let (fs, _) = watch_user_settings(old_text, cx).await;
+        let folder_indicator = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                cx.global::<SettingsStore>()
+                    .merged_settings()
+                    .project_panel
+                    .as_ref()
+                    .unwrap()
+                    .folder_indicator
+            })
+        };
+        assert_eq!(
+            folder_indicator(cx),
+            Some(crate::FolderIndicator::Chevron)
+        );
+
+        cx.update(|cx| {
+            cx.global::<SettingsStore>()
+                .update_settings_file_with_completion(fs.clone(), |settings, _| {
+                    settings
+                        .project_panel
+                        .get_or_insert_default()
+                        .folder_indicator = None;
+                })
+        })
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(folder_indicator(cx), Some(crate::FolderIndicator::Icon));
+        assert_eq!(
+            fs.load(paths::settings_file()).await.unwrap(),
+            "{\n  // Kept\n  \"project_panel\": {\n    \"dock\": \"left\"\n  }\n}\n"
+        );
+        assert_eq!(
+            fs.load(paths::settings_backup_file()).await.unwrap(),
+            old_text
+        );
+    }
+
+    #[gpui::test]
+    async fn test_fixing_an_invalid_setting_from_the_app_is_reported(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fs, results) = watch_user_settings(r#"{ "vim_mode": "yes" }"#, cx).await;
+        assert!(matches!(
+            results.borrow().as_slice(),
+            [SettingsParseResult {
+                parse_status: ParseStatus::Failed { .. },
+                ..
+            }]
+        ));
+
+        cx.update(|cx| {
+            cx.global::<SettingsStore>()
+                .update_settings_file_with_completion(fs.clone(), |settings, _| {
+                    settings.vim_mode = Some(true);
+                })
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+
+        assert_eq!(
+            results.borrow().last().unwrap().parse_status,
+            ParseStatus::Success
+        );
+    }
+
     #[gpui::test]
     fn test_default_settings_release_channel_overrides(cx: &mut App) {
         // The test deals with overrides and should ignore the other set-ups (Preview and Stable runs)

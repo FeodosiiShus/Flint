@@ -93,6 +93,56 @@ mod tests {
         fs.insert_file(&target_settings_path, b"B".to_vec()).await;
         assert_eq!(rx.next().await.as_deref(), Some("B"));
     }
+
+    #[gpui::test]
+    async fn test_watch_config_file_reports_a_deleted_file_as_empty(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.background_executor.clone());
+        let path = Path::new("/config/settings.json");
+        fs.insert_tree("/config", json!({ "settings.json": "A" }))
+            .await;
+        let (mut rx, _task) =
+            watch_config_file(&cx.background_executor, fs.clone(), path.to_path_buf());
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv().ok().as_deref(), Some("A"));
+
+        fs.remove_file(path, Default::default()).await.unwrap();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv().ok().as_deref(), Some(""));
+
+        fs.insert_file(path, b"B".to_vec()).await;
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv().ok().as_deref(), Some("B"));
+    }
+
+    #[gpui::test]
+    async fn test_watch_config_file_ignores_the_gap_while_a_file_is_replaced(
+        cx: &mut TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.background_executor.clone());
+        let path = Path::new("/config/settings.json");
+        fs.insert_tree("/config", json!({ "settings.json": "A" }))
+            .await;
+        let (mut rx, _task) =
+            watch_config_file(&cx.background_executor, fs.clone(), path.to_path_buf());
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv().ok().as_deref(), Some("A"));
+
+        // Some editors delete the file and then write it again.
+        fs.remove_file(path, Default::default()).await.unwrap();
+        cx.run_until_parked();
+        fs.insert_file(path, b"B".to_vec()).await;
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+
+        let mut received = Vec::new();
+        while let Ok(contents) = rx.try_recv() {
+            received.push(contents);
+        }
+        assert_eq!(received.last().map(String::as_str), Some("B"));
+        assert!(!received.contains(&String::new()), "received {received:?}");
+    }
 }
 
 pub const EMPTY_THEME_NAME: &str = "empty-theme";

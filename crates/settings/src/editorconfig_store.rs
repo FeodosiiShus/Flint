@@ -434,6 +434,7 @@ impl EditorconfigStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::AppContext as _;
 
     #[test]
     fn test_properties_resolution_and_updates() {
@@ -538,5 +539,134 @@ mod tests {
 
         store.remove_for_worktree(worktree_id);
         assert_eq!(store.properties(worktree_id, file_path), None);
+    }
+
+    fn indent_size(store: &EditorconfigStore, worktree_id: WorktreeId, path: &str) -> Option<usize> {
+        let properties = store.properties(worktree_id, RelPath::from_unix_str(path).unwrap())?;
+        match properties.get::<IndentSize>().ok()? {
+            IndentSize::Value(size) => Some(size),
+            IndentSize::UseTabWidth => None,
+        }
+    }
+
+    #[test]
+    fn test_sections_match_paths_relative_to_their_own_config() {
+        let mut store = EditorconfigStore::default();
+        let worktree_id = WorktreeId::from_usize(1);
+        store
+            .set_configs(
+                worktree_id,
+                LocalSettingsPath::InWorktree(Arc::from(RelPath::empty())),
+                Some("root = true\n\n[*]\nindent_size = 4\n"),
+            )
+            .unwrap();
+        store
+            .set_configs(
+                worktree_id,
+                LocalSettingsPath::InWorktree(Arc::from(RelPath::from_unix_str("web").unwrap())),
+                Some("[lib/*.js]\nindent_size = 2\n\n[web/*.js]\nindent_size = 8\n"),
+            )
+            .unwrap();
+
+        assert_eq!(indent_size(&store, worktree_id, "web/lib/a.js"), Some(2));
+        assert_eq!(indent_size(&store, worktree_id, "web/a.js"), Some(4));
+        assert_eq!(indent_size(&store, worktree_id, "web/web/a.js"), Some(8));
+        assert_eq!(indent_size(&store, worktree_id, "lib/a.js"), Some(4));
+    }
+
+    /// Applies the events of the store as the project does.
+    fn store_with_external_configs(
+        fs: Arc<fs::FakeFs>,
+        worktree_id: WorktreeId,
+        worktree_path: &str,
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<EditorconfigStore>, gpui::Subscription) {
+        cx.update(|cx| {
+            let store = cx.new(|_| EditorconfigStore::default());
+            let subscription = cx.subscribe(&store, |store, event, cx| {
+                let EditorconfigEvent::ExternalConfigChanged {
+                    path,
+                    content,
+                    affected_worktree_ids,
+                } = event;
+                store.update(cx, |store, _| {
+                    for worktree_id in affected_worktree_ids {
+                        store
+                            .set_configs(*worktree_id, path.clone(), content.as_deref())
+                            .unwrap();
+                    }
+                });
+            });
+            store.update(cx, |store, cx| {
+                store.discover_local_external_configs_chain(
+                    worktree_id,
+                    Path::new(worktree_path).into(),
+                    fs,
+                    cx,
+                );
+            });
+            (store, subscription)
+        })
+    }
+
+    #[gpui::test]
+    async fn test_external_sections_match_paths_relative_to_their_own_config(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/repo",
+            serde_json::json!({
+                ".editorconfig":
+                    "[*]\nindent_size = 4\n\n[web/lib/*.js]\nindent_size = 2\n\n[lib/*.js]\nindent_size = 8\n",
+                "web": { "lib": { "a.js": "" } },
+            }),
+        )
+        .await;
+        let worktree_id = WorktreeId::from_usize(1);
+        let (store, _subscription) = store_with_external_configs(fs, worktree_id, "/repo/web", cx);
+        cx.run_until_parked();
+
+        store.read_with(cx, |store, _| {
+            assert_eq!(indent_size(store, worktree_id, "lib/a.js"), Some(2));
+            assert_eq!(indent_size(store, worktree_id, "a.js"), Some(4));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_deleted_external_config_stops_applying_until_it_is_back(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/repo",
+            serde_json::json!({ ".editorconfig": "[*]\nindent_size = 4\n", "web": {} }),
+        )
+        .await;
+        let worktree_id = WorktreeId::from_usize(1);
+        let (store, _subscription) =
+            store_with_external_configs(fs.clone(), worktree_id, "/repo/web", cx);
+        cx.run_until_parked();
+        store.read_with(cx, |store, _| {
+            assert_eq!(indent_size(store, worktree_id, "a.js"), Some(4));
+        });
+
+        let config_path = Path::new("/repo/.editorconfig");
+        fs.remove_file(config_path, Default::default())
+            .await
+            .unwrap();
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        store.read_with(cx, |store, _| {
+            assert_eq!(indent_size(store, worktree_id, "a.js"), None);
+        });
+
+        fs.insert_file(config_path, b"[*]\nindent_size = 6\n".to_vec())
+            .await;
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        store.read_with(cx, |store, _| {
+            assert_eq!(indent_size(store, worktree_id, "a.js"), Some(6));
+        });
     }
 }
