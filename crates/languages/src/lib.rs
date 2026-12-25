@@ -459,6 +459,66 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    async fn code_blocks_find_their_language_by_common_names(cx: &mut TestAppContext) {
+        let languages = highlight_only_registry(cx);
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            for name in [
+                "bash",
+                "css",
+                "diff",
+                "go",
+                "javascript",
+                "json",
+                "jsonc",
+                "markdown",
+                "python",
+                "rust",
+                "tsx",
+                "typescript",
+                "yaml",
+            ] {
+                register_language(&languages, name, Vec::new(), None, None, None, cx);
+            }
+        });
+
+        for (expected, names) in [
+            ("Shell Script", &["shell", "sh", "bash", "zsh"][..]),
+            ("Go", &["go", "golang"]),
+            ("Rust", &["rust", "rs"]),
+            ("Python", &["python", "py"]),
+            ("TypeScript", &["typescript", "ts"]),
+            ("TSX", &["tsx", "typescriptreact"]),
+            (
+                "JavaScript",
+                &["javascript", "js", "jsx", "javascriptreact"],
+            ),
+            ("JSON", &["json"]),
+            ("JSONC", &["jsonc"]),
+            ("YAML", &["yaml", "yml"]),
+            ("CSS", &["css"]),
+            ("HTML", &["html"]),
+            ("Markdown", &["markdown", "md"]),
+            ("Diff", &["diff", "patch"]),
+            ("Dockerfile", &["dockerfile", "docker"]),
+            ("Makefile", &["makefile", "make"]),
+            ("SQL", &["sql", "postgresql", "mysql"]),
+            ("HCL", &["hcl", "terraform", "tf"]),
+            ("CSharp", &["csharp", "c#", "cs"]),
+            ("C++", &["c++", "cpp"]),
+        ] {
+            for name in names {
+                let language = languages
+                    .language_for_name_or_extension(name)
+                    .await
+                    .unwrap_or_else(|error| panic!("{name}: {error:#}"));
+                assert_eq!(language.name().as_ref(), expected, "{name}");
+            }
+        }
+    }
+
     async fn assert_highlights(
         languages: &Arc<LanguageRegistry>,
         language_name: &str,
