@@ -32,8 +32,8 @@ pub mod workspace_error;
 mod workspace_settings;
 
 pub use agent_activity::*;
-pub use autosave::AutosaveTrigger;
 use autosave::IdleAutosave;
+pub use autosave::{AutosaveTrigger, shows_as_unsaved};
 pub use background_image::{
     ClearBackgroundImage, PICTURE_STRENGTH_UNDER_TEXT, SelectBackgroundImage,
     SelectEmptyFrameBackgroundImage, release_background_images_of, show_background_images_of,
@@ -4453,8 +4453,8 @@ impl Workspace {
         }
 
         if focus_center {
-            self.active_pane
-                .update(cx, |pane, cx| window.focus(&pane.focus_handle(cx), cx))
+            let focus_target = self.active_pane.read(cx).focus_target(cx);
+            window.focus(&focus_target, cx);
         }
 
         cx.notify();
@@ -4647,8 +4647,8 @@ impl Workspace {
                 });
 
                 if focus_center {
-                    self.active_pane
-                        .update(cx, |pane, cx| window.focus(&pane.focus_handle(cx), cx))
+                    let focus_target = self.active_pane.read(cx).focus_target(cx);
+                    window.focus(&focus_target, cx);
                 }
 
                 result_panel = panel;
@@ -4699,7 +4699,8 @@ impl Workspace {
             })
         }
         if focus_center {
-            cx.focus_self(window);
+            let focus_target = self.active_pane.read(cx).focus_target(cx);
+            window.focus(&focus_target, cx);
         }
     }
 
@@ -4758,8 +4759,8 @@ impl Workspace {
         }
 
         if focus_center {
-            self.active_pane
-                .update(cx, |pane, cx| window.focus(&pane.focus_handle(cx), cx))
+            let focus_target = self.active_pane.read(cx).focus_target(cx);
+            window.focus(&focus_target, cx);
         }
 
         if self.zoomed_position != dock_to_reveal {
@@ -6548,7 +6549,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let is_dirty = item.is_dirty(cx);
+        let is_dirty = shows_as_unsaved(item, cx);
         let item_id = item.item_id();
         let was_dirty = self.dirty_items.contains_key(&item_id);
         if is_dirty == was_dirty {
@@ -13028,6 +13029,128 @@ mod tests {
     fn advance_clock_by_seconds(seconds: u64, cx: &mut VisualTestContext) {
         cx.executor().advance_clock(Duration::from_secs(seconds));
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_unsaved_mark_is_hidden_only_while_a_timed_autosave_is_due(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |windows, _| windows.workspace().clone());
+        let set_autosave = |autosave: settings::AutosaveSetting, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings.workspace.autosave = Some(autosave);
+                    })
+                });
+            });
+        };
+        let shows_mark = |item: &Entity<TestItem>, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| item_indicator_color(item, cx).is_some())
+        };
+        let after_delay = settings::AutosaveSetting::AfterDelay {
+            milliseconds: 500.into(),
+        };
+        set_autosave(after_delay, cx);
+
+        let item = add_modified_item(&workspace, 1, cx, TestItem::new);
+        assert!(!shows_mark(&item, cx), "the file is saved in half a second");
+        workspace.read_with(cx, |workspace, _| assert!(!workspace.is_window_edited()));
+        item.read_with(cx, |item, cx| {
+            assert!(
+                item.is_dirty(cx),
+                "it still counts as unsaved everywhere else"
+            )
+        });
+        advance_clock_by_seconds(1, cx);
+        item.read_with(cx, |item, _| assert_eq!(item.save_count, 1));
+        assert!(!shows_mark(&item, cx));
+
+        let conflict = add_modified_item(&workspace, 2, cx, |cx| {
+            TestItem::new(cx).with_conflict(true)
+        });
+        assert!(
+            shows_mark(&conflict, cx),
+            "another program changed the file"
+        );
+
+        let deleted = add_modified_item(&workspace, 3, cx, TestItem::new);
+        deleted.update(cx, |item, cx| {
+            item.has_deleted_file = true;
+            cx.emit(ItemEvent::UpdateTab);
+        });
+        assert!(shows_mark(&deleted, cx), "the file was deleted");
+
+        let untitled = cx.new(|cx| TestItem::new(cx).with_dirty(true));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(untitled.clone()), None, true, window, cx);
+        });
+        untitled.update(cx, |_, cx| cx.emit(ItemEvent::Edit));
+        assert!(shows_mark(&untitled, cx), "the file has no name yet");
+
+        let failing = add_modified_item(&workspace, 4, cx, |cx| {
+            let mut item = TestItem::new(cx);
+            item.save_error = Some("the disk is full".into());
+            item
+        });
+        assert!(!shows_mark(&failing, cx));
+        advance_clock_by_seconds(1, cx);
+        assert!(shows_mark(&failing, cx), "the file could not be saved");
+        advance_clock_by_seconds(60, cx);
+        assert!(shows_mark(&failing, cx), "the mark stays");
+        workspace.read_with(cx, |workspace, _| assert!(workspace.is_window_edited()));
+
+        let slow = add_modified_item(&workspace, 5, cx, TestItem::new);
+        set_autosave(settings::AutosaveSetting::Off, cx);
+        slow.update(cx, |item, _| item.vetoes_implicit_save = true);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.autosave_scheduled(&slow, Duration::from_millis(500), window, cx);
+        });
+        slow.update(cx, |item, _| item.is_dirty = true);
+        assert!(!shows_mark(&slow, cx));
+        advance_clock_by_seconds(3, cx);
+        slow.update(cx, |item, _| item.is_dirty = true);
+        assert!(shows_mark(&slow, cx), "the save takes too long");
+
+        let manual = add_modified_item(&workspace, 6, cx, TestItem::new);
+        assert!(shows_mark(&manual, cx), "nothing saves the file by itself");
+        advance_clock_by_seconds(60, cx);
+        assert!(shows_mark(&manual, cx), "the mark stays");
+    }
+
+    #[gpui::test]
+    async fn test_opening_and_closing_a_dock_moves_the_focus_at_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let item = cx.new(TestItem::new);
+        let panel = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel.clone(), window, cx);
+            panel
+        });
+        cx.run_until_parked();
+
+        // A key that is pressed now goes to the focused element, without waiting for a frame.
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_dock(DockPosition::Left, window, cx);
+            assert!(panel.read(cx).focus_handle(cx).is_focused(window));
+        });
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_dock(DockPosition::Left, window, cx);
+            assert!(item.read(cx).focus_handle(cx).is_focused(window));
+        });
     }
 
     #[gpui::test]

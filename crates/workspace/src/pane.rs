@@ -10,6 +10,7 @@ use crate::{
     },
     move_item,
     notifications::NotifyResultExt,
+    shows_as_unsaved,
     tab_context_menu::{
         TAB_BAR_MORE_MENU_TOOLTIP, build_tab_bar_more_menu, build_tab_context_menu,
     },
@@ -695,6 +696,18 @@ impl Pane {
             || self
                 .active_item()
                 .is_some_and(|item| item.item_focus_handle(cx).contains_focused(window, cx))
+    }
+
+    /// What gets the focus when the pane does. Focusing it at once spares the frame in which only
+    /// the pane is focused and its item still looks inactive.
+    pub fn focus_target(&self, cx: &App) -> FocusHandle {
+        let Some(active_item) = self.active_item() else {
+            return self.focus_handle.clone();
+        };
+        self.last_focus_handle_by_item
+            .get(&active_item.item_id())
+            .and_then(|focus_handle| focus_handle.upgrade())
+            .unwrap_or_else(|| active_item.item_focus_handle(cx))
     }
 
     fn focus_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -5063,7 +5076,9 @@ pub fn tab_details(items: &[Box<dyn ItemHandle>], _window: &Window, cx: &App) ->
 }
 
 pub fn item_indicator_color(item: &dyn ItemHandle, cx: &App) -> Option<Color> {
-    match (item.has_conflict(cx), item.is_dirty(cx)) {
+    // While a file is saved, its new modification time looks like another program's change.
+    let has_conflict = item.has_conflict(cx) && !item.is_saving(cx);
+    match (has_conflict, shows_as_unsaved(item, cx)) {
         (true, _) => Some(Color::Warning),
         (_, true) => Some(Color::Accent),
         (false, false) => None,

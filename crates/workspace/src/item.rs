@@ -309,6 +309,10 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
     fn can_save_as(&self, _: &App) -> bool {
         false
     }
+    /// Whether the item is being written to disk right now.
+    fn is_saving(&self, _: &App) -> bool {
+        false
+    }
     /// Whether a save the user didn't ask for, such as the idle autosave, has to leave this item
     /// alone for now, like IntelliJ's `FileDocumentSynchronizationVetoer`.
     fn vetoes_implicit_save(&self, _: &App) -> bool {
@@ -558,6 +562,7 @@ pub trait ItemHandle: 'static + Send {
     fn has_conflict(&self, cx: &App) -> bool;
     fn can_save(&self, cx: &App) -> bool;
     fn can_save_as(&self, cx: &App) -> bool;
+    fn is_saving(&self, cx: &App) -> bool;
     fn vetoes_implicit_save(&self, cx: &App) -> bool;
     fn save(
         &self,
@@ -917,13 +922,26 @@ impl<T: Item> ItemHandle for Entity<T> {
 
                             if let AutosaveSetting::AfterDelay { milliseconds } = autosave {
                                 let delay = Duration::from_millis(milliseconds.0);
+                                let scheduled =
+                                    workspace.autosave_scheduled(item, delay, window, cx);
                                 let item = item.clone();
                                 pending_autosave.fire_new(
                                     delay,
                                     window,
                                     cx,
                                     move |workspace, window, cx| {
-                                        workspace.autosave_item_reporting_failure(&item, window, cx)
+                                        let save = workspace
+                                            .autosave_item_reporting_failure(&item, window, cx);
+                                        cx.spawn_in(window, async move |workspace, cx| {
+                                            save.await;
+                                            workspace
+                                                .update_in(cx, |workspace, window, cx| {
+                                                    workspace.autosave_finished(
+                                                        &item, scheduled, window, cx,
+                                                    )
+                                                })
+                                                .ok();
+                                        })
                                     },
                                 );
                             }
@@ -1036,6 +1054,10 @@ impl<T: Item> ItemHandle for Entity<T> {
 
     fn can_save_as(&self, cx: &App) -> bool {
         self.read(cx).can_save_as(cx)
+    }
+
+    fn is_saving(&self, cx: &App) -> bool {
+        self.read(cx).is_saving(cx)
     }
 
     fn vetoes_implicit_save(&self, cx: &App) -> bool {
