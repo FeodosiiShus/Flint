@@ -338,11 +338,6 @@ impl Editor {
 
         let point = target_point.to_point(display_map);
         let point = buffer_snapshot.clip_point(point, Bias::Left);
-        // Only items that start on an earlier line stick. Without this, a caret at the start of the
-        // file would also query the whole syntax tree: Tree-sitter reads an end of 0 as no end.
-        if point.row == 0 {
-            return 0;
-        }
         let mut item_ranges = buffer_snapshot
             .outline_ranges_containing(point..point)
             .collect::<Vec<_>>();

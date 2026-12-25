@@ -2412,13 +2412,6 @@ impl NewlineConfig {
         buffer: &MultiBufferSnapshot,
         range: Range<MultiBufferOffset>,
     ) -> bool {
-        // Only blanks may separate the caret from the brackets on both sides. Checking this first
-        // avoids a search through the syntax tree, which grows with the file, for most lines.
-        if !starts_with_text(buffer.reversed_chars_at(range.start))
-            || !starts_with_text(buffer.chars_at(range.end))
-        {
-            return false;
-        }
         #[cfg(test)]
         BRACKET_SEARCHES.with(|searches| searches.set(searches.get() + 1));
 
@@ -2461,13 +2454,6 @@ impl NewlineConfig {
                 .chain(buffer.chars_for_range(range.end.0..pair.close_range.start))
                 .all(|c| c.is_whitespace() && c != '\n')
     }
-}
-
-/// Whether anything but blanks comes before the end of the line.
-fn starts_with_text(mut characters: impl Iterator<Item = char>) -> bool {
-    characters
-        .find(|character| *character == '\n' || !character.is_whitespace())
-        .is_some_and(|character| character != '\n')
 }
 
 fn comment_delimiter_for_newline(
