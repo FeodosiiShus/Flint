@@ -50,10 +50,9 @@ use settings::{
 use smallvec::SmallVec;
 use std::{
     any::TypeId,
-    cell::OnceCell,
     cmp,
     collections::HashSet,
-    ops::{Neg, Range},
+    ops::{Deref, Neg, Range},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -96,8 +95,61 @@ const NEW_ENTRY_ID: ProjectEntryId = ProjectEntryId::MAX;
 
 struct VisibleEntriesForWorktree {
     worktree_id: WorktreeId,
-    entries: Vec<GitEntry>,
-    index: OnceCell<HashSet<Arc<RelPath>>>,
+    entries: VisibleEntries,
+    index: VisibleEntriesIndex,
+}
+
+struct VisibleEntries(Vec<GitEntry>);
+
+impl Deref for VisibleEntries {
+    type Target = [GitEntry];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FULL_PASSES_OVER_VISIBLE_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+impl VisibleEntries {
+    /// Takes the place of the slice's `iter` in tests, to count the passes that drawing makes.
+    fn iter(&self) -> std::slice::Iter<'_, GitEntry> {
+        FULL_PASSES_OVER_VISIBLE_ENTRIES.set(FULL_PASSES_OVER_VISIBLE_ENTRIES.get() + 1);
+        self.0.iter()
+    }
+}
+
+/// Where each visible entry is, so that drawing a frame doesn't search an expanded tree of a
+/// large project. Built together with the entries, off the main thread.
+struct VisibleEntriesIndex {
+    by_path: HashMap<Arc<RelPath>, usize>,
+    by_id: HashMap<ProjectEntryId, usize>,
+}
+
+impl VisibleEntriesForWorktree {
+    fn new(worktree_id: WorktreeId, entries: Vec<GitEntry>) -> Self {
+        let index = VisibleEntriesIndex {
+            by_path: entries
+                .iter()
+                .enumerate()
+                .map(|(ix, entry)| (entry.path.clone(), ix))
+                .collect(),
+            by_id: entries
+                .iter()
+                .enumerate()
+                .map(|(ix, entry)| (entry.id, ix))
+                .collect(),
+        };
+        Self {
+            worktree_id,
+            entries: VisibleEntries(entries),
+            index,
+        }
+    }
 }
 
 struct State {
@@ -4925,11 +4977,12 @@ impl ProjectPanel {
                             sort_mode,
                             sort_order,
                         );
-                        new_state.visible_entries.push(VisibleEntriesForWorktree {
-                            worktree_id,
-                            entries: visible_worktree_entries,
-                            index: OnceCell::new(),
-                        })
+                        new_state
+                            .visible_entries
+                            .push(VisibleEntriesForWorktree::new(
+                                worktree_id,
+                                visible_worktree_entries,
+                            ))
                     }
                     if let Some((project_entry_id, worktree_id, _)) = max_width_item {
                         let mut visited_worktrees_length = 0;
@@ -4938,10 +4991,7 @@ impl ProjectPanel {
                             .iter()
                             .find_map(|visible_entries| {
                                 if worktree_id == visible_entries.worktree_id {
-                                    visible_entries
-                                        .entries
-                                        .iter()
-                                        .position(|entry| entry.id == project_entry_id)
+                                    visible_entries.index.by_id.get(&project_entry_id).copied()
                                 } else {
                                     visited_worktrees_length += visible_entries.entries.len();
                                     None
@@ -4955,7 +5005,9 @@ impl ProjectPanel {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                this.state = new_state;
+                // Freeing the entries of a large expanded tree takes longer than a frame.
+                let old_state = std::mem::replace(&mut this.state, new_state);
+                cx.background_spawn(async move { drop(old_state) }).detach();
                 if let Some((worktree_id, entry_id)) = new_selected_entry {
                     this.selection = Some(SelectedEntry {
                         worktree_id,
@@ -5538,11 +5590,10 @@ impl ProjectPanel {
             }
 
             return visible
-                .entries
-                .iter()
-                .enumerate()
-                .find(|(_, entry)| entry.id == entry_id)
-                .map(|(ix, _)| (worktree_ix, ix, total_ix + ix));
+                .index
+                .by_id
+                .get(&entry_id)
+                .map(|&ix| (worktree_ix, ix, total_ix + ix));
         }
         None
     }
@@ -5592,7 +5643,7 @@ impl ProjectPanel {
         callback: &mut dyn FnMut(
             &Entry,
             usize,
-            &HashSet<Arc<RelPath>>,
+            &HashMap<Arc<RelPath>, usize>,
             &mut Window,
             &mut Context<ProjectPanel>,
         ),
@@ -5610,9 +5661,7 @@ impl ProjectPanel {
 
             let end_ix = range.end.min(ix + visible.entries.len());
             let entry_range = range.start.saturating_sub(ix)..end_ix - ix;
-            let entries = visible
-                .index
-                .get_or_init(|| visible.entries.iter().map(|e| e.path.clone()).collect());
+            let entries = &visible.index.by_path;
             let base_index = ix + entry_range.start;
             for (i, entry) in visible.entries[entry_range].iter().enumerate() {
                 let global_index = base_index + i;
@@ -5659,9 +5708,7 @@ impl ProjectPanel {
                 let root_name = snapshot.root_name();
 
                 let entry_range = range.start.saturating_sub(ix)..end_ix - ix;
-                let entries = visible
-                    .index
-                    .get_or_init(|| visible.entries.iter().map(|e| e.path.clone()).collect());
+                let entries = &visible.index.by_path;
                 for entry in visible.entries[entry_range].iter() {
                     let status = git_status_setting
                         .then_some(entry.git_summary)
@@ -5751,18 +5798,13 @@ impl ProjectPanel {
         cx: &mut Context<Self>,
     ) -> Option<GitEntry> {
         if only_visible_entries {
-            let entries = self
-                .state
-                .visible_entries
-                .iter()
-                .find_map(|visible| {
-                    if worktree_id == visible.worktree_id {
-                        Some(&visible.entries)
-                    } else {
-                        None
-                    }
-                })?
-                .clone();
+            let entries = self.state.visible_entries.iter().find_map(|visible| {
+                if worktree_id == visible.worktree_id {
+                    Some(&visible.entries)
+                } else {
+                    None
+                }
+            })?;
 
             return utils::ReversibleIterable::new(entries.iter(), reverse_search)
                 .find(|ele| predicate(ele.to_ref(), worktree_id))
@@ -5996,21 +6038,21 @@ impl ProjectPanel {
 
     fn calculate_depth_and_difference(
         entry: &Entry,
-        visible_worktree_entries: &HashSet<Arc<RelPath>>,
+        visible_worktree_entries: &HashMap<Arc<RelPath>, usize>,
     ) -> (usize, usize) {
         let (depth, difference) = entry
             .path
             .ancestors()
             .skip(1) // Skip the entry itself
             .find_map(|ancestor| {
-                if let Some(parent_entry) = visible_worktree_entries.get(ancestor) {
+                if let Some((parent_entry, _)) = visible_worktree_entries.get_key_value(ancestor) {
                     let entry_path_components_count = entry.path.components().count();
                     let parent_path_components_count = parent_entry.components().count();
                     let difference = entry_path_components_count - parent_path_components_count;
                     let depth = parent_entry
                         .ancestors()
                         .skip(1)
-                        .filter(|ancestor| visible_worktree_entries.contains(*ancestor))
+                        .filter(|ancestor| visible_worktree_entries.contains_key(*ancestor))
                         .count();
                     Some((depth + 1, difference))
                 } else {
@@ -7136,7 +7178,7 @@ impl ProjectPanel {
         entry: &Entry,
         worktree_id: WorktreeId,
         root_name: &RelPath,
-        entries_paths: &HashSet<Arc<RelPath>>,
+        entries_paths: &HashMap<Arc<RelPath>, usize>,
         git_status: GitSummary,
         sticky: Option<StickyDetails>,
         _window: &mut Window,
@@ -7382,26 +7424,15 @@ impl ProjectPanel {
         let (active_indent_range, depth) = {
             let (worktree_ix, child_offset, ix) = self.index_for_entry(entry.id, worktree.id())?;
             let child_paths = &self.state.visible_entries[worktree_ix].entries;
-            let mut child_count = 0;
-            let depth = entry.path.ancestors().count();
-            while let Some(entry) = child_paths.get(child_offset + child_count + 1) {
-                if entry.path.ancestors().count() <= depth {
-                    break;
-                }
-                child_count += 1;
-            }
+            // The descendants of an entry directly follow it.
+            let child_count = child_paths.get(child_offset + 1..).map_or(0, |following| {
+                following.partition_point(|child| child.path.starts_with(&entry.path))
+            });
 
             let start = ix + 1;
             let end = start + child_count;
 
-            let visible_worktree = &self.state.visible_entries[worktree_ix];
-            let visible_worktree_entries = visible_worktree.index.get_or_init(|| {
-                visible_worktree
-                    .entries
-                    .iter()
-                    .map(|e| e.path.clone())
-                    .collect()
-            });
+            let visible_worktree_entries = &self.state.visible_entries[worktree_ix].index.by_path;
 
             // Calculate the actual depth of the entry, taking into account that directories can be auto-folded.
             let (depth, _) = Self::calculate_depth_and_difference(entry, visible_worktree_entries);
@@ -7450,9 +7481,7 @@ impl ProjectPanel {
         };
         let worktree = worktree.read(cx).snapshot();
 
-        let paths = visible
-            .index
-            .get_or_init(|| visible.entries.iter().map(|e| e.path.clone()).collect());
+        let paths = &visible.index.by_path;
 
         let mut sticky_parents = Vec::new();
         let mut current_path = entry_ref.path.clone();
@@ -7460,7 +7489,7 @@ impl ProjectPanel {
         'outer: loop {
             if let Some(parent_path) = current_path.parent() {
                 for ancestor_path in parent_path.ancestors() {
-                    if paths.contains(ancestor_path)
+                    if paths.contains_key(ancestor_path)
                         && let Some(parent_entry) = worktree.entry_for_path(ancestor_path)
                     {
                         sticky_parents.push(parent_entry.clone());
@@ -7482,16 +7511,6 @@ impl ProjectPanel {
         let git_status_enabled = panel_settings.git_status;
         let root_name = worktree.root_name();
 
-        let git_summaries_by_id = if git_status_enabled {
-            visible
-                .entries
-                .iter()
-                .map(|e| (e.id, e.git_summary))
-                .collect::<HashMap<_, _>>()
-        } else {
-            Default::default()
-        };
-
         // already checked if non empty above
         let last_item_index = sticky_parents.len() - 1;
         let marked_selections: Arc<[SelectedEntry]> = Arc::from(self.marked_entries.clone());
@@ -7499,9 +7518,11 @@ impl ProjectPanel {
             .iter()
             .enumerate()
             .map(|(index, entry)| {
-                let git_status = git_summaries_by_id
-                    .get(&entry.id)
-                    .copied()
+                let git_status = git_status_enabled
+                    .then(|| visible.index.by_id.get(&entry.id))
+                    .flatten()
+                    .and_then(|&ix| visible.entries.get(ix))
+                    .map(|entry| entry.git_summary)
                     .unwrap_or_default();
                 let sticky_details = Some(StickyDetails {
                     sticky_index: index,

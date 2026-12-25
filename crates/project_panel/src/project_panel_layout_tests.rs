@@ -1081,7 +1081,7 @@ async fn panel_workspace(
 fn visible_selections(panel: &ProjectPanel) -> Vec<SelectedEntry> {
     let mut selections = Vec::new();
     for visible in &panel.state.visible_entries {
-        for entry in &visible.entries {
+        for entry in visible.entries.iter() {
             selections.push(SelectedEntry {
                 worktree_id: visible.worktree_id,
                 entry_id: entry.id,
@@ -1696,7 +1696,7 @@ async fn project_panel_entry_details_report_depth_and_relative_path(cx: &mut Tes
             .expect("worktree exists");
         let worktree = worktree.read(cx);
         let entry = worktree.entry_for_id(file_id).expect("file exists");
-        let visible_paths = HashSet::default();
+        let visible_paths = HashMap::default();
         let (depth, difference) =
             ProjectPanel::calculate_depth_and_difference(entry, &visible_paths);
         assert_eq!(depth, 0);
