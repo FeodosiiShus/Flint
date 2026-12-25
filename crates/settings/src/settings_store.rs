@@ -1907,7 +1907,7 @@ mod tests {
         .unwrap()
         .unwrap();
 
-        assert_eq!(folder_indicator(cx), Some(crate::FolderIndicator::Icon));
+        assert_eq!(folder_indicator(cx), Some(crate::FolderIndicator::Both));
         assert_eq!(
             fs.load(paths::settings_file()).await.unwrap(),
             "{\n  // Kept\n  \"project_panel\": {\n    \"dock\": \"left\"\n  }\n}\n"
