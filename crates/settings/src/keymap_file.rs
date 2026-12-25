@@ -985,7 +985,11 @@ impl KeymapFile {
                 keyboard_mapper,
                 deprecated_aliases,
             ) {
-                if target.context == source.context {
+                // Two equal keys in one object would leave only the later one in effect.
+                let new_keystrokes = source.keystrokes_unparsed();
+                let keystrokes_taken_in_section = new_keystrokes != binding_location.keystrokes_str
+                    && binding_location.section_contains(&keymap, &new_keystrokes);
+                if target.context == source.context && !keystrokes_taken_in_section {
                     // if we are only changing the keybinding (common case)
                     // not the context, etc. Then just update the binding in place
 
@@ -1033,9 +1037,10 @@ impl KeymapFile {
                     return Ok(keymap_contents);
                 } else {
                     // if we are replacing one of multiple bindings in a section
-                    // with a context change, remove the existing binding from the
-                    // section, then treat this operation as an add operation of the
-                    // new binding with the updated context.
+                    // with a context change, or with keystrokes that the section
+                    // already uses, remove the existing binding from the section,
+                    // then treat this operation as an add operation of the new
+                    // binding.
 
                     let (replace_range, replace_value) = replace_top_level_array_value_in_json_text(
                         &keymap_contents,
@@ -1300,6 +1305,20 @@ pub enum KeybindUpdateOperation<'a> {
         source: KeybindUpdateTarget<'a>,
         from: Option<KeybindUpdateTarget<'a>>,
     },
+            fn section_contains(&self, keymap: &KeymapFile, keystrokes: &str) -> bool {
+                let section = &keymap.0[self.index];
+                match self.kind {
+                    BindingKind::Binding => section
+                        .bindings
+                        .as_ref()
+                        .is_some_and(|bindings| bindings.contains_key(keystrokes)),
+                    BindingKind::Unbind => section
+                        .unbind
+                        .as_ref()
+                        .is_some_and(|unbind| unbind.contains_key(keystrokes)),
+                }
+            }
+
     Remove {
         target: KeybindUpdateTarget<'a>,
         target_keybind_source: KeybindSource,
