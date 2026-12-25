@@ -1314,7 +1314,7 @@ impl Render for Inspector {
             .h_full()
             .min_h_0()
             .flex_none()
-            .child(ui::island(panel, cx))
+            .child(panel)
     }
 }
 

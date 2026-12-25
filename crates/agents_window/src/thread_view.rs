@@ -137,6 +137,22 @@ fn panel_placement(room: Pixels, preferred: Pixels, gap: Pixels) -> PanelPlaceme
     }
 }
 
+/// A side panel whose island has its place from the first frame on, and whose content comes in on
+/// it. An island that faded in would leave a hole in the window until it is there.
+pub(crate) fn present_island(
+    presence: &SurfacePresence,
+    id: &'static str,
+    edge: PanelEdge,
+    content: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
+    if presence.is_shown() {
+        ui::island(presence.present_side_panel(id, edge, content, cx), cx).into_any_element()
+    } else {
+        presence.present_side_panel(id, edge, ui::island(content, cx), cx)
+    }
+}
+
 /// The chat for one agent: what it did, what it asks, and the box to answer. It only places its
 /// parts, which are views of their own, so that each is drawn again only for its own changes.
 pub struct ThreadView {
@@ -428,13 +444,23 @@ impl ThreadView {
         window.defer(cx, |window, _| window.refresh());
     }
 
+    /// Tells the view how wide it is about to be drawn. Measured, it is only known afterwards, and
+    /// the panel would have the width of the last frame.
+    pub(crate) fn set_room(&self, room: Pixels) {
+        self.room.set(room);
+    }
+
     fn measure_room(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let room = self.room.clone();
         let view = cx.weak_entity();
         let review_open = self.review_open;
         canvas(
             move |bounds, window, cx| {
-                if room.replace(bounds.size.width) != bounds.size.width && review_open {
+                let has_changed = (room.get() - bounds.size.width).abs() >= px(1.);
+                if has_changed {
+                    room.set(bounds.size.width);
+                }
+                if has_changed && review_open {
                     window.defer(cx, move |_, cx| {
                         view.update(cx, |_, cx| cx.notify()).ok();
                     });
@@ -516,16 +542,15 @@ impl Render for ThreadView {
                             slot.absolute().top_0().right_0()
                         }
                     })
-                    .child(
-                        self.review_presence.present_side_panel(
-                            "review-panel",
-                            PanelEdge::Right,
-                            inspector
-                                .clone()
-                                .cached(StyleRefinement::default().size_full()),
-                            cx,
-                        ),
-                    )
+                    .child(present_island(
+                        &self.review_presence,
+                        "review-panel",
+                        PanelEdge::Right,
+                        inspector
+                            .clone()
+                            .cached(StyleRefinement::default().size_full()),
+                        cx,
+                    ))
             });
         h_flex()
             .track_focus(&self.focus_handle)

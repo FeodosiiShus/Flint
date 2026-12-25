@@ -1409,7 +1409,7 @@ impl Render for AgentsSidebar {
             Some((history, _)) => history.clone().into_any_element(),
             None => self.render_list(window, cx).into_any_element(),
         };
-        let content = v_flex()
+        v_flex()
             .size_full()
             .uncovered_surface(cx)
             .child(
@@ -1447,8 +1447,7 @@ impl Render for AgentsSidebar {
                     .child(list)
                     .child(self.render_bottom_bar(cx)),
             )
-            .children(self.render_problem(cx));
-        ui::island(content, cx)
+            .children(self.render_problem(cx))
     }
 }
 

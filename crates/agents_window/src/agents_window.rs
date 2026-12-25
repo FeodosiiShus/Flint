@@ -2080,6 +2080,17 @@ impl AgentsWindow {
             .max(MIN_SIDEBAR_WIDTH)
     }
 
+    /// The width beside the sidebar.
+    fn content_width(&self, window: &Window, cx: &App) -> Pixels {
+        let gap = IslandMetrics::current(cx).column_gap;
+        let sidebar = if self.sidebar_hidden {
+            px(0.)
+        } else {
+            self.fitted_sidebar_width(window, cx) + gap
+        };
+        (window.viewport_size().width - gap * 2. - sidebar).max(px(0.))
+    }
+
     fn drag_sidebar_edge(
         &mut self,
         event: &DragMoveEvent<DraggedAgentsSidebar>,
@@ -3819,7 +3830,8 @@ impl AgentsWindow {
     }
 
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel = self.sidebar_presence.present_side_panel(
+        let panel = thread_view::present_island(
+            &self.sidebar_presence,
             "agents-sidebar",
             PanelEdge::Left,
             AnyView::from(self.sidebar.clone()).cached(StyleRefinement::default().size_full()),
@@ -4748,7 +4760,7 @@ async fn resolve_checkout(
 
 impl AgentsWindow {
     /// The active session, or the page that starts one.
-    fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let has_problem = self
             .session_load
             .as_ref()
@@ -4759,6 +4771,10 @@ impl AgentsWindow {
             None => self.active_session(),
         };
         if let Some(session) = shown {
+            session
+                .view
+                .read(cx)
+                .set_room(self.content_width(window, cx));
             // Not cached: a cached view draws all views in it again with it, and this one only
             // places the transcript, the composer and the inspector, which are cached.
             return div()
@@ -4800,13 +4816,15 @@ impl AgentsContent {
 }
 
 impl Render for AgentsContent {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         {
             self.render_count += 1;
         }
         match self.agents_window.upgrade() {
-            Some(agents_window) => agents_window.update(cx, |this, cx| this.render_content(cx)),
+            Some(agents_window) => {
+                agents_window.update(cx, |this, cx| this.render_content(window, cx))
+            }
             None => Empty.into_any_element(),
         }
     }
