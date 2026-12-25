@@ -3053,3 +3053,236 @@ async fn test_a_restored_window_is_shown_once_it_is_ready(cx: &mut TestAppContex
     );
     assert_eq!(restore.await.unwrap(), window);
 }
+
+async fn rust_project_with_server(
+    fs: &std::sync::Arc<FakeFs>,
+    root: &str,
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Project>,
+    futures::channel::mpsc::UnboundedReceiver<lsp::FakeLanguageServer>,
+) {
+    project_with_server("the-fake-language-server", fs, root, cx).await
+}
+
+async fn project_with_server(
+    server_name: &'static str,
+    fs: &std::sync::Arc<FakeFs>,
+    root: &str,
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Project>,
+    futures::channel::mpsc::UnboundedReceiver<lsp::FakeLanguageServer>,
+) {
+    fs.insert_tree(root, json!({ "main.rs": "fn main() {}" }))
+        .await;
+    let project = Project::test(fs.clone(), [Path::new(root)], cx).await;
+    let languages = project.read_with(cx, |project, _| project.languages().clone());
+    languages.add(language::rust_lang());
+    let servers = languages.register_fake_lsp(
+        "Rust",
+        language::FakeLspAdapter {
+            name: server_name,
+            ..language::FakeLspAdapter::default()
+        },
+    );
+    (project, servers)
+}
+
+fn started_server(
+    servers: &mut futures::channel::mpsc::UnboundedReceiver<lsp::FakeLanguageServer>,
+) -> Option<lsp::FakeLanguageServer> {
+    use futures::{FutureExt as _, StreamExt as _};
+    servers.next().now_or_never().flatten()
+}
+
+fn running_server_count(project: &Entity<Project>, cx: &mut VisualTestContext) -> usize {
+    project.read_with(cx, |project, cx| {
+        project
+            .lsp_store()
+            .read(cx)
+            .language_server_statuses()
+            .count()
+    })
+}
+
+#[gpui::test]
+async fn test_a_background_project_stops_its_language_servers_until_it_is_shown(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let (first, mut first_servers) = rust_project_with_server(&fs, path!("/first"), cx).await;
+    let (second, _second_servers) = rust_project_with_server(&fs, path!("/second"), cx).await;
+    let _first_file = first
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/first/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    let _second_file = second
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/second/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert!(started_server(&mut first_servers).is_some());
+
+    let (multi_workspace, cx) = setup_multi_workspace(&[first.clone(), second.clone()], cx);
+    let first_workspace = multi_workspace.read_with(cx, |multi_workspace, cx| {
+        multi_workspace
+            .workspaces()
+            .find(|workspace| workspace.read(cx).project() == &first)
+            .unwrap()
+            .clone()
+    });
+
+    cx.executor().advance_clock(Duration::from_secs(9 * 60));
+    cx.run_until_parked();
+    assert_eq!(running_server_count(&first, cx), 1);
+
+    cx.executor().advance_clock(Duration::from_secs(2 * 60));
+    cx.run_until_parked();
+    assert_eq!(running_server_count(&first, cx), 0);
+    assert_eq!(
+        running_server_count(&second, cx),
+        1,
+        "the displayed project keeps its server"
+    );
+
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.activate(first_workspace, None, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(started_server(&mut first_servers).is_some());
+    assert_eq!(running_server_count(&first, cx), 1);
+}
+
+#[gpui::test]
+async fn test_background_projects_keep_their_servers_when_the_setting_is_zero(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .global_lsp_settings
+                    .get_or_insert_default()
+                    .stop_in_background_after_minutes = Some(0);
+            });
+        });
+    });
+    let fs = FakeFs::new(cx.executor());
+    let (first, _servers) = rust_project_with_server(&fs, path!("/first"), cx).await;
+    let (second, _) = rust_project_with_server(&fs, path!("/second"), cx).await;
+    let _file = first
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/first/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    let (_, cx) = setup_multi_workspace(&[first.clone(), second], cx);
+
+    cx.executor().advance_clock(Duration::from_secs(60 * 60));
+    cx.run_until_parked();
+    assert_eq!(running_server_count(&first, cx), 1);
+}
+
+#[gpui::test]
+async fn test_a_project_added_in_the_background_starts_no_server_until_it_is_shown(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let (first, _) = rust_project_with_server(&fs, path!("/first"), cx).await;
+    let (restored, mut servers) = rust_project_with_server(&fs, path!("/restored"), cx).await;
+    let (multi_workspace, cx) = setup_multi_workspace(&[first], cx);
+
+    let workspace = multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        let workspace = cx.new(|cx| Workspace::test_new(restored.clone(), window, cx));
+        multi_workspace.add(workspace.clone(), window, cx);
+        workspace
+    });
+    let _file = restored
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/restored/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert!(started_server(&mut servers).is_none());
+
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.activate(workspace, None, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(started_server(&mut servers).is_some());
+}
+
+#[gpui::test]
+async fn test_only_the_last_shown_background_projects_keep_slow_servers(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let mut projects = Vec::new();
+    let mut open_files = Vec::new();
+    for root in [
+        path!("/tree-1"),
+        path!("/tree-2"),
+        path!("/tree-3"),
+        path!("/tree-4"),
+        path!("/tree-5"),
+    ] {
+        let (project, _) = project_with_server("rust-analyzer", &fs, root, cx).await;
+        let file = Path::new(root).join("main.rs");
+        open_files.push(
+            project
+                .update(cx, |project, cx| {
+                    project.open_local_buffer_with_lsp(file, cx)
+                })
+                .await
+                .unwrap(),
+        );
+        projects.push(project);
+        cx.run_until_parked();
+    }
+    let first = projects[0].clone();
+    let (multi_workspace, cx) = setup_multi_workspace(&projects[..1], cx);
+    for project in &projects[1..] {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            multi_workspace.test_add_workspace(project.clone(), window, cx);
+        });
+    }
+    cx.run_until_parked();
+
+    cx.executor().advance_clock(Duration::from_secs(61));
+    cx.run_until_parked();
+    let running = |cx: &mut VisualTestContext| {
+        projects
+            .iter()
+            .map(|project| running_server_count(project, cx))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        running(cx),
+        [0, 0, 1, 1, 1],
+        "the displayed project is not counted"
+    );
+
+    let first_workspace = multi_workspace.read_with(cx, |multi_workspace, cx| {
+        multi_workspace
+            .workspaces()
+            .find(|workspace| workspace.read(cx).project() == &first)
+            .unwrap()
+            .clone()
+    });
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.activate(first_workspace, None, window, cx);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(61));
+    cx.run_until_parked();
+    assert_eq!(running(cx), [1, 0, 0, 1, 1]);
+}

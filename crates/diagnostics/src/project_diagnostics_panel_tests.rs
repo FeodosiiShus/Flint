@@ -773,3 +773,41 @@ async fn test_project_diagnostics_panel_deploy_opens_selected_tab(cx: &mut TestA
     );
     assert!(panel_contains_focus(&panel, cx));
 }
+
+#[gpui::test]
+async fn test_problems_kept_from_the_background_are_marked_until_they_are_confirmed(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let project = build_project(cx).await;
+    let languages = project.read_with(cx, |project, _| project.languages().clone());
+    languages.add(language::rust_lang());
+    let _servers = languages.register_fake_lsp("Rust", language::FakeLspAdapter::default());
+    let _file = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/test/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let (workspace, cx) = build_workspace(project.clone(), cx);
+    add_project_diagnostics_panel(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_panel_focus::<ProjectDiagnosticsPanel>(window, cx);
+    });
+    publish_errors(&project, 2, cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("stale-diagnostics").is_none());
+
+    let lsp_store = project.read_with(cx, |project, _| project.lsp_store());
+    lsp_store.update(cx, |lsp_store, cx| {
+        assert!(lsp_store.pause_language_servers(project::lsp_store::PauseScope::AllServers, cx));
+        lsp_store.resume_language_servers(cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("stale-diagnostics").is_some());
+
+    publish_errors(&project, 1, cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("stale-diagnostics").is_none());
+}

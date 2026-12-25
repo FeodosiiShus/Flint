@@ -7,13 +7,14 @@ use gpui::{
     WindowHandle, WindowId, actions, deferred, px,
 };
 pub use project::ProjectGroupKey;
-use project::{Project, Worktree};
+use project::{Project, Worktree, lsp_store::PauseScope, project_settings::ProjectSettings};
 pub use settings::SidebarSide;
 use settings::{DefaultOpenBehavior, Settings as _};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use theme::ClientDecorationsExt as _;
 use ui::{PanelEdge, SurfaceMotion, SurfacePresence, prelude::*};
 use util::ResultExt;
@@ -54,6 +55,56 @@ actions!(
 pub struct SidebarRenderState {
     pub open: bool,
     pub side: SidebarSide,
+}
+
+const BACKGROUND_LANGUAGE_SERVERS_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+/// How much longer the servers run that take long to load a project again: two hours by default.
+const SLOW_LANGUAGE_SERVER_TIMEOUT_FACTOR: u32 = 12;
+
+fn background_language_server_timeout(cx: &App) -> Option<Duration> {
+    ProjectSettings::get_global(cx)
+        .global_lsp_settings
+        .background_timeout()
+}
+
+fn resume_language_servers(workspace: &Entity<Workspace>, cx: &mut App) {
+    let lsp_store = workspace.read(cx).project().read(cx).lsp_store();
+    lsp_store.update(cx, |lsp_store, cx| lsp_store.resume_language_servers(cx));
+}
+
+fn pause_language_servers(workspace: &Entity<Workspace>, scope: PauseScope, cx: &mut App) {
+    let lsp_store = workspace.read(cx).project().read(cx).lsp_store();
+    lsp_store.update(cx, |lsp_store, cx| {
+        lsp_store.pause_language_servers(scope, cx)
+    });
+}
+
+/// Stops the slow servers of background projects beyond the number that the settings allow, over
+/// all windows. The projects that were shown last keep theirs.
+fn limit_slow_language_servers_in_background(cx: &mut App) {
+    if background_language_server_timeout(cx).is_none() {
+        return;
+    }
+    let limit = ProjectSettings::get_global(cx)
+        .global_lsp_settings
+        .max_slow_servers_in_background as usize;
+    let mut hidden_projects = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<MultiWorkspace>())
+        .filter_map(|window| window.read(cx).ok())
+        .flat_map(|multi_workspace| &multi_workspace.held)
+        .filter_map(|held| Some((held.hidden_since?, held.workspace.clone())))
+        .collect::<Vec<_>>();
+    hidden_projects.sort_by_key(|(hidden_since, _)| std::cmp::Reverse(*hidden_since));
+    let mut running = 0;
+    for (_, workspace) in hidden_projects {
+        let lsp_store = workspace.read(cx).project().read(cx).lsp_store();
+        running += lsp_store.read(cx).slow_server_count();
+        if running > limit {
+            pause_language_servers(&workspace, PauseScope::SlowServers, cx);
+        }
+    }
 }
 
 pub enum MultiWorkspaceEvent {
@@ -221,6 +272,8 @@ struct HeldWorkspace {
     workspace: Entity<Workspace>,
     pinned: bool,
     activated_at: Option<u64>,
+    /// When the workspace went to the background, `None` while it is displayed.
+    hidden_since: Option<Instant>,
 }
 
 pub struct MultiWorkspace {
@@ -239,6 +292,7 @@ pub struct MultiWorkspace {
     sidebar_overlay: Option<AnyView>,
     pending_removal_tasks: Vec<Task<()>>,
     _serialize_task: Option<Task<()>>,
+    _pause_language_servers: Task<()>,
     _subscriptions: Vec<Subscription>,
     previous_focus_handle: Option<FocusHandle>,
 }
@@ -274,12 +328,15 @@ impl MultiWorkspace {
         workspace.update(cx, |workspace, _cx| {
             workspace.set_multi_workspace(weak_self, active_workspace_id.clone());
         });
+        // A background tab can be moved to a window of its own, where it is displayed.
+        resume_language_servers(&workspace, cx);
         Self {
             window_id: window.window_handle().window_id(),
             held: vec![HeldWorkspace {
                 workspace,
                 pinned: false,
                 activated_at: Some(0),
+                hidden_since: None,
             }],
             project_groups: Vec::new(),
             active_workspace_id,
@@ -288,6 +345,7 @@ impl MultiWorkspace {
             sidebar_overlay: None,
             pending_removal_tasks: Vec::new(),
             _serialize_task: None,
+            _pause_language_servers: Self::pause_language_servers_periodically(cx),
             _subscriptions: vec![release_subscription],
             previous_focus_handle: None,
         }
@@ -646,6 +704,7 @@ impl MultiWorkspace {
             workspace,
             pinned: false,
             activated_at: None,
+            hidden_since: Some(cx.background_executor().now()),
         });
         self.held.len() - 1
     }
@@ -1082,9 +1141,49 @@ impl MultiWorkspace {
             return;
         }
         let key = workspace.read(cx).project_group_key(cx);
-        let index = self.hold(workspace, window, cx);
+        let index = self.hold(workspace.clone(), window, cx);
         self.pin(index, key, cx);
+        // A project that was never shown, such as one of several restored tabs, starts its
+        // servers when the user opens it.
+        if index != self.displayed_index() && background_language_server_timeout(cx).is_some() {
+            pause_language_servers(&workspace, PauseScope::AllServers, cx);
+        }
         cx.notify();
+    }
+
+    fn pause_language_servers_periodically(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(BACKGROUND_LANGUAGE_SERVERS_CHECK_INTERVAL)
+                    .await;
+                let checked = this.update(cx, |this, cx| {
+                    this.pause_language_servers_in_background(cx);
+                });
+                if checked.is_err() {
+                    return;
+                }
+                cx.update(limit_slow_language_servers_in_background);
+            }
+        })
+    }
+
+    fn pause_language_servers_in_background(&self, cx: &mut Context<Self>) {
+        let Some(timeout) = background_language_server_timeout(cx) else {
+            return;
+        };
+        let now = cx.background_executor().now();
+        for held in &self.held {
+            let Some(hidden_since) = held.hidden_since else {
+                continue;
+            };
+            let hidden_for = now.saturating_duration_since(hidden_since);
+            if hidden_for >= timeout * SLOW_LANGUAGE_SERVER_TIMEOUT_FACTOR {
+                pause_language_servers(&held.workspace, PauseScope::AllServers, cx);
+            } else if hidden_for >= timeout {
+                pause_language_servers(&held.workspace, PauseScope::FastServers, cx);
+            }
+        }
     }
 
     /// Ensures the workspace is in the multiworkspace and makes it the active one.
@@ -1148,6 +1247,11 @@ impl MultiWorkspace {
             .max()
             .map_or(0, |max| max + 1);
         self.held[displayed].activated_at = Some(stamp);
+        self.held[displayed].hidden_since = None;
+        if let Some(index) = self.held_index(&old_active_workspace) {
+            self.held[index].hidden_since = Some(cx.background_executor().now());
+        }
+        resume_language_servers(&workspace, cx);
 
         if !old_active_was_retained && !retain_old_active {
             self.detach_workspace(&old_active_workspace, cx);
