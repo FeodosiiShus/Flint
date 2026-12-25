@@ -2073,9 +2073,11 @@ impl Pane {
                     .collect::<Vec<_>>()
             })?;
 
-            // The answer to the prompt is only about the files that it lists.
-            let asks_before_losing_edits = save_intent == SaveIntent::Close;
-            if asks_before_losing_edits && dirty_items.len() > 1 {
+            // Closing a tab says nothing about a file that stays open in another one, and the prompt
+            // doesn't list it.
+            let leaves_files_that_stay_open =
+                matches!(save_intent, SaveIntent::Close | SaveIntent::Skip);
+            if save_intent == SaveIntent::Close && dirty_items.len() > 1 {
                 let answer = pane.update_in(cx, |_, window, cx| {
                     let detail = Self::file_names_for_prompt(&mut dirty_items.iter(), cx);
                     window.prompt(
@@ -2097,7 +2099,7 @@ impl Pane {
             for item_to_close in items_to_close {
                 let mut should_close = true;
                 let mut should_save = true;
-                if asks_before_losing_edits {
+                if leaves_files_that_stay_open {
                     workspace.update(cx, |workspace, cx| {
                         if Self::skip_save_on_close(item_to_close.as_ref(), workspace, cx) {
                             should_save = false;

@@ -7661,10 +7661,10 @@ mod tests {
         assert!(typed_before_closing_finished > 0);
     }
 
-    #[gpui::test]
-    async fn test_discarding_closed_tabs_keeps_the_edits_of_a_file_open_in_another_split(
+    /// Opens `a.txt` in two splits and `b.txt` and `c.txt` in the active one, all with edits.
+    async fn edit_a_file_in_two_splits(
         cx: &mut TestAppContext,
-    ) {
+    ) -> (WindowHandle<MultiWorkspace>, gpui::Entity<Editor>) {
         let app_state = init_test(cx);
         disable_autosave(cx);
         app_state
@@ -7691,22 +7691,69 @@ mod tests {
         open_file_and_type(window, path!("/root/c.txt"), "c", cx).await;
         cx.run_until_parked();
         assert_eq!(unsaved_texts(cx), ["a", "a", "b", "c"]);
+        (window, in_other_split)
+    }
 
+    #[gpui::test]
+    async fn test_discard_all_keeps_the_edits_of_a_file_open_in_another_split(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, in_other_split) = edit_a_file_in_two_splits(cx).await;
         cx.dispatch_action(window.into(), pane::CloseAllItems::default());
         cx.run_until_parked();
         let (_, files) = cx.pending_prompt().unwrap();
-        assert_eq!(
-            files, "b.txt\nc.txt",
-            "a.txt is still open in the other split"
-        );
+        assert_eq!(files, "b.txt\nc.txt", "a.txt stays open in the other split");
         cx.simulate_prompt_answer("Discard all");
         cx.run_until_parked();
-
-        assert_eq!(
-            in_other_split.read_with(cx, |editor, cx| editor.text(cx)),
-            "a"
-        );
+        in_other_split.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), "a"));
         assert_eq!(unsaved_texts(cx), ["a"]);
+    }
+
+    #[gpui::test]
+    async fn test_closing_other_tabs_keeps_the_edits_of_a_file_open_in_another_split(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, in_other_split) = edit_a_file_in_two_splits(cx).await;
+        cx.dispatch_action(
+            window.into(),
+            pane::CloseOtherItems {
+                save_intent: Some(SaveIntent::Skip),
+                close_pinned: false,
+            },
+        );
+        cx.run_until_parked();
+        in_other_split.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), "a"));
+        assert_eq!(unsaved_texts(cx), ["a", "c"]);
+    }
+
+    #[gpui::test]
+    async fn test_closing_a_tab_without_saving_discards_only_the_last_tab_of_a_file(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, in_other_split) = edit_a_file_in_two_splits(cx).await;
+        open_file_and_type(window, path!("/root/a.txt"), "", cx).await;
+        for (expected, case) in [
+            (vec!["a", "b", "c"], "a.txt stays open in the other split"),
+            (vec!["b", "c"], "no other tab shows a.txt"),
+        ] {
+            cx.dispatch_action(
+                window.into(),
+                pane::CloseActiveItem {
+                    save_intent: Some(SaveIntent::Skip),
+                    close_pinned: false,
+                },
+            );
+            cx.run_until_parked();
+            assert_eq!(unsaved_texts(cx), expected, "{case}");
+            window
+                .update(cx, |multi_workspace, window, cx| {
+                    multi_workspace.workspace().update(cx, |workspace, cx| {
+                        workspace.activate_item(&in_other_split, true, true, window, cx);
+                    })
+                })
+                .unwrap();
+            cx.run_until_parked();
+        }
     }
 
     #[gpui::test]
