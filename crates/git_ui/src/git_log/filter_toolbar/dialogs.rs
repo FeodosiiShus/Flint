@@ -643,3 +643,32 @@ impl Render for GoToPopup {
             )
     }
 }
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    async fn a_values_popup_fades_in(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            ui::enable_surface_motion(true, cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            ValuesPopup::new(
+                String::new(),
+                Vec::new(),
+                ValuesCompletion::None,
+                &[','],
+                "".into(),
+                window,
+                cx,
+            )
+        });
+        ui::assert_fades_in(cx, |_| {});
+        ui::assert_stands_still(cx);
+    }
+}

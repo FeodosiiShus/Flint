@@ -4099,7 +4099,7 @@ async fn clicking_the_branch_trigger_opens_focuses_and_reopens_the_popover(
     assert!(visual_cx.update(|_, cx| host.read(cx).handle.is_deployed()));
 }
 
-struct PopoverHost(Entity<git_ui_core::GitPickerPopover>);
+struct PopoverHost(Entity<BranchesPopup>);
 
 impl Render for PopoverHost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -4128,7 +4128,15 @@ async fn the_branches_popover_fades_in_and_takes_text_from_its_first_frame(
         });
     });
     let (host, cx) = cx.add_window_view(|window, cx| {
-        let host = PopoverHost(popover(workspace, Some(repository), window, cx));
+        let host = PopoverHost(cx.new(|cx| {
+            BranchesPopup::new(
+                workspace,
+                Some(repository),
+                BranchesPopupStyle::Popover,
+                window,
+                cx,
+            )
+        }));
         window.focus(&host.0.focus_handle(cx), cx);
         host
     });
@@ -4136,10 +4144,6 @@ async fn the_branches_popover_fades_in_and_takes_text_from_its_first_frame(
 
     ui::assert_fades_in(cx, |cx| cx.simulate_input("ma"));
     ui::assert_stands_still(cx);
-    assert!(cx.update(|window, cx| {
-        host.read(cx)
-            .0
-            .focus_handle(cx)
-            .contains_focused(window, cx)
-    }));
+    let query = host.read_with(cx, |host, cx| host.0.read(cx).picker.read(cx).query(cx));
+    assert_eq!(query, "ma");
 }

@@ -246,11 +246,10 @@ mod tests {
             let settings = SettingsStore::test(cx);
             cx.set_global(settings);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
-            cx.bind_keys([gpui::KeyBinding::new(
-                "enter",
-                menu::Confirm,
-                Some("Prompt"),
-            )]);
+            cx.bind_keys([
+                gpui::KeyBinding::new("enter", menu::Confirm, Some("Prompt")),
+                gpui::KeyBinding::new("tab", menu::SelectNext, Some("Prompt")),
+            ]);
             cx.set_prompt_builder(zed_prompt_renderer);
             ui::enable_surface_motion(true, cx);
         });
@@ -266,9 +265,9 @@ mod tests {
         });
         cx.run_until_parked();
 
-        ui::assert_fades_in(cx, |_| {});
+        ui::assert_fades_in(cx, |cx| cx.simulate_keystrokes("tab"));
         ui::assert_stands_still(cx);
         cx.simulate_keystrokes("enter");
-        assert_eq!(answer.try_recv().ok().flatten(), Some(0));
+        assert_eq!(answer.try_recv().ok().flatten(), Some(1));
     }
 }
