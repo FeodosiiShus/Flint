@@ -1,6 +1,4 @@
-use crate::dock::{
-    Dock, DockPosition, PanelHandle, PanelHeaderAction, add_panel_context_entries,
-};
+use crate::dock::{Dock, DockPosition, PanelHandle, PanelHeaderAction, add_panel_context_entries};
 use crate::tool_window_bar::{more_tool_windows_button, tool_window_tabs};
 use gpui::{Action as _, ElementId, Entity};
 use std::sync::Arc;
@@ -60,6 +58,9 @@ fn row_menu(
             {
                 menu = menu.action(tooltip, action);
             }
+        }
+        menu = panel.extend_row_menu(menu, window, cx);
+        if !menu.is_empty() {
             menu = menu.separator();
         }
         let hide_dock = dock.clone();
@@ -121,9 +122,7 @@ pub(crate) fn render_tool_window_header(
                     .icon_color(Color::Muted)
                     .box_size(button_side)
                     .aria_label(tooltip)
-                    .tooltip(move |_window, cx| {
-                        Tooltip::for_action(tooltip, &*tooltip_action, cx)
-                    })
+                    .tooltip(move |_window, cx| Tooltip::for_action(tooltip, &*tooltip_action, cx))
                     .on_click(move |_, window, cx| {
                         window.focus(&dock_focus_handle, cx);
                         window.dispatch_action(action.boxed_clone(), cx);

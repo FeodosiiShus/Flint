@@ -452,6 +452,11 @@ impl ContextMenu {
         cx.notify();
     }
 
+    /// Whether the menu has no entries yet.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
     pub fn context(mut self, focus: FocusHandle) -> Self {
         self.action_context = Some(focus);
         self

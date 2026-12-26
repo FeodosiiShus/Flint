@@ -915,22 +915,6 @@ fn draw_every_view(project: &mut Project) {
     });
 }
 
-fn painted_quad_at(project: &mut Project, position: gpui::Point<gpui::Pixels>) -> gpui::Quad {
-    let (scale, quads) = project
-        .cx
-        .update(|window, _| (window.scale_factor(), window.painted_quads()));
-    let position = position.scale(scale);
-    quads
-        .into_iter()
-        .filter(|quad| {
-            quad.bounds.contains(&position)
-                && quad.content_mask.bounds.contains(&position)
-                && quad.background.as_solid().is_some_and(|color| color.a > 0.)
-        })
-        .max_by_key(|quad| quad.order)
-        .expect("a solid quad is painted at the position")
-}
-
 fn within(actual: gpui::Pixels, expected: gpui::Pixels) -> bool {
     f32::from(actual - expected).abs() <= 0.5
 }
@@ -1084,7 +1068,7 @@ async fn double_clicking_the_dock_divider_resets_the_panel_size(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn project_panel_tree_is_inset_below_a_header_hairline(cx: &mut TestAppContext) {
+async fn project_panel_tree_is_inset_below_the_tabs_without_a_line(cx: &mut TestAppContext) {
     let mut project = open_project(cx).await;
     for (density, inset_x, inset_top, inset_bottom, row_inset) in [
         (UiDensity::Comfortable, px(6.), px(6.), px(4.), px(12.)),
@@ -1099,21 +1083,14 @@ async fn project_panel_tree_is_inset_below_a_header_hairline(cx: &mut TestAppCon
         let content = bounds_of(&mut project, "project_panel_content");
         let list = bounds_of(&mut project, "project_panel_list");
         let blank = bounds_of(&mut project, "project_panel_blank_area");
-        let hairline = bounds_of(&mut project, "project_panel_header_hairline");
         let divider = bounds_of(&mut project, "dock_divider_left");
 
-        assert_eq!(hairline.top(), root.top());
-        assert_eq!(hairline.left(), root.left());
-        assert_eq!(hairline.size.width, root.size.width);
-        assert_eq!(hairline.size.height, px(1.));
-        let hairline_color = project
-            .cx
-            .update(|_, cx| ui::ActiveTheme::theme(cx).colors().border_variant);
-        let hairline_quad = painted_quad_at(&mut project, hairline.center());
-        assert_eq!(
-            hairline_quad.background.as_solid(),
-            Some(hairline_color),
-            "the panel header has a hairline above the tree at {density:?}"
+        assert!(
+            project
+                .cx
+                .debug_bounds("project_panel_header_hairline")
+                .is_none(),
+            "no line separates the tabs from the tree at {density:?}"
         );
 
         assert_eq!(content.top(), root.top());
