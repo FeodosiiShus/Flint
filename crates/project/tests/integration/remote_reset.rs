@@ -8,9 +8,11 @@ use std::{
 };
 
 use anyhow::Result;
+use fs::RealFs;
 use git::repository::ResetMode;
 use gpui::{AppContext as _, Entity, TestAppContext};
 use project::{
+    Project,
     buffer_store::BufferStore,
     git_store::{GitStore, Repository},
     worktree_store::{WorktreeIdCounter, WorktreeStore},
@@ -18,10 +20,35 @@ use project::{
 use rpc::AnyProtoClient;
 use tempfile::TempDir;
 use util::paths::PathStyle;
+use worktree::{Worktree, WorktreeModelHandle as _};
 
 use self::loopback::{Server, connect};
 
 const PROJECT_ID: u64 = 1;
+
+pub(crate) async fn open_real_git_project(
+    dir: &Path,
+    cx: &mut TestAppContext,
+) -> (Entity<Project>, Entity<Worktree>, Entity<Repository>) {
+    let project = Project::test(RealFs::new(None, cx.executor()), [dir], cx).await;
+    let tree = project.read_with(cx, |project, cx| {
+        project
+            .worktrees(cx)
+            .next()
+            .expect("project should have a worktree")
+    });
+    tree.flush_fs_events(cx).await;
+    project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    cx.executor().run_until_parked();
+    let repository = project.read_with(cx, |project, cx| {
+        project
+            .active_repository(cx)
+            .expect("project should have a repository")
+    });
+    (project, tree, repository)
+}
 
 fn git(directory: &Path, arguments: &[&str]) -> String {
     let output = Command::new("git")
@@ -60,7 +87,7 @@ struct RemoteProject {
     feature_tip: String,
     repository: Entity<Repository>,
     _client_store: Entity<GitStore>,
-    _server_project: Entity<project::Project>,
+    _server_project: Entity<Project>,
 }
 
 /// A client that shows `main`, connected to a server with the branches `main` and `feature`.
@@ -81,7 +108,7 @@ async fn remote_project(server_version: Server, cx: &mut TestAppContext) -> Remo
     git(&work_directory, &["switch", "-q", "main"]);
     let main_tip = commit(&work_directory, "main");
 
-    let (server_project, _, _) = crate::open_real_git_project(&work_directory, cx).await;
+    let (server_project, _, _) = open_real_git_project(&work_directory, cx).await;
     let (client, server) = connect(server_version, cx);
 
     let client_store = cx.update(|cx| {
