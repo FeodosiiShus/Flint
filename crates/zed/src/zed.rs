@@ -7425,9 +7425,6 @@ mod tests {
             }
             cx.run_until_parked();
         }
-        if rounds > 1 {
-            eprintln!("DUMP a window opened after the end: {rounds} rounds");
-        }
         cx.run_until_parked();
         cx.update(|cx| {
             app_state.session.update(cx, |app_session, _| {
@@ -7618,6 +7615,30 @@ mod tests {
         start_again(&app_state, cx);
         restore_last_session(&app_state, cx).await;
         assert_eq!(unsaved_texts(cx), ["more notes"]);
+    }
+
+    #[gpui::test]
+    async fn test_an_empty_window_of_a_project_does_not_hide_the_notes_of_another(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "second": { "b.txt": "b" } }))
+            .await;
+        let with_notes = open_in_new_window(path!("/root/second"), &app_state, cx).await;
+        write_untitled_file(with_notes, "notes of the second project", cx);
+        // Opened later, so it is the more recent of the two stored workspaces.
+        open_in_new_window(path!("/root/second"), &app_state, cx).await;
+        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+        cx.run_until_parked();
+
+        start_again(&app_state, cx);
+        restore_last_session(&app_state, cx).await;
+
+        assert_eq!(unsaved_texts(cx), ["notes of the second project"]);
+        assert_eq!(cx.windows().len(), 2);
     }
 
     #[gpui::test]
