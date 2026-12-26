@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8963 lines")
+)]
 mod app_menus;
 #[cfg(test)]
 mod design_tests;
@@ -615,6 +619,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
     })
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn register_actions(
     app_state: Arc<AppState>,
     workspace: &mut Workspace,
@@ -748,6 +753,7 @@ fn register_actions(
                 if action.persist {
                     update_settings_file(fs.clone(), cx, move |settings, cx| {
                         let ui_font_size = ThemeSettings::get_global(cx).ui_font_size(cx) + px(1.0);
+                        #[expect(clippy::let_underscore_must_use, reason = "The error has to be handled")]
                         let _ = settings
                             .theme
                             .ui_font_size
@@ -764,6 +770,7 @@ fn register_actions(
                 if action.persist {
                     update_settings_file(fs.clone(), cx, move |settings, cx| {
                         let ui_font_size = ThemeSettings::get_global(cx).ui_font_size(cx) - px(1.0);
+                        #[expect(clippy::let_underscore_must_use, reason = "The error has to be handled")]
                         let _ = settings
                             .theme
                             .ui_font_size
@@ -793,6 +800,7 @@ fn register_actions(
                     update_settings_file(fs.clone(), cx, move |settings, cx| {
                         let buffer_font_size =
                             ThemeSettings::get_global(cx).buffer_font_size(cx) + px(1.0);
+                        #[expect(clippy::let_underscore_must_use, reason = "The error has to be handled")]
                         let _ = settings
                             .theme
                             .buffer_font_size
@@ -810,6 +818,7 @@ fn register_actions(
                     update_settings_file(fs.clone(), cx, move |settings, cx| {
                         let buffer_font_size =
                             ThemeSettings::get_global(cx).buffer_font_size(cx) - px(1.0);
+                        #[expect(clippy::let_underscore_must_use, reason = "The error has to be handled")]
                         let _ = settings
                             .theme
                             .buffer_font_size
@@ -1031,6 +1040,7 @@ fn initialize_pane(
     });
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn open_about_window(cx: &mut App) {
     fn about_window_icon(release_channel: ReleaseChannel) -> Arc<Image> {
         let bytes = match release_channel {
@@ -1577,6 +1587,7 @@ pub fn watch_settings_files(fs: Arc<dyn fs::Fs>, cx: &mut App) {
     });
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn handle_keymap_file_changes(
     mut user_keymap_file_rx: mpsc::UnboundedReceiver<String>,
     user_keymap_watcher: gpui::Task<()>,
@@ -1774,6 +1785,7 @@ fn reload_keymaps(cx: &mut App, mut user_key_bindings: Vec<KeyBinding>) {
     keymap_editor::KeymapEventChannel::trigger_keymap_changed(cx);
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn load_default_keymap(cx: &mut App) {
     let base_keymap = *BaseKeymap::get_global(cx);
     if base_keymap == BaseKeymap::None {
@@ -2133,6 +2145,9 @@ pub(crate) fn eager_load_active_theme_and_icon_theme(fs: Arc<dyn Fs>, cx: &mut A
 
 #[cfg(test)]
 mod tests {
+    mod instance_tests;
+    mod settings_helpers;
+
     use super::*;
     use assets::Assets;
     use collections::HashSet;
@@ -2154,6 +2169,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     use settings::watch_config_file;
     use settings::{SettingsStore, SplicingVec};
+    use settings_helpers::{disable_autosave, enable_project_panel_auto_reveal};
     use std::{
         path::{Path, PathBuf},
         sync::Arc,
@@ -3193,6 +3209,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_open_paths(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         enable_project_panel_auto_reveal(cx);
@@ -4641,6 +4658,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_navigation(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         app_state
@@ -5781,31 +5799,6 @@ mod tests {
         init_test_with_state(cx, cx.update(AppState::test))
     }
 
-    fn enable_project_panel_auto_reveal(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings
-                        .project_panel
-                        .get_or_insert_default()
-                        .auto_reveal_entries = Some(true);
-                });
-            });
-        });
-    }
-
-    // Flint's default `autosave` saves a dirty item when it is closed instead of asking, so the
-    // tests of the save prompt turn it off.
-    fn disable_autosave(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.workspace.autosave = Some(settings::AutosaveSetting::Off);
-                });
-            });
-        });
-    }
-
     fn init_test_with_state(
         cx: &mut TestAppContext,
         mut app_state: Arc<AppState>,
@@ -6045,6 +6038,10 @@ mod tests {
         });
 
         for window in [window_a, window_b, window_c] {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = cx.update_window(*window, |_, window, _| {
                 window.activate_window();
             });
@@ -6063,6 +6060,10 @@ mod tests {
             cx.update_window(*window, |_, window, _| assert!(window.is_window_active()))
                 .unwrap();
 
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.read_with(cx, |multi_workspace, cx| {
                 let pane = multi_workspace.workspace().read(cx).active_pane().read(cx);
                 let project_path = pane.active_item().unwrap().project_path(cx).unwrap();
@@ -6076,6 +6077,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_open_paths_switches_to_best_workspace(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
 
@@ -6528,6 +6530,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_quit_checks_all_workspaces_for_dirty_items(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         cx.update(init);
@@ -6968,6 +6971,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_multi_workspace_session_restore(cx: &mut TestAppContext) {
         use collections::HashMap;
         use session::Session;
@@ -8934,73 +8938,5 @@ mod tests {
             .items
             .iter()
             .any(|item| matches!(item, OwnedMenuItem::Action { name, .. } if name == item_name))
-    }
-
-    /// A second launch gets the database of the first one. Both then store the same window, and
-    /// the text written in the first one since gives way to the older one of the second.
-    #[gpui::test]
-    async fn test_a_launch_beside_a_busy_flint_loses_no_text(
-        cx: &mut TestAppContext,
-        second_cx: &mut TestAppContext,
-    ) {
-        let app_state = init_test(cx);
-        app_state
-            .fs
-            .as_fake()
-            .insert_tree(path!("/root"), json!({ "a.txt": "a" }))
-            .await;
-        let data_dir = tempfile::tempdir().expect("a temporary directory can be made");
-        let port_zero = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
-        let _first_claim = mac_only_instance::claim_instance(port_zero, data_dir.path())
-            .expect("nothing runs yet");
-        let window = open_in_new_window(path!("/root"), &app_state, cx).await;
-        write_untitled_file(window, "first words", cx);
-        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
-        cx.run_until_parked();
-
-        // The second launch, while the first one is too busy to answer.
-        let busy = std::net::TcpListener::bind(port_zero).expect("a port is free");
-        let address = busy.local_addr().expect("the listener has an address");
-        let mut second_state = second_cx.update(AppState::test);
-        Arc::get_mut(&mut second_state)
-            .expect("the state is not shared yet")
-            .fs = app_state.fs.clone();
-        let second_state = init_test_with_state(second_cx, second_state);
-        let database = cx.update(|cx| db::AppDatabase::global(cx).clone());
-        let first_session = cx.read(|cx| app_state.session.read(cx).id().to_string());
-        second_cx.update(|cx| {
-            cx.set_global(db::AppDatabase(database));
-            second_state.session.update(cx, |session, _| {
-                session.replace_session_for_test(session::Session::test_with_old_session(
-                    first_session,
-                ));
-            });
-        });
-        let second_claim = mac_only_instance::claim_instance(address, data_dir.path());
-        if second_claim.is_some() {
-            restore_last_session(&second_state, second_cx).await;
-        }
-
-        window
-            .update(cx, |multi_workspace, window, cx| {
-                let editor = multi_workspace
-                    .workspace()
-                    .read(cx)
-                    .active_item(cx)
-                    .and_then(|item| item.downcast::<Editor>())
-                    .expect("the untitled file is open");
-                editor.update(cx, |editor, cx| editor.insert(" and more", window, cx));
-            })
-            .expect("the first window is open");
-        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
-        cx.run_until_parked();
-
-        if second_claim.is_some() {
-            quit_and_start_again(&second_state, second_cx).await;
-        }
-        start_again(&app_state, cx);
-        restore_last_session(&app_state, cx).await;
-
-        assert_eq!(unsaved_texts(cx), ["first words and more"]);
     }
 }

@@ -58,6 +58,7 @@ impl<M: ManagedView> RightClickMenu<M> {
         self
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn with_element_state<R>(
         &mut self,
         global_id: &GlobalElementId,
@@ -136,6 +137,7 @@ impl<M: ManagedView> Element for RightClickMenu<M> {
         None
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn request_layout(
         &mut self,
         id: Option<&GlobalElementId>,
@@ -219,6 +221,7 @@ impl<M: ManagedView> Element for RightClickMenu<M> {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn paint(
         &mut self,
         id: Option<&GlobalElementId>,

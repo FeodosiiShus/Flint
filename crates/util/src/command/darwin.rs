@@ -1,3 +1,7 @@
+#![cfg_attr(
+    all(dylint_lib = "lints", target_os = "macos"),
+    expect(file_too_long, reason = "at most 1214 lines")
+)]
 use mach2::exception_types::{
     EXC_MASK_ALL, EXCEPTION_DEFAULT, exception_behavior_t, exception_mask_t,
 };
@@ -322,6 +326,10 @@ impl Child {
     }
 }
 
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::too_many_lines, reason = "Has to be split")
+)]
 fn spawn_posix_spawn(
     program: &OsStr,
     args: &[OsString],

@@ -101,7 +101,7 @@ pub(crate) fn claim_instance(address: SocketAddr, _data_dir: &Path) -> Option<In
         }
     };
 
-    thread::Builder::new()
+    let answering = thread::Builder::new()
         .name("EnsureSingleton".to_string())
         .spawn(move || {
             for stream in listener.incoming() {
@@ -114,12 +114,15 @@ pub(crate) fn claim_instance(address: SocketAddr, _data_dir: &Path) -> Option<In
                 _ = stream.set_read_timeout(Some(SEND_TIMEOUT));
                 _ = stream.write_all(instance_handshake().as_bytes());
             }
-        })
-        .unwrap();
+        });
+    if let Err(error) = answering {
+        log::error!("Failed to answer later launches: {error}");
+    }
 
     Some(InstanceClaim {})
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn check_got_handshake(address: SocketAddr) -> bool {
     match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
         Ok(mut stream) => {

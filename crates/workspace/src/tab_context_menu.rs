@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1312 lines")
+)]
 use crate::{
     OpenInTerminal, OpenTerminal, SplitDirection, ToggleFileFinder, Workspace,
     item::{ItemBufferKind, ItemHandle},
@@ -563,6 +567,7 @@ struct TabMenuTarget {
 }
 
 impl TabMenuTarget {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn run(&self, command: TabMenuCommand, window: &mut Window, cx: &mut App) {
         match command {
             TabMenuCommand::Close => {

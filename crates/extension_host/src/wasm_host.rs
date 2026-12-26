@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1341 lines")
+)]
 pub mod wit;
 
 use crate::capability_granter::CapabilityGranter;
@@ -465,6 +469,7 @@ type ExtensionCall = Box<
     dyn Send + for<'a> FnOnce(&'a mut Extension, &'a mut Store<WasmState>) -> BoxFuture<'a, ()>,
 >;
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn wasm_engine() -> wasmtime::Engine {
     static WASM_ENGINE: OnceLock<wasmtime::Engine> = OnceLock::new();
     WASM_ENGINE

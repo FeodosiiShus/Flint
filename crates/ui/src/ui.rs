@@ -6,6 +6,11 @@
 //!
 //! - [`ui_macros`] - proc_macros support for this crate
 //! - `ui_input` - the single line input component
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
 
 pub mod component_prelude;
 mod components;

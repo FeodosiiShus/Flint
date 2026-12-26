@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2564 lines")
+)]
 use super::*;
 use collections::{HashMap, HashSet};
 use editor::{
@@ -36,6 +40,7 @@ fn init_logger() {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_diagnostics(cx: &mut TestAppContext) {
     init_test(cx);
 
@@ -443,6 +448,7 @@ async fn test_diagnostics_with_folds(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_diagnostics_multiple_servers(cx: &mut TestAppContext) {
     init_test(cx);
 

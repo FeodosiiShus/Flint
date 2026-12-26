@@ -40,6 +40,7 @@ pub struct SearchPanelSettings {
 }
 
 impl Settings for SearchPanelSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let search_panel = content.search_panel.clone().unwrap();
         Self {

@@ -506,6 +506,7 @@ async fn test_log_store_does_not_retain_language_servers(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_local_views_and_downstream_peers_own_rpc_streams_independently(
     cx: &mut TestAppContext,
 ) {

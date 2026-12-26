@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 10217 lines")
+)]
 use crate::{
     BufferSearchBar, EXCLUDE_PLACEHOLDER, FocusSearch, HighlightKey, INCLUDE_PLACEHOLDER,
     NextHistoryQuery, PreviousHistoryQuery, REPLACE_PLACEHOLDER, ReplaceAll, ReplaceNext,
@@ -1477,6 +1481,7 @@ impl ProjectSearchView {
         cx.notify();
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn new(
         workspace: WeakEntity<Workspace>,
         entity: Entity<ProjectSearch>,
@@ -3026,6 +3031,7 @@ impl ProjectSearchBar {
 }
 
 impl Render for ProjectSearchBar {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(search) = self.active_project_search.clone() else {
             return div().into_any_element();
@@ -3756,6 +3762,7 @@ pub mod tests {
 
     #[perf]
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_project_search(cx: &mut TestAppContext) {
         fn dp(row: u32, col: u32) -> DisplayPoint {
             DisplayPoint::new(DisplayRow(row), col)
@@ -4350,6 +4357,7 @@ pub mod tests {
 
     #[perf]
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_deploy_project_search_focus(cx: &mut TestAppContext) {
         init_test(cx);
 
@@ -4761,6 +4769,7 @@ pub mod tests {
 
     #[perf]
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_new_project_search_focus(cx: &mut TestAppContext) {
         init_test(cx);
 
@@ -5185,6 +5194,7 @@ pub mod tests {
 
     #[perf]
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_search_query_history(cx: &mut TestAppContext) {
         init_test(cx);
 
@@ -5587,6 +5597,7 @@ pub mod tests {
 
     #[perf]
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_search_query_history_with_multiple_views(cx: &mut TestAppContext) {
         init_test(cx);
 
@@ -6275,6 +6286,7 @@ pub mod tests {
 
     #[perf]
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_search_with_inlays(cx: &mut TestAppContext) {
         init_test(cx);
         cx.update(|cx| {
@@ -6579,6 +6591,7 @@ pub mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_deploy_search_applies_and_resets_options(cx: &mut TestAppContext) {
         init_test(cx);
 

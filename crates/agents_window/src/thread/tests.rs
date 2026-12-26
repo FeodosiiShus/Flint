@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 5789 lines")
+)]
 use super::*;
 use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};
 use child_sessions::ChildState;

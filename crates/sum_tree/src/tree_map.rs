@@ -94,6 +94,7 @@ impl<K: Clone + Ord, V: Clone> TreeMap<K, V> {
         self.0 = SumTree::default();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn remove(&mut self, key: &K) -> Option<V> {
         let mut removed = None;
         let mut cursor = self.0.cursor::<MapKeyRef<'_, K>>(());
@@ -137,6 +138,7 @@ impl<K: Clone + Ord, V: Clone> TreeMap<K, V> {
         cursor.map(|map_entry| (&map_entry.key, &map_entry.value))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn update<F, T>(&mut self, key: &K, f: F) -> Option<T>
     where
         F: FnOnce(&mut V) -> T,

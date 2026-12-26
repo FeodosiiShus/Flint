@@ -65,6 +65,10 @@
 //! [`Edit<T>`]: text::Edit
 //! [`Edit<S>`]: text::Edit
 //! [`Chunk`]: language::Chunk
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4890 lines")
+)]
 
 #[macro_use]
 mod dimensions;
@@ -639,6 +643,10 @@ impl DisplayMap {
             .snapshot;
 
         if let Some((companion_dm, _)) = &self.companion {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = companion_dm.update(cx, |dm, _cx| {
                 if let Some((companion_snapshot, companion_edits)) = companion_wrap_data {
                     let their_companion_ref = dm.companion.as_ref().map(|(_, c)| c.read(_cx));
@@ -1144,6 +1152,10 @@ impl DisplayMap {
         let block_row = block_map.row_for_block(block_id)?;
 
         if let Some((companion_dm, _)) = &self.companion {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = companion_dm.update(cx, |dm, cx| {
                 if let Some((companion_snapshot, companion_edits)) = companion_wrap_data {
                     let their_companion_ref = dm.companion.as_ref().map(|(_, c)| c.read(cx));
@@ -1386,6 +1398,10 @@ impl DisplayMap {
         }
 
         if let Some((companion_dm, _)) = &self.companion {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = companion_dm.update(cx, |dm, cx| {
                 if let Some((companion_snapshot, companion_edits)) = companion_wrap_data {
                     let their_companion_ref = dm.companion.as_ref().map(|(_, c)| c.read(cx));
@@ -2953,6 +2969,7 @@ pub mod tests {
     use util::test::{marked_text_ranges, sample_text};
 
     #[gpui::test(iterations = 100)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_random_display_map(cx: &mut gpui::TestAppContext, mut rng: StdRng) {
         cx.background_executor.set_block_on_ticks(0..=50);
         let operations = env::var("OPERATIONS")

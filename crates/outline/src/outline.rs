@@ -1,3 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::mod_module_files,
+    clippy::unwrap_used
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1236 lines")
+)]
 use std::ops::Range;
 use std::{cmp, sync::Arc};
 
@@ -353,6 +362,10 @@ impl PickerDelegate for OutlineViewDelegate {
                     .await
             };
 
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = this.update(cx, |this, cx| {
                 this.delegate.matches = matches;
                 let selected_index = if is_query_empty {
@@ -1010,6 +1023,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_outline_modal_lsp_document_symbols(cx: &mut TestAppContext) {
         init_test(cx);
 

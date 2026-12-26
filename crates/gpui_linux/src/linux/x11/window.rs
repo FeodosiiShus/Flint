@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2091 lines")
+)]
 use anyhow::{Context as _, anyhow};
 use x11rb::connection::RequestConnection;
 
@@ -466,6 +470,7 @@ pub(crate) fn handle_connection_error(err: ConnectionError) -> anyhow::Error {
 }
 
 impl X11WindowState {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn new(
         handle: AnyWindowHandle,
         client: X11ClientStatePtr,
@@ -1997,6 +2002,10 @@ impl PlatformWindow for X11Window {
 
     fn play_system_bell(&self) {
         // Volume 0% means don't increase or decrease from system volume
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = self.0.xcb.bell(0);
     }
 

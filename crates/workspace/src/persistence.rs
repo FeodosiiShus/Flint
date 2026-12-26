@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 5975 lines")
+)]
 pub mod model;
 
 use std::{
@@ -1434,6 +1438,7 @@ impl WorkspaceDb {
         ret
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(crate) async fn save_workspace(&self, workspace: SerializedWorkspace) {
         let paths = workspace.paths.serialize();
         let identity_paths = workspace.identity_paths.map(|paths| paths.serialize());
@@ -2582,6 +2587,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_breakpoints() {
         zlog::init_test();
 
@@ -5578,6 +5584,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_restore_window_with_linked_worktree_and_multiple_project_groups(
         cx: &mut gpui::TestAppContext,
     ) {

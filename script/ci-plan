@@ -53,10 +53,9 @@ UNCHECKED_FILES = frozenset(
         "LICENSE-GPL",
     }
 )
-UNCHECKED_PREFIXES = (".agents/", ".claude/", ".github/", ".zed/", "script/")
+UNCHECKED_PREFIXES = (".agents/", ".claude/", ".codex/", ".github/", ".omp/", ".zed/", "script/")
 UNCHECKED_SUFFIXES = (".md",)
 
-DYLINT_PACKAGE = "title_bar"
 PERFORMANCE_PACKAGE = "performance_checks"
 PERFORMANCE_SCRIPT = "script/ci-performance"
 APP_PACKAGES = ("zed", "cli")
@@ -281,9 +280,8 @@ class Snapshot:
             case "clippy":
                 inputs = [self.inputs(name, with_tests=True) for name in sorted(self.packages)]
             case "dylint":
-                if DYLINT_PACKAGE not in self.packages:
-                    return None
-                inputs = [self.inputs(DYLINT_PACKAGE, with_tests=False), self.lint_files]
+                names = sorted(self.packages)
+                inputs = [[self.inputs(name, with_tests=True) for name in names], self.lint_files]
             case "performance":
                 inputs = self.measured_code(self)
                 if inputs is None:

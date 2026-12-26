@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2568 lines")
+)]
 use super::*;
 
 impl Editor {
@@ -1370,6 +1374,7 @@ impl Editor {
         Some(cx.spawn(async move |_, _| Ok(references.await?.unwrap_or_default())))
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn find_all_references(
         &mut self,
         action: &FindAllReferences,
@@ -1705,6 +1710,7 @@ impl Editor {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn navigate_to_hover_links(
         &mut self,
         kind: Option<GotoDefinitionKind>,

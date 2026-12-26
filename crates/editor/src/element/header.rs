@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1153 lines")
+)]
 use std::path::Path;
 use std::rc::Rc;
 
@@ -659,6 +663,7 @@ pub(crate) fn header_jump_data(
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub(crate) fn render_buffer_header(
     editor: &Entity<Editor>,
     for_excerpt: &ExcerptBoundaryInfo,

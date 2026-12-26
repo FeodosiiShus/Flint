@@ -21,6 +21,7 @@ pub struct ConflictSetSnapshot {
 }
 
 impl ConflictSetSnapshot {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn conflicts_in_range(
         &self,
         range: Range<Anchor>,
@@ -182,6 +183,7 @@ impl ConflictSet {
         cx.emit(update);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn parse(buffer: &text::BufferSnapshot) -> ConflictSetSnapshot {
         let mut conflicts = Vec::new();
 
