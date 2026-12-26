@@ -328,6 +328,72 @@ async fn only_what_changes_during_a_turn_is_shown(cx: &mut TestAppContext) {
     checkout.assert_changes(id, &[third, second]);
 }
 
+/// A turn in which a command takes back an edit and removes a new file, neither of them committed.
+async fn take_back_uncommitted_work(cx: &mut TestAppContext) -> (Checkout, ThreadId) {
+    let mut checkout = Checkout::new(&[("a.rs", "one\n")], cx).await;
+    checkout.write("a.rs", "one\nmine\n").await;
+    checkout.write("notes.txt", "note\n").await;
+    let id = checkout.start(Harness::ClaudeCode);
+    checkout.write("a.rs", "one\n").await;
+    let fs: &dyn fs::Fs = checkout.fs.as_ref();
+    fs.remove_file(
+        &Path::new(FOLDER).join("notes.txt"),
+        RemoveOptions::default(),
+    )
+    .await
+    .expect("the file is there");
+    checkout.run_command("git checkout -- . && git clean -fd");
+    (checkout, id)
+}
+
+const TAKEN_BACK: [Change; 2] = [
+    ("a.rs", Some("one\nmine\n"), "one\n"),
+    ("notes.txt", Some("note\n"), ""),
+];
+
+#[gpui::test]
+async fn uncommitted_work_that_a_command_takes_back_stays_in_the_changes(cx: &mut TestAppContext) {
+    let (mut checkout, id) = take_back_uncommitted_work(cx).await;
+    checkout.assert_changes(id, &TAKEN_BACK);
+    end_turn(&checkout.agent());
+    checkout.assert_changes(id, &TAKEN_BACK);
+    checkout.start_turn(id);
+    checkout.run_command("make");
+    end_turn(&checkout.agent());
+    checkout.assert_changes(id, &TAKEN_BACK);
+
+    checkout.commit(&[("a.rs", "one\n")], "second");
+    checkout.run_command("git commit --allow-empty");
+    checkout.assert_changes(id, &[]);
+}
+
+#[gpui::test]
+async fn work_that_is_put_back_leaves_the_changes(cx: &mut TestAppContext) {
+    let (mut checkout, id) = take_back_uncommitted_work(cx).await;
+    end_turn(&checkout.agent());
+    checkout.assert_changes(id, &TAKEN_BACK);
+    checkout.write("a.rs", "one\nmine\n").await;
+    checkout.write("notes.txt", "note\n").await;
+    checkout.run_command("git stash pop");
+    checkout.assert_changes(id, &[]);
+}
+
+#[gpui::test]
+async fn an_edit_that_is_taken_back_and_put_back_leaves_the_changes(cx: &mut TestAppContext) {
+    let mut checkout = Checkout::new(&[("a.rs", "one\n")], cx).await;
+    checkout.write("a.rs", "one\nmine\n").await;
+    let id = checkout.start(Harness::ClaudeCode);
+    checkout.write("a.rs", "one\n").await;
+    checkout.edit("a", "a.rs", "mine", "MINE");
+    checkout.run_command("git checkout -- .");
+    end_turn(&checkout.agent());
+    checkout.assert_changes(id, &[("a.rs", Some("one\nmine\n"), "one\n")]);
+
+    checkout.write("a.rs", "one\nmine\n").await;
+    checkout.run_command("git stash pop");
+    checkout.assert_changes(id, &[]);
+}
+
 #[gpui::test]
 async fn a_commit_takes_what_commands_changed(cx: &mut TestAppContext) {
     let mut checkout = Checkout::new(&[("a.rs", "one\n"), ("b.rs", "one\n")], cx).await;
