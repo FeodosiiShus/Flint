@@ -91,7 +91,9 @@ exec bash script/check-static
 
 Code that is older than these rules has an `#[expect]` for what it breaks. The linter reports the attribute once it isn't needed any more; then remove it. The one for a long file names the most lines it may have, and the file can't grow beyond that.
 
-Claude Code, Codex and omp run [`script/lint-changed`](../script/lint-changed) by themselves, on the crates that the branch changes: Clippy at the end of a turn, Clippy and our lints before `git push`. A linter that needs more than two minutes, because nothing is built yet, is left to the pull request. Codex asks once whether you trust the hooks of the project: open `/hooks` and allow them.
+Crates that keep a rule everywhere forbid breaking it at the top of their main file, so no attribute can switch it off there. In the other crates a new `#[expect]` still works. It isn't allowed, and a reviewer has to look for it.
+
+Claude Code, Codex and omp run [`script/lint-changed`](../script/lint-changed) by themselves, on the crates that the branch changes: Clippy at the end of a turn, Clippy and the check for long files before `git push`. A linter that isn't installed or needs more than two minutes, because nothing is built yet, is left to the pull request, and a note says so. Codex asks once whether you trust the hooks of the project: open `/hooks` and allow them.
 
 Code that is only compiled on macOS isn't checked on pull requests, because they run on Ubuntu. On a Mac, `bash script/clippy` checks it.
 

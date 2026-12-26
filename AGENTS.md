@@ -42,9 +42,10 @@ If a script checks code or needs tests of its own, you most likely skipped a ste
 
 Clippy and our lints in `tooling/lints` allow at most 1000 lines in a file (1500 with tests), 150 lines in a function and 10 levels of nesting. They forbid `unwrap` outside tests, `let _ =` on a result, and `mod.rs`.
 
-- The linters run by themselves on the crates you changed: Clippy when you end your turn, both before a push. When they aren't built yet, CI runs them.
+- The linters run by themselves on the crates you changed: Clippy when you end your turn, and before a push also the check for long files. When they can't run, a note says so and CI does it.
 - Never add `#[allow]` or `#[expect]` for these rules, and never raise a limit or the number in a `reason`. Move one topic into a module of its own, or a step of the function into a function named after what it does. Replace `unwrap` with `?` or a handled case, or say with `.expect("why")` why it can't fail.
-- Older code has an `expect` for what it breaks. Put new code for such a file into another module. When the linter says that an `expect` is unfulfilled, remove it.
+- Older code has an `expect` for what it breaks. Put new code for such a file into another module. When the linter says that an `expect` is unfulfilled or not needed, remove it.
+- A crate without old problems has a `forbid` for these rules at its root. Keep it. In a new crate copy it from another one, and set `lints.workspace = true`.
 
 # Rust and GPUI traps
 
