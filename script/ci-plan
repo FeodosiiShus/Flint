@@ -727,6 +727,52 @@ def list_checks_to_repeat(tested_base: str, head: str, base: str) -> None:
     print(json.dumps(checks_to_repeat(*snapshots)))
 
 
+def build_record(snapshot: Snapshot) -> dict:
+    """What a build of this code has read, to compare with the code that is built next."""
+    packages = {}
+    for name, files in snapshot.all_files.items():
+        used = {path: files[path] for path in files if name in snapshot.packages_using(path)}
+        others = {path: value for path, value in used.items() if not path.endswith(".rs")}
+        packages[name] = digest([sorted(used), others])
+    return {"files": snapshot.source_digests, "packages": packages}
+
+
+def unchanged_files(built: dict, snapshot: Snapshot) -> list[str]:
+    """The files that cargo may take for older than the build with the record `built`.
+
+    Cargo compares times, and after a checkout every file is new. A file counts as unchanged only if
+    its content is the same. Cargo doesn't know every other file that a crate reads, or that one was
+    added or deleted. If that happened, no source of the crate counts as unchanged, so that the
+    crate and everything built on it is compiled again."""
+    current = build_record(snapshot)
+    changed_packages = {
+        name
+        for name, inputs in current["packages"].items()
+        if built["packages"].get(name) != inputs
+    }
+    return [
+        path
+        for path, content_digest in current["files"].items()
+        if built["files"].get(path) == content_digest
+        and not (path.endswith(".rs") and snapshot.package_containing(path) in changed_packages)
+    ]
+
+
+def mark_unchanged(record_path: Path) -> None:
+    if not record_path.exists():
+        report("no earlier build, everything is compiled")
+        return
+    snapshot = take_snapshot(REPOSITORY_ROOT)
+    unchanged = unchanged_files(json.loads(record_path.read_text(encoding="utf-8")), snapshot)
+    directories = {parent for path in unchanged for parent in Path(path).parents}
+    for path in [*unchanged, *directories]:
+        os.utime(REPOSITORY_ROOT / path, (0, 0), follow_symlinks=False)
+    changed = sorted(snapshot.source_digests.keys() - set(unchanged))
+    report(f"unchanged since the earlier build: {len(unchanged)} files, other: {len(changed)}")
+    for path in changed[:50]:
+        report(f"  {path}")
+
+
 def is_heavy(pending: PendingChecks) -> bool:
     return bool(pending.tests or pending.jobs.keys() - set(DRAFT_JOBS))
 
@@ -899,6 +945,8 @@ def parse_arguments() -> argparse.Namespace:
     plan_parser.add_argument("--output", type=Path, required=True)
     plan_parser.add_argument("--draft", action="store_true")
     plan_parser.add_argument("--maximum-shards", type=int, default=MAXIMUM_SHARDS)
+    for name in ("record-build", "mark-unchanged"):
+        commands.add_parser(name).add_argument("--record", type=Path, required=True)
     repeat_parser = commands.add_parser("repeat")
     repeat_parser.add_argument("--tested-base", required=True)
     repeat_parser.add_argument("--head", required=True)
@@ -930,6 +978,11 @@ def main() -> None:
             arguments.draft,
             arguments.maximum_shards,
         )
+    elif arguments.command == "record-build":
+        content = json.dumps(build_record(take_snapshot(REPOSITORY_ROOT)))
+        arguments.record.write_text(content, encoding="utf-8")
+    elif arguments.command == "mark-unchanged":
+        mark_unchanged(arguments.record)
     elif arguments.command == "repeat":
         list_checks_to_repeat(arguments.tested_base, arguments.head, arguments.base)
     elif arguments.command == "load":
