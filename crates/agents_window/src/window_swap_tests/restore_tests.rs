@@ -1,9 +1,10 @@
 //! The shortcut pressed while the windows of the last session are still coming back.
 
 use super::*;
+use project::ProjectGroupKey;
 use workspace::{
-    MultiWorkspaceState, PathList, SerializedMultiWorkspace, SerializedWorkspaceLocation,
-    SessionWorkspace, WorkspaceId,
+    MultiWorkspaceState, PathList, SerializedMultiWorkspace, SerializedProjectGroup,
+    SerializedWorkspaceLocation, SessionWorkspace, WorkspaceId,
 };
 
 fn saved_project(workspace_id: i64, folder: &str) -> SessionWorkspace {
@@ -30,7 +31,16 @@ async fn press_while_restoring(other_folders: &[&str], cx: &mut TestAppContext) 
             .zip(2..)
             .map(|(folder, workspace_id)| saved_project(workspace_id, folder))
             .collect(),
-        state: MultiWorkspaceState::default(),
+        state: MultiWorkspaceState {
+            project_groups: std::iter::once(&"/code/app")
+                .chain(other_folders)
+                .map(|folder| {
+                    let key = ProjectGroupKey::new(PathList::new(&[folder]));
+                    SerializedProjectGroup::from_group(&key, true)
+                })
+                .collect(),
+            ..MultiWorkspaceState::default()
+        },
     };
 
     let restore = cx.spawn(async move |mut cx| {
