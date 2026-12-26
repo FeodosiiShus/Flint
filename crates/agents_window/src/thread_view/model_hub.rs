@@ -13,8 +13,8 @@ use gpui::{
 use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use theme::ActiveTheme as _;
 use ui::{
-    ContextMenu, HighlightedLabel, IconPosition, PopoverMenu, PopoverMenuHandle, Tooltip,
-    prelude::*,
+    ContextMenu, HighlightedLabel, IconPosition, PopoverMenu, PopoverMenuHandle, SurfaceMotion,
+    Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -1112,7 +1112,7 @@ impl ComposerArea {
         cx.notify();
     }
 
-    pub(super) fn render_model_hub(&self) -> Option<AnyElement> {
+    pub(super) fn render_model_hub(&self, cx: &App) -> Option<AnyElement> {
         let (hub, _) = self.model_hub.as_ref()?;
         Some(
             deferred(
@@ -1122,7 +1122,11 @@ impl ComposerArea {
                     .bottom(relative(1.))
                     .w_full()
                     .pb_2()
-                    .child(hub.clone()),
+                    .child(SurfaceMotion::MENU.present(
+                        ("model-hub", hub.entity_id()),
+                        hub.clone(),
+                        cx,
+                    )),
             )
             .into_any_element(),
         )

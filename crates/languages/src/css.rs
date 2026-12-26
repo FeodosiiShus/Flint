@@ -1,7 +1,24 @@
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::{AppContext as _, Hsla, TestAppContext};
+    use rope::Rope;
+    use theme::SyntaxTheme;
     use unindent::Unindent;
+
+    #[test]
+    fn test_at_rule_keyword_highlighting() {
+        let language = crate::language("css", tree_sitter_css::LANGUAGE.into());
+        language.set_theme(&SyntaxTheme::new_test([("keyword", Hsla::blue())]));
+
+        let text = "@scope (.a) to (.b) {}\n@keyframes k { from {} to {} }";
+        let keywords = language
+            .highlight_text(&Rope::from(text), 0..text.len())
+            .into_iter()
+            .map(|(range, _)| &text[range])
+            .collect::<Vec<_>>();
+
+        assert_eq!(keywords, ["@scope", "to", "@keyframes", "from", "to"]);
+    }
 
     #[gpui::test]
     async fn test_outline(cx: &mut TestAppContext) {

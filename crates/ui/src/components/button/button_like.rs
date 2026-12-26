@@ -521,6 +521,7 @@ pub struct ButtonLike {
     pub(super) corner_radius: Option<Pixels>,
     pub(super) fixed_side: Option<Pixels>,
     pub(super) selected_fill_pressed: bool,
+    fades_selection: bool,
     pub(super) padding_override: Option<(Pixels, Pixels)>,
     rounding: Option<ButtonLikeRounding>,
     pub(super) aria_label: Option<SharedString>,
@@ -545,6 +546,13 @@ pub struct ButtonLike {
 }
 
 impl ButtonLike {
+    /// Fades the background as the button is selected. Only for buttons whose frames do not
+    /// redraw an editor, a terminal or a conversation.
+    pub(crate) fn fades_selection(mut self) -> Self {
+        self.fades_selection = true;
+        self
+    }
+
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             base: div(),
@@ -562,6 +570,7 @@ impl ButtonLike {
             corner_radius: None,
             fixed_side: None,
             selected_fill_pressed: false,
+            fades_selection: false,
             padding_override: None,
             rounding: Some(ButtonLikeRounding::ALL),
             aria_label: None,
@@ -1012,6 +1021,10 @@ impl RenderOnce for ButtonLike {
                     this = this.on_a11y_action(action, listener);
                 }
                 this
+            })
+            .map(|this| match self.fades_selection {
+                true => crate::transition_control(this, cx),
+                false => this,
             })
             .children(self.children)
             .when(shows_focus_ring, |this| {

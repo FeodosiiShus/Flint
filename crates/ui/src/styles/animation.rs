@@ -1,6 +1,7 @@
 use crate::prelude::*;
 use gpui::{
-    Global, Point, Size, Task, Transition, TransitionProgress, canvas, deferred, point, transition,
+    AnimationExt as _, Global, Point, Size, SpringAnimation, SpringConfig, Task, Transition,
+    TransitionProgress, canvas, deferred, point, transition,
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 use web_time::Instant;
@@ -21,6 +22,91 @@ pub fn surfaces_move(cx: &App) -> bool {
     cx.try_global::<SurfaceMotionSwitch>()
         .is_some_and(|switch| switch.0)
         && !cx.reduce_motion()
+}
+
+/// Asserts that the surface just opened fades in from nothing, that
+/// `while_entering` can use it meanwhile.
+#[cfg(any(test, feature = "test-support"))]
+pub fn assert_fades_in(
+    cx: &mut gpui::VisualTestContext,
+    while_entering: impl FnOnce(&mut gpui::VisualTestContext),
+) {
+    // How much of the window is painted: a surface that fades in adds its fills bit by bit.
+    fn ink(cx: &mut gpui::VisualTestContext) -> f32 {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let fills: f32 = window
+                .painted_quads()
+                .iter()
+                .filter_map(|quad| quad.background.as_solid())
+                .map(|color| color.a)
+                .sum();
+            let glass: f32 = window
+                .painted_backdrops()
+                .iter()
+                .map(|backdrop| backdrop.opacity)
+                .sum();
+            fills + glass
+        })
+    }
+    let entering = ink(cx);
+    while_entering(cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    let settled = ink(cx);
+    assert!(
+        settled - entering > 0.5,
+        "it does not pop in: {entering} then {settled}"
+    );
+}
+
+/// Asserts that the window asks for no more frames.
+#[cfg(any(test, feature = "test-support"))]
+pub fn assert_stands_still(cx: &mut gpui::VisualTestContext) {
+    let next_frame = |cx: &mut gpui::VisualTestContext| {
+        let requested = cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        requested
+    };
+    next_frame(cx);
+    assert_eq!(next_frame(cx), 0, "it stands still");
+}
+
+/// How long the background of a toggle button takes to follow the selection.
+pub const CONTROL_TRANSITION: Duration = Duration::from_millis(80);
+
+/// Fades the background of a control as it changes, while surfaces move.
+pub fn transition_control<E: StatefulInteractiveElement>(element: E, cx: &App) -> E {
+    if surfaces_move(cx) {
+        element.transition_background(CONTROL_TRANSITION)
+    } else {
+        element
+    }
+}
+
+/// Draws the parts of `container` at how far a toggle is on, from 0 to 1. A toggle that changes
+/// gets there over about 110 ms; one that just appeared is there already.
+pub fn toggle_motion<E: IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    on: bool,
+    container: E,
+    draw: impl FnOnce(E, f32) -> E + 'static,
+    cx: &App,
+) -> AnyElement {
+    let target = if on { 1. } else { 0. };
+    if !surfaces_move(cx) {
+        return draw(container, target).into_any_element();
+    }
+    // Critically damped, within a hundredth of the target after 110 ms.
+    let spring = SpringAnimation::new(SpringConfig::new(3700., 122., 1.))
+        .to(target)
+        .with_epsilon(0.01);
+    container
+        .with_spring(id, spring, move |container, position| {
+            draw(container, position.clamp(0., 1.))
+        })
+        .into_any_element()
 }
 
 /// How a kind of surface comes and goes. Every presenter of a kind — the modal layer for dialogs
