@@ -290,7 +290,7 @@ impl Timeline {
             .map(|key| EntryKey::Steps(Box::new(key)))
     }
 
-    fn folded_run_at(&self, row: usize) -> Option<(&steps::Run, EntryKey)> {
+    pub(super) fn folded_run_at(&self, row: usize) -> Option<(&steps::Run, EntryKey)> {
         let run = self.run_at(row)?;
         let key = self.run_key(run)?;
         Some((run, key))
@@ -1262,11 +1262,18 @@ impl Timeline {
             return None;
         }
         let entries = thread.shown_entries();
-        if rows.end != entries.len() {
-            return None;
-        }
-        let last = entries.last()?;
-        if !steps::is_unfinished(last) {
+        // A step that ends before an earlier one does not finish the line.
+        let last = entries
+            .get(rows.clone())?
+            .iter()
+            .rev()
+            .find(|entry| steps::is_unfinished(entry))?;
+        // What an earlier turn left open does not run any more.
+        if entries
+            .get(rows.end..)?
+            .iter()
+            .any(|entry| matches!(entry, ThreadEntry::User { .. }))
+        {
             return None;
         }
         let words = steps::live_words(last)?;
@@ -1453,15 +1460,24 @@ impl Timeline {
             note,
             cx,
         );
-        let body = self
-            .render_tool_sections(index, tool, &prepared, None, window, cx)
-            .map(|sections| {
-                if steps::is_edit(tool) {
-                    div().mt(px(8.)).child(sections)
-                } else {
-                    on_rail(sections, cx.theme().colors().border_variant).mt(px(8.))
-                }
-            });
+        let is_edit = steps::is_edit(tool);
+        let sections = self.render_tool_sections(index, tool, &prepared, None, window, cx);
+        // The line only counts the step, so what it was about is said once it is open, unless
+        // the box says it with the command.
+        let title = (opened && !is_edit && !(prepared.summary.command && sections.is_some()))
+            .then(|| self.render_tool_title(index, tool, &prepared.summary, cx));
+        let body = (sections.is_some() || title.is_some()).then(|| {
+            let content = v_flex()
+                .w_full()
+                .min_w_0()
+                .children(title)
+                .children(sections);
+            if is_edit {
+                div().mt(px(8.)).child(content)
+            } else {
+                on_rail(content, cx.theme().colors().border_variant).mt(px(8.))
+            }
+        });
         v_flex()
             .debug_selector(move || format!("thread-tool-{index}"))
             .w_full()

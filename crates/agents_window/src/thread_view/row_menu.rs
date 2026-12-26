@@ -147,6 +147,25 @@ impl Timeline {
             .as_ref()
             .and_then(|markdown| markdown.read(cx).context_menu_link().cloned());
         let look = ToolLook::of(thread.harness);
+        // A closed group is one line, so it copies what all of its steps printed.
+        let group = self
+            .folded_run_at(row)
+            .filter(|(run, key)| {
+                run.rows.start == row && run.rows.len() > 1 && !self.is_expanded(key, false)
+            })
+            .and_then(|(run, _)| thread.shown_entries().get(run.rows.clone()))
+            .map(|entries| {
+                let mut text = String::new();
+                for entry in entries {
+                    if let ThreadEntry::Tool(tool) = entry
+                        && let Some(part) = tool_text(&tool, look)
+                    {
+                        append_part(&mut text, &part);
+                    }
+                }
+                text
+            })
+            .filter(|text| !text.is_empty());
         let (copy_label, text) = match entry {
             Some(entry) => (
                 match entry {
@@ -162,6 +181,7 @@ impl Timeline {
             ),
             None => ("Copy Message", None),
         };
+        let text = group.or(text);
         let timeline = cx.weak_entity();
         ContextMenu::build(window, cx, move |menu, _, _| {
             let to_top = timeline.clone();

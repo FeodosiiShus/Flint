@@ -9,7 +9,7 @@ use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::SharedString;
 
 use super::format::{KnownCounts, format_duration, relative_path, sum_of_counts};
-use crate::thread::{ThreadEntry, ToolEntry};
+use crate::thread::{ThreadEntry, ToolEntry, ToolFailure};
 
 const BACKGROUND_JOB_PREFIX: &str = "Background job ";
 const FAILED_SEPARATOR: &str = ", ";
@@ -163,12 +163,38 @@ pub(super) fn line_text(entries: &[ThreadEntry], rows: Range<usize>, directory: 
             )
         })
         .count();
+    // A line of one call says these beside itself.
+    let notes = (rows.len() > 1).then(|| {
+        let mut stopped = 0;
+        let mut denied = 0;
+        let mut background = 0;
+        for entry in rows.clone().filter_map(|row| entries.get(row)) {
+            if let ThreadEntry::Tool(tool) = entry {
+                match tool.failure {
+                    Some(ToolFailure::Cancelled) => stopped += 1,
+                    Some(ToolFailure::Denied) => denied += 1,
+                    None => {}
+                }
+                background += usize::from(tool.background);
+            }
+        }
+        [
+            (stopped, "stopped"),
+            (denied, "denied"),
+            (background, "in the background"),
+        ]
+    });
     let (label, counts) = if has_edit {
         edit_text(entries, rows, directory)
     } else {
         (quiet_text(entries, rows), None)
     };
     let mut text = label;
+    for (count, note) in notes.into_iter().flatten() {
+        if count > 0 {
+            text.push_str(&format!("{FAILED_SEPARATOR}{count} {note}"));
+        }
+    }
     let failed_range = if failed > 0 {
         text.push_str(FAILED_SEPARATOR);
         let start = text.len();
@@ -366,7 +392,7 @@ mod tests {
     use agent_client_protocol_schema::v1::ToolCallStatus;
 
     use super::*;
-    use crate::thread::{ComputedDiff, FileDiff, ToolFailure};
+    use crate::thread::{ComputedDiff, FileDiff};
 
     fn tool(
         id: &str,
@@ -703,7 +729,7 @@ mod tests {
             ),
         ];
         let line = lines(&entries, 0..entries.len());
-        assert_eq!(line.text.as_ref(), "Ran 3 commands, 1 failed");
+        assert_eq!(line.text.as_ref(), "Ran 3 commands, 1 stopped, 1 failed");
         let failed = line.failed_range.expect("the failed count");
         assert_eq!(&line.text[failed], "1 failed");
     }
