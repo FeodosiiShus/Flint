@@ -4044,8 +4044,34 @@ async fn a_notification_outlasts_the_restart_for_approvals(cx: &mut TestAppConte
         }
     });
     let mut window = open(app_state, launcher.clone(), cx);
-    install_omp(&mut window);
-    add_session(&window.view, Harness::Omp, "fix the build", &mut window.cx);
+    let command = install_omp(&mut window);
+    window.view.update_in(&mut window.cx, |this, window, cx| {
+        let thread = this.start_thread(
+            thread::StartOptions {
+                harness: Harness::Omp,
+                command,
+                directory: PathBuf::from("/code/app"),
+                model: None,
+                effort: None,
+                client_version: "0.0.0".into(),
+            },
+            Some("fix the build".into()),
+            cx,
+        );
+        this.add_session(
+            NewAgentSession {
+                harness: Harness::Omp,
+                project: PathBuf::from("/code/app"),
+                directory: PathBuf::from("/code/app"),
+                branch: None,
+                is_linked_worktree: false,
+                thread,
+            },
+            window,
+            cx,
+        );
+    });
+    window.cx.run_until_parked();
     choose_mode(&mut window, "default");
     window.cx.deactivate_window();
     let prompt = held_prompt.lock().clone().expect("the prompt was sent");
