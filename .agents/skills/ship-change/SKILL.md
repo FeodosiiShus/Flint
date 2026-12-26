@@ -26,6 +26,8 @@ If the app changes, raise `version` in `crates/zed/Cargo.toml` in the same pull 
 
 ## 2. Push and watch
 
+A pull request that adds a tool or a script says in its description what was searched and tried and why this was chosen, see "Tools before scripts" in `AGENTS.md`.
+
 Push the branch, open a pull request if there is none, and wait in the background:
 
 ```sh
