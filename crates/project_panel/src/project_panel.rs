@@ -6440,6 +6440,15 @@ impl ProjectPanel {
         div()
             .id(id.clone())
             .debug_selector(move || format!("project_panel_row_{}", entry_id.to_usize()))
+            .role(gpui::Role::TreeItem)
+            .when(window.is_a11y_active(), |this| {
+                this.aria_label(details.filename.clone())
+            })
+            .aria_selected(is_active)
+            .aria_level(details.depth + 1)
+            .when(kind.is_dir(), |this| {
+                this.aria_expanded(details.is_expanded)
+            })
             .relative()
             .group(GROUP_NAME)
             .when_some(
