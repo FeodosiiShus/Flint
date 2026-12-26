@@ -271,6 +271,9 @@ pub fn assert_design_pictures(
     theme: &str,
     cx: &mut TestAppContext,
 ) {
+    // Otherwise a spinner stands at an angle that depends on the pictures drawn before it, and
+    // each of its frames is drawn while the test waits.
+    cx.update(|cx| cx.set_reduce_motion(true));
     let update = std::env::var(UPDATE_VARIABLE).ok();
     let mut problems = Vec::new();
     for component in components {
