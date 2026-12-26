@@ -3,8 +3,8 @@
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(macos_sdk_26_or_later)");
 
-    #[cfg(target_os = "macos")]
-    {
+    let target_is_macos = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
+    if target_is_macos && cfg!(target_os = "macos") {
         use std::process::Command;
 
         let output = Command::new("xcrun")
