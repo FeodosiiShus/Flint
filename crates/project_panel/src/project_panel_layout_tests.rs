@@ -9,14 +9,13 @@ use util::paths::PathStyle;
 use workspace::MultiWorkspace;
 
 macro_rules! content_metrics_tests {
-    ($($name:ident: $density:expr, $x:expr, $top:expr, $bottom:expr;)*) => {
+    ($($name:ident: $density:expr, $top:expr, $bottom:expr;)*) => {
         $(
             #[test]
             fn $name() {
                 assert_eq!(
                     ProjectPanelContentMetrics::for_density($density),
                     ProjectPanelContentMetrics {
-                        inset_x: px($x),
                         inset_top: px($top),
                         inset_bottom: px($bottom),
                     }
@@ -27,19 +26,17 @@ macro_rules! content_metrics_tests {
 }
 
 content_metrics_tests! {
-    compact_content_metrics_use_tight_insets: UiDensity::Compact, 4., 4., 2.;
-    default_content_metrics_use_standard_insets: UiDensity::Default, 6., 6., 4.;
-    comfortable_content_metrics_use_standard_insets: UiDensity::Comfortable, 6., 6., 4.;
+    compact_content_metrics_use_tight_insets: UiDensity::Compact, 2., 2.;
+    default_content_metrics_use_standard_insets: UiDensity::Default, 2., 4.;
+    comfortable_content_metrics_use_standard_insets: UiDensity::Comfortable, 2., 4.;
 }
 
 #[test]
 fn compact_content_metrics_are_tighter_than_default() {
     let compact = ProjectPanelContentMetrics::for_density(UiDensity::Compact);
     let default = ProjectPanelContentMetrics::for_density(UiDensity::Default);
-    assert!(compact.inset_x <= default.inset_x);
     assert!(compact.inset_top <= default.inset_top);
     assert!(compact.inset_bottom <= default.inset_bottom);
-    assert!(compact.inset_x < default.inset_x);
 }
 
 #[test]
@@ -50,14 +47,13 @@ fn content_metrics_keep_positive_padding_at_every_density() {
         UiDensity::Comfortable,
     ] {
         let metrics = ProjectPanelContentMetrics::for_density(density);
-        assert!(metrics.inset_x > Pixels::ZERO);
         assert!(metrics.inset_top > Pixels::ZERO);
         assert!(metrics.inset_bottom > Pixels::ZERO);
     }
 }
 
 macro_rules! row_metrics_tests {
-    ($($name:ident: $density:expr, $row:expr, $left:expr, $vertical:expr;)*) => {
+    ($($name:ident: $density:expr, $row:expr;)*) => {
         $(
             #[test]
             fn $name() {
@@ -65,8 +61,6 @@ macro_rules! row_metrics_tests {
                     TreeRowMetrics::for_density($density),
                     TreeRowMetrics {
                         row_height: px($row),
-                        inset_left: px($left),
-                        inset_vertical: px($vertical),
                     }
                 );
             }
@@ -75,9 +69,9 @@ macro_rules! row_metrics_tests {
 }
 
 row_metrics_tests! {
-    compact_row_metrics_are_short_and_tight: UiDensity::Compact, 22., 8., 2.;
-    default_row_metrics_use_standard_spacing: UiDensity::Default, 24., 12., 4.;
-    comfortable_row_metrics_use_standard_spacing: UiDensity::Comfortable, 24., 12., 4.;
+    compact_row_metrics_are_short: UiDensity::Compact, 22.;
+    default_row_metrics_use_standard_height: UiDensity::Default, 24.;
+    comfortable_row_metrics_use_standard_height: UiDensity::Comfortable, 24.;
 }
 
 #[test]
@@ -85,8 +79,6 @@ fn compact_rows_are_shorter_than_default_rows() {
     let compact = TreeRowMetrics::for_density(UiDensity::Compact);
     let default = TreeRowMetrics::for_density(UiDensity::Default);
     assert!(compact.row_height < default.row_height);
-    assert!(compact.inset_left < default.inset_left);
-    assert!(compact.inset_vertical < default.inset_vertical);
 }
 
 #[test]
@@ -160,14 +152,14 @@ macro_rules! control_left_tests {
 }
 
 control_left_tests! {
-    compact_control_left_at_root_with_16px_indent: UiDensity::Compact, 16., 0, 8.;
-    compact_control_left_at_depth_1_with_16px_indent: UiDensity::Compact, 16., 1, 24.;
-    compact_control_left_at_depth_2_with_16px_indent: UiDensity::Compact, 16., 2, 40.;
-    compact_control_left_at_depth_3_with_16px_indent: UiDensity::Compact, 16., 3, 56.;
-    default_control_left_at_root_with_16px_indent: UiDensity::Default, 16., 0, 12.;
-    default_control_left_at_depth_1_with_16px_indent: UiDensity::Default, 16., 1, 28.;
-    default_control_left_at_depth_2_with_22px_indent: UiDensity::Default, 22., 2, 56.;
-    default_control_left_at_depth_3_with_22px_indent: UiDensity::Default, 22., 3, 78.;
+    compact_control_left_at_root_with_16px_indent: UiDensity::Compact, 16., 0, 15.;
+    compact_control_left_at_depth_1_with_16px_indent: UiDensity::Compact, 16., 1, 31.;
+    compact_control_left_at_depth_2_with_16px_indent: UiDensity::Compact, 16., 2, 47.;
+    compact_control_left_at_depth_3_with_16px_indent: UiDensity::Compact, 16., 3, 63.;
+    default_control_left_at_root_with_16px_indent: UiDensity::Default, 16., 0, 15.;
+    default_control_left_at_depth_1_with_16px_indent: UiDensity::Default, 16., 1, 31.;
+    default_control_left_at_depth_2_with_22px_indent: UiDensity::Default, 22., 2, 59.;
+    default_control_left_at_depth_3_with_22px_indent: UiDensity::Default, 22., 3, 81.;
 }
 
 #[test]
@@ -181,141 +173,20 @@ fn control_left_grows_linearly_with_depth() {
     assert_eq!(depth_2 - depth_1, indent);
 }
 
-macro_rules! control_to_renderer_tests {
-    ($($name:ident: $indent:expr, $expected:expr;)*) => {
-        $(
-            #[test]
-            fn $name() {
-                assert_eq!(
-                    TreeRowMetrics::control_to_renderer(px($indent)),
-                    px($expected)
-                );
-            }
-        )*
-    };
-}
-
-control_to_renderer_tests! {
-    renderer_offset_clamps_zero_indent: 0., 18.;
-    renderer_offset_clamps_small_indent: 10., 18.;
-    renderer_offset_clamps_indent_below_minimum: 17., 18.;
-    renderer_offset_equals_minimum_at_18: 18., 18.;
-    renderer_offset_keeps_larger_indent: 22., 22.;
-    renderer_offset_keeps_32px_indent: 32., 32.;
-    renderer_offset_keeps_100px_indent: 100., 100.;
-}
-
-macro_rules! control_to_content_gap_tests {
-    ($($name:ident: $indent:expr, $expected:expr;)*) => {
-        $(
-            #[test]
-            fn $name() {
-                assert_eq!(
-                    TreeRowMetrics::control_to_content_gap(px($indent)),
-                    px($expected)
-                );
-            }
-        )*
-    };
-}
-
-control_to_content_gap_tests! {
-    content_gap_at_zero_indent_is_five: 0., 5.;
-    content_gap_at_16px_indent_is_five: 16., 5.;
-    content_gap_at_minimum_indent_is_five: 18., 5.;
-    content_gap_at_22px_indent_is_nine: 22., 9.;
-    content_gap_at_30px_indent_is_seventeen: 30., 17.;
-}
-
-macro_rules! selection_left_tests {
-    ($($name:ident: $density:expr, $indent:expr, $depth:expr, $chevron:expr, $expected:expr;)*) => {
-        $(
-            #[test]
-            fn $name() {
-                let metrics = TreeRowMetrics::for_density($density);
-                assert_eq!(
-                    metrics.selection_left(px($indent), $depth, $chevron),
-                    px($expected)
-                );
-            }
-        )*
-    };
-}
-
-selection_left_tests! {
-    compact_selection_left_at_root_without_chevron: UiDensity::Compact, 16., 0, false, 8.;
-    compact_selection_left_at_root_with_chevron: UiDensity::Compact, 16., 0, true, 12.;
-    default_selection_left_at_root_without_chevron: UiDensity::Default, 16., 0, false, 12.;
-    default_selection_left_at_root_with_chevron: UiDensity::Default, 16., 0, true, 12.;
-    compact_selection_left_at_depth_1_without_chevron: UiDensity::Compact, 16., 1, false, 12.;
-    compact_selection_left_at_depth_1_with_chevron: UiDensity::Compact, 16., 1, true, 12.;
-    default_selection_left_at_depth_1_without_chevron: UiDensity::Default, 16., 1, false, 12.;
-    default_selection_left_at_depth_2_without_chevron: UiDensity::Default, 16., 2, false, 12.;
-}
-
 #[test]
-fn selection_left_never_exceeds_the_selection_inset() {
+fn guide_left_is_centered_on_the_chevron() {
     for density in [
         UiDensity::Compact,
         UiDensity::Default,
         UiDensity::Comfortable,
     ] {
         let metrics = TreeRowMetrics::for_density(density);
-        for indent in [0., 8., 16., 18., 22., 30.] {
-            for depth in 0..6 {
-                for chevron in [false, true] {
-                    assert!(
-                        metrics.selection_left(px(indent), depth, chevron) <= TREE_SELECTION_INSET
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn compact_guide_left_is_centered_on_the_icon() {
-    let metrics = TreeRowMetrics::for_density(UiDensity::Compact);
-    assert_eq!(metrics.guide_left(), px(16.));
-    assert_eq!(
-        metrics.guide_left(),
-        metrics.control_left(px(0.), 0) + TREE_ICON_SIZE / 2.
-    );
-}
-
-#[test]
-fn default_guide_left_is_centered_on_the_icon() {
-    let metrics = TreeRowMetrics::for_density(UiDensity::Default);
-    assert_eq!(metrics.guide_left(), px(20.));
-    assert_eq!(
-        metrics.guide_left(),
-        metrics.control_left(px(0.), 0) + TREE_ICON_SIZE / 2.
-    );
-}
-
-#[test]
-fn compact_end_slot_padding_doubles_for_tight_inset() {
-    let metrics = TreeRowMetrics::for_density(UiDensity::Compact);
-    assert_eq!(metrics.end_slot_padding(), px(8.));
-}
-
-#[test]
-fn default_end_slot_padding_keeps_four_pixels() {
-    let metrics = TreeRowMetrics::for_density(UiDensity::Default);
-    assert_eq!(metrics.end_slot_padding(), px(4.));
-}
-
-#[test]
-fn end_slot_padding_is_increased_by_the_missing_selection_inset() {
-    for density in [
-        UiDensity::Compact,
-        UiDensity::Default,
-        UiDensity::Comfortable,
-    ] {
-        let metrics = TreeRowMetrics::for_density(density);
-        let expected =
-            (TREE_SELECTION_INSET - metrics.inset_left).max(Pixels::ZERO) + TREE_END_SLOT_PADDING;
-        assert_eq!(metrics.end_slot_padding(), expected);
+        assert_eq!(metrics.guide_left(), px(23.));
+        assert_eq!(
+            metrics.guide_left(),
+            metrics.control_left(px(0.), 0) + TREE_ICON_SIZE / 2.
+        );
+        assert_eq!(metrics.end_slot_padding(), px(12.));
     }
 }
 
@@ -537,69 +408,12 @@ fn diagnostic_count_default_is_zeroed() {
     assert_eq!(count.capped_warning_count(), "0");
 }
 
-#[test]
-fn inactive_selection_uses_faded_grayscale_on_transparent_background() {
-    let selection = hsla(0.6, 0.8, 0.5, 1.0);
-    let panel = hsla(0.2, 0.3, 0.4, 1.0);
-    let result = inactive_selection_color(hsla(0., 0., 0., 0.), panel, selection);
-    assert_eq!(
-        result,
-        selection
-            .grayscale()
-            .opacity(INACTIVE_SELECTION_FALLBACK_OPACITY)
-    );
-}
-
-#[test]
-fn inactive_selection_uses_faded_grayscale_when_element_matches_panel() {
-    let selection = hsla(0.6, 0.8, 0.5, 1.0);
-    let panel = hsla(0.2, 0.3, 0.4, 1.0);
-    let result = inactive_selection_color(panel, panel, selection);
-    assert_eq!(
-        result,
-        selection
-            .grayscale()
-            .opacity(INACTIVE_SELECTION_FALLBACK_OPACITY)
-    );
-}
-
-#[test]
-fn inactive_selection_keeps_element_background_when_it_differs_from_panel() {
-    let selection = hsla(0.6, 0.8, 0.5, 1.0);
-    let panel = hsla(0.2, 0.3, 0.4, 1.0);
-    let element = hsla(0.1, 0.2, 0.3, 1.0);
-    assert_eq!(inactive_selection_color(element, panel, selection), element);
-}
-
-#[test]
-fn inactive_selection_fallback_changes_the_selection_color() {
-    let selection = hsla(0.6, 0.8, 0.5, 1.0);
-    let panel = gpui::transparent_black();
-    let result = inactive_selection_color(gpui::transparent_black(), panel, selection);
-    assert_ne!(result, selection);
-}
-
-#[test]
-fn inactive_selection_fallback_reduces_opacity() {
-    let selection = hsla(0.6, 0.8, 0.5, 1.0);
-    let result = inactive_selection_color(hsla(0., 0., 0., 0.), hsla(0., 0., 0., 1.), selection);
-    assert_eq!(result.a, INACTIVE_SELECTION_FALLBACK_OPACITY);
-}
-
-#[test]
-fn inactive_selection_fallback_is_grayscale() {
-    let selection = hsla(0.6, 0.8, 0.5, 1.0);
-    let result = inactive_selection_color(hsla(0., 0., 0., 0.), hsla(0., 0., 0., 1.), selection);
-    assert_eq!(result.s, 0.);
-}
-
 fn sample_item_colors() -> ItemColors {
     ItemColors {
         default: hsla(0.01, 0.11, 0.21, 1.),
         hover: hsla(0.02, 0.12, 0.22, 1.),
         drag_over: hsla(0.03, 0.13, 0.23, 1.),
         marked: hsla(0.04, 0.14, 0.24, 1.),
-        marked_inactive: hsla(0.05, 0.15, 0.25, 1.),
         focused: hsla(0.06, 0.16, 0.26, 1.),
     }
 }
@@ -607,7 +421,7 @@ fn sample_item_colors() -> ItemColors {
 #[test]
 fn selection_pill_for_drag_target_uses_drop_target_colors() {
     let colors = sample_item_colors();
-    let pill = selection_pill_colors(&colors, false, true, false, None);
+    let pill = selection_pill_colors(&colors, false, true, None);
     assert_eq!(pill.background, colors.drag_over);
     assert_eq!(pill.hover_background, colors.drag_over);
     assert_eq!(pill.border, gpui::transparent_black());
@@ -616,7 +430,7 @@ fn selection_pill_for_drag_target_uses_drop_target_colors() {
 #[test]
 fn selection_pill_for_unmarked_row_is_transparent_until_hovered() {
     let colors = sample_item_colors();
-    let pill = selection_pill_colors(&colors, false, false, false, None);
+    let pill = selection_pill_colors(&colors, false, false, None);
     assert_eq!(pill.background, gpui::transparent_black());
     assert_eq!(pill.hover_background, colors.hover);
     assert_eq!(pill.border, gpui::transparent_black());
@@ -625,7 +439,7 @@ fn selection_pill_for_unmarked_row_is_transparent_until_hovered() {
 #[test]
 fn selection_pill_for_unmarked_row_keeps_focused_border() {
     let colors = sample_item_colors();
-    let pill = selection_pill_colors(&colors, false, false, false, Some(colors.focused));
+    let pill = selection_pill_colors(&colors, false, false, Some(colors.focused));
     assert_eq!(pill.background, gpui::transparent_black());
     assert_eq!(pill.border, colors.focused);
 }
@@ -633,41 +447,24 @@ fn selection_pill_for_unmarked_row_keeps_focused_border() {
 #[test]
 fn selection_pill_for_marked_focused_row_uses_marked_color() {
     let colors = sample_item_colors();
-    let pill = selection_pill_colors(&colors, true, false, true, None);
+    let pill = selection_pill_colors(&colors, true, false, None);
     assert_eq!(pill.background, colors.marked);
     assert_eq!(pill.hover_background, colors.marked);
     assert_eq!(pill.border, gpui::transparent_black());
 }
 
 #[test]
-fn selection_pill_for_marked_inactive_row_uses_inactive_color() {
-    let colors = sample_item_colors();
-    let pill = selection_pill_colors(&colors, true, false, false, None);
-    assert_eq!(pill.background, colors.marked_inactive);
-    assert_eq!(pill.hover_background, colors.marked_inactive);
-    assert_eq!(pill.border, gpui::transparent_black());
-}
-
-#[test]
 fn selection_pill_for_marked_focused_row_keeps_focused_border() {
     let colors = sample_item_colors();
-    let pill = selection_pill_colors(&colors, true, false, true, Some(colors.focused));
+    let pill = selection_pill_colors(&colors, true, false, Some(colors.focused));
     assert_eq!(pill.background, colors.marked);
-    assert_eq!(pill.border, colors.focused);
-}
-
-#[test]
-fn selection_pill_for_marked_inactive_row_keeps_focused_border() {
-    let colors = sample_item_colors();
-    let pill = selection_pill_colors(&colors, true, false, false, Some(colors.focused));
-    assert_eq!(pill.background, colors.marked_inactive);
     assert_eq!(pill.border, colors.focused);
 }
 
 #[test]
 fn selection_pill_for_drag_target_ignores_marked_and_focused_border() {
     let colors = sample_item_colors();
-    let pill = selection_pill_colors(&colors, true, true, true, Some(colors.focused));
+    let pill = selection_pill_colors(&colors, true, true, Some(colors.focused));
     assert_eq!(pill.background, colors.drag_over);
     assert_eq!(pill.hover_background, colors.drag_over);
     assert_eq!(pill.border, gpui::transparent_black());
@@ -676,7 +473,7 @@ fn selection_pill_for_drag_target_ignores_marked_and_focused_border() {
 #[test]
 fn selection_pill_unmarked_hover_is_not_the_focused_border() {
     let colors = sample_item_colors();
-    let pill = selection_pill_colors(&colors, false, false, false, Some(colors.focused));
+    let pill = selection_pill_colors(&colors, false, false, Some(colors.focused));
     assert_ne!(pill.hover_background, colors.focused);
     assert_eq!(pill.hover_background, colors.hover);
 }
@@ -684,7 +481,7 @@ fn selection_pill_unmarked_hover_is_not_the_focused_border() {
 #[test]
 fn selection_pill_marked_backgrounds_are_distinct_from_the_cursor_border() {
     let colors = sample_item_colors();
-    let focused = selection_pill_colors(&colors, true, false, true, Some(colors.focused));
+    let focused = selection_pill_colors(&colors, true, false, Some(colors.focused));
     assert_ne!(focused.background, colors.focused);
     assert_eq!(focused.background, colors.marked);
 }
