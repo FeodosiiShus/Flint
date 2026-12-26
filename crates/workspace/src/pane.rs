@@ -3036,11 +3036,7 @@ impl Pane {
             .unwrap_or(false);
 
         let pane_focused = self.has_focus(window, cx);
-        let label_color = if is_active {
-            Color::Default
-        } else {
-            Color::Muted
-        };
+        let label_color = ui::pill_tab_label_color(is_active, cx);
         let label_size = island_tab_label_size(window, cx);
         let file_color = island_tab_file_color(item, cx);
 
@@ -5162,11 +5158,7 @@ fn island_tab_label_size(window: &Window, cx: &App) -> LabelSize {
 impl Render for DraggedTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui_font = ThemeSettings::get_global(cx).ui_font.clone();
-        let label_color = Some(if self.is_active {
-            Color::Default
-        } else {
-            Color::Muted
-        });
+        let label_color = Some(ui::pill_tab_label_color(self.is_active, cx));
         let label = self.item.tab_content(
             TabContentParams {
                 detail: Some(self.detail),
@@ -9173,6 +9165,30 @@ mod tests {
         assert!(
             button_bounds.right() <= more_button_bounds.left(),
             "the hidden tabs button should sit before the tab bar more button"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_open_file_tab_names_its_file_in_the_strong_colour(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+
+        let first = add_labeled_item(&pane, "A", false, cx);
+        let second = add_labeled_item(&pane, "B", false, cx);
+        cx.run_until_parked();
+
+        let strong = cx.update(|_, cx| Color::Custom(ui::strong_text(cx)));
+        assert_eq!(
+            first.read_with(cx, |item, _| item.tab_label_color.get()),
+            Some(Color::Muted)
+        );
+        assert_eq!(
+            second.read_with(cx, |item, _| item.tab_label_color.get()),
+            Some(strong)
         );
     }
 

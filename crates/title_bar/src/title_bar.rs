@@ -995,11 +995,7 @@ impl TitleBar {
                         .overflow_hidden()
                         .child(
                             Label::new(tab.title)
-                                .color(if is_active {
-                                    Color::Default
-                                } else {
-                                    Color::Muted
-                                })
+                                .color(ui::pill_tab_label_color(is_active, cx))
                                 .truncate(),
                         ),
                 )

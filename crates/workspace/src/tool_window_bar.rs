@@ -349,7 +349,7 @@ pub(crate) fn sidebar_search_field(cx: &App) -> AnyElement {
                 .child(
                     Icon::new(IconName::MagnifyingGlass)
                         .size(IconSize::Medium)
-                        .color(Color::Muted),
+                        .color(Color::Placeholder),
                 )
                 .child(
                     div().flex_1().min_w_0().child(
