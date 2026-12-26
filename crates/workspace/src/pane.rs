@@ -55,7 +55,7 @@ use theme_settings::ThemeSettings;
 use ui::{
     ActivityIndicator, BackgroundImageArea, BackgroundImageTarget, CloseButton, CloseButtonSize,
     ContextMenu, DecoratedIcon, IconButtonShape, IconDecoration, IconDecorationKind, PillTab,
-    PopoverMenu, PopoverMenuHandle, TabBar, Tooltip, background_image_layer,
+    PopoverMenu, PopoverMenuHandle, TabBar, TabCloseSlot, Tooltip, background_image_layer,
     has_any_background_image, has_background_image, prelude::*, right_click_menu,
 };
 use util::{
@@ -337,7 +337,6 @@ const TAB_ICON_SIZE: f32 = 16.;
 const TAB_ICON_LABEL_GAP: Pixels = px(8.);
 /// The room the end of a tab keeps for its close button, so that hovering moves nothing. The
 /// button is wider than the slot and reaches into the padding around it.
-const TAB_END_SLOT_WIDTH: Pixels = px(10.);
 const TAB_END_BUTTON_SIZE: Pixels = px(16.);
 const TAB_DIRTY_DOT_DIAMETER: Pixels = px(7.);
 const TAB_CLOSE_SLOT_GROUP: &str = "file_tab_close_slot";
@@ -3093,12 +3092,6 @@ impl Pane {
             Color::Accent => Color::Muted.color(cx),
             other => other.color(cx),
         });
-        // A tab that isn't open keeps no room for its cross, which lies over its right edge
-        // under the mouse. An unsaved tab keeps the room of its dot, and the cross takes it.
-        // The tabs of a tool window have room for no cross at all, also the open one.
-        let close_button_floats = matches!(show_close_button, ShowCloseButton::Hover)
-            && (!is_active || self.shows_tab_bar_in_tool_window_header())
-            && (indicator_color.is_none() || is_pinned);
         let close_scale = ui::chrome_icon_scale(ui::ChromeRegion::TabBar, cx);
         let close_box_size = TAB_END_BUTTON_SIZE * close_scale.unwrap_or(1.);
         let close_icon_size = if close_scale.is_some() {
@@ -3190,6 +3183,10 @@ impl Pane {
                 .then(|| read_only_toggle(capability == Capability::Read).into_any_element())
         });
 
+        let cross_only_under_mouse = close_button.is_some()
+            && matches!(show_close_button, ShowCloseButton::Hover)
+            && !is_active
+            && indicator_color.is_none();
         let dirty_dot = dirty_dot_color.filter(|_| !is_pinned).map(|color| {
             div()
                 .debug_selector(|| format!("TAB_DIRTY_DOT-{ix}"))
@@ -3198,11 +3195,6 @@ impl Pane {
                 .rounded_full()
                 .bg(color)
         });
-        let (close_button, floating_close_button) = if close_button_floats {
-            (None, close_button)
-        } else {
-            (close_button, None)
-        };
         let end_slot_content: Option<AnyElement> = match (close_button, dirty_dot) {
             (Some(button), Some(dot)) => Some(
                 div()
@@ -3229,29 +3221,12 @@ impl Pane {
             (None, Some(dot)) => Some(dot.into_any_element()),
             (None, None) => pin_at_end.take(),
         };
-        let end_slot = |content: AnyElement| {
-            div()
-                .flex_none()
-                .w(TAB_END_SLOT_WIDTH * close_scale.unwrap_or(1.))
-                .h(close_box_size)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .flex_none()
-                        .size(close_box_size)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(content),
-                )
-        };
-        let end_slot = end_slot_content.map(end_slot);
-        let (leading_slot, trailing_slot) = match close_side {
-            ClosePosition::Left => (end_slot, None),
-            ClosePosition::Right => (None, end_slot),
-        };
+        let close_slot = end_slot_content.map(|content| {
+            TabCloseSlot::new(close_scale.unwrap_or(1.))
+                .at_start(matches!(close_side, ClosePosition::Left))
+                .only_under_mouse(cross_only_under_mouse)
+                .content(Some(content))
+        });
 
         let label = item.tab_content(
             TabContentParams {
@@ -3375,10 +3350,8 @@ impl Pane {
                 this.drag_split_direction = None;
                 this.handle_external_paths_drop(paths, window, cx)
             }))
-            .when_some(leading_slot, |tab, slot| tab.start_slot(slot))
             .child(pane_tab_content)
-            .when_some(trailing_slot, |tab, slot| tab.end_slot(slot))
-            .when_some(floating_close_button, |tab, button| tab.hover_slot(button));
+            .when_some(close_slot, |tab, slot| tab.close_slot(slot));
 
         let pane = cx.weak_entity();
         let menu_context = item.item_focus_handle(cx);
