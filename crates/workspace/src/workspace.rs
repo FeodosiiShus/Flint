@@ -8967,6 +8967,13 @@ impl Render for Workspace {
                                     ))
                                 })
                                 .child({
+                                    // A bottom side that reaches under the sidebar keeps a
+                                    // gap to the window's edge, like every island.
+                                    let gap_at_left = if self.left_dock.read(cx).is_open() {
+                                        ui::IslandMetrics::current(cx).gap
+                                    } else {
+                                        Pixels::ZERO
+                                    };
                                     let docks_and_center = match bottom_dock_layout {
                                     BottomDockLayout::Full => div()
                                         .flex()
@@ -9019,7 +9026,7 @@ impl Render for Workspace {
                                                     cx,
                                                 )),
                                         )
-                                        .child(div().w_full().children(self.render_dock(
+                                        .child(div().w_full().pl(gap_at_left).children(self.render_dock(
                                             DockPosition::Bottom,
                                             &self.bottom_dock,
                                             window,
@@ -9080,7 +9087,7 @@ impl Render for Workspace {
                                                                 ),
                                                         ),
                                                 )
-                                                .child(div().w_full().children(self.render_dock(
+                                                .child(div().w_full().pl(gap_at_left).children(self.render_dock(
                                                     DockPosition::Bottom,
                                                     &self.bottom_dock,
                                                     window,
@@ -14881,6 +14888,25 @@ mod tests {
             let tab = painted_bounds(tab, cx);
             assert!(dock.contains(&tab.center()), "{tab:?} is in {dock:?}");
         }
+    }
+
+    #[gpui::test]
+    async fn a_bottom_side_under_the_sidebar_keeps_a_gap_to_the_window_edge(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, _, cx) = tool_window_bar_test_workspace(cx).await;
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.bottom_dock_layout =
+                        Some(settings::BottomDockLayout::Full);
+                });
+            });
+        });
+        open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
+        open_dock_with_center_focus(&workspace, DockPosition::Bottom, cx);
+
+        assert_eq!(painted_bounds("tool_window_bottom", cx).left(), px(6.));
     }
 
     #[gpui::test]
