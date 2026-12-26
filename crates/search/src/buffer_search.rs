@@ -2133,6 +2133,30 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn the_search_bar_takes_few_frames_to_come_in(cx: &mut TestAppContext) {
+        let (_, search_bar, cx) = init_test(cx);
+        outline_color(cx);
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.dismiss(&Dismiss, window, cx)
+        });
+        cx.run_until_parked();
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.deploy(&Deploy::find(), None, window, cx);
+        });
+        draw(cx);
+
+        // Every frame draws the editor under the bar again.
+        let mut frames = 0;
+        while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+            frames += 1;
+            assert!(frames <= 8, "the bar is still moving after {frames} frames");
+            cx.executor().advance_clock(Duration::from_millis(16));
+            draw(cx);
+        }
+        assert!(frames > 1, "the bar pops in");
+    }
+
+    #[gpui::test]
     async fn the_replace_row_fades_in_each_time_it_is_opened(cx: &mut TestAppContext) {
         let (_, search_bar, cx) = init_test(cx);
         let outline = outline_color(cx);
