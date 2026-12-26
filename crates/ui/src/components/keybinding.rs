@@ -289,7 +289,7 @@ impl RenderOnce for KeyBinding {
                             keystroke,
                             color,
                             self.size,
-                            PlatformStyle::platform(),
+                            self.platform_style,
                             self.vim_mode,
                             self.style,
                         ))
