@@ -1,0 +1,120 @@
+//! A branch that someone else checks out, as an agent or a terminal does, shows in the open
+//! window. The system reports file events differently on macOS, so these run there too.
+
+use std::{path::Path, time::Duration};
+
+use fs::{Fs as _, RealFs};
+use gpui::{TestAppContext, VisualTestContext};
+use project::Project;
+use workspace::{AppState, MultiWorkspace};
+
+use super::*;
+
+const NEW_BRANCH: &str = "test/agents-local";
+
+#[allow(clippy::disallowed_methods)]
+fn git(directory: &Path, arguments: &[&str]) {
+    let output = std::process::Command::new("git")
+        .args(arguments)
+        .current_dir(directory)
+        .env("GIT_CONFIG_GLOBAL", "")
+        .env("GIT_CONFIG_SYSTEM", "")
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@zed.dev")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@zed.dev")
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {arguments:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Waits in real time too, which the events of the file system take.
+#[allow(clippy::disallowed_methods)]
+async fn wait_for_widget(branch: &str, cx: &mut VisualTestContext) {
+    let selector: &'static str = format!("TOOLBAR_WIDGET-{branch}").leak();
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if cx.debug_bounds(selector).is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    panic!("the title bar never showed {branch}");
+}
+
+async fn check_out_outside(folder: &Path, git_directory: &Path, cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        AppState::test(cx);
+        PlatformTitleBar::init(cx);
+    });
+    let fs = RealFs::new(None, cx.executor());
+    let project = Project::test(fs.clone(), [folder], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    workspace.update_in(cx, |workspace, window, cx| {
+        let title_bar = cx.new(|cx| TitleBar::new("title-bar", workspace, None, window, cx));
+        workspace.set_titlebar_item(title_bar.into(), window, cx);
+    });
+    cx.update(|window, _| window.activate_window());
+    wait_for_widget("main", cx).await;
+    // The Agents window watches the Git directory of a session's folder beside the editor.
+    let _agents_watch = fs.watch(git_directory, Duration::from_millis(100)).await;
+
+    git(folder, &["checkout", "-b", NEW_BRANCH]);
+    std::fs::write(folder.join("a.txt"), "two\n").expect("the file is written");
+
+    wait_for_widget(NEW_BRANCH, cx).await;
+    // Git Log marks the current branch from this list.
+    let current = project.read_with(cx, |project, cx| {
+        let repository = project.active_repository(cx).expect("a repository");
+        repository
+            .read(cx)
+            .branch_list
+            .iter()
+            .find(|branch| branch.is_head)
+            .map(|branch| branch.name().to_string())
+    });
+    assert_eq!(current.as_deref(), Some(NEW_BRANCH));
+}
+
+fn repository() -> (tempfile::TempDir, std::path::PathBuf) {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let root = directory
+        .path()
+        .canonicalize()
+        .expect("the directory exists");
+    let app = root.join("app");
+    std::fs::create_dir(&app).expect("the folder is made");
+    git(&app, &["init", "-b", "main"]);
+    std::fs::write(app.join("a.txt"), "one\n").expect("the file is written");
+    git(&app, &["add", "a.txt"]);
+    git(&app, &["commit", "-m", "first"]);
+    (directory, app)
+}
+
+#[gpui::test]
+async fn external_git_branch_of_a_folder_shows(cx: &mut TestAppContext) {
+    let (_directory, app) = repository();
+    check_out_outside(&app, &app.join(".git"), cx).await;
+}
+
+#[gpui::test]
+async fn external_git_branch_of_a_linked_worktree_shows(cx: &mut TestAppContext) {
+    let (_directory, app) = repository();
+    let linked = app.with_file_name("linked");
+    let path = linked.to_str().expect("a UTF-8 path");
+    git(&app, &["worktree", "add", "-b", "linked", path]);
+    cx.executor().allow_parking();
+    // Until the linked worktree is on `main`, as the other test starts.
+    git(&app, &["checkout", "--detach"]);
+    git(&linked, &["checkout", "main"]);
+    check_out_outside(&linked, &app.join(".git/worktrees/linked"), cx).await;
+}
