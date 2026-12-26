@@ -507,7 +507,8 @@ impl Inspector {
                 .is_some_and(ThreadEntry::may_have_run_a_command),
             ThreadEvent::EntriesReset
             | ThreadEvent::SessionChanged { .. }
-            | ThreadEvent::TurnFinished => true,
+            | ThreadEvent::TurnFinished
+            | ThreadEvent::SubagentRanCommand => true,
             ThreadEvent::EntriesRemoved(_)
             | ThreadEvent::QueueChanged
             | ThreadEvent::OptionsChanged

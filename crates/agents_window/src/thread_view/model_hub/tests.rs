@@ -104,11 +104,19 @@ fn omp_agent() -> Arc<FakeLauncher> {
     agent(&["model", "switch", "effort", "modelpreset", "flint-tree"])
 }
 
+fn efforts(selector: &str) -> Value {
+    match selector {
+        OPUS => json!(["low", "high", "max"]),
+        KIMI => Value::Null,
+        _ => json!(["low", "medium", "high"]),
+    }
+}
+
 fn listing() -> Value {
     let model = |selector: &str, name: &str| {
         json!({"selector": selector, "name": name, "kind": "chat", "contextWindow": 1_000_000,
             "maxTokens": 128_000, "reasoning": true, "input": ["text", "image"],
-            "cost": {"input": 4, "output": 20}})
+            "cost": {"input": 4, "output": 20}, "thinking": efforts(selector)})
     };
     json!({"models": [
         model(OPUS, "Claude Opus 5"),
@@ -124,6 +132,9 @@ struct HubCli {
     /// What omp's settings say now. Another session or omp's terminal may change it.
     roles: Mutex<Value>,
     fails_to_read: Mutex<bool>,
+    fails_to_write: Mutex<bool>,
+    /// `task.capEffortAtParent`, which only newer omp has.
+    caps_at_parent: Mutex<bool>,
     written: Mutex<Vec<(String, Value)>>,
 }
 
@@ -133,6 +144,8 @@ impl HubCli {
             listing,
             roles: Mutex::new(json!({"default": SONNET, "task": format!("{SONNET}:low")})),
             fails_to_read: Mutex::default(),
+            fails_to_write: Mutex::default(),
+            caps_at_parent: Mutex::default(),
             written: Mutex::default(),
         })
     }
@@ -165,9 +178,13 @@ impl OmpCli for HubCli {
                 let value = match *key {
                     "modelRoles" => self.roles.lock().clone(),
                     "task.agentModelOverrides" => json!({}),
+                    "task.capEffortAtParent" => json!(*self.caps_at_parent.lock()),
                     _ => json!([]),
                 };
                 Ok(json!({ "value": value }).to_string())
+            }
+            ["config", "set", ..] if *self.fails_to_write.lock() => {
+                Err(anyhow::anyhow!("the settings are read-only"))
             }
             ["config", "set", key, value, "--json"] => {
                 let value: Value = serde_json::from_str(value).unwrap_or(Value::Null);
@@ -584,7 +601,167 @@ async fn subagents_can_follow_the_main_model_again(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     assert!(!is_open(&view, cx));
-    assert_eq!(cli.saved_roles(), [json!({"default": SONNET})]);
+    assert_eq!(
+        cli.saved_roles(),
+        [json!({"default": SONNET, "task": "@default:low"})]
+    );
+
+    run_command("/model", cx);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(selected(&view, cx), "inherit");
+    assert!(is_drawn("model-hub-current-inherit", cx));
+    assert!(is_drawn("model-hub-effort-low", cx));
+}
+
+fn open_subagents(cx: &mut VisualTestContext) {
+    run_command("/model", cx);
+    click("model-hub-tab-subagents", cx);
+}
+
+fn choose_effort(current: &'static str, entry: &'static str, cx: &mut VisualTestContext) {
+    click(current, cx);
+    draw_next_frames(cx);
+    click(entry, cx);
+}
+
+#[gpui::test]
+async fn a_click_sets_the_effort_of_subagents_and_keeps_their_model(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    {
+        let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+        run_command("/model", cx);
+        assert!(!is_drawn("model-hub-effort-low", cx), "the main tab");
+        click("model-hub-tab-subagents", cx);
+        choose_effort("model-hub-effort-low", "MENU_ITEM-high", cx);
+
+        assert!(is_open(&view, cx));
+        assert!(is_drawn("model-hub-effort-high", cx));
+        assert_eq!(
+            cli.saved_roles(),
+            [json!({"default": SONNET, "task": format!("{SONNET}:high")})]
+        );
+        assert!(switched_models(&launcher).is_empty());
+    }
+
+    let launcher = omp_agent();
+    let (_view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    open_subagents(cx);
+    assert!(is_drawn("model-hub-effort-high", cx), "a new session");
+    choose_effort("model-hub-effort-high", "MENU_ITEM-Agent's default", cx);
+    assert_eq!(
+        cli.saved_roles().last(),
+        Some(&json!({"default": SONNET, "task": SONNET}))
+    );
+    assert!(is_drawn("model-hub-effort-Agent's default", cx));
+}
+
+#[gpui::test]
+async fn the_keyboard_sets_the_effort_of_subagents(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+    cx.simulate_keystrokes("tab");
+    draw_next_frames(cx);
+    cx.simulate_keystrokes("cmd-e");
+    draw_next_frames(cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(is_open(&view, cx), "escape closes only the menu");
+    assert!(cli.saved_roles().is_empty());
+
+    cx.simulate_keystrokes("cmd-e");
+    draw_next_frames(cx);
+    cx.simulate_keystrokes("end up enter");
+    cx.run_until_parked();
+    assert!(is_open(&view, cx));
+    assert_eq!(
+        cli.saved_roles(),
+        [json!({"default": SONNET, "task": format!("{SONNET}:medium")})]
+    );
+}
+
+#[gpui::test]
+async fn only_the_efforts_of_the_model_are_offered(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    *cli.roles.lock() = json!({"default": SONNET, "task": OPUS});
+    let (_view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    open_subagents(cx);
+    click("model-hub-effort-Agent's default", cx);
+    draw_next_frames(cx);
+    for entry in ["MENU_ITEM-Off", "MENU_ITEM-Auto", "MENU_ITEM-max"] {
+        assert!(is_drawn(entry, cx), "{entry}");
+    }
+    assert!(!is_drawn("MENU_ITEM-medium", cx));
+    cx.simulate_keystrokes("escape escape");
+    cx.run_until_parked();
+
+    *cli.roles.lock() = json!({"default": SONNET, "task": KIMI});
+    open_subagents(cx);
+    assert!(!is_drawn("model-hub-effort-Agent's default", cx));
+}
+
+#[gpui::test]
+async fn subagents_that_follow_the_main_model_can_have_their_own_effort(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    *cli.roles.lock() = json!({"default": format!("{OPUS}:low")});
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    open_subagents(cx);
+    choose_effort("model-hub-effort-Agent's default", "MENU_ITEM-max", cx);
+    assert_eq!(
+        cli.saved_roles(),
+        [json!({"default": format!("{OPUS}:low"), "task": "@default:max"})]
+    );
+    assert_eq!(selected(&view, cx), "inherit");
+
+    cx.simulate_input("sonnet");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cli.saved_roles().last(),
+        Some(&json!({"default": format!("{OPUS}:low"), "task": format!("{SONNET}:max")}))
+    );
+}
+
+#[gpui::test]
+async fn no_effort_is_offered_without_a_main_model_to_follow(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    *cli.roles.lock() = json!({});
+    let (_view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    open_subagents(cx);
+    assert!(is_drawn("model-hub-effort-needs-main-model", cx));
+    assert!(!is_drawn("model-hub-effort-Agent's default", cx));
+}
+
+#[gpui::test]
+async fn an_effort_that_cannot_be_saved_is_reported(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    *cli.fails_to_write.lock() = true;
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    open_subagents(cx);
+    choose_effort("model-hub-effort-low", "MENU_ITEM-high", cx);
+
+    assert!(is_drawn("model-hub-error", cx));
+    assert!(is_drawn("model-hub-effort-low", cx), "what omp keeps");
+    view.read_with(cx, |view, cx| {
+        assert_eq!(
+            view.thread.read(cx).omp.error.as_deref(),
+            Some("Could not save modelRoles: the settings are read-only")
+        );
+    });
 }
 
 #[gpui::test]
@@ -750,4 +927,44 @@ fn omps_model_list_is_read_with_unknown_and_missing_keys() {
     assert_eq!(models[2].input_price, None);
     assert!(parse_models("{}").is_err());
     assert!(parse_models("not json").is_err());
+}
+
+#[gpui::test]
+async fn an_effort_above_the_threads_says_that_omp_caps_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    *cli.roles.lock() = json!({"default": SONNET, "task": format!("{OPUS}:low")});
+    *cli.caps_at_parent.lock() = true;
+    let (_view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    open_subagents(cx);
+    assert!(
+        !is_drawn("model-hub-effort-capped", cx),
+        "below the thread's"
+    );
+    choose_effort("model-hub-effort-low", "MENU_ITEM-max", cx);
+    assert!(is_drawn("model-hub-effort-capped", cx));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    *cli.caps_at_parent.lock() = false;
+    open_subagents(cx);
+    assert!(is_drawn("model-hub-effort-max", cx));
+    assert!(!is_drawn("model-hub-effort-capped", cx), "the cap is off");
+}
+
+#[gpui::test]
+async fn model_roles_name_the_main_model_that_subagents_follow(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    *cli.roles.lock() = json!({"default": SONNET, "task": "@default:high"});
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    view.update(cx, |view, cx| {
+        view.composer_area
+            .update(cx, |area, cx| area.open_omp_tab(OmpTab::Roles, cx))
+    });
+    cx.run_until_parked();
+
+    assert!(is_drawn("omp-role-task-follows-main", cx));
 }

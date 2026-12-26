@@ -69,6 +69,30 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
 }
 
 fn general_page(cx: &App) -> SettingsPage {
+    fn agents_window_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader("Agents Window"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Notifications",
+                description: "Show a system notification when an agent you are not looking at finishes, fails or waits for an answer.",
+                field: Box::new(SettingField {
+                    json_path: Some("agents_window_notifications"),
+                    pick: |settings_content| {
+                        settings_content
+                            .workspace
+                            .agents_window_notifications
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.workspace.agents_window_notifications = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     fn general_settings_section(_cx: &App) -> Vec<SettingsPageItem> {
         vec![
             SettingsPageItem::SectionHeader("General Settings"),
@@ -336,6 +360,7 @@ fn general_page(cx: &App) -> SettingsPage {
         items: concat_sections!(
             @vec,
             general_settings_section(cx),
+            agents_window_section(),
             security_section(),
             workspace_restoration_section(),
             scoped_settings_section(),

@@ -359,6 +359,9 @@
   // When set to false, Zed will use its built-in prompts. Note that on Linux,
   // this option is ignored and Zed will always use the built-in prompts.
   "use_system_prompts": true,
+  // Whether the Agents window shows a system notification when an agent you are not
+  // looking at finishes, fails or waits for an answer.
+  "agents_window_notifications": true,
   // Whether the cursor blinks in the editor.
   "cursor_blink": true,
   // Cursor shape for the default editor.

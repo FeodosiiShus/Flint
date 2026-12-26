@@ -435,7 +435,8 @@ impl Timeline {
             | ThreadEvent::SessionChanged { .. }
             | ThreadEvent::StatusChanged
             | ThreadEvent::TitleChanged
-            | ThreadEvent::SpawnSession { .. } => return,
+            | ThreadEvent::SpawnSession { .. }
+            | ThreadEvent::SubagentRanCommand => return,
             ThreadEvent::TurnFinished => self
                 .named_files
                 .update(cx, |named_files, _| named_files.forget_missing()),

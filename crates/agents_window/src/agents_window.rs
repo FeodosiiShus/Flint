@@ -4,6 +4,7 @@ mod design;
 mod harness;
 mod history;
 mod inspector;
+mod notifications;
 mod open_in_editor;
 mod open_timer;
 mod opening;
@@ -20,7 +21,7 @@ mod worktree;
 
 use std::{
     cell::Cell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -77,8 +78,8 @@ use sidebar::{
 use text_style::{AgentText, text_field};
 use thread::{
     AgentOffer, AgentThread, OptionCategory, OptionChoice, SessionChange, StartOptions,
-    ThreadEvent, ThreadOption, ThreadStatus, message_queue::UserMessage, sessions::PastSession,
-    transcript_tail::TranscriptTail,
+    ThreadEvent, ThreadOption, ThreadStatus, command_changes::Checkout, message_queue::UserMessage,
+    sessions::PastSession, transcript_tail::TranscriptTail,
 };
 use thread_store::{ModelCatalog, ThreadId, ThreadMetadata, ThreadStore, WindowState};
 use thread_view::attachments::{
@@ -189,6 +190,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(agent_processes);
     // Reads what the window shows ahead of it.
     opening::prepare(cx);
+    notifications::init(cx);
     // Deferred because an action dispatched in the agents window runs while
     // that window is taken out for the update, so it could not be reused.
     cx.on_action(|_: &OpenAgentsWindow, cx| {
@@ -821,6 +823,7 @@ struct OpenSessionSwitcher {
 }
 
 pub struct AgentsWindow {
+    notifications: notifications::SessionNotifications,
     app_state: Arc<AppState>,
     services: AgentsServices,
     usage: Entity<UsageMonitor>,
@@ -1089,6 +1092,7 @@ impl AgentsWindow {
         let remembered = load_remembered_choices(cx);
         let remembered_sidebar = load_remembered_sidebar(cx);
         let mut this = Self {
+            notifications: Default::default(),
             app_state,
             services,
             usage,
@@ -1640,6 +1644,12 @@ impl AgentsWindow {
         self.selected_folder = Some(folder.clone());
         self.schedule_state_save(cx);
         self.fetch_effort_unasked(cx);
+        self.read_checkouts(folder, cx);
+        cx.notify();
+    }
+
+    /// Reads which worktrees the folder's repository has, for the start page.
+    fn read_checkouts(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         let fs = self.app_state.fs.clone();
         let git_binary = self.services.git_binary.clone();
         self._refresh_checkouts = cx.spawn(async move |this, cx| {
@@ -1677,6 +1687,8 @@ impl AgentsWindow {
                     if this.selected_folder.as_ref() != Some(&folder) {
                         return None;
                     }
+                    let worktrees_changed = this.checkouts_folder.as_ref() == Some(&folder)
+                        && this.checkouts.worktrees != checkouts.worktrees;
                     if !checkouts.is_repository {
                         this.checkout_mode = CheckoutMode::Local;
                     }
@@ -1691,13 +1703,23 @@ impl AgentsWindow {
                     this.checkouts = checkouts;
                     this.checkouts_folder = Some(folder.clone());
                     cx.notify();
-                    Some(this.window_handle)
+                    Some((this.window_handle, worktrees_changed))
                 })
                 .ok()
                 .flatten();
-            if let Some(window_handle) = window_handle {
+            if let Some((window_handle, worktrees_changed)) = window_handle {
                 cx.update_window(window_handle, |_, window, cx| {
-                    this.update(cx, |this, cx| this.sync_worktree_form(window, cx))
+                    this.update(cx, |this, cx| {
+                        this.sync_worktree_form(window, cx);
+                        // The form says which worktree holds a branch or a folder.
+                        if worktrees_changed && let Some(form) = this.worktree_form.clone() {
+                            form.update(cx, |form, cx| {
+                                if let Some(repository) = form.repository().cloned() {
+                                    form.select_repository(repository, window, cx);
+                                }
+                            });
+                        }
+                    })
                 })
                 .ok();
             }
@@ -3242,6 +3264,7 @@ impl AgentsWindow {
         self.show_session(id, true, window, cx);
         let focus_handle = self.focus_handle(cx);
         window.focus(&focus_handle, cx);
+        self.dismiss_seen_notification(window, cx);
     }
 
     /// Shows the session without taking the focus there or counting it as visited, so what it
@@ -4000,10 +4023,11 @@ impl AgentsWindow {
         .detach_and_log_err(cx);
     }
 
-    fn visit_watched_session(&self, window: &Window, cx: &mut Context<Self>) {
+    fn visit_watched_session(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !window.is_window_active() || !window.is_visible() {
             return;
         }
+        self.dismiss_seen_notification(window, cx);
         let Some(activity_id) = self
             .active_session
             .and_then(|id| self.session(id))
@@ -4181,7 +4205,14 @@ impl AgentsWindow {
             let Some(worktree) = worktree else {
                 return anyhow::Ok(());
             };
-            let detail = format!("{}\nIts branch stays.", worktree.display());
+            let ignored = cx
+                .background_spawn({
+                    let worktree = worktree.clone();
+                    let git_binary = git_binary.clone();
+                    async move { worktree::ignored_paths(&worktree, git_binary.as_deref()).await }
+                })
+                .await;
+            let detail = cleanup_detail(&worktree, ignored);
             let Some(answer) = this
                 .update_in(cx, |_, window, cx| {
                     window.prompt(
@@ -4203,15 +4234,21 @@ impl AgentsWindow {
                         worktree::remove_worktree(fs.as_ref(), &path, git_binary.as_deref()).await
                     })
                     .await;
-                if let Err(error) = result {
-                    let problem = format!("The worktree {} stays: {error:#}", worktree.display());
-                    this.update_in(cx, |this, _window, cx| {
+                this.update_in(cx, |this, _window, cx| match result {
+                    Ok(()) => {
+                        if let Some(folder) = this.selected_folder.clone() {
+                            this.read_checkouts(folder, cx);
+                        }
+                    }
+                    Err(error) => {
+                        let problem =
+                            format!("The worktree {} stays: {error:#}", worktree.display());
                         this.sidebar.update(cx, |sidebar, cx| {
                             sidebar.report_history_problem(problem.into(), cx)
                         });
-                    })
-                    .ok();
-                }
+                    }
+                })
+                .ok();
             }
             anyhow::Ok(())
         })
@@ -4527,6 +4564,7 @@ impl AgentsWindow {
     }
 
     fn clear_session_activity(&self, cx: &mut App) {
+        self.notifications.dismiss_all(cx);
         cx.update_default_global::<AgentActivity, _>(|activity, _| {
             for session in &self.sessions {
                 activity.remove_session(session.activity_id);
@@ -4621,6 +4659,8 @@ impl AgentsWindow {
             None => self.session_after_removal(id, cx),
         };
         let session = self.stop_agent(id, cx);
+        // Only here: a session that merely starts again keeps what it told.
+        self.notifications.forget(id, cx);
         self.recent_sessions.retain(|recent| *recent != id);
         if let Some(open) = &mut self.session_switcher
             && open.previous_session == Some(id)
@@ -5167,6 +5207,7 @@ impl AgentsWindow {
                     return;
                 };
                 this.note_session_worked(id, cx);
+                this.notify_user(id, event, window, cx);
                 if thread.read(cx).status == ThreadStatus::Idle {
                     this.schedule_hibernation(cx);
                 }
@@ -5176,6 +5217,7 @@ impl AgentsWindow {
                         return;
                     }
                     ThreadEvent::NewEntry(row) | ThreadEvent::EntryUpdated(row) => {
+                        this.read_subagent_checkouts(id, cx);
                         let entries = thread.read(cx).shown_entries();
                         if entries
                             .get(*row)
@@ -5186,6 +5228,10 @@ impl AgentsWindow {
                         return;
                     }
                     ThreadEvent::EntriesRemoved(_) | ThreadEvent::EntriesReset => return,
+                    ThreadEvent::SubagentRanCommand => {
+                        this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
+                        return;
+                    }
                     ThreadEvent::QueueChanged => {
                         this.schedule_state_save(cx);
                         return;
@@ -5337,6 +5383,7 @@ impl AgentsWindow {
         let worktree = new_session
             .is_linked_worktree
             .then(|| session_worktree(&new_session.directory, new_session.branch.as_ref()));
+        self.notifications.track(id, thread.read(cx));
         self.sessions.insert(
             0,
             AgentSession {
@@ -5470,9 +5517,15 @@ impl AgentsWindow {
             let Ok(files) = thread.read_with(cx, |thread, _| thread.uncommitted_files()) else {
                 return;
             };
+            let Ok(hidden) = thread.read_with(cx, |thread, _| thread.hidden_files()) else {
+                return;
+            };
             let paths = files
                 .iter()
                 .map(|file| file.path.clone())
+                .chain(hidden.iter().map(|file| file.path().to_path_buf()))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
                 .collect::<Vec<_>>();
             let (mut committed_texts, seen_repositories, branch) = cx
                 .background_spawn({
@@ -5500,19 +5553,43 @@ impl AgentsWindow {
                 }
             })
             .ok();
-            let committed = cx
-                .background_spawn(async move {
-                    files
-                        .into_iter()
-                        .filter_map(|file| match committed_texts.remove(&file.path)? {
-                            worktree::Committed::Whole(text) => {
-                                Some(file.as_committed(text.as_deref()))
+            let (uncommitted, committed) = cx
+                .background_spawn({
+                    let fs = fs.clone();
+                    async move {
+                        let mut uncommitted = Vec::new();
+                        for file in hidden {
+                            let Some(head) = committed_texts
+                                .get(file.path())
+                                .and_then(worktree::Committed::uncommitted_text)
+                            else {
+                                continue;
+                            };
+                            match worktree::text_on_disk(fs.as_ref(), file.path()).await {
+                                Ok(disk) => uncommitted
+                                    .extend(file.uncommitted_again(head, disk.as_deref())),
+                                Err(error) => log::debug!("{error:#}"),
                             }
-                            worktree::Committed::Text(text) => file.committed_in(&text),
-                        })
-                        .collect::<Vec<_>>()
+                        }
+                        let committed = files
+                            .into_iter()
+                            .filter_map(|file| match committed_texts.remove(&file.path)? {
+                                worktree::Committed::Whole(text) => {
+                                    Some(file.as_committed(text.as_deref()))
+                                }
+                                worktree::Committed::Text(text) => file.committed_in(&text),
+                                worktree::Committed::Unlike(_) => None,
+                            })
+                            .collect::<Vec<_>>();
+                        (uncommitted, committed)
+                    }
                 })
                 .await;
+            if !uncommitted.is_empty() {
+                thread
+                    .update(cx, |thread, cx| thread.note_uncommitted(uncommitted, cx))
+                    .ok();
+            }
             if !committed.is_empty() {
                 thread
                     .update(cx, |thread, cx| thread.note_committed(committed, cx))
@@ -5582,7 +5659,8 @@ impl AgentsWindow {
         if previous == turn {
             return;
         }
-        if previous.is_some() {
+        // A new turn takes the place of a start that subagents in the background still need.
+        if previous.is_some() || session.thread.read(cx).keeps_turn_start() {
             self.read_checkout(id, Duration::ZERO, cx);
         }
         let Some(session) = self.session(id) else {
@@ -5600,22 +5678,64 @@ impl AgentsWindow {
                 .background_spawn({
                     let directory = directory.clone();
                     async move {
-                        turn.read_checkout(fs.as_ref(), &directory, git_binary.as_deref())
+                        turn.read_checkouts(fs.as_ref(), &directory, git_binary.as_deref())
                             .await
                     }
                 })
                 .await;
             match start {
-                Ok(Some(start)) => {
+                Ok(start) => {
                     thread
                         .update(cx, |thread, _| thread.remember_turn_start(start))
                         .ok();
                 }
-                Ok(None) => {}
                 Err(error) => log::warn!(
                     "looking for changes in {} before a turn: {error:#}",
                     directory.display()
                 ),
+            }
+        });
+    }
+
+    /// Remembers how the folder of a subagent is before it changes something there.
+    fn read_subagent_checkouts(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        let folders = session
+            .thread
+            .clone()
+            .update(cx, |thread, _| thread.take_subagent_folders());
+        if folders.is_empty() {
+            return;
+        }
+        let thread = session.thread.downgrade();
+        let fs = self.app_state.fs.clone();
+        let git_binary = self.services.git_binary.clone();
+        self.queue_git_work(id, cx, async move |_, cx| {
+            for folder in folders {
+                let checkout = cx
+                    .background_spawn({
+                        let fs = fs.clone();
+                        let git_binary = git_binary.clone();
+                        let folder = folder.clone();
+                        async move {
+                            Checkout::read(fs.as_ref(), &folder, git_binary.as_deref()).await
+                        }
+                    })
+                    .await;
+                match checkout {
+                    Ok(Some(checkout)) => {
+                        thread
+                            .update(cx, |thread, _| thread.remember_subagent_checkout(checkout))
+                            .ok();
+                    }
+                    Ok(None) => {}
+                    Err(error) => log::warn!(
+                        "looking for changes in {} before a subagent's work: {error:#}",
+                        folder.display()
+                    ),
+                }
             }
         });
     }
@@ -7193,6 +7313,29 @@ fn window_controls_inset(window: &Window) -> Pixels {
         PlatformStyle::Mac if !hides_controls => px(TRAFFIC_LIGHT_PADDING),
         PlatformStyle::Mac | PlatformStyle::Linux | PlatformStyle::Windows => px(8.),
     }
+}
+
+fn cleanup_detail(worktree: &Path, ignored: anyhow::Result<Vec<String>>) -> String {
+    const NAMED: usize = 10;
+    let mut detail = format!("{}\nIts branch stays.", worktree.display());
+    match ignored {
+        Ok(ignored) if ignored.is_empty() => {}
+        Ok(ignored) => {
+            detail.push_str("\n\nThese files are ignored by git and will be deleted too:");
+            for path in ignored.iter().take(NAMED) {
+                detail.push('\n');
+                detail.push_str(path);
+            }
+            if ignored.len() > NAMED {
+                detail.push_str(&format!("\nand {} more", ignored.len() - NAMED));
+            }
+        }
+        Err(error) => {
+            log::warn!("listing the ignored files of a worktree: {error:#}");
+            detail.push_str("\n\nFiles that git ignores will be deleted too.");
+        }
+    }
+    detail
 }
 
 fn session_worktree(directory: &Path, branch: Option<&SharedString>) -> SessionWorktree {
