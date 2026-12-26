@@ -4718,15 +4718,25 @@ impl EditorElement {
         // against.
         let gutter_bg = cx.theme().colors().editor_gutter_background;
         let text_bg = self.style.background;
+        // The gutter and the text meet on a whole device pixel: at a fraction of one, two
+        // translucent fills leave a visible seam between them.
+        let mut gutter_bounds = layout.gutter_hitbox.bounds;
+        let mut text_bounds = layout.position_map.text_hitbox.bounds;
+        if gutter_bounds.size.width > Pixels::ZERO {
+            let edge = window.pixel_snap(text_bounds.left());
+            gutter_bounds.size.width = edge - gutter_bounds.left();
+            text_bounds.size.width = text_bounds.right() - edge;
+            text_bounds.origin.x = edge;
+        }
         window.paint_layer(layout.hitbox.bounds, |window| {
-            window.paint_quad(fill(layout.gutter_hitbox.bounds, gutter_bg));
-            window.paint_quad(fill(layout.position_map.text_hitbox.bounds, text_bg));
+            window.paint_quad(fill(gutter_bounds, gutter_bg));
+            window.paint_quad(fill(text_bounds, text_bg));
         });
 
         if !matches!(layout.mode, EditorMode::SingleLine) {
             let image_area = ui::window_background_image_area(window);
             ui::paint_background_image(
-                layout.gutter_hitbox.bounds,
+                gutter_bounds,
                 image_area,
                 ui::BackgroundImageTarget::EditorAndTools,
                 gutter_bg,
@@ -4736,7 +4746,7 @@ impl EditorElement {
                 cx,
             );
             ui::paint_background_image(
-                layout.position_map.text_hitbox.bounds,
+                text_bounds,
                 image_area,
                 ui::BackgroundImageTarget::EditorAndTools,
                 text_bg,
