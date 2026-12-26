@@ -5345,7 +5345,7 @@ impl AgentsWindow {
                 let mut has_loaded_changes = false;
                 let project = new_session.project.clone();
                 move |this, thread, cx| {
-                    start_prompt::remember_commands(thread.read(cx), &project, cx);
+                    start_prompt::remember_commands(&thread, &project, cx);
                     let id = this.session_of(&thread);
                     if let Some(id) = id {
                         this.sync_changed_session(id, cx);

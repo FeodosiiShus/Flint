@@ -328,8 +328,9 @@ pub(crate) trait Completes: Sized + 'static {
                 self.completion_mut()._mention_search = Task::ready(());
             }
         }
-        if let Some(suggestions) = &self.completion_mut().suggestions {
-            self.completion_mut()
+        let completion = self.completion();
+        if let Some(suggestions) = &completion.suggestions {
+            completion
                 .suggestion_scroll
                 .scroll_to_item(suggestions.selected, ScrollStrategy::Nearest);
         }
@@ -349,8 +350,9 @@ pub(crate) trait Completes: Sized + 'static {
         let Some(index) = self.completion_mut().mention_index.clone() else {
             // The search runs once the index is built.
             self.completion_mut()._mention_search = Task::ready(());
-            if let Some(suggestions) = &mut self.completion_mut().suggestions {
-                suggestions.searching = self.completion_mut().mention_index_building;
+            let completion = self.completion_mut();
+            if let Some(suggestions) = &mut completion.suggestions {
+                suggestions.searching = completion.mention_index_building;
             }
             return;
         };
@@ -429,6 +431,7 @@ pub(crate) trait Completes: Sized + 'static {
                 this.completion_mut().mention_index_built = Some(cx.background_executor().now());
                 this.completion_mut().mention_index_building = false;
                 if let Some(query) = this
+                    .completion_mut()
                     .suggestions
                     .as_ref()
                     .filter(|suggestions| suggestions.kind == SuggestionKind::Files)
@@ -494,13 +497,14 @@ pub(crate) trait Completes: Sized + 'static {
         if !self.has_open_suggestions(cx) {
             return false;
         }
-        let Some(suggestions) = self.completion_mut().suggestions.as_mut() else {
+        let completion = self.completion_mut();
+        let Some(suggestions) = completion.suggestions.as_mut() else {
             return false;
         };
         suggestions.selected =
             stepped_selection(suggestions.selected, step, suggestions.items.len());
         suggestions.moved = true;
-        self.completion_mut()
+        completion
             .suggestion_scroll
             .scroll_to_item(suggestions.selected, ScrollStrategy::Nearest);
         cx.notify();
@@ -529,6 +533,7 @@ pub(crate) trait Completes: Sized + 'static {
     fn accept_open_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.has_open_suggestions(cx)
             && let Some(selected) = self
+                .completion()
                 .suggestions
                 .as_ref()
                 .map(|suggestions| suggestions.selected)
@@ -539,6 +544,7 @@ pub(crate) trait Completes: Sized + 'static {
 
     fn choose_selected_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(selected) = self
+            .completion()
             .suggestions
             .as_ref()
             .map(|suggestions| suggestions.selected)
@@ -587,6 +593,7 @@ pub(crate) trait Completes: Sized + 'static {
     /// their arguments, files, or models.
     fn render_suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let suggestions = self
+            .completion()
             .suggestions
             .as_ref()
             .filter(|suggestions| self.shows(suggestions))?;

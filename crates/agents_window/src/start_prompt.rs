@@ -28,7 +28,8 @@ impl Global for KnownCommands {}
 
 /// Keeps what `thread` announced, for `project`: the folder the start page had chosen, which is
 /// not the thread's own when it works in a worktree.
-pub(crate) fn remember_commands(thread: &AgentThread, project: &Path, cx: &mut App) {
+pub(crate) fn remember_commands(thread: &Entity<AgentThread>, project: &Path, cx: &mut App) {
+    let thread = thread.read(cx);
     if thread.announced_commands().next().is_none() {
         return;
     }
@@ -38,7 +39,7 @@ pub(crate) fn remember_commands(thread: &AgentThread, project: &Path, cx: &mut A
         .and_then(|known| known.0.get(&key))
         .is_some_and(|known| known.iter().eq(thread.announced_commands()));
     if !is_known {
-        let commands = thread.announced_commands().cloned().collect();
+        let commands: Vec<_> = thread.announced_commands().cloned().collect();
         cx.default_global::<KnownCommands>().0.insert(key, commands);
     }
 }
@@ -193,14 +194,14 @@ impl Render for StartPrompt {
 pub(crate) fn capture_keys<E: InteractiveElement>(prompt: &Entity<StartPrompt>, element: E) -> E {
     let [up, down, tab, escape, enter] = std::array::from_fn(|_| prompt.clone());
     element
-        .capture_action(move |_: &editor::actions::MoveUp, _, cx| {
+        .capture_action(move |_: &zed_actions::editor::MoveUp, _, cx| {
             up.update(cx, |prompt, cx| {
                 if prompt.move_suggestion(-1, cx) {
                     cx.stop_propagation();
                 }
             })
         })
-        .capture_action(move |_: &editor::actions::MoveDown, _, cx| {
+        .capture_action(move |_: &zed_actions::editor::MoveDown, _, cx| {
             down.update(cx, |prompt, cx| {
                 if prompt.move_suggestion(1, cx) {
                     cx.stop_propagation();

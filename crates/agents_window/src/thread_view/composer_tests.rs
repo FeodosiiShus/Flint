@@ -3,7 +3,7 @@ use super::{
     kiro_tools::{KiroToolKind, KiroToolView, kiro_fallback_label, kiro_tool_view},
     model_picker::ModelPickerDelegate,
     session_controls::history_entry_label,
-    suggestions::{Completes as _, MENTION_SEARCH_DELAY, Suggestion, SuggestionKind},
+    suggestions::{MENTION_SEARCH_DELAY, Suggestion, SuggestionKind},
     *,
 };
 use crate::{

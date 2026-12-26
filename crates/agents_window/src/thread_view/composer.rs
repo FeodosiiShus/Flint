@@ -8,8 +8,7 @@ use std::{
     ops::Range,
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, atomic::AtomicBool},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use agent_client_protocol_schema::v1::PlanEntryStatus;
@@ -18,7 +17,7 @@ use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset};
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, EventEmitter, ExternalPaths, FocusHandle,
     Focusable, HighlightStyle, Hsla, Pixels, Point, Rems, ScrollHandle, SharedString, Subscription,
-    Task, TextRun, UniformListScrollHandle, WeakEntity, Window, deferred, px, rems,
+    Task, TextRun, WeakEntity, Window, deferred, px, rems,
 };
 use picker::Picker;
 use theme::ActiveTheme as _;
@@ -68,7 +67,6 @@ use crate::{
         elicitation::ElicitationResponse,
         keywords,
         kiro::{self, KiroTab},
-        mentions::FileIndex,
         message_queue::UserMessage,
     },
     usage::{self, UsageMonitor, UsageReport, UsageState},

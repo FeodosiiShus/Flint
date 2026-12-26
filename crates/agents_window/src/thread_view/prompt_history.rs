@@ -3,6 +3,7 @@
 use gpui::{App, Context, Window};
 
 use super::{
+    Completes as _,
     attachments::without_marker_numbers,
     composer::{ComposerArea, ComposerDraft},
 };

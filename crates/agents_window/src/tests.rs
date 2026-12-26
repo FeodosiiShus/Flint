@@ -803,6 +803,7 @@ pub(crate) mod window {
     async fn send_path_accepts_open_command_suggestion_instead_of_sending_partial_text(
         cx: &mut TestAppContext,
     ) {
+        use crate::thread_view::Completes as _;
         let app_state = init(cx);
         app_state
             .fs
