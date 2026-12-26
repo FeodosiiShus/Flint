@@ -330,26 +330,16 @@ mod test {
 
     #[test]
     fn test_ctrl_codes() {
-        let letters_lower = 'a'..='z';
-        let letters_upper = 'A'..='Z';
-        let mode = Modes::APP_CURSOR;
-
-        for (lower, upper) in letters_lower.zip(letters_upper) {
-            assert_eq!(
-                to_esc_str(
-                    &Keystroke::parse(&format!("ctrl-shift-{}", lower)).unwrap(),
-                    mode,
-                    false
-                ),
-                to_esc_str(
-                    &Keystroke::parse(&format!("ctrl-{}", upper)).unwrap(),
-                    mode,
-                    false
-                ),
-                "On letter: {}/{}",
-                lower,
-                upper
-            )
+        for (index, letter) in ('a'..='z').enumerate() {
+            let code = char::from(index as u8 + 1).to_string();
+            for modifiers in ["ctrl", "ctrl-shift"] {
+                let keystroke = Keystroke::parse(&format!("{modifiers}-{letter}")).unwrap();
+                assert_eq!(
+                    to_esc_str(&keystroke, Modes::APP_CURSOR, false).as_deref(),
+                    Some(code.as_str()),
+                    "{modifiers}-{letter}"
+                );
+            }
         }
     }
 
