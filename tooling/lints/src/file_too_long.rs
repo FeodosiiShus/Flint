@@ -1,6 +1,7 @@
 use clippy_utils::diagnostics::span_lint_hir;
 use rustc_hir::{HirId, Mod};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
+use rustc_middle::lint::LintLevelSource;
 use rustc_span::{BytePos, FileName, SourceFile, Span};
 
 rustc_session::declare_lint! {
@@ -18,12 +19,28 @@ rustc_session::declare_lint! {
     "a source file with too many lines"
 }
 
+rustc_session::declare_lint! {
+    /// ### What it does
+    ///
+    /// Checks the attribute that lets a file be too long. Its reason has to say how long the file
+    /// may be: `expect(file_too_long, reason = "at most 2300 lines")`. The file may not be longer,
+    /// and the number may not be more than 100 above the real length.
+    ///
+    /// ### Why is this bad?
+    ///
+    /// Without a number, a file that is already too long could grow without anyone noticing.
+    pub FILE_LONGER_THAN_EXPECTED,
+    Forbid,
+    "a file that is longer than its `expect(file_too_long)` allows"
+}
+
 pub(crate) struct FileTooLong;
 
-rustc_session::impl_lint_pass!(FileTooLong => [FILE_TOO_LONG]);
+rustc_session::impl_lint_pass!(FileTooLong => [FILE_TOO_LONG, FILE_LONGER_THAN_EXPECTED]);
 
 const MAX_LINES: usize = 1000;
 const MAX_TEST_LINES: usize = 1500;
+const MAX_LINES_LEFT: usize = 100;
 
 impl<'tcx> LateLintPass<'tcx> for FileTooLong {
     fn check_mod(&mut self, cx: &LateContext<'tcx>, module: &'tcx Mod<'tcx>, id: HirId) {
@@ -44,16 +61,43 @@ impl<'tcx> LateLintPass<'tcx> for FileTooLong {
             } else {
                 "move one topic to a module in a file of its own, and its tests with it"
             };
+            let message = format!("this file has {lines} lines, the limit is {limit}: {advice}");
+            // Attributes also apply to the modules inside, but this one is about a single file.
+            if let LintLevelSource::Node { span, .. } = cx.tcx.lint_level_at_node(FILE_TOO_LONG, id).src
+                && !file.contains(span.lo())
+            {
+                span_lint_hir(cx, FILE_LONGER_THAN_EXPECTED, id, first_line(&file), message);
+                return;
+            }
             // Reported for the module, so that an attribute at the top of the file applies.
-            span_lint_hir(
-                cx,
-                FILE_TOO_LONG,
-                id,
-                first_line(&file),
-                format!("this file has {lines} lines, the limit is {limit}: {advice}"),
-            );
+            span_lint_hir(cx, FILE_TOO_LONG, id, first_line(&file), message);
+            check_expectation(cx, id, lines, advice);
         }
     }
+}
+
+fn check_expectation(cx: &LateContext<'_>, id: HirId, lines: usize, advice: &str) {
+    let LintLevelSource::Node { span, reason, .. } =
+        cx.tcx.lint_level_at_node(FILE_TOO_LONG, id).src
+    else {
+        return;
+    };
+    let allowed = reason.and_then(|reason| {
+        let text = reason.as_str().strip_prefix("at most ")?;
+        text.strip_suffix(" lines")?.parse::<usize>().ok()
+    });
+    let message = match allowed {
+        None => format!("the reason has to be \"at most {lines} lines\""),
+        Some(allowed) if lines > allowed => format!(
+            "this file grew to {lines} lines and may only get shorter: {advice}, \
+             and don't raise the number"
+        ),
+        Some(allowed) if allowed - lines > MAX_LINES_LEFT => {
+            format!("this file got shorter: lower the number to {lines}")
+        }
+        Some(_) => return,
+    };
+    span_lint_hir(cx, FILE_LONGER_THAN_EXPECTED, id, span, message);
 }
 
 /// An inline `mod tests { ... }` is in the same file as the module around it.

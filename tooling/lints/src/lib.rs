@@ -36,7 +36,7 @@ mod render_helpers;
 
 use blocking_io_on_foreground::BLOCKING_IO_ON_FOREGROUND;
 use entity_update_in_render::ENTITY_UPDATE_IN_RENDER;
-use file_too_long::FILE_TOO_LONG;
+use file_too_long::{FILE_LONGER_THAN_EXPECTED, FILE_TOO_LONG};
 use map_lookup_then_insert::MAP_LOOKUP_THEN_INSERT;
 use notify_in_render::NOTIFY_IN_RENDER;
 use owned_string_into_shared::OWNED_STRING_INTO_SHARED;
@@ -58,6 +58,7 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
         ASYNC_BLOCK_WITHOUT_AWAIT,
         BLOCKING_IO_ON_FOREGROUND,
         ENTITY_UPDATE_IN_RENDER,
+        FILE_LONGER_THAN_EXPECTED,
         FILE_TOO_LONG,
         MAP_LOOKUP_THEN_INSERT,
         NOTIFY_IN_RENDER,

@@ -1,4 +1,4 @@
-#![expect(file_too_long, reason = "Shows that an attribute at the top applies")]
+#![expect(file_too_long, reason = "at most 1001 lines")]
 // 1
 // 2
 // 3

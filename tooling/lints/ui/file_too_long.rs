@@ -16,6 +16,24 @@ mod long_tests;
 #[path = "../test_files/file_too_long/long_with_inline_module.rs"]
 mod long_with_inline_module;
 
+// One line more than the attribute allows.
+#[path = "../test_files/file_too_long/grown.rs"]
+mod grown;
+
+// The number is 101 above the length.
+#[path = "../test_files/file_too_long/shortened.rs"]
+mod shortened;
+
+// The attribute of a file doesn't count for the files of its modules.
+#[path = "../test_files/file_too_long/with_long_child.rs"]
+mod with_long_child;
+
+#[path = "../test_files/file_too_long/without_a_number.rs"]
+mod without_a_number;
+
+#[path = "../test_files/file_too_long/without_a_reason.rs"]
+mod without_a_reason;
+
 // ================== SHOULD NOT FIRE ==================
 
 // 1000 lines.
@@ -26,8 +44,12 @@ mod at_the_limit;
 #[path = "../test_files/file_too_long/tests.rs"]
 mod tests;
 
-// 1001 lines, but expected at the top of the file.
+// 1001 lines, as many as the attribute at the top of the file allows.
 #[path = "../test_files/file_too_long/expected.rs"]
 mod expected;
+
+// The number is 100 above the length.
+#[path = "../test_files/file_too_long/expected_with_room.rs"]
+mod expected_with_room;
 
 fn main() {}

@@ -19,5 +19,37 @@ error: this file has 1001 lines, the limit is 1000: move one topic to a module i
 LL | mod inline {
    | ^^^^^^^^^^^^
 
-error: aborting due to 3 previous errors
+error: this file grew to 1002 lines and may only get shorter: move one topic to a module in a file of its own, and its tests with it, and don't raise the number
+  --> $DIR/../test_files/file_too_long/grown.rs:1:11
+   |
+LL | #![expect(file_too_long, reason = "at most 1001 lines")]
+   |           ^^^^^^^^^^^^^
+   |
+   = note: `#[forbid(file_longer_than_expected)]` on by default
+
+error: this file got shorter: lower the number to 1001
+  --> $DIR/../test_files/file_too_long/shortened.rs:1:11
+   |
+LL | #![expect(file_too_long, reason = "at most 1102 lines")]
+   |           ^^^^^^^^^^^^^
+
+error: this file has 1001 lines, the limit is 1000: move one topic to a module in a file of its own, and its tests with it
+  --> $DIR/../test_files/file_too_long/one_line_too_many.rs:1:1
+   |
+LL | pub fn topic() {}
+   | ^^^^^^^^^^^^^^^^^
+
+error: the reason has to be "at most 1001 lines"
+  --> $DIR/../test_files/file_too_long/without_a_number.rs:1:11
+   |
+LL | #![expect(file_too_long, reason = "Too much work")]
+   |           ^^^^^^^^^^^^^
+
+error: the reason has to be "at most 1001 lines"
+  --> $DIR/../test_files/file_too_long/without_a_reason.rs:1:11
+   |
+LL | #![expect(file_too_long)]
+   |           ^^^^^^^^^^^^^
+
+error: aborting due to 8 previous errors
 
