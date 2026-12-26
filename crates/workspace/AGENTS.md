@@ -29,6 +29,8 @@ The approved pictures are in `design/`: `editor.webp` (the window as a project o
 
 - File tabs are 28 px high in a row of 40 px: icon and name, a light fill on the open one. No blue outline and no line under the row. The cross shows on the open tab and under the mouse. A tab of a file or project that isn't open keeps no empty room for it: under the mouse it lies over the right edge (`PillTab::hover_slot`), and neither the tab nor its neighbours move. Test files keep a faint green.
 - Code keeps its font, size and colours, and the background picture stays as strong behind it. Line numbers, the right margin and hints are faint.
+- In the gutter breakpoints and run buttons stand before the line numbers. By default there are no indent guides, and the scrollbar follows the system, so a resting window shows none.
+- File icons are the design's marks (`TS`, `JS`, `#`, `Y`) where it has one. Breadcrumbs at the bottom name symbols without `#` or `fn`.
 - Breadcrumbs are 12 px, at the bottom of the editor's island, without a line above them.
 - Search Everywhere has a radius of 14 px, a field of 46 px, results of 30 px and the same text tabs under the field.
 
