@@ -133,7 +133,8 @@ actions!(
     ]
 );
 
-const DEFAULT_SIDEBAR_WIDTH: Pixels = px(260.);
+// With the frame's gaps at both sides the conversation starts at 260 px, as in the design.
+const DEFAULT_SIDEBAR_WIDTH: Pixels = px(252.);
 const MIN_SIDEBAR_WIDTH: Pixels = px(200.);
 const MAX_SIDEBAR_WIDTH: Pixels = px(480.);
 /// What the sidebar leaves for the session beside it.
