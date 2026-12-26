@@ -62,7 +62,8 @@ jobs:
           script/ci-measure-main "${arguments[@]}"
 
   measure:
-    name: Measure
+    # Checks of pull requests look for this name, to wait for numbers that are being measured.
+    name: Measure ${{ needs.plan.outputs.code }}
     needs: plan
     if: needs.plan.outputs.needed == 'true'
     runs-on: ubuntu-latest
