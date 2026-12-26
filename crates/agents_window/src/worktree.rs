@@ -104,7 +104,13 @@ impl WorktreeFormBackend for FolderWorktreeFormBackend {
                     .with_context(|| format!("{} is not in a git repository", folder.display()))?;
             let repository = folder_repository.repository.as_ref();
             let branches = repository.branches().await?;
-            let worktrees = repository.worktrees().await?;
+            let mut worktrees = Vec::new();
+            for worktree in repository.worktrees().await? {
+                // A deleted folder holds neither its branch nor its path any more.
+                if fs.is_dir(&worktree.path).await {
+                    worktrees.push(worktree);
+                }
+            }
             let default_branch = repository.default_branch(true).await.log_err().flatten();
             let anchor_path = worktrees
                 .iter()
@@ -305,6 +311,7 @@ pub async fn create_worktree_or_roll_back(
     request: &NewWorktreeRequest,
 ) -> Result<PathBuf> {
     let repository = folder_repository.repository.as_ref();
+    forget_deleted_worktrees(fs, repository, request).await?;
     let was_listed = listed_worktree(fs, repository, &request.path)
         .await?
         .is_some();
@@ -337,6 +344,55 @@ pub async fn create_worktree_or_roll_back(
         }
     }
     created
+}
+
+/// Git keeps a worktree whose folder was deleted listed, and its branch and path taken.
+/// Unregisters those that are in the way of `request`.
+async fn forget_deleted_worktrees(
+    fs: &dyn Fs,
+    repository: &dyn GitRepository,
+    request: &NewWorktreeRequest,
+) -> Result<()> {
+    let requested_path = resolve_symlinks(fs, &request.path).await;
+    for worktree in list_worktrees(repository).await? {
+        // Without a branch only the registration keeps the commits made there.
+        let Some(branch) = &worktree.branch else {
+            continue;
+        };
+        let is_in_the_way = branch == request.branch_name()
+            || resolve_symlinks(fs, &worktree.path).await == requested_path;
+        if worktree.is_main || !is_in_the_way || fs.is_dir(&worktree.path).await {
+            continue;
+        }
+        let common_directory = repository.main_repository_path();
+        anyhow::ensure!(
+            !holds_submodules(fs, &common_directory, &worktree.path).await?,
+            "the deleted worktree {} still has submodule repositories; \
+             run `git worktree prune` once nothing in them is needed",
+            worktree.path.display()
+        );
+        repository.remove_worktree(worktree.path, false).await?;
+    }
+    Ok(())
+}
+
+async fn holds_submodules(fs: &dyn Fs, common_directory: &Path, worktree: &Path) -> Result<bool> {
+    let registrations = common_directory.join("worktrees");
+    if !fs.is_dir(&registrations).await {
+        return Ok(false);
+    }
+    let dot_git = resolve_symlinks(fs, &worktree.join(".git")).await;
+    let mut entries = fs.read_dir(&registrations).await?;
+    while let Some(entry) = entries.next().await {
+        let entry = entry?;
+        let Some(registered) = fs.load(&entry.join("gitdir")).await.log_err() else {
+            continue;
+        };
+        if resolve_symlinks(fs, Path::new(registered.trim_end())).await == dot_git {
+            return Ok(fs.is_dir(&entry.join("modules")).await);
+        }
+    }
+    Ok(false)
 }
 
 fn has_local_branch(branches: &[Branch], name: &str) -> bool {
