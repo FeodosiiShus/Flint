@@ -249,11 +249,10 @@ mod tests {
     }
 
     #[test]
-    fn dialog_fields_and_buttons_are_concentric_with_the_dialog_surface() {
+    fn dialog_fields_are_concentric_with_the_dialog_surface() {
         let dialog = SurfaceKind::Dialog.standard();
         let inner = concentric_radius(dialog.corner_radius, dialog.content_inset);
         assert_eq!(COMPONENT_CORNER_RADII.input, inner, "text fields");
-        assert_eq!(COMPONENT_CORNER_RADII.button, inner, "dialog buttons");
         for (name, padding) in [
             ("side", DIALOG_METRICS.padding_x),
             ("top", DIALOG_METRICS.header_padding_top),

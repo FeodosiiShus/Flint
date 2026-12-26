@@ -14,26 +14,26 @@ What to use for what. The pictures are in [`elements/dark`](elements/dark) and [
 | Menu, popover, picker | `popup_surface` | glass: blur 20, half of `elevated_surface` over it, 1 px outline, radius 12, shadow | done |
 | Dialog | `dialog_surface` | the same glass, radius 16, 480, 540 or 720 px wide, 32 px to the window's edges | done |
 | Notification | `balloon_surface` | the same glass, radius 12, 360 px wide | done |
-| Tooltip | `tooltip_surface` | opaque, radius 8 | 1 |
+| Tooltip | `tooltip_surface` | opaque, radius 8 | 4 |
 | Header over scrolling content | `bar_surface` | glass without outline and shadow | done |
 
 ## Buttons
 
 | What | Use | Look | Group |
 | --- | --- | --- | --- |
-| The main action of a dialog or a card, one per surface | `Button` with `ButtonStyle::Primary` | blue, white text, 28 px, radius 8, 14 px at the sides | 1 |
-| Other actions beside it | `ButtonStyle::Secondary` | light fill of 9 %, no outline | 1 |
-| Deletes or discards something for good | `ButtonStyle::Danger` | red text on a red fill of 14 % | 1 |
-| Everything else, also "Cancel" beside a main action in a card | `ButtonStyle::Ghost` | muted text, light fill under the mouse | 1 |
-| Icon in a toolbar or a row | `IconButton` | 22 px box, 16 px icon, radius 6 | 1 |
+| The main action of a dialog or a card, one per surface | `Button` with `ButtonStyle::Primary` | blue, white text, 28 px, radius 8, 14 px at the sides | done |
+| Other actions beside it | `ButtonStyle::Secondary` | light fill of 9 %, no outline | done |
+| Deletes or discards something for good | `ButtonStyle::Danger` | red text on a red fill of 14 % | done |
+| Everything else, also "Cancel" beside a main action in a card | `ButtonStyle::Ghost` | no fill, a light one under the mouse | done |
+| Icon in a toolbar or a row | `IconButton` | 22 px box, 16 px icon, radius 6 | done |
 | Icon at the end of a row of tabs | `tab_row_button` | 28 px box, radius 8 | done |
-| Round button of a message field | `RoundButton` | 28 px circle: blue to send, light fill to stop | 1 |
-| Button at the foot of a sidebar | `SidebarButton` | 32 px, radius 8, icon, text, a number at the right | 1 |
+| Round button of a message field | `RoundButton` | 28 px circle: blue to send, light fill to stop | done |
+| Button at the foot of a sidebar | `SidebarButton` | 32 px, radius 8, icon, text, a number at the right | done |
 | Close | `CloseButton` | 20 px circle, in tabs and fields 16 px | done |
-| One of a few, always visible | `ToggleButtonGroup` | one light field of 28 px, the chosen part has a fill | 1 |
-| An action and its variants | `SplitButton` | two parts with 1 px between them | 1 |
-| Address or page to open | `ButtonLink` | `text_accent`, underlined under the mouse, an arrow if it leaves the app | 1 |
-| Copy something | `CopyButton` | icon, a check mark for 2 seconds | 1 |
+| One of a few, always visible | `ToggleButtonGroup` | one light field of 28 px, the chosen part has a fill | done |
+| An action and its variants | `SplitButton` | one light fill with a short line between the parts | done |
+| Address or page to open | `ButtonLink` | `text_accent`, underlined under the mouse, an arrow if it leaves the app | done |
+| Copy something | `CopyButton` | icon, a check mark for 2 seconds | done |
 
 A button that waits for its own action shows `Spinner` in place of its icon and keeps its width.
 
@@ -56,6 +56,8 @@ A button that waits for its own action shows `Spinner` in place of its icon and 
 | What | Use | Look | Group |
 | --- | --- | --- | --- |
 | Tab of a project, a file or a terminal | `PillTab` | 28 px, radius 8, light fill when open. The close cross always has its room, so a long name ends before it | done |
+| What a window shows, in its title row | `RowTitle` | 32 px, 15 px semibold in the strong text colour, icon 18 px; gets as narrow as its icon | done |
+| The actions of a window or a panel, in its title row | `ActionGroup` with `ActionGroupButton` | one light fill with a hairline and the light of glass along its upper edge, 32 px, radius 8; each action 32 × 28 px with an icon of 18 px; what is open has a fill; a line before the action that closes | done |
 | Row that holds the tabs of a pane | `TabBar` | 40 px, no line under it | 3 |
 | Tab of a side or a dialog | `SideTab` | bare word, 14 px apart, strong when open | done |
 | Row of a list | `ListItem` | 28 px, in a sidebar 24 px, radius 6, 8 px to the edges | 3 |
@@ -63,9 +65,20 @@ A button that waits for its own action shows `Spinner` in place of its icon and 
 | Heading of a part of a list | `ListSubHeader` | 12 px, muted, no line | 3 |
 | Fold | `Disclosure` | chevron of 16 px that turns | 3 |
 | Table | `Table` | rows of 28 px, muted heading of 12 px, lines only under the heading | 3 |
-| Edge the user drags | `ResizeHandle` | 1 px line, 5 px to grab, blue while dragged | 3 |
+| Edge the user drags | `ResizeHandle` | 6 px to grab, a blue line of 2 px under the mouse and while dragged; at rest nothing, or a line of 1 px where nothing else separates the parts | done |
 | Scrollbar | `Scrollbars` | 6 px, shows while scrolling as the system does | 3 |
-| Line between parts | `Divider` | 1 px `border_variant` | 3 |
+| Line between parts | `Divider` | 1 px `separator_color`, which also shows on the frame of a light theme | 3 |
+
+### The title row of a session
+
+The picture is `RowTitle.webp`. From the left: the room for the window buttons of macOS (`TRAFFIC_LIGHT_PADDING`, on Ubuntu 8 px), the sidebar and plus buttons, `RowTitle` from the left edge of the content, at least `TITLE_ROW_MIN_GAP` of free room, and `ActionGroup` 8 px before the right edge.
+
+- The row stays 40 px high (`title_bar_extent`), so that nothing jumps when `⌘I` changes the window. The parts are 32 px (`TITLE_ROW_ITEM_HEIGHT`).
+- In a narrow window the free room shrinks first, to 24 px, then the title, with an ellipsis, down to its icon. The actions never shrink and never disappear.
+- Everything between and around the parts moves the window and takes the double click. The title and the group stop the mouse, so that they don't.
+- Without a session the title says so and the actions can't be used. They keep their places.
+- The content below has an outline in `separator_color`, so that it ends clearly also over a background picture.
+- The panel beside the conversation has its buttons at the right end of its row of tabs: expand (`Maximize`, when expanded `Minimize`), then close. The plus that finds a file stays after the last tab. All are 28 px (`tab_row_button`), close is a `CloseButton`.
 
 ## Floating
 
@@ -100,10 +113,9 @@ A button that waits for its own action shows `Spinner` in place of its icon and 
 | Element | Replaced by | Why |
 | --- | --- | --- |
 | `DialogButton` | `Button` | the same button with other names for its styles |
-| `ButtonStyle::Filled`, `Tinted`, `Outlined`, `OutlinedGhost`, `OutlinedCustom`, `Subtle`, `Transparent` | `Primary`, `Secondary`, `Danger`, `Ghost` | seven styles for four meanings |
+| `ButtonStyle::Filled`, `Outlined`, `OutlinedGhost`, `Tinted(Error)`, `Subtle` and others | `Primary`, `Secondary`, `Danger`, `Ghost` | older names; they already look like the new ones |
 | `Tab` | `PillTab` | the look of before; `TabBar` stays as the row that holds the tabs |
 | `Facepile` | nothing | only the theme preview uses it |
 | `TreeViewItem` | `ListItem` | nothing uses it |
 | today's `Callout` | `Banner` | nothing uses it; the name goes to the callouts of Markdown, see `planned/planned.md` |
 | `CountBadge` | `Label` | nothing uses it, numbers have no fill |
-| `SpinnerLabel` | `Spinner` | nothing uses it |
