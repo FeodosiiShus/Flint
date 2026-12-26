@@ -54,9 +54,12 @@ impl AgentsWindow {
                 .unwrap_or(git_directory);
             let (mut events, _watcher) = fs.watch(&git_directory, WATCH_LATENCY).await;
             while let Some(events) = events.next().await {
-                let is_changed = events
-                    .iter()
-                    .any(|event| event.path.file_name().is_some_and(is_checkout_change));
+                // The watch is recursive on macOS, where the directory of a main checkout also
+                // holds those of other worktrees and of submodules.
+                let is_changed = events.iter().any(|event| {
+                    event.path.parent() == Some(git_directory.as_path())
+                        && event.path.file_name().is_some_and(is_checkout_change)
+                });
                 if is_changed
                     && this
                         .update(cx, |this, cx| this.read_checkout(id, CHECKOUT_MAX_AGE, cx))
