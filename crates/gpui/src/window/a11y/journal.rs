@@ -5,7 +5,10 @@
 //! [`A11y::replay`] adds them once more.
 
 use super::{A11y, A11yNodeBuilder};
-use crate::{Bounds, ElementId, FocusId, Pixels, SharedString, Window, window::PrepaintStateIndex};
+use crate::{
+    Bounds, ElementId, FocusHandle, FocusId, GlobalElementId, Pixels, SharedString, Window,
+    window::PrepaintStateIndex,
+};
 use accesskit::{Node, NodeId, Role};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -93,6 +96,10 @@ impl A11y {
 }
 
 impl A11yNodeBuilder {
+    fn has_focus(&self) -> bool {
+        self.focus.is_some()
+    }
+
     /// Adds text that has no node of its own. It becomes a part of the name of the control around
     /// it, or a node that a screen reader reads out.
     fn push_text(&mut self, id: NodeId, text: SharedString, bounds: accesskit::Rect) {
@@ -184,6 +191,46 @@ impl Window {
         self.a11y
             .nodes
             .push_text(id, SharedString::from(text.to_string()), bounds);
+    }
+
+    /// Adds a node for an element that isn't a [`div`](crate::div) and draws its content on its
+    /// own, such as a text editor. The nodes that `children` adds become its children. Has to be
+    /// called while the element is prepainted.
+    pub fn with_accessible_node(
+        &mut self,
+        id: impl Into<ElementId>,
+        node: Node,
+        bounds: Bounds<Pixels>,
+        focus_handle: Option<&FocusHandle>,
+        children: impl FnOnce(&mut Self),
+    ) {
+        // An element around this one may be the text field already.
+        let is_part_of_text_field = self.a11y.nodes.current_node_mut().is_some_and(|parent| {
+            matches!(
+                parent.role(),
+                Role::TextInput | Role::MultilineTextInput | Role::SearchInput
+            )
+        });
+        if !self.a11y.is_active() || is_part_of_text_field {
+            return;
+        }
+        self.with_id(id, |window| {
+            let mut node = node;
+            node.set_bounds(scaled_rect(bounds, window.scale_factor));
+            let node_id = GlobalElementId(window.element_id_stack.iter().cloned().collect())
+                .accesskit_node_id();
+            if !window.a11y.open_node(node_id, node, bounds) {
+                return;
+            }
+            if let Some(focus_handle) = focus_handle {
+                window.a11y.set_focusable(node_id, focus_handle.id);
+                if focus_handle.is_focused(window) && !window.a11y.nodes.has_focus() {
+                    window.a11y.set_focus(node_id);
+                }
+            }
+            children(window);
+            window.a11y.nodes.pop();
+        });
     }
 
     /// Draws the window as with a screen reader and returns what that can read.
