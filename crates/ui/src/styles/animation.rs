@@ -111,13 +111,20 @@ impl SurfaceMotion {
     /// Notification balloons, toasts and background task pills slide in from the window edge they
     /// stack against.
     pub const BALLOON: Self = Self {
-        enter: Duration::from_millis(160),
+        enter: Duration::from_millis(130),
         exit: Duration::from_millis(100),
         offset: point(px(16.), px(0.)),
     };
 
     pub const TOOLTIP: Self = Self {
         enter: Duration::from_millis(80),
+        exit: Duration::ZERO,
+        offset: point(px(0.), px(0.)),
+    };
+
+    /// Other content in a panel that stays where it is, such as the next tool window of a dock.
+    pub const CONTENT: Self = Self {
+        enter: Duration::from_millis(100),
         exit: Duration::ZERO,
         offset: point(px(0.), px(0.)),
     };
@@ -143,7 +150,7 @@ impl SurfaceMotion {
         const TRAVEL: Pixels = px(12.);
         const BACK: Pixels = px(-12.);
         Self {
-            enter: Duration::from_millis(160),
+            enter: Duration::from_millis(130),
             exit: Duration::from_millis(100),
             offset: match edge {
                 PanelEdge::Left => point(BACK, px(0.)),

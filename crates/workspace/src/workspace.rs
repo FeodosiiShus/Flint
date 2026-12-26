@@ -15344,12 +15344,17 @@ mod tests {
             let draws = item.read_with(cx, |item, _| item.draws);
             let widths = item.read_with(cx, |item, _| item.widths.borrow().len());
             cx.dispatch_action(ToggleLeftDock);
+            let mut frames = 0;
             for _ in 0..40 {
                 cx.executor().advance_clock(Duration::from_millis(16));
                 cx.run_until_parked();
-                cx.update(|window, cx| window.simulate_next_frame(cx));
+                frames += cx.update(|window, cx| window.simulate_next_frame(cx));
                 cx.run_until_parked();
             }
+            assert!(
+                (1..=11).contains(&frames),
+                "no longer than 150 ms of motion: {frames} frames"
+            );
             item.read_with(cx, |item, _| {
                 (item.draws - draws, item.widths.borrow().len() - widths)
             })
@@ -15359,7 +15364,54 @@ mod tests {
         ui::assert_stands_still(cx);
         let closing = toggle(cx);
         ui::assert_stands_still(cx);
-        assert_eq!((opening, closing), ((0, 1), (0, 1)));
+        assert_eq!(
+            (opening, closing),
+            ((2, 1), (3, 1)),
+            "the frames of the motion draw neither the editor nor a new width for it"
+        );
+    }
+
+    #[gpui::test]
+    async fn another_tool_window_fades_in_unless_it_holds_panes(cx: &mut TestAppContext) {
+        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
+        let second = workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx
+                .new(|cx| TestPanel::new_with_icon(DockPosition::Left, 101, IconName::Folder, cx));
+            workspace.add_panel(panel.clone(), window, cx);
+            panel
+        });
+        cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+        cx.dispatch_action(ToggleLeftDock);
+        draw_after(Duration::from_millis(400), cx);
+        ui::assert_stands_still(cx);
+
+        // Frames the switch to another tool window of the left side asks for.
+        let settle = |cx: &mut VisualTestContext| {
+            let frames = cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            draw_after(Duration::from_millis(400), cx);
+            ui::assert_stands_still(cx);
+            frames
+        };
+        let switch = |index: usize, cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace
+                    .left_dock()
+                    .update(cx, |dock, cx| dock.activate_panel(index, window, cx));
+            });
+            settle(cx)
+        };
+        assert!(switch(1, cx) > 0, "it fades in");
+        let tab = painted_bounds("tool_window_tab_left_0", cx).center();
+        cx.simulate_click(tab, gpui::Modifiers::none());
+        assert!(settle(cx) > 0, "a click on a tab fades it in too");
+
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        second.update(cx, |panel, _| panel.pane = Some(pane));
+        assert_eq!(switch(1, cx), 0, "a terminal is not drawn over and over");
+
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        assert_eq!(switch(0, cx), 0);
     }
 
     #[gpui::test]
