@@ -2389,44 +2389,16 @@ mod design_pixels {
     #[ignore = "writes target/design-tests/agents-window-*.png for a person to look at"]
     fn agents_window_sheet() {
         run_pixel_test(async |cx| {
+            cx.update(|cx| {
+                assets::Assets
+                    .load_fonts(cx)
+                    .expect("the bundled fonts load")
+            });
             let (mut project, fs) = open_design_project(cx).await;
             apply(&mut project, DEFAULT_CONFIGURATION);
             set_gradient_picture(&mut project, &fs).await;
-            let mut agents = open_agents_window(&mut project);
-            agents.simulate_resize(size(px(1512.), px(945.)));
-            agents.simulate_scale_factor_change(1.5);
-            settle_window(&mut agents);
-            for (theme_name, theme_key) in [("Eva Dark", "dark"), ("One Light", "light")] {
-                set_theme(&mut project, theme_name);
-                settle_window(&mut agents);
-                save(
-                    &capture_window(&mut agents),
-                    &format!("agents-window-{theme_key}"),
-                );
-            }
             set_theme(&mut project, "Eva Dark");
-
-            let conversation = agents_bounds(&mut agents, "thread-timeline");
-            agents.simulate_event(ScrollWheelEvent {
-                position: conversation.center(),
-                delta: ScrollDelta::Pixels(point(px(0.), px(10_000.))),
-                ..ScrollWheelEvent::default()
-            });
-            settle_window(&mut agents);
-            let edit = agents_bounds(&mut agents, "thread-tool-header-3");
-            agents.simulate_click(
-                edit.origin + point(edit.size.width - px(40.), edit.size.height / 2.),
-                Modifiers::none(),
-            );
-            settle_window(&mut agents);
-            save(&capture_window(&mut agents), "agents-window-steps");
-
-            let new_session = agents_bounds(&mut agents, "new-agent-session");
-            agents.simulate_click(new_session.center(), Modifiers::none());
-            settle_window(&mut agents);
-            save(&capture_window(&mut agents), "agents-window-start-page");
-
-            save_design_states(&mut project, &mut agents);
+            save_design_states(&mut project);
         });
     }
 
@@ -2499,53 +2471,72 @@ mod design_pixels {
         settle_window(agents);
     }
 
-    fn save_design_states(project: &mut Project, agents: &mut VisualTestContext) {
+    fn add_design_session(project: &mut Project, title: &str, running: bool) {
         let code_window = project.cx.update(|window, _| window.window_handle());
-        for (title, running) in [
-            ("Pull latest main", false),
-            ("Fix agents window issues", false),
-            ("Agents window redesign", true),
-        ] {
-            TestAppContext::update(&mut project.cx, |cx| {
-                agents_window::test_support::add_design_session(title, running, code_window, cx)
-            })
-            .expect("the session is added");
-            settle_window(agents);
-        }
+        TestAppContext::update(&mut project.cx, |cx| {
+            agents_window::test_support::add_design_session(title, running, code_window, cx)
+        })
+        .expect("the session is added");
+    }
 
-        *agents = open_design_conversation(
+    fn resize_to_the_pictures(agents: &mut VisualTestContext) {
+        agents.simulate_resize(size(px(1512.), px(945.)));
+        agents.simulate_scale_factor_change(1.5);
+        settle_window(agents);
+    }
+
+    fn save_design_states(project: &mut Project) {
+        add_design_session(project, "Pull latest main", false);
+        add_design_session(project, "Fix agents window issues", false);
+        add_design_session(project, "Agents window redesign", true);
+        let mut agents = open_design_conversation(
             project,
             "See what else in the repo we can prepare and update\n\
              https://github.com/example/project/pull/40",
             Vec::new(),
         );
-        save_both_themes(project, agents, "working");
+        resize_to_the_pictures(&mut agents);
+        save_both_themes(project, &mut agents, "working");
+        click_if_drawn(&mut agents, "thread-tool-header-10");
+        save_both_themes(project, &mut agents, "edit");
+        click_if_drawn(&mut agents, "thread-tool-header-10");
+        click_if_drawn(&mut agents, "composer-menu");
+        save_both_themes(project, &mut agents, "plus-menu");
+        agents.simulate_keystrokes("escape");
+        settle_window(&mut agents);
 
-        let pictures = [
-            design_picture([70, 100, 160]),
-            design_picture([120, 80, 140]),
-            design_picture([60, 130, 115]),
-        ];
-        for picture in pictures {
-            agents.write_to_clipboard(gpui::ClipboardItem::new_image(&picture));
-            agents.simulate_keystrokes("cmd-v");
-            settle_window(agents);
+        let composer = agents_bounds(&mut agents, "thread-composer-column");
+        agents.simulate_click(composer.center(), Modifiers::none());
+        settle_window(&mut agents);
+        for color in [[70, 100, 160], [120, 80, 140], [60, 130, 115]] {
+            agents.write_to_clipboard(gpui::ClipboardItem::new_image(&design_picture(color)));
+            agents.dispatch_action(editor::actions::Paste);
+            settle_window(&mut agents);
         }
         agents.simulate_input(
             "Suggest design improvements for our app, take the Claude and Codex apps as the base",
         );
-        settle_window(agents);
-        save_both_themes(project, agents, "composer-pictures");
-        agents.simulate_keystrokes("enter");
-        settle_window(agents);
-        save_both_themes(project, agents, "queued");
+        settle_window(&mut agents);
+        save_both_themes(project, &mut agents, "composer-pictures");
+        let composer = agents_bounds(&mut agents, "thread-composer-column");
+        agents.simulate_click(
+            point(composer.right() - px(53.), composer.bottom() - px(52.)),
+            Modifiers::none(),
+        );
+        settle_window(&mut agents);
+        save_both_themes(project, &mut agents, "queued");
 
-        *agents = open_design_conversation(project, "Push the branch", Vec::new());
-        save_both_themes(project, agents, "permission");
-        scroll_to_the_top(agents);
-        click_if_drawn(agents, "thread-steps-1");
-        click_if_drawn(agents, "thread-tool-header-1");
-        save_both_themes(project, agents, "opened-steps");
+        let mut agents = open_design_conversation(project, "Push the branch", Vec::new());
+        save_both_themes(project, &mut agents, "permission");
+        scroll_to_the_top(&mut agents);
+        click_if_drawn(&mut agents, "thread-steps-1");
+        click_if_drawn(&mut agents, "thread-tool-header-1");
+        save_both_themes(project, &mut agents, "opened-steps");
+
+        let new_session = agents_bounds(&mut agents, "new-agent-session");
+        agents.simulate_click(new_session.center(), Modifiers::none());
+        settle_window(&mut agents);
+        save(&capture_window(&mut agents), "agents-window-start-page");
     }
 
     #[test]

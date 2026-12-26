@@ -142,7 +142,16 @@ fn design_replies_to(message: &Value) -> Vec<Value> {
     match message["method"].as_str() {
         Some("initialize") => vec![answer(json!({"protocolVersion": 1,
             "agentCapabilities": {"promptCapabilities": {"image": true}}}))],
-        Some("session/new") => vec![answer(json!({"sessionId": SESSION_ID}))],
+        Some("session/new") => {
+            let option = |id: &str, category: &str, value: &str, name: &str| {
+                json!({"id": id, "name": id, "category": category, "type": "select",
+                    "currentValue": value, "options": [{"value": value, "name": name}]})
+            };
+            vec![answer(json!({"sessionId": SESSION_ID, "configOptions": [
+                option("mode", "mode", "yolo", "YOLO"),
+                option("model", "model", "opus", "Opus 5.6"),
+                option("effort", "thought_level", "max", "Max")]}))]
+        }
         Some("session/prompt") if message.to_string().contains("Push") => vec![
             tool("run", "cargo check -p gpui --tests", "execute", "completed"),
             tool("read", "Read 3.log", "read", "completed"),
@@ -180,6 +189,7 @@ fn design_replies_to(message: &Value) -> Vec<Value> {
                 ]}}),
         ],
         Some("session/prompt") => vec![
+            update(json!({"sessionUpdate": "usage_update", "used": 76000, "size": 200000})),
             tool("run-1", "git status", "execute", "completed"),
             tool("run-2", "git log", "execute", "completed"),
             text(
@@ -293,7 +303,12 @@ fn open_with(
     let agents_window = agents_window_handle(cx).context("the agents window did not open")?;
     agents_window.update(cx, |this, window, cx| {
         this.services.launcher = launcher;
-        let harness = Harness::Omp;
+        // omp starts in its YOLO mode, which answers questions for permission itself.
+        let harness = if prompt.contains("Push") {
+            Harness::ClaudeCode
+        } else {
+            Harness::Omp
+        };
         let thread = this.start_thread(
             StartOptions {
                 harness,
