@@ -364,6 +364,7 @@ impl<'a> ChunkBrackets<'a> {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn grammar_index(&mut self, grammar: &'a Grammar) -> usize {
         self.grammar_ids
             .iter()

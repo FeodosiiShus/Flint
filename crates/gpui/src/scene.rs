@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1620 lines")
+)]
 // todo("windows"): remove
 #![cfg_attr(windows, allow(dead_code))]
 
@@ -605,6 +609,8 @@ struct BatchIterator<'a> {
 impl<'a> Iterator for BatchIterator<'a> {
     type Item = PrimitiveBatch;
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn next(&mut self) -> Option<Self::Item> {
         let mut orders_and_kinds = [
             (

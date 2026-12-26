@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2378 lines")
+)]
 use super::*;
 use zed_actions::NewWorktreeBranchTarget;
 

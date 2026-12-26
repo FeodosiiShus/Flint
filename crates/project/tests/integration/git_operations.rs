@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4211 lines")
+)]
 #![allow(clippy::disallowed_methods)]
 
 use std::{
@@ -1703,6 +1707,7 @@ async fn stashing_everything_and_popping_restores_the_work(cx: &mut TestAppConte
     .await;
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn stash_commit(directory: &Path, revision: &str) -> Oid {
     git(directory, &["rev-parse", revision]).parse().unwrap()
 }

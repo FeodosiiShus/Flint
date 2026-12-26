@@ -92,6 +92,7 @@ impl ManifestTree {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn root_for_path(
         &mut self,
         ProjectPath { worktree_id, path }: &ProjectPath,

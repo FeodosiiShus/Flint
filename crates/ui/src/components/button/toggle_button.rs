@@ -432,6 +432,7 @@ impl<T: ButtonBuilder, const COLS: usize, const ROWS: usize> Component
         where each button represents a mutually exclusive option in a segmented control."
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
         v_flex()
             .gap_6()

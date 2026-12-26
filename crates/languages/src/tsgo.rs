@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1949 lines")
+)]
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use collections::{HashMap, HashSet};
@@ -796,6 +800,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn each_project_is_checked_like_the_typescript_it_builds_with(cx: &mut TestAppContext) {
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree(

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1454 lines")
+)]
 use crate::{
     BackgroundImageTarget, CommonAnimationExt, DiffStat, GLASS_RADIUS_MEDIUM, GradientFade,
     HighlightedLabel, ToolbarWidgetColors, Tooltip, has_background_image, prelude::*,
@@ -364,6 +368,7 @@ impl ThreadItem {
 }
 
 impl RenderOnce for ThreadItem {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         if self.one_line {
             return self.render_one_line(window, cx);
@@ -799,6 +804,7 @@ impl RenderOnce for ThreadItem {
 }
 
 impl ThreadItem {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_one_line(self, window: &mut Window, cx: &mut App) -> AnyElement {
         let title = self.title;
         let has_title_slot = self.title_slot.is_some();
@@ -1028,6 +1034,7 @@ impl Component for ThreadItem {
         timestamp, and contextual metadata such as worktree and branch information."
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn preview(_window: &mut Window, cx: &mut App) -> AnyElement {
         let color = cx.theme().colors();
         let bg = color.surface_background;

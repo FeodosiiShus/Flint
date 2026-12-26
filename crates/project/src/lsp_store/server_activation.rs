@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1106 lines")
+)]
 use std::{ffi::OsStr, path::Path, sync::Arc};
 
 use collections::HashMap;

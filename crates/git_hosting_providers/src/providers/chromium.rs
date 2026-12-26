@@ -18,6 +18,7 @@ const CHROMIUM_REVIEW_URL: &str = "https://chromium-review.googlesource.com";
 
 /// Parses Gerrit URLs like
 /// https://chromium-review.googlesource.com/c/chromium/src/+/3310961.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn pull_request_regex() -> &'static Regex {
     static PULL_REQUEST_NUMBER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
@@ -86,6 +87,7 @@ impl GitHostingProvider for Chromium {
         "Chromium".to_string()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn base_url(&self) -> Url {
         Url::parse("https://chromium.googlesource.com").unwrap()
     }
@@ -120,6 +122,7 @@ impl GitHostingProvider for Chromium {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_commit_permalink(
         &self,
         remote: &ParsedGitRemote,
@@ -131,6 +134,7 @@ impl GitHostingProvider for Chromium {
         self.base_url().join(&format!("{repo}/+/{sha}")).unwrap()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_permalink(&self, remote: ParsedGitRemote, params: BuildPermalinkParams) -> Url {
         let ParsedGitRemote { owner: _, repo } = remote;
         let BuildPermalinkParams {
@@ -151,6 +155,7 @@ impl GitHostingProvider for Chromium {
         permalink
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn extract_pull_request(&self, remote: &ParsedGitRemote, message: &str) -> Option<PullRequest> {
         let capture = pull_request_regex().captures(message)?;
         let url = Url::parse(capture.get(1)?.as_str()).unwrap();

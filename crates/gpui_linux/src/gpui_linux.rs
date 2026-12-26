@@ -1,3 +1,4 @@
+#![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 #![cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux;
 

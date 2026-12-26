@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1330 lines")
+)]
 use gpui::{
     AnyElement, App, AvailableSpace, Context, Div, Edges, Entity, Focusable as _, Hitbox, Hsla,
     Pixels, Render, SharedString, Size, Stateful, WeakEntity, Window, point, px,

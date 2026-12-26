@@ -188,7 +188,6 @@ where
 
     /// Determines if start and end tags can be omitted.
     /// Whitespace rules are ignored if `collapse_whitespace` is enabled.
-    #[allow(clippy::too_many_lines)]
     fn omit_tags(
         &self,
         ctx: &Option<Context>,

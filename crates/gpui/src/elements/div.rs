@@ -14,6 +14,10 @@
 //! as several associated traits. Together, these provide the full suite of Dom-like events
 //! and Tailwind-like styling that you can use to build your own custom elements. Div is
 //! constructed by combining these two systems into an all-in-one element.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6521 lines")
+)]
 
 use crate::{
     Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, Bounds, ClickEvent, DispatchPhase,
@@ -433,6 +437,7 @@ impl Interactivity {
     /// The imperative API equivalent to [`InteractiveElement::capture_action`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn capture_action<A: Action>(
         &mut self,
         listener: impl Fn(&A, &mut Window, &mut App) + 'static,
@@ -456,6 +461,7 @@ impl Interactivity {
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
     #[track_caller]
     #[inline(always)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn on_action<A: Action>(&mut self, listener: impl Fn(&A, &mut Window, &mut App) + 'static) {
         self.action_listeners.push((
             TypeId::of::<A>(),
@@ -566,6 +572,7 @@ impl Interactivity {
     /// The imperative API equivalent to [`InteractiveElement::on_drop`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn on_drop<T: 'static>(&mut self, listener: impl Fn(&T, &mut Window, &mut App) + 'static) {
         self.drop_listeners.push((
             TypeId::of::<T>(),
@@ -613,6 +620,7 @@ impl Interactivity {
     /// The imperative API equivalent to [`StatefulInteractiveElement::on_drag`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn on_drag<T, W>(
         &mut self,
         value: T,
@@ -1202,6 +1210,7 @@ pub trait InteractiveElement: Sized {
     }
 
     /// Apply the given style when the given data type is dragged over this element
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn drag_over<S: 'static>(
         mut self,
         f: impl 'static + Fn(StyleRefinement, &S, &mut Window, &mut App) -> StyleRefinement,
@@ -1986,6 +1995,9 @@ impl Element for Div {
     }
 
     #[cfg_attr(feature = "stacker", stacksafe::stacksafe)]
+    // Not `expect`, because `stacksafe` moves the body away from the attribute. Remove this when
+    // the function is split.
+    #[allow(clippy::excessive_nesting, reason = "Has to be split")]
     fn prepaint(
         &mut self,
         global_id: Option<&GlobalElementId>,
@@ -2543,6 +2555,7 @@ impl Interactivity {
     ///
     /// the final computed style will be passed to the provided function, along
     /// with the current scroll offset
+    #[expect(clippy::excessive_nesting, reason = "Has to be split")]
     pub fn paint(
         &mut self,
         global_id: Option<&GlobalElementId>,
@@ -2799,6 +2812,7 @@ impl Interactivity {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn paint_mouse_listeners(
         &mut self,
         hitbox: &Hitbox,

@@ -59,6 +59,7 @@ pub fn apply_theme_color_defaults(
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub(crate) fn zed_default_dark() -> Theme {
     let bg = hsla(215. / 360., 12. / 100., 15. / 100., 1.);
     let editor = hsla(220. / 360., 12. / 100., 18. / 100., 1.);

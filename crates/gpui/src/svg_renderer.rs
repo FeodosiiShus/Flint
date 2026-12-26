@@ -33,6 +33,7 @@ const EMOJI_FONT_FAMILIES: &[&str] = &[
 )))]
 const EMOJI_FONT_FAMILIES: &[&str] = &[];
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn is_emoji_presentation(c: char) -> bool {
     static EMOJI_PRESENTATION_REGEX: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new("\\p{Emoji_Presentation}").unwrap());
@@ -273,6 +274,7 @@ impl SvgRenderer {
     }
 
     /// Rasterizes a previously parsed SVG into an image buffer.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn render_parsed(
         &self,
         svg: &ParsedSvg,

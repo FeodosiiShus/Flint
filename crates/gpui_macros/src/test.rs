@@ -116,6 +116,7 @@ pub fn test(args: TokenStream, function: TokenStream) -> TokenStream {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn generate_test_function(
     args: Args,
     inner_fn: ItemFn,

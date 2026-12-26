@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1352 lines")
+)]
 use std::{borrow::Cow, num::NonZeroU32};
 
 use collections::{HashMap, HashSet};
