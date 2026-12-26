@@ -15076,6 +15076,7 @@ dependencies = [
  "libc",
  "line_ending_selector",
  "log",
+ "lsp",
  "lsp_locations",
  "markdown",
  "markdown_preview",

@@ -130,6 +130,10 @@ async fn open_web_app(cx: &mut TestAppContext) -> (Project, Arc<FakeFs>) {
             node_runtime::NodeRuntime::unavailable(),
             cx,
         );
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.set_default_settings(&settings::default_settings(), cx)
+        })
+        .expect("the shipped settings parse");
         let themes = theme::ThemeRegistry::global(cx);
         let theme = assets::Assets
             .load("themes/eva/eva.json")
@@ -161,6 +165,12 @@ async fn open_web_app(cx: &mut TestAppContext) -> (Project, Arc<FakeFs>) {
     (project, fs)
 }
 
+fn numbered(prefix: &str, lines: usize) -> String {
+    (1..=lines)
+        .map(|line| format!("{prefix} {line}\n"))
+        .collect()
+}
+
 async fn insert_web_app(cx: &mut TestAppContext, fs: &Arc<FakeFs>) {
     let readme = "# web-app\n";
     let manifest = "{\n  \"name\": \"web-app\"\n}\n";
@@ -186,8 +196,8 @@ async fn insert_web_app(cx: &mut TestAppContext, fs: &Arc<FakeFs>) {
                 "ui": {
                     "src": {
                         "button.tsx": BUTTON,
-                        "button.module.css": ".button {\n  display: inline-flex;\n}\n\n.loading {\n  opacity: 0.6;\n}\n",
-                        "button.test.tsx": "test('shows the medium size by default', () => {});\n",
+                        "button.module.css": numbered(".new", 18),
+                        "button.test.tsx": numbered("// test", 41),
                     },
                     "package.json": "{\n  \"name\": \"ui\"\n}\n",
                 },
@@ -230,11 +240,11 @@ async fn insert_web_app(cx: &mut TestAppContext, fs: &Arc<FakeFs>) {
         head.push((relative, contents));
     }
     head.push((changed[0].into(), BUTTON_BEFORE.into()));
-    head.push((changed[1].into(), ".button {\n  display: flex;\n}\n".into()));
-    head.push((changed[3].into(), "# Variables\n\n- `--gap`\n".into()));
+    head.push((changed[1].into(), numbered(".old", 4)));
+    head.push((changed[3].into(), "# Variables\n\n- `--gap`\n- `--corner`\n".into()));
     head.push((
         "packages/ui/src/old-button.css".into(),
-        ".old {\n}\n".repeat(18),
+        numbered(".gone", 37),
     ));
     let head = head
         .iter()
@@ -243,7 +253,12 @@ async fn insert_web_app(cx: &mut TestAppContext, fs: &Arc<FakeFs>) {
 
     let dot_git = Path::new(ROOT).join(".git");
     let branch = "feature/css-modules";
-    fs.set_head_and_index_for_repo(&dot_git, &head);
+    // The new test file is staged, so it counts as added with its lines.
+    fs.set_head_for_repo(&dot_git, &head, "0000000");
+    let mut index = head.clone();
+    let test_file = numbered("// test", 41);
+    index.push((changed[2], test_file));
+    fs.set_index_for_repo(&dot_git, &index);
     fs.insert_branches(&dot_git, &["main", branch, "origin/feature/css-modules"]);
     fs.set_branch_name(&dot_git, Some(branch));
     fs.set_remote_for_repo(&dot_git, "origin", "https://example.com/web-app.git");
@@ -283,6 +298,63 @@ async fn open_root(cx: &mut TestAppContext, app_state: Arc<AppState>) -> Project
     Project { workspace, cx }
 }
 
+/// Two errors and a warning in the file that is open beside the bottom side.
+fn report_problems(project: &mut Project) {
+    let uri = lsp::Uri::from_file_path(Path::new(ROOT).join("packages/ui/src/button.tsx"))
+        .expect("the path is absolute");
+    let diagnostics = [
+        (6, lsp::DiagnosticSeverity::ERROR),
+        (13, lsp::DiagnosticSeverity::ERROR),
+        (15, lsp::DiagnosticSeverity::WARNING),
+    ]
+    .into_iter()
+    .map(|(line, severity)| lsp::Diagnostic {
+        range: lsp::Range::new(lsp::Position::new(line, 6), lsp::Position::new(line, 10)),
+        severity: Some(severity),
+        message: lsp::DiagnosticMessage::from("a problem of the design picture"),
+        ..Default::default()
+    })
+    .collect();
+    let lsp_store = project
+        .workspace
+        .read_with(&project.cx, |workspace, cx| {
+            workspace.project().read(cx).lsp_store()
+        });
+    lsp_store.update(&mut project.cx, |lsp_store, cx| {
+        lsp_store
+            .update_diagnostics(
+                lsp::LanguageServerId(0),
+                lsp::PublishDiagnosticsParams {
+                    uri,
+                    diagnostics,
+                    version: None,
+                },
+                None,
+                language::DiagnosticSourceKind::Pushed,
+                &[],
+                cx,
+            )
+            .expect("the diagnostics are taken");
+    });
+    settle(project);
+}
+
+/// Opens a file the way a single click does: in the tab that the next one takes over.
+async fn preview_file(project: &mut Project, relative: &str) {
+    let open = project
+        .workspace
+        .update_in(&mut project.cx, |workspace, window, cx| {
+            let path = workspace
+                .project()
+                .read(cx)
+                .find_project_path(Path::new(ROOT).join(relative), cx)
+                .expect("the file is in the project");
+            workspace.open_path_preview(path, None, true, true, true, window, cx)
+        });
+    open.await.expect("the file opens");
+    settle(project);
+}
+
 async fn open_file(project: &mut Project, relative: &str, line: u32) {
     let open = project
         .workspace
@@ -297,6 +369,7 @@ async fn open_file(project: &mut Project, relative: &str, line: u32) {
     let item = open.await.expect("the file opens");
     if let Some(editor) = item.downcast::<editor::Editor>() {
         editor.update_in(&mut project.cx, |editor, window, cx| {
+            editor.unfold_all(&editor::actions::UnfoldAll, window, cx);
             let position = language::Point::new(line - 1, 0);
             editor.change_selections(Default::default(), window, cx, |selections| {
                 selections.select_ranges([position..position])
@@ -396,9 +469,13 @@ fn draws_the_windows_of_the_design_pictures() {
             .await;
         let worktree =
             project::Project::test(fs.clone(), [Path::new(WORKTREE_ROOT)], &mut project.cx).await;
-        multi_workspace(&mut project).update_in(&mut project.cx, |multi_workspace, window, cx| {
-            multi_workspace.test_add_workspace(worktree, window, cx);
-        });
+        let worktree = multi_workspace(&mut project).update_in(
+            &mut project.cx,
+            |multi_workspace, window, cx| multi_workspace.test_add_workspace(worktree, window, cx),
+        );
+        settle(&mut project);
+        let agent = add_terminal_tab(&mut project, &worktree);
+        simulate_terminal_command(&mut project, &agent, "omp", "π ⠙ Fix login");
         activate(&mut project, &first);
         apply(
             &mut project,
@@ -415,16 +492,18 @@ fn draws_the_windows_of_the_design_pictures() {
             (".agents/skills/css-best-practices/SKILL.md", 13),
             ("packages/ui/src/button.tsx", 14),
             ("packages/ui/src/button.module.css", 1),
-            ("packages/ui/package.json", 1),
-            (".agents/skills/css-best-practices/SKILL.md", 13),
         ] {
             open_file(&mut project, file, line).await;
         }
+        preview_file(&mut project, "packages/ui/package.json").await;
+        open_file(&mut project, ".agents/skills/css-best-practices/SKILL.md", 13).await;
         leave(&mut project);
         settle(&mut project);
         save(&mut project.cx, "editor");
 
+        open_file(&mut project, "packages/ui/src/button.test.tsx", 1).await;
         open_file(&mut project, "packages/ui/src/button.tsx", 14).await;
+        report_problems(&mut project);
         focus_panel::<terminal_view::terminal_panel::TerminalPanel>(&mut project);
         settle(&mut project);
         write_to_terminal(&mut project);
