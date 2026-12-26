@@ -50,8 +50,8 @@ use std::{
 use theme_settings::ThemeSettings;
 use ui::{
     ActivityIndicator, BackgroundImageArea, BackgroundImageTarget, CloseButton, CloseButtonSize,
-    ContextMenu, DecoratedIcon, Divider, DividerColor, IconButtonShape, IconDecoration,
-    IconDecorationKind, PopoverMenu, PopoverMenuHandle, Tab, TabBar, TabPosition, Tooltip,
+    ContextMenu, DecoratedIcon, IconButtonShape, IconDecoration, IconDecorationKind, PillTab,
+    PopoverMenu, PopoverMenuHandle, TabBar, Tooltip,
     background_image_layer, has_any_background_image, has_background_image, prelude::*,
     right_click_menu,
 };
@@ -330,12 +330,15 @@ const HIDDEN_TAB_VISIBILITY_TOLERANCE: Pixels = px(1.);
 const MINIMUM_UNPINNED_TABS_WIDTH: Pixels = px(120.);
 const TAB_BAR_DROP_TARGET_WIDTH: Pixels = px(24.);
 const PINNED_TABS_SHRINK_FACTOR: f32 = 1000.;
-const ISLAND_TAB_ICON_SIZE: f32 = 16.;
-const ISLAND_TAB_ICON_LABEL_GAP: Pixels = px(4.);
-const ISLAND_TAB_DIRTY_DOT_BOX_SIZE: f32 = 13.;
-const ISLAND_TAB_DIRTY_DOT_DIAMETER: f32 = 6.;
-const ISLAND_TAB_CLOSE_SLOT_GROUP: &str = "island_tab_close_slot";
-const ISLAND_TAB_CLOSE_HOVER_ALPHA: f32 = 0.13;
+const TAB_ICON_SIZE: f32 = 16.;
+const TAB_ICON_LABEL_GAP: Pixels = px(8.);
+/// The room the end of a tab keeps for its close button, so that hovering moves nothing. The
+/// button is wider than the slot and reaches into the padding around it.
+const TAB_END_SLOT_WIDTH: Pixels = px(10.);
+const TAB_END_BUTTON_SIZE: Pixels = px(16.);
+const TAB_DIRTY_DOT_DIAMETER: Pixels = px(7.);
+const TAB_CLOSE_SLOT_GROUP: &str = "file_tab_close_slot";
+const TAB_CLOSE_HOVER_ALPHA: f32 = 0.13;
 
 pub enum Event {
     AddItem {
@@ -885,15 +888,13 @@ impl Pane {
         self.tab_bar_in_tool_window_header && !self.zoomed
     }
 
+    /// `None` while there is nothing to switch between.
     pub(crate) fn render_tool_window_header_tab_bar(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if self.active_item().is_none() {
-            return gpui::Empty.into_any();
-        }
-        (self.render_tab_bar.clone())(self, window, cx)
+    ) -> Option<AnyElement> {
+        (self.items_len() > 1).then(|| (self.render_tab_bar.clone())(self, window, cx))
     }
 
     pub fn set_should_display_welcome_page(&mut self, should_display_welcome_page: bool) {
@@ -2955,7 +2956,6 @@ impl Pane {
     fn tab_icon_element(
         &self,
         item: &dyn ItemHandle,
-        is_active: bool,
         icon_size: IconSize,
         window: &Window,
         cx: &App,
@@ -2988,12 +2988,7 @@ impl Pane {
             return Some(icon.into_any_element());
         };
 
-        let colors = cx.theme().colors();
-        let knockout_item_color = if is_active {
-            ui::island_tab_pill_colors(self.has_focus(window, cx), colors).background
-        } else {
-            colors.editor_background
-        };
+        let knockout_item_color = cx.theme().colors().editor_background;
 
         let (icon_decoration, icon_color) = if matches!(diagnostic, &DiagnosticSeverity::ERROR) {
             (IconDecorationKind::X, Color::Error)
@@ -3017,6 +3012,11 @@ impl Pane {
         )
     }
 
+    fn has_diagnostic(&self, item: &dyn ItemHandle, cx: &App) -> bool {
+        item.project_path(cx)
+            .is_some_and(|project_path| self.diagnostics.contains_key(&project_path))
+    }
+
     fn render_tab(
         &self,
         ix: usize,
@@ -3033,32 +3033,17 @@ impl Pane {
             .unwrap_or(false);
 
         let pane_focused = self.has_focus(window, cx);
-        let (unhovered_label_color, hovered_label_color) = {
-            let colors = cx.theme().colors();
-            let appearance = cx.theme().appearance();
-            (
-                Color::Custom(ui::island_tab_label_color(
-                    is_active,
-                    pane_focused,
-                    false,
-                    colors,
-                    appearance,
-                )),
-                Color::Custom(ui::island_tab_label_color(
-                    is_active,
-                    pane_focused,
-                    true,
-                    colors,
-                    appearance,
-                )),
-            )
+        let label_color = if is_active {
+            Color::Default
+        } else {
+            Color::Muted
         };
         let label_size = island_tab_label_size(window, cx);
         let file_color = island_tab_file_color(item, cx);
 
         let tab_icon_size = if ui::chrome_icon_scale(ui::ChromeRegion::TabBar, cx).is_none() {
             IconSize::Custom(gpui::rems(
-                ISLAND_TAB_ICON_SIZE / f32::from(window.rem_size()),
+                TAB_ICON_SIZE / f32::from(window.rem_size()),
             ))
         } else {
             ui::chrome_icon_size(ui::ChromeRegion::TabBar, IconSize::Small, cx)
@@ -3069,10 +3054,7 @@ impl Pane {
         let show_close_button = &settings.show_close_button;
         let tab_tooltip_content = item.tab_tooltip_content(cx);
         let item_id = item.item_id();
-        let is_first_item = ix == 0;
-        let is_last_item = ix == self.items.len() - 1;
         let is_pinned = self.is_tab_pinned(ix);
-        let position_relative_to_active_item = ix.cmp(&self.active_item_index);
 
         let read_only_toggle = |toggleable: bool| {
             IconButton::new("toggle_read_only", IconName::FileLock)
@@ -3103,68 +3085,26 @@ impl Pane {
 
         let capability = item.capability(cx);
 
-        let tab_row = |hovered: bool, window: &Window, cx: &App| -> AnyElement {
-            let icon = self.tab_icon_element(item, is_active, tab_icon_size, window, cx);
-            let has_file_icon = icon.is_some();
-            let label = item.tab_content(
-                TabContentParams {
-                    detail: Some(detail),
-                    selected: is_active,
-                    preview: is_preview,
-                    deemphasized: !pane_focused,
-                    max_title_len: is_pinned.then_some(12),
-                    truncate_title_middle: false,
-                    label_color: Some(if hovered {
-                        hovered_label_color
-                    } else {
-                        unhovered_label_color
-                    }),
-                    label_size: Some(label_size),
-                },
-                window,
-                cx,
-            );
-            let icon_opacity = ui::island_tab_icon_opacity(is_active, hovered);
-            h_flex()
-                .gap(ISLAND_TAB_ICON_LABEL_GAP)
-                .children(if let Some(icon) = icon {
-                    Some(div().opacity(icon_opacity).child(icon).into_any_element())
-                } else if !capability.editable() {
-                    Some(read_only_toggle(capability == Capability::Read).into_any_element())
-                } else {
-                    None
-                })
-                .child(label)
-                .when(capability == Capability::Read && has_file_icon, |this| {
-                    this.child(read_only_toggle(true))
-                })
-                .into_any_element()
-        };
-
         let indicator_color = item_indicator_color(item, cx);
-        let dirty_dot_color = indicator_color.map(|color| color.color(cx));
-        let close_button_reveals_on_hover = indicator_color.is_some()
-            || (matches!(show_close_button, ShowCloseButton::Hover) && !is_active);
-        let close_reveal_group = if indicator_color.is_some() {
-            ISLAND_TAB_CLOSE_SLOT_GROUP
-        } else {
-            ""
-        };
-        let island_close_scale = ui::chrome_icon_scale(ui::ChromeRegion::TabBar, cx);
-        let island_close_box_size =
-            ui::island_tab_metrics(cx).close_slot_size * island_close_scale.unwrap_or(1.);
-        let island_close_icon_size = if island_close_scale.is_some() {
+        let dirty_dot_color = indicator_color.map(|color| match color {
+            Color::Accent => Color::Muted.color(cx),
+            other => other.color(cx),
+        });
+        // A tab that isn't open keeps no room for its cross, which lies over its right edge
+        // under the mouse. An unsaved tab keeps the room of its dot, and the cross takes it.
+        let close_button_floats = matches!(show_close_button, ShowCloseButton::Hover)
+            && !is_active
+            && (indicator_color.is_none() || is_pinned);
+        let close_scale = ui::chrome_icon_scale(ui::ChromeRegion::TabBar, cx);
+        let close_box_size = TAB_END_BUTTON_SIZE * close_scale.unwrap_or(1.);
+        let close_icon_size = if close_scale.is_some() {
             IconSize::Small
         } else {
             IconSize::Custom(gpui::rems(
-                f32::from(island_close_box_size) / f32::from(window.rem_size()),
+                f32::from(close_box_size) / f32::from(window.rem_size()),
             ))
         };
-        let island_close_hover_background = cx
-            .theme()
-            .colors()
-            .text
-            .opacity(ISLAND_TAB_CLOSE_HOVER_ALPHA);
+        let close_hover_background = cx.theme().colors().text.opacity(TAB_CLOSE_HOVER_ALPHA);
         let close_action: &'static dyn Action = &CloseActiveItem {
             save_intent: None,
             close_pinned: false,
@@ -3186,59 +3126,76 @@ impl Pane {
                 Box::new(Tooltip::text(tooltip_text))
             }
         };
-        let end_slot_button: Option<AnyElement> = if is_pinned {
-            let tooltip = end_slot_tooltip("Unpin Tab", &TogglePinTab);
-            Some(
-                IconButton::new("unpin tab", IconName::Pin)
+        let unpin_button = is_pinned.then(|| {
+            IconButton::new("unpin tab", IconName::Pin)
+                .on_click(cx.listener(move |pane, _, window, cx| {
+                    pane.unpin_tab_at(ix, window, cx);
+                }))
+                .shape(IconButtonShape::Square)
+                .size(ButtonSize::None)
+                .chrome_region(ui::ChromeRegion::TabBar)
+                .icon_color(Color::Muted)
+                .icon_size(close_icon_size)
+                .box_size(close_box_size)
+                .corner_radius(close_box_size / 2.)
+                .hover_background(close_hover_background)
+                .active_background(close_hover_background)
+                .tooltip(end_slot_tooltip("Unpin Tab", &TogglePinTab))
+                .into_any_element()
+        });
+        let close_button = match show_close_button {
+            _ if is_pinned => None,
+            ShowCloseButton::Hidden => None,
+            ShowCloseButton::Always | ShowCloseButton::Hover => {
+                let close_button = CloseButton::new("close tab", CloseButtonSize::Inline)
+                    .scale(close_scale.unwrap_or(1.))
                     .on_click(cx.listener(move |pane, _, window, cx| {
-                        pane.unpin_tab_at(ix, window, cx);
+                        pane.close_item_by_id(item_id, SaveIntent::Close, window, cx)
+                            .detach_and_log_err(cx);
                     }))
-                    .shape(IconButtonShape::Square)
-                    .size(ButtonSize::None)
-                    .chrome_region(ui::ChromeRegion::TabBar)
-                    .icon_size(island_close_icon_size)
-                    .box_size(island_close_box_size)
-                    .corner_radius(island_close_box_size / 2.)
-                    .hover_background(island_close_hover_background)
-                    .active_background(island_close_hover_background)
-                    .tooltip(tooltip)
-                    .into_any_element(),
-            )
-        } else {
-            match show_close_button {
-                ShowCloseButton::Hidden => None,
-                ShowCloseButton::Always | ShowCloseButton::Hover => {
-                    let tooltip = end_slot_tooltip("Close Tab", close_action);
-                    let close_button = CloseButton::new("close tab", CloseButtonSize::Inline)
-                        .scale(island_close_scale.unwrap_or(1.))
-                        .on_click(cx.listener(move |pane, _, window, cx| {
-                            pane.close_item_by_id(item_id, SaveIntent::Close, window, cx)
-                                .detach_and_log_err(cx);
-                        }))
-                        .tooltip(tooltip);
-                    let close_button = if close_button_reveals_on_hover {
-                        close_button.visible_on_hover(close_reveal_group)
-                    } else {
-                        close_button
-                    };
-                    Some(close_button.into_any_element())
-                }
+                    .tooltip(end_slot_tooltip("Close Tab", close_action));
+                Some(if indicator_color.is_some() {
+                    close_button
+                        .visible_on_hover(TAB_CLOSE_SLOT_GROUP)
+                        .into_any_element()
+                } else {
+                    close_button.into_any_element()
+                })
             }
         };
+
+        let mut icon = self.tab_icon_element(item, tab_icon_size, window, cx);
+        // A pinned tab shows its pin where the file icon is, unless the icon has something to
+        // say: then the pin moves to the end of the tab.
+        let pin_takes_icon_place =
+            is_pinned && item.tab_activity(cx).is_none() && !self.has_diagnostic(item, cx);
+        let mut pin_at_end = None;
+        if pin_takes_icon_place {
+            icon = unpin_button;
+        } else {
+            pin_at_end = unpin_button;
+        }
+        let has_icon = icon.is_some();
+        let icon = icon.or_else(|| {
+            (!capability.editable()).then(|| {
+                read_only_toggle(capability == Capability::Read).into_any_element()
+            })
+        });
+
         let dirty_dot = dirty_dot_color.filter(|_| !is_pinned).map(|color| {
             div()
-                .size(px(ISLAND_TAB_DIRTY_DOT_BOX_SIZE))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .size(px(ISLAND_TAB_DIRTY_DOT_DIAMETER))
-                        .rounded_full()
-                        .bg(color),
-                )
+                .debug_selector(|| format!("TAB_DIRTY_DOT-{ix}"))
+                .flex_none()
+                .size(TAB_DIRTY_DOT_DIAMETER)
+                .rounded_full()
+                .bg(color)
         });
-        let tab_end_slot: Option<AnyElement> = match (end_slot_button, dirty_dot) {
+        let (close_button, floating_close_button) = if close_button_floats {
+            (None, close_button)
+        } else {
+            (close_button, None)
+        };
+        let end_slot_content: Option<AnyElement> = match (close_button, dirty_dot) {
             (Some(button), Some(dot)) => Some(
                 div()
                     .relative()
@@ -3246,7 +3203,7 @@ impl Pane {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .group(ISLAND_TAB_CLOSE_SLOT_GROUP)
+                    .group(TAB_CLOSE_SLOT_GROUP)
                     .child(button)
                     .child(
                         div()
@@ -3255,41 +3212,52 @@ impl Pane {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .group_hover(ISLAND_TAB_CLOSE_SLOT_GROUP, |style| style.invisible())
+                            .group_hover(TAB_CLOSE_SLOT_GROUP, |style| style.invisible())
                             .child(dot),
                     )
                     .into_any_element(),
             ),
             (Some(button), None) => Some(button),
             (None, Some(dot)) => Some(dot.into_any_element()),
-            (None, None) => None,
+            (None, None) => pin_at_end.take(),
+        };
+        let end_slot = |content: AnyElement| {
+            div()
+                .flex_none()
+                .w(TAB_END_SLOT_WIDTH * close_scale.unwrap_or(1.))
+                .h(close_box_size)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().flex_none().size(close_box_size).flex().items_center().justify_center().child(content))
+        };
+        let end_slot = end_slot_content.map(end_slot);
+        let (leading_slot, trailing_slot) = match close_side {
+            ClosePosition::Left => (end_slot, None),
+            ClosePosition::Right => (None, end_slot),
         };
 
+        let label = item.tab_content(
+            TabContentParams {
+                detail: Some(detail),
+                selected: is_active,
+                preview: is_preview,
+                deemphasized: !pane_focused,
+                max_title_len: is_pinned.then_some(12),
+                truncate_title_middle: false,
+                label_color: Some(label_color),
+                label_size: Some(label_size),
+            },
+            window,
+            cx,
+        );
         let pane_tab_content = h_flex()
             .id(("pane-tab-content", ix))
-            .map(|this| {
-                if !is_active {
-                    this.relative()
-                        .child(
-                            div()
-                                .flex()
-                                .group_hover("", |style| style.invisible())
-                                .child(tab_row(false, window, cx)),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .flex()
-                                .invisible()
-                                .group_hover("", |style| style.visible())
-                                .child(tab_row(true, window, cx)),
-                        )
-                } else {
-                    this.child(tab_row(true, window, cx))
-                }
+            .gap(TAB_ICON_LABEL_GAP)
+            .children(icon)
+            .child(label)
+            .when(capability == Capability::Read && has_icon, |this| {
+                this.child(read_only_toggle(true))
             })
             .map(|this| match tab_tooltip_content {
                 Some(TabTooltipContent::Text(text)) => {
@@ -3307,22 +3275,11 @@ impl Pane {
                 }
                 None => this,
             });
-        let tab = Tab::new(ix)
-            .position(if is_first_item {
-                TabPosition::First
-            } else if is_last_item {
-                TabPosition::Last
-            } else {
-                TabPosition::Middle(position_relative_to_active_item)
-            })
-            .close_side(match close_side {
-                ClosePosition::Left => ui::TabCloseSide::Start,
-                ClosePosition::Right => ui::TabCloseSide::End,
-            })
+
+        let tab = PillTab::new(ix)
+            .debug_selector(move || format!("TAB-{ix}"))
             .toggle_state(is_active)
-            .focused(pane_focused)
-            .islands(true)
-            .file_color(file_color)
+            .tint(file_color)
             .on_click(cx.listener({
                 let item_handle = item.boxed_clone();
                 move |pane: &mut Self, event: &ClickEvent, window, cx| {
@@ -3401,8 +3358,10 @@ impl Pane {
                 this.drag_split_direction = None;
                 this.handle_external_paths_drop(paths, window, cx)
             }))
-            .end_slot::<AnyElement>(tab_end_slot)
-            .child(pane_tab_content);
+            .when_some(leading_slot, |tab, slot| tab.start_slot(slot))
+            .child(pane_tab_content)
+            .when_some(trailing_slot, |tab, slot| tab.end_slot(slot))
+            .when_some(floating_close_button, |tab, button| tab.hover_slot(button));
 
         let pane = cx.weak_entity();
         let menu_context = item.item_focus_handle(cx);
@@ -3558,24 +3517,19 @@ impl Pane {
                 let item_actions = self
                     .active_item()
                     .and_then(|item| item.tab_bar_actions(window, cx));
+                // The row of a tool window has tabs only; its buttons are in the row's menu.
+                if self.shows_tab_bar_in_tool_window_header() {
+                    return tab_bar;
+                }
                 let (left_children, right_children) = if self.show_tab_bar_buttons {
                     let render_tab_buttons = self.render_tab_bar_buttons.clone();
                     render_tab_buttons(self, window, cx)
                 } else {
                     (None, None)
                 };
-                let (leading_separator, trailing_separator) = tab_actions_separators(
-                    self.hidden_tabs_button_visible,
-                    item_actions.is_some(),
-                    right_children.is_some(),
-                );
-                let divider =
-                    |shown: bool| shown.then(|| Divider::vertical().color(DividerColor::Border));
                 tab_bar
                     .start_children(left_children)
-                    .end_children(divider(leading_separator))
                     .end_children(item_actions)
-                    .end_children(divider(trailing_separator))
                     .end_children(right_children)
             })
     }
@@ -3608,6 +3562,7 @@ impl Pane {
                 let is_scrollable = max_scroll > px(2.0);
                 let has_active_unpinned_tab = self.active_item_index >= self.pinned_tab_count;
                 h_flex()
+                    .gap(ui::PILL_TAB_GAP)
                     .min_w(self.pinned_tabs_minimum_width())
                     .flex_shrink(PINNED_TABS_SHRINK_FACTOR)
                     .id("pinned_tabs_row")
@@ -3650,6 +3605,7 @@ impl Pane {
             .child(
                 h_flex()
                     .id("pinned_tabs_row")
+                    .gap(ui::PILL_TAB_GAP)
                     .overflow_x_scroll()
                     .track_scroll(&self.pinned_tab_bar_scroll_handle)
                     .on_scroll_wheel(cx.listener(|this, _, _, _| this.keep_scrolled_position()))
@@ -3681,6 +3637,7 @@ impl Pane {
     ) -> impl IntoElement {
         h_flex()
             .id("unpinned tabs")
+            .gap(ui::PILL_TAB_GAP)
             .overflow_x_scroll()
             .min_w_0()
             .flex_basis(self.unpinned_tabs_reserved_width())
@@ -3784,9 +3741,12 @@ impl Pane {
         div().debug_selector(|| "hidden_tabs_button".into()).child(
             PopoverMenu::new("hidden_tabs_menu")
                 .trigger_with_tooltip(
-                    IconButton::new("hidden_tabs_button", IconName::ChevronDownLarge)
-                        .icon_size(IconSize::Small)
-                        .chrome_region(ui::ChromeRegion::TabBar),
+                    ui::tab_row_button(
+                        IconButton::new("hidden_tabs_button", IconName::ChevronDownLarge),
+                        cx,
+                    )
+                    .icon_size(IconSize::Small)
+                    .chrome_region(ui::ChromeRegion::TabBar),
                     Tooltip::text("Show Hidden Tabs"),
                 )
                 .anchor(Anchor::TopRight)
@@ -3849,8 +3809,6 @@ impl Pane {
             .min_w_6()
             .h(TabBar::strip_height(true, cx))
             .flex_grow_1()
-            .border_l_1()
-            .border_color(cx.theme().colors().border)
             // HACK: This empty child is currently necessary to force the drop target to appear
             // despite us setting a min width above.
             .child("")
@@ -4418,18 +4376,6 @@ fn is_tab_revealed(scroll_handle: &ScrollHandle, index: usize) -> bool {
     }
 }
 
-/// Returns whether a separator goes before and after the tab actions, like IntelliJ's
-/// `TabActionGroupWrapper`: ˅ | actions | ⋮. IntelliJ only wraps the actions when the ⋮ entry
-/// point is shown, so without it there are no separators at all.
-fn tab_actions_separators(
-    hidden_tabs_button_visible: bool,
-    has_tab_actions: bool,
-    has_entry_point: bool,
-) -> (bool, bool) {
-    let separated = has_tab_actions && has_entry_point;
-    (separated && hidden_tabs_button_visible, separated)
-}
-
 fn build_hidden_tabs_menu(
     weak_pane: &WeakEntity<Pane>,
     window: &mut Window,
@@ -4478,9 +4424,12 @@ fn default_render_tab_bar_buttons(
         .child(
             PopoverMenu::new("pane-tab-bar-more-menu")
                 .trigger_with_tooltip(
-                    IconButton::new("pane-tab-bar-more", IconName::EllipsisVertical)
-                        .icon_size(IconSize::Small)
-                        .chrome_region(ui::ChromeRegion::TabBar),
+                    ui::tab_row_button(
+                        IconButton::new("pane-tab-bar-more", IconName::EllipsisVertical),
+                        cx,
+                    )
+                    .icon_size(IconSize::Small)
+                    .chrome_region(ui::ChromeRegion::TabBar),
                     Tooltip::text(TAB_BAR_MORE_MENU_TOOLTIP),
                 )
                 .anchor(Anchor::TopRight)
@@ -5196,13 +5145,11 @@ fn island_tab_label_size(window: &Window, cx: &App) -> LabelSize {
 impl Render for DraggedTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui_font = ThemeSettings::get_global(cx).ui_font.clone();
-        let label_color = Some(Color::Custom(ui::island_tab_label_color(
-            self.is_active,
-            true,
-            false,
-            cx.theme().colors(),
-            cx.theme().appearance(),
-        )));
+        let label_color = Some(if self.is_active {
+            Color::Default
+        } else {
+            Color::Muted
+        });
         let label = self.item.tab_content(
             TabContentParams {
                 detail: Some(self.detail),
@@ -5220,24 +5167,26 @@ impl Render for DraggedTab {
         let pane = self.pane.read(cx);
         let icon = pane.tab_icon_element(
             self.item.as_ref(),
-            self.is_active,
             ui::chrome_icon_size(ui::ChromeRegion::TabBar, IconSize::Small, cx),
             window,
             cx,
         );
-        Tab::new("")
-            .toggle_state(self.is_active)
-            .focused(true)
-            .islands(true)
-            .file_color(island_tab_file_color(self.item.as_ref(), cx))
-            .child(
-                h_flex()
-                    .gap(ISLAND_TAB_ICON_LABEL_GAP)
-                    .children(icon)
-                    .child(label),
-            )
-            .render(window, cx)
+        // Under the mouse the tab floats over other content, so it needs an opaque ground.
+        div()
+            .rounded(ui::PILL_TAB_RADIUS)
+            .bg(cx.theme().colors().editor_background)
             .font(ui_font)
+            .child(
+                PillTab::new("dragged_tab")
+                    .toggle_state(self.is_active)
+                    .tint(island_tab_file_color(self.item.as_ref(), cx))
+                    .child(
+                        h_flex()
+                            .gap(TAB_ICON_LABEL_GAP)
+                            .children(icon)
+                            .child(label),
+                    ),
+            )
     }
 }
 
@@ -5258,30 +5207,6 @@ mod tests {
     use settings::SettingsStore;
     use theme::LoadThemes;
     use util::TryFutureExt;
-
-    #[test]
-    fn tab_actions_are_separated_from_the_hidden_tabs_button_and_the_entry_point() {
-        assert_eq!(
-            tab_actions_separators(true, true, true),
-            (true, true),
-            "with ˅ shown the tab actions sit between two separators: ˅ | actions | ⋮"
-        );
-        assert_eq!(
-            tab_actions_separators(false, true, true),
-            (false, true),
-            "without ˅ only ⋮ is separated from the tab actions"
-        );
-        assert_eq!(
-            tab_actions_separators(true, true, false),
-            (false, false),
-            "without ⋮ IntelliJ shows no separators"
-        );
-        assert_eq!(
-            tab_actions_separators(true, false, true),
-            (false, false),
-            "without tab actions there is nothing to separate"
-        );
-    }
 
     #[test]
     fn island_tab_test_file_rule_matches_spec_and_test_before_the_last_extension() {
@@ -9257,7 +9182,8 @@ mod tests {
         let tab = cx
             .debug_bounds("TAB-0")
             .expect("the first tab should be painted");
-        assert_eq!(tab.size.height, strip_height);
+        assert_eq!(strip_height, ui::TAB_ROW_HEIGHT);
+        assert_eq!(tab.size.height, ui::PILL_TAB_HEIGHT);
         let hidden_button = cx
             .debug_bounds("hidden_tabs_button")
             .expect("ten tabs should overflow a 500px wide tab bar");
@@ -9271,8 +9197,8 @@ mod tests {
             );
         }
         assert!(
-            (more_button.left() - hidden_button.right() - px(4.)).abs() <= px(0.01),
-            "the end buttons are four pixels apart: {hidden_button:?}, {more_button:?}"
+            (more_button.left() - hidden_button.right() - ui::PILL_TAB_GAP).abs() <= px(0.01),
+            "the end buttons stand as close as the tabs: {hidden_button:?}, {more_button:?}"
         );
     }
 
@@ -10743,6 +10669,116 @@ mod tests {
             assert_eq!(item.save_count, 0);
             assert_eq!(item.save_as_count, 0);
         });
+    }
+
+    fn painted_close_buttons(cx: &mut VisualTestContext, tab: &'static str) -> usize {
+        let tab = cx.debug_bounds(tab).expect("the tab is painted");
+        let close_buttons = cx.debug_bounds_with_prefix("CLOSE_BUTTON-");
+        close_buttons
+            .into_iter()
+            .filter(|(_, bounds)| tab.contains(&bounds.center()))
+            .count()
+    }
+
+    fn drawn_tab_row(cx: &mut VisualTestContext) -> Vec<Option<gpui::Bounds<Pixels>>> {
+        ["TAB-0", "TAB-1", "TAB-2", "tab_bar_more_button"]
+            .into_iter()
+            .map(|selector| cx.debug_bounds(selector))
+            .collect()
+    }
+
+    #[track_caller]
+    fn assert_done_in_one_frame(cx: &mut VisualTestContext) {
+        let first_frame = drawn_tab_row(cx);
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(drawn_tab_row(cx), first_frame);
+    }
+
+    #[gpui::test]
+    async fn file_tabs_are_pills_and_hover_moves_nothing(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        cx.simulate_resize(size(px(800.), px(600.)));
+        add_labeled_item(&pane, "first.rs", false, cx);
+        add_labeled_item(&pane, "second.rs", false, cx);
+        cx.run_until_parked();
+
+        let first = cx.debug_bounds("TAB-0").expect("first tab");
+        let second = cx.debug_bounds("TAB-1").expect("second tab");
+        assert_eq!(first.size.height, ui::PILL_TAB_HEIGHT);
+        assert_eq!(second.left() - first.right(), ui::PILL_TAB_GAP);
+        assert_eq!(painted_close_buttons(cx, "TAB-0"), 0);
+        assert_eq!(painted_close_buttons(cx, "TAB-1"), 1);
+
+        cx.simulate_mouse_move(first.center(), None, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("TAB-0"), Some(first));
+        assert_eq!(cx.debug_bounds("TAB-1"), Some(second));
+        assert_eq!(painted_close_buttons(cx, "TAB-0"), 1);
+    }
+
+    #[gpui::test]
+    async fn an_unsaved_file_tab_has_a_dot_and_keeps_its_width_under_the_mouse(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        cx.simulate_resize(size(px(800.), px(600.)));
+        add_labeled_item(&pane, "unsaved.rs", true, cx);
+        add_labeled_item(&pane, "saved.rs", false, cx);
+        cx.run_until_parked();
+
+        let unsaved = cx.debug_bounds("TAB-0").expect("unsaved tab");
+        assert!(cx.debug_bounds("TAB_DIRTY_DOT-0").is_some());
+        assert!(cx.debug_bounds("TAB_DIRTY_DOT-1").is_none());
+        cx.simulate_mouse_move(unsaved.center(), None, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("TAB-0"), Some(unsaved));
+    }
+
+    #[gpui::test]
+    async fn file_tabs_open_switch_and_close_in_one_frame(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        cx.simulate_resize(size(px(800.), px(600.)));
+        add_labeled_item(&pane, "first.rs", false, cx);
+        cx.run_until_parked();
+
+        add_labeled_item(&pane, "second.rs", false, cx);
+        cx.run_until_parked();
+        assert_done_in_one_frame(cx);
+
+        let first = cx.debug_bounds("TAB-0").expect("first tab");
+        cx.simulate_click(first.center(), Modifiers::none());
+        assert_item_labels(&pane, ["first.rs*", "second.rs"], cx);
+        assert_done_in_one_frame(cx);
+
+        pane.update_in(cx, |pane, window, cx| {
+            window.focus(&pane.focus_handle(cx), cx)
+        });
+        cx.dispatch_action(CloseActiveItem {
+            save_intent: None,
+            close_pinned: false,
+        });
+        assert_item_labels(&pane, ["second.rs*"], cx);
+        assert_done_in_one_frame(cx);
     }
 
     fn init_test(cx: &mut TestAppContext) {

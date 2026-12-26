@@ -13715,43 +13715,27 @@ fn entry_row_bounds(panel: &ProjectPanel, entry_id: ProjectEntryId) -> Bounds<Pi
 #[test]
 fn rounded_selection_pill_colors_follow_entry_state() {
     let selection: Hsla = gpui::rgba(0x3e5889ff).into();
-    let inactive_selection: Hsla = gpui::rgba(0x33353bff).into();
     let item_colors = ItemColors {
         default: gpui::black(),
         hover: gpui::green(),
         drag_over: gpui::yellow(),
         marked: selection,
-        marked_inactive: inactive_selection,
         focused: gpui::white(),
     };
     let focused_border = Some(gpui::white());
 
     assert_eq!(
-        selection_pill_colors(&item_colors, true, false, true, focused_border),
+        selection_pill_colors(&item_colors, true, false, focused_border),
         SelectionPillColors {
             background: selection,
             hover_background: selection,
             border: gpui::white(),
         },
-        "a marked entry of the focused panel is filled with the active selection color and keeps the focus border"
-    );
-
-    let inactive = selection_pill_colors(&item_colors, true, false, false, None);
-    assert_eq!(
-        inactive.background, inactive_selection,
-        "the selection of an unfocused panel is the inactive selection color"
-    );
-    assert_eq!(
-        inactive.hover_background, inactive.background,
-        "hovering a selected entry keeps its selection color"
-    );
-    assert!(
-        inactive.border.is_transparent(),
-        "an unfocused panel shows no focus border"
+        "a marked entry keeps its fill under the mouse and can carry the focus border"
     );
 
     assert_eq!(
-        selection_pill_colors(&item_colors, false, false, true, focused_border),
+        selection_pill_colors(&item_colors, false, false, focused_border),
         SelectionPillColors {
             background: gpui::transparent_black(),
             hover_background: gpui::green(),
@@ -13761,7 +13745,7 @@ fn rounded_selection_pill_colors_follow_entry_state() {
     );
 
     assert_eq!(
-        selection_pill_colors(&item_colors, true, true, true, focused_border),
+        selection_pill_colors(&item_colors, true, true, focused_border),
         SelectionPillColors {
             background: gpui::yellow(),
             hover_background: gpui::yellow(),
@@ -13772,147 +13756,35 @@ fn rounded_selection_pill_colors_follow_entry_state() {
 }
 
 #[test]
-fn rounded_selection_inactive_color_needs_a_visible_element_background() {
-    let panel_background: Hsla = gpui::rgba(0x191a1cff).into();
-    let element_background: Hsla = gpui::rgba(0x33353bff).into();
-    let selection: Hsla = gpui::rgba(0x2a4371ff).into();
-
-    assert_eq!(
-        inactive_selection_color(element_background, panel_background, selection),
-        element_background,
-        "the element background is IntelliJ's selection-bg-inactive when it stands out from the panel"
-    );
-
-    let fallback = inactive_selection_color(panel_background, panel_background, selection);
-    assert_eq!(
-        fallback.s, 0.,
-        "without a distinct element background the inactive selection is a neutral grey"
-    );
-    assert_eq!(
-        fallback.l, selection.l,
-        "the neutral grey keeps the lightness of the active selection"
-    );
-    assert!(
-        fallback.a < selection.a,
-        "the neutral grey is more subdued than the active selection"
-    );
-    assert_eq!(
-        inactive_selection_color(gpui::transparent_black(), panel_background, selection),
-        fallback,
-        "a transparent element background would make the selection invisible"
-    );
-}
-
-#[test]
-fn rounded_selection_tree_metrics_follow_intellij_in_both_densities() {
+fn rounded_selection_tree_metrics_follow_the_design() {
     let default = TreeRowMetrics::for_density(UiDensity::Default);
-    assert_eq!(
-        (
-            default.row_height,
-            default.inset_left,
-            default.inset_vertical
-        ),
-        (px(24.), px(12.), px(4.)),
-        "Tree.rowHeight is 24 and Tree.border is 4,12,4,12"
-    );
     let compact = TreeRowMetrics::for_density(UiDensity::Compact);
-    assert_eq!(
-        (
-            compact.row_height,
-            compact.inset_left,
-            compact.inset_vertical
-        ),
-        (px(22.), px(8.), px(2.)),
-        "Tree.rowHeight.compact is 22 and Tree.border.compact is 2,8,2,8"
-    );
+    assert_eq!(default.row_height, px(24.));
+    assert_eq!(compact.row_height, px(22.));
     assert_eq!(
         TreeRowMetrics::for_density(UiDensity::Comfortable),
         default,
         "the comfortable density keeps the non-compact tree"
     );
-
-    assert_eq!(
-        default.entry_height(ProjectPanelEntrySpacing::Comfortable),
-        px(24.)
-    );
     assert_eq!(
         default.entry_height(ProjectPanelEntrySpacing::Standard),
         px(22.),
-        "standard spacing is two pixels denser than the IntelliJ row"
-    );
-    assert_eq!(
-        compact.entry_height(ProjectPanelEntrySpacing::Comfortable),
-        px(22.)
+        "standard spacing is two pixels denser"
     );
     assert_eq!(
         compact.entry_height(ProjectPanelEntrySpacing::Standard),
         px(20.)
     );
-}
 
-#[test]
-fn rounded_selection_tree_offsets_follow_intellij_classic_painter() {
-    let indent = px(19.);
-    let default = TreeRowMetrics::for_density(UiDensity::Default);
-    let compact = TreeRowMetrics::for_density(UiDensity::Compact);
-
-    assert_eq!(default.control_left(indent, 0), px(12.));
-    assert_eq!(
-        default.control_left(indent, 3),
-        px(69.),
-        "every level adds Tree.leftChildIndent 8 and Tree.rightChildIndent 11"
-    );
-    assert_eq!(compact.control_left(indent, 0), px(8.));
-    assert_eq!(compact.control_left(indent, 3), px(65.));
-
-    assert_eq!(TreeRowMetrics::control_to_renderer(indent), px(19.));
-    assert_eq!(
-        TreeRowMetrics::control_to_content_gap(indent),
-        px(6.),
-        "3px from the chevron box to the renderer plus the renderer's 3px inset"
-    );
-    assert_eq!(
-        TreeRowMetrics::control_to_renderer(px(12.)),
-        px(18.),
-        "the renderer never starts closer than the chevron box plus a 2px gap"
-    );
-
-    assert_eq!(default.guide_left(), px(20.));
-    assert_eq!(compact.guide_left(), px(16.));
-
+    let indent = px(16.);
+    assert_eq!(default.control_left(indent, 0), px(15.));
+    assert_eq!(default.control_left(indent, 3), px(63.));
+    assert_eq!(default.guide_left(), px(23.));
     assert_eq!(
         default.end_slot_padding(),
-        px(4.),
-        "indicators end 4px inside the pill, which already ends at the 12px tree border"
-    );
-    assert_eq!(
-        compact.end_slot_padding(),
-        px(8.),
-        "the 8px compact border leaves 4px more before the pill's 12px offset"
-    );
-}
-
-#[test]
-fn rounded_selection_pill_left_follows_intellij_selection_offset() {
-    let indent = px(19.);
-    let default = TreeRowMetrics::for_density(UiDensity::Default);
-    let compact = TreeRowMetrics::for_density(UiDensity::Compact);
-
-    for depth in 0..3 {
-        assert_eq!(default.selection_left(indent, depth, false), px(12.));
-        assert_eq!(default.selection_left(indent, depth, true), px(12.));
-    }
-    assert_eq!(
-        compact.selection_left(indent, 0, false),
-        px(8.),
-        "the pill of a first level directory starts at the compact tree border"
-    );
-    assert_eq!(
-        compact.selection_left(indent, 0, true),
         px(12.),
-        "a first level file starts after the chevron column, so the pill stops at the 12px selection offset"
+        "indicators end 4px inside the fill, which ends 8px before the edge"
     );
-    assert_eq!(compact.selection_left(indent, 1, false), px(12.));
 }
 
 #[gpui::test]
@@ -13925,8 +13797,10 @@ async fn rounded_selection_paints_inset_pill_behind_selected_entry(cx: &mut gpui
     cx.run_until_parked();
 
     let (selection_color, focus_border_color) = cx.update(|_, cx| {
-        let colors = cx.theme().colors();
-        (colors.element_selected, colors.panel_focused_border)
+        (
+            ui::window_fills(cx).open,
+            cx.theme().colors().panel_focused_border,
+        )
     });
     let scale_factor = cx.update(|window, _| window.scale_factor());
     let (row_bounds, quads) = painted_quads_in_entry_row(&panel, "root/file_1.txt", cx);
@@ -13946,18 +13820,19 @@ async fn rounded_selection_paints_inset_pill_behind_selected_entry(cx: &mut gpui
         "the selection is a rounded pill: {pill:?}"
     );
     assert!(
-        (pill_bounds.left() - row_bounds.left() - TREE_SELECTION_INSET).abs() <= px(0.5)
-            && (row_bounds.right() - pill_bounds.right() - TREE_SELECTION_INSET).abs() <= px(0.5),
-        "the pill is inset 12px from both edges of the row, like IntelliJ's tree selection: {pill_bounds:?} in {row_bounds:?}"
+        (pill_bounds.left() - row_bounds.left() - ui::SIDEBAR_INSET).abs() <= px(0.5)
+            && (row_bounds.right() - pill_bounds.right() - ui::SIDEBAR_INSET).abs() <= px(0.5),
+        "the fill ends 8px before both edges of the row: {pill_bounds:?} in {row_bounds:?}"
     );
     assert!(
         (pill_bounds.size.height - row_bounds.size.height).abs() <= px(0.5),
         "the pill spans the whole height of the row: {pill_bounds:?} in {row_bounds:?}"
     );
     assert!(
-        (pill.corner_radii.top_left.as_f32() / scale_factor - TREE_SELECTION_RADIUS.as_f32()).abs()
+        (pill.corner_radii.top_left.as_f32() / scale_factor - ui::SELECTED_ROW_RADIUS.as_f32())
+            .abs()
             <= 0.5,
-        "the pill corners have a 4px radius, half of Tree.Selection.arc: {pill:?}"
+        "the fill has a 6px radius: {pill:?}"
     );
     assert!(
         quads
@@ -13968,9 +13843,7 @@ async fn rounded_selection_paints_inset_pill_behind_selected_entry(cx: &mut gpui
 }
 
 #[gpui::test]
-async fn rounded_selection_uses_inactive_color_when_panel_loses_focus(
-    cx: &mut gpui::TestAppContext,
-) {
+async fn rounded_selection_keeps_its_fill_when_panel_loses_focus(cx: &mut gpui::TestAppContext) {
     init_test(cx);
     let (panel, mut cx) = open_panel_with_files(3, DockSide::Left, cx).await;
     let cx = &mut cx;
@@ -13997,17 +13870,11 @@ async fn rounded_selection_uses_inactive_color_when_panel_loses_focus(
     });
     let unfocused_color = painted_pill_color(&panel, "root/file_1.txt", cx);
 
-    let (element_selected, element_background) = cx.update(|_, cx| {
-        let colors = cx.theme().colors();
-        (colors.element_selected, colors.element_background)
-    });
+    let selection_color = cx.update(|_, cx| ui::window_fills(cx).open);
+    assert_eq!(focused_color, selection_color);
     assert_eq!(
-        focused_color, element_selected,
-        "the focused panel fills the selection with the active selection color"
-    );
-    assert_eq!(
-        unfocused_color, element_background,
-        "the selection of an unfocused panel is the inactive selection color, IntelliJ's selection-bg-inactive"
+        unfocused_color, selection_color,
+        "the open file stays selected the same way while the editor has the focus"
     );
 }
 
@@ -14016,7 +13883,7 @@ async fn rounded_selection_highlights_hovered_entry_with_pill(cx: &mut gpui::Tes
     init_test(cx);
     let (panel, mut cx) = open_panel_with_files(3, DockSide::Left, cx).await;
     let cx = &mut cx;
-    let hover_color = cx.update(|_, cx| cx.theme().colors().element_hover);
+    let hover_color = cx.update(|_, cx| ui::window_fills(cx).hover);
 
     let (row_bounds, quads) = painted_quads_in_entry_row(&panel, "root/file_2.txt", cx);
     assert!(
@@ -14045,9 +13912,9 @@ async fn rounded_selection_highlights_hovered_entry_with_pill(cx: &mut gpui::Tes
         "the hovered row is highlighted with a rounded pill: {hover_quad:?}"
     );
     assert!(
-        (hover_bounds.left() - row_bounds.left() - TREE_SELECTION_INSET).abs() <= px(0.5)
-            && (row_bounds.right() - hover_bounds.right() - TREE_SELECTION_INSET).abs() <= px(0.5),
-        "the hover pill is inset 12px from both edges of the row: {hover_bounds:?} in {row_bounds:?}"
+        (hover_bounds.left() - row_bounds.left() - ui::SIDEBAR_INSET).abs() <= px(0.5)
+            && (row_bounds.right() - hover_bounds.right() - ui::SIDEBAR_INSET).abs() <= px(0.5),
+        "the hover fill ends 8px before both edges of the row: {hover_bounds:?} in {row_bounds:?}"
     );
 }
 
@@ -14070,33 +13937,26 @@ async fn rounded_selection_rows_are_22px_high_in_compact_density(cx: &mut gpui::
 }
 
 #[gpui::test]
-async fn rounded_selection_pill_follows_the_compact_tree_border(cx: &mut gpui::TestAppContext) {
+async fn rounded_selection_fill_starts_at_the_same_place_at_every_depth(
+    cx: &mut gpui::TestAppContext,
+) {
     init_test(cx);
     set_ui_density(settings::UiDensity::Compact, cx);
     let (panel, mut cx) = open_panel_with_files(3, DockSide::Left, cx).await;
     let cx = &mut cx;
-    let selection_color = cx.update(|_, cx| cx.theme().colors().element_selected);
+    let selection_color = cx.update(|_, cx| ui::window_fills(cx).open);
 
-    mark_entry_and_focus_panel(&panel, "root", cx);
-    let (row_bounds, pill_bounds, _) =
-        painted_pill_in_entry_row(&panel, "root", selection_color, cx);
-    assert!(
-        (pill_bounds.left() - row_bounds.left() - px(8.)).abs() <= px(0.5),
-        "the pill of the first level directory starts at the 8px compact tree border: {pill_bounds:?} in {row_bounds:?}"
-    );
-    assert!(
-        (row_bounds.right() - pill_bounds.right() - TREE_SELECTION_INSET).abs() <= px(0.5),
-        "the pill still ends 12px before the right edge: {pill_bounds:?} in {row_bounds:?}"
-    );
-
-    panel.update(cx, |panel, _| panel.marked_entries.clear());
-    mark_entry_and_focus_panel(&panel, "root/file_1.txt", cx);
-    let (row_bounds, pill_bounds, _) =
-        painted_pill_in_entry_row(&panel, "root/file_1.txt", selection_color, cx);
-    assert!(
-        (pill_bounds.left() - row_bounds.left() - TREE_SELECTION_INSET).abs() <= px(0.5),
-        "the pill of a nested file starts at the 12px selection offset: {pill_bounds:?} in {row_bounds:?}"
-    );
+    for path in ["root", "root/file_1.txt"] {
+        panel.update(cx, |panel, _| panel.marked_entries.clear());
+        mark_entry_and_focus_panel(&panel, path, cx);
+        let (row_bounds, pill_bounds, _) =
+            painted_pill_in_entry_row(&panel, path, selection_color, cx);
+        assert!(
+            (pill_bounds.left() - row_bounds.left() - ui::SIDEBAR_INSET).abs() <= px(0.5)
+                && (row_bounds.right() - pill_bounds.right() - ui::SIDEBAR_INSET).abs() <= px(0.5),
+            "{path}: {pill_bounds:?} in {row_bounds:?}"
+        );
+    }
 }
 
 #[gpui::test]
@@ -14111,7 +13971,7 @@ async fn rounded_selection_merges_adjacent_marked_entries_into_one_block(
     }
     panel.update_in(cx, |panel, window, cx| panel.focus_handle.focus(window, cx));
     cx.run_until_parked();
-    let selection_color = cx.update(|_, cx| cx.theme().colors().element_selected);
+    let selection_color = cx.update(|_, cx| ui::window_fills(cx).open);
 
     let rounded_sides = |path: &str, cx: &mut VisualTestContext| {
         let (_, _, pill) = painted_pill_in_entry_row(&panel, path, selection_color, cx);
@@ -14171,8 +14031,8 @@ async fn rounded_selection_cursor_ring_outlines_the_pill_of_an_unmarked_entry(
         "the four ring edges share the pill bounds: {ring_quads:?}"
     );
     assert!(
-        (ring_bounds.left() - row_bounds.left() - TREE_SELECTION_INSET).abs() <= px(0.5)
-            && (row_bounds.right() - ring_bounds.right() - TREE_SELECTION_INSET).abs() <= px(0.5),
+        (ring_bounds.left() - row_bounds.left() - ui::SIDEBAR_INSET).abs() <= px(0.5)
+            && (row_bounds.right() - ring_bounds.right() - ui::SIDEBAR_INSET).abs() <= px(0.5),
         "the ring outlines the pill instead of the full-width row: {ring_bounds:?} in {row_bounds:?}"
     );
 }
@@ -14629,22 +14489,29 @@ mod background_image_pixels {
 
             let scale = screenshot.width() as f32 / 1000.;
             let device = |value: Pixels| (f32::from(value) * scale).round() as u32;
-            let below_sticky_row = rgb(
-                &screenshot,
-                device(viewport.left() + px(40.)),
-                device(viewport.top() + row_height * 1.4),
-            );
-            assert!(
-                near(below_sticky_row, [255, 0, 255]),
-                "the selected row scrolled under the sticky row shows its selection below it: \
-                 {below_sticky_row:?} (background image: {has_background_image})"
-            );
-
             let island = if has_background_image {
                 over(IMAGE, EDITOR, IMAGE_OPACITY)
             } else {
                 EDITOR
             };
+            let fill = cx.update(|cx| ui::window_fills(cx).open.to_rgb());
+            let selected = over(
+                [fill.r, fill.g, fill.b].map(|channel| (channel * 255.).round() as u8),
+                island,
+                fill.a,
+            );
+            // Left of the chevron, where only the fill is painted.
+            let below_sticky_row = rgb(
+                &screenshot,
+                device(viewport.left() + px(12.)),
+                device(viewport.top() + row_height * 1.4),
+            );
+            assert!(
+                near(below_sticky_row, selected),
+                "the selected row scrolled under the sticky row shows its selection below it: \
+                 {below_sticky_row:?} (background image: {has_background_image})"
+            );
+
             for row in device(viewport.top() + px(1.))..device(viewport.top() + row_height - px(1.))
             {
                 for column in device(viewport.left() + px(2.))..device(viewport.right() - px(20.)) {

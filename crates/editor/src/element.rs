@@ -6741,14 +6741,17 @@ pub fn render_breadcrumb_text(
     }
 }
 
-const BOTTOM_BREADCRUMB_HORIZONTAL_PADDING: f32 = 5.;
+const BOTTOM_BREADCRUMB_HORIZONTAL_PADDING: f32 = 3.;
 const BOTTOM_BREADCRUMB_VERTICAL_PADDING: f32 = 3.;
-const BOTTOM_BREADCRUMB_LEFT_GAP: f32 = 5.;
-const BOTTOM_BREADCRUMB_RIGHT_GAP: f32 = 9.;
+const BOTTOM_BREADCRUMB_SEPARATOR_WIDTH: f32 = 11.;
+/// Puts the first name 16 px from the island's edge, under the line numbers.
+const BOTTOM_BREADCRUMB_LEFT_GAP: f32 = 15.;
+/// The room below the names, which keeps them clear of the island's rounded corner.
+const BOTTOM_BREADCRUMB_BOTTOM_GAP: f32 = 4.;
 
 fn bottom_breadcrumb_strip_min_height(window: &Window, cx: &App) -> Pixels {
     let mut text_style = window.text_style();
-    text_style.font_size = TextSize::default().pixels(cx).into();
+    text_style.font_size = TextSize::Small.pixels(cx).into();
     let crumb_line_height = text_style.line_height_in_pixels(window.rem_size());
     px(BOTTOM_BREADCRUMB_VERTICAL_PADDING) * 2. + crumb_line_height
 }
@@ -6776,18 +6779,23 @@ fn render_bottom_breadcrumb_strip(
             .px(px(BOTTOM_BREADCRUMB_HORIZONTAL_PADDING))
             .py(px(BOTTOM_BREADCRUMB_VERTICAL_PADDING))
             .hover(move |style| style.bg(crumb_hover_background))
-            .child(Label::new(segment.text).color(color).single_line())
+            .child(
+                Label::new(segment.text)
+                    .size(LabelSize::Small)
+                    .color(color)
+                    .single_line(),
+            )
             .into_any_element()
     });
 
     let crumbs = Itertools::intersperse_with(crumbs, || {
         h_flex()
             .flex_none()
-            .w(px(BOTTOM_BREADCRUMB_LEFT_GAP + BOTTOM_BREADCRUMB_RIGHT_GAP))
+            .w(px(BOTTOM_BREADCRUMB_SEPARATOR_WIDTH))
             .justify_center()
             .child(
-                Icon::new(IconName::ChevronRight)
-                    .size(IconSize::XSmall)
+                Label::new("›")
+                    .size(LabelSize::Small)
                     .color(Color::Placeholder),
             )
             .into_any_element()
@@ -6830,14 +6838,18 @@ fn render_bottom_breadcrumb_strip(
         .relative()
         .w_full()
         .flex_none()
-        .border_t_1()
-        .border_color(colors.editor_indent_guide)
-        // Solid, without the editor image: the strip is empty whenever the cursor is outside
-        // every symbol, and an empty band that shows the wallpaper like the editor above it
-        // reads as a gap between the editor and the tool window below.
+        .pb(px(BOTTOM_BREADCRUMB_BOTTOM_GAP))
+        // The same ground as the code above it, so that the two read as one island.
         .bg(colors.editor_background)
+        .child(ui::background_image_layer(
+            ui::BackgroundImageTarget::EditorAndTools,
+            ui::BackgroundImageArea::Window,
+            colors.editor_background,
+            true,
+            gpui::Corners::default(),
+        ))
         .font_ui(cx)
-        .text_ui(cx)
+        .text_ui_sm(cx)
         .child(crumb_row)
         .into_any_element()
 }

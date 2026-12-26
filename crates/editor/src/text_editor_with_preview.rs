@@ -295,7 +295,12 @@ impl Editor {
 
     pub(crate) fn render_preview_tab_bar_actions(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let buttons = self.preview_layout_buttons(LayoutButtonPlacement::TabBar, cx)?;
-        Some(h_flex().children(buttons).into_any_element())
+        Some(
+            h_flex()
+                .gap(ui::PILL_TAB_GAP)
+                .children(buttons)
+                .into_any_element(),
+        )
     }
 
     fn attach_preview(
@@ -691,7 +696,9 @@ impl Editor {
                     editor.select_preview_layout(layout, window, cx)
                 }))
                 .map(|button| match placement {
-                    LayoutButtonPlacement::TabBar => button.chrome_region(ui::ChromeRegion::TabBar),
+                    LayoutButtonPlacement::TabBar => {
+                        ui::tab_row_button(button, cx).chrome_region(ui::ChromeRegion::TabBar)
+                    }
                     LayoutButtonPlacement::FloatingToolbar => button.shape(IconButtonShape::Square),
                 })
         }))

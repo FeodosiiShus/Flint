@@ -259,6 +259,7 @@ pub enum IconName {
     ToolWindowTerminalCompact,
     ToolWindowVcs,
     ToolWindowVcsCompact,
+    ToolWindows,
     Trash,
     Triangle,
     Undo,
