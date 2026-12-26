@@ -1918,13 +1918,14 @@ impl Timeline {
                 if !has_attachments {
                     return message.into_any_element();
                 }
-                v_flex()
+                // A block, not a column: a column would measure the whole answer once more for
+                // every frame.
+                div()
                     .w_full()
                     .min_w_0()
-                    .gap_2()
                     .child(message)
                     .children(pictures)
-                    .children(cards)
+                    .children(cards.map(|cards| div().pt_2().child(cards)))
                     .into_any_element()
             }
             ThreadEntry::Thought { text, .. } => self.render_thought_single(index, text, cx),
