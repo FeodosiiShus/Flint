@@ -1,6 +1,8 @@
 use gpui::{App, Pixels, px};
 use theme::UiDensity;
 
+use crate::GLASS_RADIUS_MEDIUM;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ComponentCornerRadii {
     pub button: Pixels,
@@ -12,7 +14,7 @@ pub struct ComponentCornerRadii {
 }
 
 pub const COMPONENT_CORNER_RADII: ComponentCornerRadii = ComponentCornerRadii {
-    button: px(4.),
+    button: GLASS_RADIUS_MEDIUM,
     input: px(4.),
     checkbox: px(3.),
     selection: px(4.),
@@ -53,7 +55,11 @@ mod tests {
             px(6.),
             "MainToolbar.Dropdown.arc 12 has no compact key"
         );
-        assert_eq!(compact.button, px(4.), "Button.arc has no compact key");
+        assert_eq!(
+            compact.button,
+            px(8.),
+            "the design has one radius for buttons"
+        );
         assert_eq!(compact.checkbox, px(3.));
         assert_eq!(compact.selection, px(4.));
     }

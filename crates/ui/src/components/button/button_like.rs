@@ -1,21 +1,25 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1143 lines")
-)]
 use documented::Documented;
 use gpui::{
     AnyElement, AnyView, ClickEvent, CursorStyle, DefiniteLength, FocusHandle, Hsla, MouseButton,
-    MouseClickEvent, MouseDownEvent, MouseUpEvent, Rems, Role, StyleRefinement, Toggled, relative,
+    MouseClickEvent, MouseDownEvent, MouseUpEvent, Rems, Role, Toggled, relative,
     transparent_black,
 };
 use smallvec::SmallVec;
 
 use crate::{
-    ButtonMetrics, COMPONENT_CORNER_RADII, ChromeRegion, DynamicSpacing, ElevationIndex,
-    ToolbarWidgetColors, prelude::*, ui_density,
+    ButtonMetrics, DynamicSpacing, ElevationIndex, HOVER_FILL_OPACITY, OPEN_FILL_OPACITY,
+    PRESSED_FILL_OPACITY, danger_color, keyboard_focus_ring, light_fill, prelude::*, ui_density,
 };
 
-const FOCUS_RING_WIDTH: Pixels = px(2.);
+const TINT_FILL_OPACITY: f32 = 0.14;
+const TINT_HOVER_OPACITY: f32 = 0.2;
+const TINT_PRESSED_OPACITY: f32 = 0.26;
+const PRIMARY_HOVER_LIGHT: f32 = 0.1;
+const PRIMARY_PRESSED_SHADE: f32 = 0.14;
+const PRIMARY_FOCUS_LIGHT: f32 = 0.7;
+const PRIMARY_FOCUS_SHADE: f32 = 0.5;
+const STRONG_PRESSED_FILL_OPACITY: f32 = 0.18;
+const DISABLED_FILL_OPACITY: f32 = 0.04;
 
 /// A trait for buttons that can be Selected. Enables setting the [`ButtonStyle`] of a button when it is selected.
 pub trait SelectableButton: Toggleable {
@@ -77,37 +81,6 @@ pub enum TintColor {
     Success,
 }
 
-impl TintColor {
-    fn button_like_style(self, cx: &mut App) -> ButtonLikeStyles {
-        match self {
-            TintColor::Accent => ButtonLikeStyles {
-                background: cx.theme().status().info_background,
-                border_color: cx.theme().status().info_border,
-                label_color: cx.theme().colors().text,
-                icon_color: cx.theme().colors().text,
-            },
-            TintColor::Error => ButtonLikeStyles {
-                background: cx.theme().status().error_background,
-                border_color: cx.theme().status().error_border,
-                label_color: cx.theme().colors().text,
-                icon_color: cx.theme().colors().text,
-            },
-            TintColor::Warning => ButtonLikeStyles {
-                background: cx.theme().status().warning_background,
-                border_color: cx.theme().status().warning_border,
-                label_color: cx.theme().colors().text,
-                icon_color: cx.theme().colors().text,
-            },
-            TintColor::Success => ButtonLikeStyles {
-                background: cx.theme().status().success_background,
-                border_color: cx.theme().status().success_border,
-                label_color: cx.theme().colors().text,
-                icon_color: cx.theme().colors().text,
-            },
-        }
-    }
-}
-
 impl From<TintColor> for Color {
     fn from(tint: TintColor) -> Self {
         match tint {
@@ -129,35 +102,35 @@ impl From<ButtonStyle> for Color {
     }
 }
 
-/// The visual appearance of a button.
+/// What a button means, which decides how it looks. The four meanings are [`Self::Primary`],
+/// [`Self::Secondary`], [`Self::Danger`] and [`Self::Ghost`]. The other names are older and look
+/// like one of them; `design/refactoring.md` says when they go.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, Default)]
 pub enum ButtonStyle {
-    /// A filled button with a solid background color. Provides emphasis versus
-    /// the more common subtle button.
+    /// The main action of a dialog or a card. One per surface.
+    Primary,
+    /// The other actions beside it.
+    Secondary,
+    /// Deletes or discards something for good.
+    Danger,
+    /// Everything else: no fill until the mouse is over it.
+    Ghost,
+
+    /// Looks like [`Self::Secondary`].
     Filled,
-
-    /// Used to emphasize a button in some way, like a selected state, or a semantic
-    /// coloring like an error or success button.
+    /// A fill in a colour that says something: [`TintColor::Error`] looks like [`Self::Danger`],
+    /// [`TintColor::Accent`] marks what is chosen.
     Tinted(TintColor),
-
-    /// Usually used as a secondary action that should have more emphasis than
-    /// a fully transparent button.
+    /// Looks like [`Self::Secondary`].
     Outlined,
-
-    /// A more de-emphasized version of the outlined button.
+    /// Looks like [`Self::Secondary`].
     OutlinedGhost,
-
-    /// Like [`ButtonStyle::Outlined`], but with a caller-provided border color.
+    /// Looks like [`Self::Ghost`] with an outline.
     OutlinedCustom(Hsla),
-
-    /// The default button style, used for most buttons. Has a transparent background,
-    /// but has a background color to indicate states like hover and active.
+    /// Looks like [`Self::Ghost`].
     #[default]
     Subtle,
-
-    /// Used for buttons that only change foreground color on hover and active states.
-    ///
-    /// TODO: Better docs for this.
+    /// Text or an icon that never gets a fill.
     Transparent,
 }
 
@@ -195,283 +168,88 @@ impl ButtonLikeRounding {
     };
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct ButtonLikeStyles {
-    pub background: Hsla,
-    #[allow(unused)]
-    pub border_color: Hsla,
-    #[allow(unused)]
-    pub label_color: Hsla,
-    #[allow(unused)]
-    pub icon_color: Hsla,
+/// The fills of a button in its states, and the colour of its text where the style has one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ButtonFills {
+    pub rest: Hsla,
+    pub hover: Hsla,
+    pub pressed: Hsla,
+    pub text: Option<Hsla>,
 }
 
-fn element_bg_from_elevation(elevation: Option<ElevationIndex>, cx: &mut App) -> Hsla {
-    match elevation {
-        Some(ElevationIndex::Background) => cx.theme().colors().element_background,
-        Some(ElevationIndex::ElevatedSurface) => cx.theme().colors().elevated_surface_background,
-        Some(ElevationIndex::Surface) => cx.theme().colors().surface_background,
-        Some(ElevationIndex::ModalSurface) => cx.theme().colors().background,
-        _ => cx.theme().colors().element_background,
+impl ButtonFills {
+    fn tinted(color: Hsla, text: Option<Hsla>) -> Self {
+        Self {
+            rest: color.opacity(TINT_FILL_OPACITY),
+            hover: color.opacity(TINT_HOVER_OPACITY),
+            pressed: color.opacity(TINT_PRESSED_OPACITY),
+            text,
+        }
     }
-}
-
-pub(super) fn glass_control_colors(
-    chrome_region: Option<ChromeRegion>,
-    window: &Window,
-    cx: &App,
-) -> Option<ToolbarWidgetColors> {
-    let lies_on_glass = window.on_glass_surface() || chrome_region == Some(ChromeRegion::TitleBar);
-    (lies_on_glass && crate::bar_is_glass(cx)).then(|| ToolbarWidgetColors::on_frame(cx))
 }
 
 impl ButtonStyle {
-    fn takes_glass_fills(self) -> bool {
+    pub(crate) fn fills(self, cx: &App) -> ButtonFills {
         match self {
-            ButtonStyle::Subtle
-            | ButtonStyle::Outlined
-            | ButtonStyle::OutlinedGhost
-            | ButtonStyle::OutlinedCustom(_) => true,
-            ButtonStyle::Filled | ButtonStyle::Tinted(_) | ButtonStyle::Transparent => false,
-        }
-    }
-
-    pub(crate) fn enabled(
-        self,
-        elevation: Option<ElevationIndex>,
-        cx: &mut App,
-    ) -> ButtonLikeStyles {
-        match self {
-            ButtonStyle::Filled => ButtonLikeStyles {
-                background: element_bg_from_elevation(elevation, cx),
-                border_color: transparent_black(),
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::Tinted(tint) => tint.button_like_style(cx),
-            ButtonStyle::Outlined => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_background,
-                border_color: cx.theme().colors().border,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::OutlinedGhost => ButtonLikeStyles {
-                background: transparent_black(),
-                border_color: cx.theme().colors().border,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::OutlinedCustom(border_color) => ButtonLikeStyles {
-                background: transparent_black(),
-                border_color,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::Subtle => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_background,
-                border_color: transparent_black(),
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::Transparent => ButtonLikeStyles {
-                background: transparent_black(),
-                border_color: transparent_black(),
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-        }
-    }
-
-    pub(crate) fn hovered(
-        self,
-        elevation: Option<ElevationIndex>,
-        cx: &mut App,
-    ) -> ButtonLikeStyles {
-        match self {
-            ButtonStyle::Filled => {
-                let mut filled_background = element_bg_from_elevation(elevation, cx);
-                filled_background.fade_out(0.5);
-
-                ButtonLikeStyles {
-                    background: filled_background,
-                    border_color: transparent_black(),
-                    label_color: Color::Default.color(cx),
-                    icon_color: Color::Default.color(cx),
+            ButtonStyle::Primary => {
+                let accent = cx.theme().colors().text_accent;
+                ButtonFills {
+                    rest: accent,
+                    hover: accent.blend(gpui::white().opacity(PRIMARY_HOVER_LIGHT)),
+                    pressed: accent.blend(gpui::black().opacity(PRIMARY_PRESSED_SHADE)),
+                    text: Some(gpui::white()),
                 }
             }
-            ButtonStyle::Tinted(tint) => {
-                let mut styles = tint.button_like_style(cx);
-                let theme = cx.theme();
-                styles.background = theme.darken(styles.background, 0.05, 0.2);
-                styles
+            ButtonStyle::Secondary
+            | ButtonStyle::Filled
+            | ButtonStyle::Outlined
+            | ButtonStyle::OutlinedGhost => ButtonFills {
+                rest: light_fill(OPEN_FILL_OPACITY, cx),
+                hover: light_fill(PRESSED_FILL_OPACITY, cx),
+                pressed: light_fill(STRONG_PRESSED_FILL_OPACITY, cx),
+                text: None,
+            },
+            ButtonStyle::Danger | ButtonStyle::Tinted(TintColor::Error) => {
+                let danger = danger_color(cx);
+                ButtonFills::tinted(danger, Some(danger))
             }
-            ButtonStyle::Outlined => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_hover,
-                border_color: cx.theme().colors().border,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::OutlinedGhost => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_hover,
-                border_color: cx.theme().colors().border,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::OutlinedCustom(border_color) => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_hover,
-                border_color,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::Subtle => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_hover,
-                border_color: transparent_black(),
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::Transparent => ButtonLikeStyles {
-                background: transparent_black(),
-                border_color: transparent_black(),
-                // TODO: These are not great
-                label_color: Color::Muted.color(cx),
-                // TODO: These are not great
-                icon_color: Color::Muted.color(cx),
+            ButtonStyle::Tinted(tint) => ButtonFills::tinted(Color::from(tint).color(cx), None),
+            ButtonStyle::Ghost | ButtonStyle::Subtle | ButtonStyle::OutlinedCustom(_) => {
+                ButtonFills {
+                    rest: transparent_black(),
+                    hover: light_fill(HOVER_FILL_OPACITY, cx),
+                    pressed: light_fill(PRESSED_FILL_OPACITY, cx),
+                    text: None,
+                }
+            }
+            ButtonStyle::Transparent => ButtonFills {
+                rest: transparent_black(),
+                hover: transparent_black(),
+                pressed: transparent_black(),
+                text: None,
             },
         }
     }
 
-    pub(crate) fn active(self, cx: &mut App) -> ButtonLikeStyles {
-        match self {
-            ButtonStyle::Filled => ButtonLikeStyles {
-                background: cx.theme().colors().element_active,
-                border_color: transparent_black(),
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::Tinted(tint) => tint.button_like_style(cx),
-            ButtonStyle::Subtle => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_active,
-                border_color: transparent_black(),
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::Outlined => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_active,
-                border_color: cx.theme().colors().border,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::OutlinedGhost => ButtonLikeStyles {
-                background: transparent_black(),
-                border_color: cx.theme().colors().border,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::OutlinedCustom(border_color) => ButtonLikeStyles {
-                background: cx.theme().colors().element_active,
-                border_color,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::Transparent => ButtonLikeStyles {
-                background: transparent_black(),
-                border_color: transparent_black(),
-                // TODO: These are not great
-                label_color: Color::Muted.color(cx),
-                // TODO: These are not great
-                icon_color: Color::Muted.color(cx),
-            },
-        }
+    /// The colour of the text on the button, unless its caller chooses one.
+    pub(crate) fn text_color(self, cx: &App) -> Color {
+        self.fills(cx).text.map_or(Color::Default, Color::Custom)
     }
 
-    #[allow(unused)]
-    pub(crate) fn focused(self, window: &mut Window, cx: &mut App) -> ButtonLikeStyles {
+    /// Whether the button has a fill at rest, which shows that it can't be used.
+    fn has_rest_fill(self) -> bool {
         match self {
-            ButtonStyle::Filled => ButtonLikeStyles {
-                background: cx.theme().colors().element_background,
-                border_color: cx.theme().colors().border_focused,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::Tinted(tint) => tint.button_like_style(cx),
-            ButtonStyle::Subtle => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_background,
-                border_color: cx.theme().colors().border_focused,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::Outlined => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_background,
-                border_color: cx.theme().colors().border,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::OutlinedGhost => ButtonLikeStyles {
-                background: transparent_black(),
-                border_color: cx.theme().colors().border,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::OutlinedCustom(border_color) => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_background,
-                border_color,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::Transparent => ButtonLikeStyles {
-                background: transparent_black(),
-                border_color: cx.theme().colors().border_focused,
-                label_color: Color::Accent.color(cx),
-                icon_color: Color::Accent.color(cx),
-            },
-        }
-    }
-
-    #[allow(unused)]
-    pub(crate) fn disabled(
-        self,
-        elevation: Option<ElevationIndex>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> ButtonLikeStyles {
-        match self {
-            ButtonStyle::Filled => ButtonLikeStyles {
-                background: cx.theme().colors().element_disabled,
-                border_color: cx.theme().colors().border_disabled,
-                label_color: Color::Disabled.color(cx),
-                icon_color: Color::Disabled.color(cx),
-            },
-            ButtonStyle::Tinted(tint) => tint.button_like_style(cx),
-            ButtonStyle::Subtle => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_disabled,
-                border_color: cx.theme().colors().border_disabled,
-                label_color: Color::Disabled.color(cx),
-                icon_color: Color::Disabled.color(cx),
-            },
-            ButtonStyle::Outlined => ButtonLikeStyles {
-                background: cx.theme().colors().element_disabled,
-                border_color: cx.theme().colors().border_disabled,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::OutlinedGhost => ButtonLikeStyles {
-                background: transparent_black(),
-                border_color: cx.theme().colors().border_disabled,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::OutlinedCustom(_) => ButtonLikeStyles {
-                background: cx.theme().colors().element_disabled,
-                border_color: cx.theme().colors().border_disabled,
-                label_color: Color::Default.color(cx),
-                icon_color: Color::Default.color(cx),
-            },
-            ButtonStyle::Transparent => ButtonLikeStyles {
-                background: transparent_black(),
-                border_color: transparent_black(),
-                label_color: Color::Disabled.color(cx),
-                icon_color: Color::Disabled.color(cx),
-            },
+            ButtonStyle::Primary
+            | ButtonStyle::Secondary
+            | ButtonStyle::Danger
+            | ButtonStyle::Filled
+            | ButtonStyle::Tinted(_)
+            | ButtonStyle::Outlined
+            | ButtonStyle::OutlinedGhost => true,
+            ButtonStyle::Ghost
+            | ButtonStyle::OutlinedCustom(_)
+            | ButtonStyle::Subtle
+            | ButtonStyle::Transparent => false,
         }
     }
 }
@@ -518,14 +296,13 @@ pub struct ButtonLike {
     pub(super) active_background: Option<Hsla>,
     pub(super) width: Option<DefiniteLength>,
     pub(super) height: Option<DefiniteLength>,
-    pub(super) layer: Option<ElevationIndex>,
     tab_index: Option<isize>,
     pub(super) size: ButtonSize,
     pub(super) chrome_region: Option<crate::ChromeRegion>,
     pub(super) corner_radius: Option<Pixels>,
     pub(super) fixed_side: Option<Pixels>,
-    pub(super) selected_fill_pressed: bool,
     fades_selection: bool,
+    shrinkable: bool,
     pub(super) padding_override: Option<(Pixels, Pixels)>,
     rounding: Option<ButtonLikeRounding>,
     pub(super) aria_label: Option<SharedString>,
@@ -546,7 +323,6 @@ pub struct ButtonLike {
     )>,
     children: SmallVec<[AnyElement; 2]>,
     focus_handle: Option<FocusHandle>,
-    focus_ring: bool,
 }
 
 impl ButtonLike {
@@ -573,8 +349,8 @@ impl ButtonLike {
             chrome_region: None,
             corner_radius: None,
             fixed_side: None,
-            selected_fill_pressed: false,
             fades_selection: false,
+            shrinkable: false,
             padding_override: None,
             rounding: Some(ButtonLikeRounding::ALL),
             aria_label: None,
@@ -591,16 +367,9 @@ impl ButtonLike {
             on_click: None,
             on_right_click: None,
             a11y_actions: Vec::new(),
-            layer: None,
             tab_index: None,
             focus_handle: None,
-            focus_ring: false,
         }
-    }
-
-    pub fn focus_ring(mut self) -> Self {
-        self.focus_ring = true;
-        self
     }
 
     pub fn new_rounded_left(id: impl Into<ElementId>) -> Self {
@@ -637,6 +406,22 @@ impl ButtonLike {
 
     pub(crate) fn horizontal_padding(mut self, left: Pixels, right: Pixels) -> Self {
         self.padding_override = Some((left, right));
+        self
+    }
+
+    /// Lets the button get narrower than its content, which then has to truncate itself.
+    pub(crate) fn shrinkable(mut self) -> Self {
+        self.shrinkable = true;
+        self
+    }
+
+    pub(crate) fn hover_background(mut self, background: Hsla) -> Self {
+        self.hover_background = Some(background);
+        self
+    }
+
+    pub(crate) fn open_background(mut self, background: Hsla) -> Self {
+        self.active_background = Some(background);
         self
     }
 
@@ -793,8 +578,7 @@ impl ButtonCommon for ButtonLike {
         self
     }
 
-    fn layer(mut self, elevation: ElevationIndex) -> Self {
-        self.layer = Some(elevation);
+    fn layer(self, _elevation: ElevationIndex) -> Self {
         self
     }
 
@@ -817,28 +601,71 @@ impl ParentElement for ButtonLike {
     }
 }
 
+fn focus_ring_color(style: ButtonStyle, cx: &App) -> Hsla {
+    match style {
+        // Blue on blue would not show.
+        ButtonStyle::Primary if cx.theme().appearance().is_light() => {
+            gpui::black().opacity(PRIMARY_FOCUS_SHADE)
+        }
+        ButtonStyle::Primary => gpui::white().opacity(PRIMARY_FOCUS_LIGHT),
+        _ => cx.theme().colors().border_focused,
+    }
+}
+
+fn with_right_click<E: InteractiveElement>(
+    this: E,
+    on_right_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+) -> E {
+    this.on_mouse_down(MouseButton::Right, |_event, window, cx| {
+        window.prevent_default();
+        cx.stop_propagation();
+    })
+    .on_mouse_up(MouseButton::Right, move |event, window, cx| {
+        cx.stop_propagation();
+        let click_event = ClickEvent::Mouse(MouseClickEvent {
+            down: MouseDownEvent {
+                button: MouseButton::Right,
+                position: event.position,
+                modifiers: event.modifiers,
+                click_count: 1,
+                first_mouse: false,
+            },
+            up: MouseUpEvent {
+                button: MouseButton::Right,
+                position: event.position,
+                modifiers: event.modifiers,
+                click_count: 1,
+            },
+        });
+        (on_right_click)(&click_event, window, cx)
+    })
+}
+
 impl RenderOnce for ButtonLike {
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = self
             .selected_style
             .filter(|_| self.selected)
             .unwrap_or(self.style);
-        let glass = glass_control_colors(self.chrome_region, window, cx)
-            .filter(|_| style.takes_glass_fills());
-
-        let is_outlined = matches!(
-            self.style,
-            ButtonStyle::Outlined | ButtonStyle::OutlinedGhost | ButtonStyle::OutlinedCustom(_)
-        );
-
-        let selected_fill_pressed =
-            self.selected_fill_pressed && self.selected && self.selected_style.is_none();
-
-        let active_background = self
+        let fills = style.fills(cx);
+        // What is open or chosen has a light fill of its own, which the mouse doesn't change.
+        let is_open = self.selected && self.selected_style.is_none() && !style.has_rest_fill();
+        let open_background = self
             .active_background
-            .or(glass.map(|glass| glass.open))
-            .unwrap_or_else(|| style.active(cx).background);
+            .unwrap_or_else(|| light_fill(OPEN_FILL_OPACITY, cx));
+        let pressed_background = self.active_background.unwrap_or(fills.pressed);
+        let background = if self.disabled && style.has_rest_fill() {
+            light_fill(DISABLED_FILL_OPACITY, cx)
+        } else if is_open && style != ButtonStyle::Transparent {
+            open_background
+        } else {
+            fills.rest
+        };
+        let hover_background = if is_open && style != ButtonStyle::Transparent {
+            open_background
+        } else {
+            self.hover_background.unwrap_or(fills.hover)
+        };
 
         let metrics = ButtonMetrics::for_size(self.size, ui_density(cx));
         let chrome_height = self
@@ -853,30 +680,7 @@ impl RenderOnce for ButtonLike {
             Some(gap) => DefiniteLength::from(gap),
             None => DefiniteLength::from(DynamicSpacing::Base04.rems(cx)),
         };
-        let corner_radius = self.corner_radius.unwrap_or(COMPONENT_CORNER_RADII.button);
-        let background = if selected_fill_pressed {
-            active_background
-        } else {
-            style.enabled(self.layer, cx).background
-        };
-        let has_focus_ring = self.focus_ring;
-        let focus_handle = self.focus_handle.or_else(|| {
-            has_focus_ring.then(|| {
-                window
-                    .use_keyed_state((self.id.clone(), "focus-ring"), cx, |_, cx| {
-                        cx.focus_handle()
-                    })
-                    .read(cx)
-                    .clone()
-                    .tab_index(self.tab_index.unwrap_or_default())
-                    .tab_stop(self.tab_index.is_some() && !self.disabled)
-            })
-        });
-        let shows_focus_ring = has_focus_ring
-            && window.last_input_was_keyboard()
-            && focus_handle
-                .as_ref()
-                .is_some_and(|focus_handle| focus_handle.is_focused(window));
+        let corner_radius = self.corner_radius.unwrap_or(metrics.corner_radius);
 
         self.base
             .h_flex()
@@ -905,12 +709,15 @@ impl RenderOnce for ButtonLike {
                 // move focus outside the view.
                 this.tab_index(tab_index).tab_stop(!self.disabled)
             })
-            .when_some(focus_handle, |this, focus_handle| {
+            .when_some(self.focus_handle, |this, focus_handle| {
                 this.track_focus(&focus_handle)
             })
             .font_ui(cx)
             .group("")
-            .flex_none()
+            .map(|this| match self.shrinkable {
+                true => this.flex_initial().min_w_0().overflow_hidden(),
+                false => this.flex_none(),
+            })
             .h(height)
             .when_some(self.width, |this, width| {
                 this.w(width).justify_center().text_center()
@@ -918,7 +725,10 @@ impl RenderOnce for ButtonLike {
             .when_some(self.fixed_side, |this, side| {
                 this.w(side).h(side).justify_center()
             })
-            .when(is_outlined, |this| this.border_1())
+            .map(|this| match style {
+                ButtonStyle::OutlinedCustom(color) => this.border_1().border_color(color),
+                _ => this,
+            })
             .when_some(self.rounding, |this, rounding| {
                 this.when(rounding.top_left, |this| this.rounded_tl(corner_radius))
                     .when(rounding.top_right, |this| this.rounded_tr(corner_radius))
@@ -938,10 +748,9 @@ impl RenderOnce for ButtonLike {
                     (None, None, None) => this.px(DynamicSpacing::Base08.rems(cx)),
                 }
             })
-            .border_color(style.enabled(self.layer, cx).border_color)
             .bg(background)
-            // A theme may fill its buttons in the colour of a surface, which glass clears.
-            .when(style == ButtonStyle::Filled, |this| this.keep_glass_fill())
+            // A theme may have a surface in the colour of a button, which glass clears.
+            .when(style.has_rest_fill(), |this| this.keep_glass_fill())
             .when(self.disabled, |this| {
                 if self.cursor_style == CursorStyle::PointingHand {
                     this.cursor_not_allowed()
@@ -950,60 +759,15 @@ impl RenderOnce for ButtonLike {
                 }
             })
             .when(!self.disabled, |this| {
-                let hovered_style = style.hovered(self.layer, cx);
-                let hover_background = if selected_fill_pressed {
-                    active_background
-                } else {
-                    self.hover_background
-                        .or(glass.map(|glass| glass.hover))
-                        .unwrap_or(hovered_style.background)
-                };
-                let focus_color = |refinement: StyleRefinement| refinement.bg(hover_background);
+                let focus_ring = keyboard_focus_ring(focus_ring_color(style, cx));
                 this.cursor(self.cursor_style)
-                    .hover(focus_color)
-                    .map(|this| {
-                        if has_focus_ring {
-                            this
-                        } else if is_outlined {
-                            this.focus_visible(|s| {
-                                s.border_color(cx.theme().colors().border_focused)
-                            })
-                        } else {
-                            this.focus_visible(focus_color)
-                        }
-                    })
-                    .active(|active| active.bg(active_background))
+                    .hover(|hovered| hovered.bg(hover_background))
+                    .focus_visible(|focused| focused.shadow(vec![focus_ring]))
+                    .active(|active| active.bg(pressed_background))
             })
             .when_some(
                 self.on_right_click.filter(|_| !self.disabled),
-                |this, on_right_click| {
-                    this.on_mouse_down(MouseButton::Right, |_event, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_mouse_up(
-                        MouseButton::Right,
-                        move |event, window, cx| {
-                            cx.stop_propagation();
-                            let click_event = ClickEvent::Mouse(MouseClickEvent {
-                                down: MouseDownEvent {
-                                    button: MouseButton::Right,
-                                    position: event.position,
-                                    modifiers: event.modifiers,
-                                    click_count: 1,
-                                    first_mouse: false,
-                                },
-                                up: MouseUpEvent {
-                                    button: MouseButton::Right,
-                                    position: event.position,
-                                    modifiers: event.modifiers,
-                                    click_count: 1,
-                                },
-                            });
-                            (on_right_click)(&click_event, window, cx)
-                        },
-                    )
-                },
+                with_right_click,
             )
             .when_some(
                 self.on_click.filter(|_| !self.disabled),
@@ -1032,19 +796,6 @@ impl RenderOnce for ButtonLike {
                 false => this,
             })
             .children(self.children)
-            .when(shows_focus_ring, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top(-FOCUS_RING_WIDTH)
-                        .left(-FOCUS_RING_WIDTH)
-                        .right(-FOCUS_RING_WIDTH)
-                        .bottom(-FOCUS_RING_WIDTH)
-                        .rounded(corner_radius + FOCUS_RING_WIDTH)
-                        .border(FOCUS_RING_WIDTH)
-                        .border_color(cx.theme().colors().border_focused),
-                )
-            })
     }
 }
 
@@ -1063,81 +814,35 @@ impl Component for ButtonLike {
     }
 
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
-        v_flex()
-            .gap_6()
-            .children(vec![
-                example_group(vec![
-                    single_example(
-                        "Default",
-                        ButtonLike::new("default")
-                            .child(Label::new("Default"))
-                            .into_any_element(),
-                    ),
-                    single_example(
-                        "Filled",
-                        ButtonLike::new("filled")
-                            .style(ButtonStyle::Filled)
-                            .child(Label::new("Filled"))
-                            .into_any_element(),
-                    ),
-                    single_example(
-                        "Subtle",
-                        ButtonLike::new("outline")
-                            .style(ButtonStyle::Subtle)
-                            .child(Label::new("Subtle"))
-                            .into_any_element(),
-                    ),
-                    single_example(
-                        "Tinted",
-                        ButtonLike::new("tinted_accent_style")
-                            .style(ButtonStyle::Tinted(TintColor::Accent))
-                            .child(Label::new("Accent"))
-                            .into_any_element(),
-                    ),
-                    single_example(
-                        "Transparent",
-                        ButtonLike::new("transparent")
-                            .style(ButtonStyle::Transparent)
-                            .child(Label::new("Transparent"))
-                            .into_any_element(),
-                    ),
-                ]),
-                example_group_with_title(
-                    "Button Group Constructors",
-                    vec![
-                        single_example(
-                            "Left Rounded",
-                            ButtonLike::new_rounded_left("left_rounded")
-                                .child(Label::new("Left Rounded"))
-                                .style(ButtonStyle::Filled)
-                                .into_any_element(),
+        let file = |id: &'static str| {
+            ButtonLike::new(id)
+                .size(ButtonSize::Medium)
+                .tab_index(0isize)
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .child(Icon::new(IconName::File).color(Color::Muted))
+                        .child(Label::new("button.tsx"))
+                        .child(
+                            Label::new("ui/src")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
                         ),
-                        single_example(
-                            "Right Rounded",
-                            ButtonLike::new_rounded_right("right_rounded")
-                                .child(Label::new("Right Rounded"))
-                                .style(ButtonStyle::Filled)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Button Group",
-                            h_flex()
-                                .gap_px()
-                                .child(
-                                    ButtonLike::new_rounded_left("bg_left")
-                                        .child(Label::new("Left"))
-                                        .style(ButtonStyle::Filled),
-                                )
-                                .child(
-                                    ButtonLike::new_rounded_right("bg_right")
-                                        .child(Label::new("Right"))
-                                        .style(ButtonStyle::Filled),
-                                )
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-            ])
-            .into_any_element()
+                )
+        };
+        example_group_with_title(
+            "Content of its own",
+            vec![
+                single_example("Rest", file("rest").into_any_element()),
+                single_example("Mouse over it", file("hovered").into_any_element())
+                    .state(ExampleState::Hovered),
+                single_example("Pressed", file("pressed").into_any_element())
+                    .state(ExampleState::Pressed),
+                single_example("Keyboard focus", file("focused").into_any_element())
+                    .state(ExampleState::Focused),
+                single_example("Open", file("open").toggle_state(true).into_any_element()),
+            ],
+        )
+        .into_any_element()
     }
 }

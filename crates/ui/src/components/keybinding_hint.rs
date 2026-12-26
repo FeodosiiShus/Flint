@@ -1,5 +1,5 @@
 use crate::KeyBinding;
-use crate::{COMPONENT_CORNER_RADII, prelude::*};
+use crate::{GLASS_RADIUS_XSMALL, prelude::*};
 use gpui::{AnyElement, App, BoxShadow, FontStyle, Hsla, IntoElement, Window};
 use theme::Appearance;
 
@@ -234,7 +234,7 @@ impl RenderOnce for KeybindingHint {
             .children(self.prefix)
             .child(
                 h_flex()
-                    .rounded(COMPONENT_CORNER_RADII.button)
+                    .rounded(GLASS_RADIUS_XSMALL)
                     .px_0p5()
                     .mr_0p5()
                     .border_1()

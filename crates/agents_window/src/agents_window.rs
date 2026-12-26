@@ -6555,7 +6555,6 @@ impl AgentsWindow {
                 )
                 .aria_label(harness.name())
                 .tab_index(1isize)
-                .focus_ring()
                 .when(missing, |this| {
                     this.tooltip(Tooltip::text(format!(
                         "{} is not installed. Install it with: {}",
@@ -6621,8 +6620,7 @@ impl AgentsWindow {
                             .label_size(LabelSize::Default)
                             .color(Color::Default)
                             .truncate(true)
-                            .tab_index(3isize)
-                            .focus_ring(),
+                            .tab_index(3isize),
                         Tooltip::text(tooltip),
                     ),
             )
@@ -6666,7 +6664,6 @@ impl AgentsWindow {
                                 .color(Color::Muted)
                                 .truncate(true)
                                 .tab_index(4isize)
-                                .focus_ring()
                                 .end_icon(
                                     Icon::new(IconName::ChevronDown)
                                         .size(IconSize::XSmall)
@@ -6712,7 +6709,6 @@ impl AgentsWindow {
                 )
                 .style(ButtonStyle::Subtle)
                 .tab_index(5isize)
-                .focus_ring()
                 .label_size(LabelSize::Small)
                 .color(Color::Placeholder)
                 .start_icon(
@@ -6795,7 +6791,6 @@ impl AgentsWindow {
                     .style(ButtonStyle::Subtle)
                     .truncate(true)
                     .tab_index(6isize)
-                    .focus_ring()
                     .label_size(LabelSize::Small)
                     .color(Color::Placeholder)
                     .start_icon(
@@ -6912,7 +6907,6 @@ impl AgentsWindow {
             )
             .disabled(starting)
             .tab_index(2isize)
-            .focus_ring()
             .aria_label(if starting { "Starting…" } else { "Start" })
             .when(starting, |this| this.tooltip(Tooltip::text("Starting…")))
             .when(!starting, |this| {
