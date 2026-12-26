@@ -23,6 +23,8 @@ The handling of Kiro in `crates/agents_window/src/thread` that makes Stop wait f
 
 The checks before a worktree with submodules is deleted, in `crates/agents_window/src/worktree.rs`, follow `src/main/git/worktrees/removal/worktree-removal-preflight.ts` and `worktree-submodule-repositories.ts` of [Orca](https://github.com/stablyai/orca), commit `0e01758944468a7d8b2db96c149f6fd787579fed`, MIT, Copyright (c) 2026 Lovecast Inc.
 
+The search of conversations in the Agents window history, in `crates/agents_window/src/history/text_search.rs`, takes from `src/main/ai-vault-search/query/session-search-engine.ts` of [Orca](https://github.com/stablyai/orca), commit `74da4904`, the idea of ranking sessions found by name apart from those found by text, with one excerpt for each. MIT, Copyright (c) 2026 Lovecast Inc.
+
 The rest of this page lists what comes from [JetBrains/intellij-community](https://github.com/JetBrains/intellij-community), licensed under Apache-2.0. JetBrains and IntelliJ names and logos are trademarks of JetBrains s.r.o.
 
 ## Code and colors

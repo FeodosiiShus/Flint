@@ -274,6 +274,11 @@ impl AgentsSidebar {
     }
 
     #[cfg(test)]
+    pub(crate) fn history_view(&self) -> Option<Entity<HistoryView>> {
+        self.history.as_ref().map(|(history, _)| history.clone())
+    }
+
+    #[cfg(test)]
     pub(crate) fn reported_problem(&self, cx: &App) -> Option<SharedString> {
         self.history
             .as_ref()
