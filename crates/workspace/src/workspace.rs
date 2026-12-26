@@ -9389,10 +9389,8 @@ pub async fn restore_multiworkspace(
         Ok(handle) => {
             restore_native_window_state(handle, active_workspace.workspace_id, cx);
             handle
-                .update(cx, |_, window, _cx| {
-                    window.activate_window();
-                })
-                .ok();
+                .update(cx, |_, window, cx| show_restored_window(window, cx))
+                .log_err();
             handle
         }
         Err(err) => {
@@ -9436,6 +9434,24 @@ pub async fn restore_multiworkspace(
 
     // The window isn't raised again: the user may have moved on to another one meanwhile.
     Ok(window_handle)
+}
+
+/// Shows a window of the last session, unless the user has opened the Agents window while its
+/// project was loading. That one stays in front, and this window waits behind it.
+fn show_restored_window(window: &mut Window, cx: &App) {
+    let front_window = cx
+        .window_stack()
+        .and_then(|window_stack| window_stack.first().copied())
+        .or_else(|| cx.active_window());
+    let agents_window = cx
+        .try_global::<AgentsWindowHandle>()
+        .map(|AgentsWindowHandle(agents_window)| *agents_window)
+        .filter(|agents_window| front_window == Some(*agents_window));
+    match agents_window {
+        // Where windows can't take places, waiting behind would never show this one.
+        Some(agents_window) if window.can_take_places() => window.wait_behind(agents_window),
+        _ => window.activate_window(),
+    }
 }
 
 /// Reopens the projects a window held next to its active one, so every project tab comes
