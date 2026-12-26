@@ -2204,6 +2204,25 @@ async fn limits_move_nothing_else_in_the_footer_when_they_arrive(cx: &mut TestAp
     }
 }
 
+#[gpui::test]
+async fn usage_without_limits_still_has_something_to_point_at(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.cost = Some(crate::thread::SessionCost {
+                amount: 0.21,
+                currency: "USD".into(),
+            });
+            cx.notify();
+        });
+    });
+    draw(cx);
+    let details = assert_bounds(cx, "footer-usage-details");
+    assert!(details.size.width > gpui::px(0.));
+}
+
 fn agent_that_keeps_working() -> Arc<FakeLauncher> {
     Arc::new(FakeLauncher::new(|message, agent| {
         let id = &message["id"];

@@ -1,0 +1,101 @@
+name: Measure main
+
+# Pull requests compare their speed with the numbers of main. Without these, every pull request that
+# follows a merge builds and measures main itself, which adds 5 to 15 minutes to its checks.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    paths:
+      - .github/workflows/measure-main.yml
+      - script/ci-measure-main
+
+permissions:
+  contents: read
+  actions: read
+
+# Every push to main is measured to the end: pull requests may already be based on it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Plan measurement
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Reading the manifests works with any version, and the runner already has this one.
+      RUSTUP_TOOLCHAIN: stable
+    outputs:
+      code: ${{ steps.plan.outputs.measured-code }}
+      needed: ${{ steps.needed.outputs.needed }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Name the measured code
+        id: plan
+        run: script/ci-plan plan --output "${RUNNER_TEMP}/plan.json" >> "$GITHUB_OUTPUT"
+
+      # A pull request that changes this workflow measures anyway, to show that it works.
+      - name: Look for its numbers
+        id: needed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CODE: ${{ steps.plan.outputs.measured-code }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          arguments=(--code "$CODE")
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            arguments+=(--force)
+          fi
+          script/ci-measure-main "${arguments[@]}"
+
+  measure:
+    name: Measure
+    needs: plan
+    if: needs.plan.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_RELEASE_FAST_DEBUG: line-tables-only
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-performance
+
+      - name: Build the scenarios
+        run: script/ci-performance build "${RUNNER_TEMP}/head"
+
+      - name: Install gungraun-runner and Valgrind
+        uses: gungraun/setup-gungraun@c4b0ee72531e780f10f46002e9fbca5d2e31558b
+
+      - name: Measure
+        id: measure
+        run: |
+          environment="$(script/ci-performance environment "${RUNNER_TEMP}/head")"
+          echo "environment=${environment}" >> "$GITHUB_OUTPUT"
+          script/ci-performance measure "${RUNNER_TEMP}/head" --numbers "${RUNNER_TEMP}/numbers"
+
+      - name: Keep the numbers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: performance-${{ needs.plan.outputs.code }}-${{ steps.measure.outputs.environment }}
+          path: ${{ runner.temp }}/numbers
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true

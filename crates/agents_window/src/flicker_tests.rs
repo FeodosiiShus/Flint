@@ -678,6 +678,53 @@ fn the_states_of_a_tool_follow_each_other_without_a_detour() {
     });
 }
 
+fn read(id: &str) -> Value {
+    json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "Read main.rs",
+        "kind": "read", "status": "completed", "locations": [{"path": "/code/app/src/main.rs"}]})
+}
+
+#[test]
+fn steps_join_their_line_and_open_without_a_detour() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        update(&window, read("first"));
+        settle(&mut window);
+        for id in ["second", "third"] {
+            let recording = record(&mut window.cx, LONG_QUIET, |_| {
+                window.launcher.agent().update("s", read(id));
+            });
+            recording.assert_direct(id);
+            assert_no_empty_rows(&recording, id);
+        }
+        for input in ["the line opens", "the line closes"] {
+            let recording = record(&mut window.cx, LONG_QUIET, |cx| click(cx, "thread-steps-1"));
+            recording.assert_direct(input);
+        }
+    });
+}
+
+#[test]
+fn the_strip_above_the_message_field_comes_in_one_step() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        stream(&window, "Editing.");
+        settle(&mut window);
+        let recording = record(&mut window.cx, LONG_QUIET, |_| {
+            window
+                .launcher
+                .agent()
+                .update("s", edit("edit", &lines(0..4), &lines(0..6)));
+        });
+        recording.assert_direct("the first changed file");
+        let last = recording.0.last().expect("a frame");
+        assert!(
+            last.text_in("thread-strip").contains("1file"),
+            "{}",
+            last.text_in("thread-strip")
+        );
+    });
+}
+
 #[test]
 fn a_question_far_above_the_screen_goes_straight_to_its_card() {
     run(SEEDS, async |cx| {

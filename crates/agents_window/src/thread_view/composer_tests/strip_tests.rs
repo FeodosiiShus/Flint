@@ -284,11 +284,6 @@ async fn the_line_under_the_composer_shows_folder_branch_and_limits_with_details
     );
     hover(cx, "footer-quota");
     assert_bounds(cx, "SURFACE-Tooltip");
-    // The plan, the two windows, the context and the speed, each on a line of its own.
-    assert_bounds(cx, "usage-details");
-    for row in 1..5 {
-        assert_bounds(cx, &format!("usage-details-row-{row}"));
-    }
 }
 
 #[gpui::test]

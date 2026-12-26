@@ -25,7 +25,7 @@ use theme::ActiveTheme as _;
 use ui::{
     ButtonLike, CircularProgress, ContextMenu, ContextMenuEntry, GLASS_RADIUS_MEDIUM,
     GatedSurface as _, LoadingGate, PopoverMenu, PopoverMenuHandle, ReadyGate, SurfaceMotion,
-    SurfacePresence, Tooltip, prelude::*, tooltip_container,
+    SurfacePresence, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 use zed_actions::editor::{MoveDown, MoveUp};
@@ -37,7 +37,7 @@ use super::{
         image_marker, images_still_marked, next_image_number, pick_files, without_markers,
     },
     child_session_view::SubagentClocks,
-    elicitation_card::{ElicitationCard, request_header, request_inset},
+    elicitation_card::{ElicitationCard, request_inset},
     format::{
         format_cost, format_credits, format_duration, format_tokens, live_rate_label,
         turn_rate_label,
@@ -46,12 +46,15 @@ use super::{
     model_picker::{ModelPickerDelegate, model_button_label},
     named,
     omp_panel::{OmpTab, add_omp_menu_entries},
-    permission_prompts::{PermissionPrompts, is_in_transcript},
+    permission_prompts::{
+        PermissionPrompts, command_box, is_in_transcript, question_header, question_title,
+    },
     prompt_history::{Recall, RecalledPrompt},
     pulse::Pulses,
     session_controls::{SessionPickerDelegate, history_entry_label},
     suggestions::{EarlyKey, SuggestionKind, Suggestions},
     timeline::EntryKey,
+    tool_body::ToolSection,
     tool_body::{ToolCache, ToolLook, render_sections},
 };
 use crate::{
@@ -71,7 +74,6 @@ use crate::{
     usage::{self, UsageMonitor, UsageReport, UsageState},
 };
 
-const RESET_SEPARATOR: &str = " · ";
 const TRANSCRIPT_FADE_HEIGHT: Pixels = px(24.);
 const TRANSCRIPT_FADE_STEPS: usize = 12;
 
@@ -305,7 +307,7 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let placeholder = placeholder(thread.read(cx).harness);
+        let placeholder = SHORT_PLACEHOLDER;
         let composer = cx.new(|cx| {
             let mut editor = Editor::auto_height(1, 10, window, cx);
             editor.set_placeholder_text(placeholder, window, cx);
@@ -446,9 +448,7 @@ impl ComposerArea {
         };
         let full = {
             let thread = self.thread.read(cx);
-            thread
-                .message_placeholder()
-                .unwrap_or_else(|| placeholder(thread.harness))
+            thread.message_placeholder().unwrap_or(SHORT_PLACEHOLDER)
         };
         let room = column - design::COLUMN_INSET * 2.;
         let is_cut = text_width(
@@ -824,33 +824,25 @@ impl ComposerArea {
                     )
                     .into_any_element()
                 });
-                let title = div()
-                    .w_full()
-                    .min_w_0()
-                    .child(Label::new(permission.title.clone()).weight(gpui::FontWeight::MEDIUM));
-                composer_card(cx)
+                let (details, shows_call) = self
+                    .render_permission_details(index, permission, window, cx)
+                    .map_or((None, false), |(details, shows_call)| {
+                        (Some(details), shows_call)
+                    });
+                // The title is often the command, and the output beside it need not repeat it.
+                let title = (!shows_call).then(|| {
+                    command_box(permission.title.clone().into(), cx)
+                        .debug_selector(move || format!("permission-title-{index}"))
+                });
+                design::question_card(cx)
                     .debug_selector(move || format!("permission-card-{index}"))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(cx.theme().status().warning_border)
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .p_3()
-                            .gap_3()
-                            .child(request_header(
-                                IconName::Warning,
-                                Color::Warning,
-                                title,
-                                PermissionPrompts::asked_by(thread, permission),
-                                show,
-                                cx,
-                            ))
-                            .children(
-                                self.render_permission_details(index, permission, window, cx),
-                            ),
-                    )
+                    .flex()
+                    .flex_col()
+                    .p_3()
+                    .gap_3()
+                    .child(question_header(question_title(thread, permission), show))
+                    .children(title)
+                    .children(details)
                     .child(PermissionPrompts::render_answers(
                         &self.permission_prompts,
                         index,
@@ -864,14 +856,14 @@ impl ComposerArea {
 
     /// What a permission is asked for, as the terminal's prompt shows it: the
     /// plan Claude Code's ExitPlanMode wants approved, the edit or the
-    /// command.
+    /// command. The flag says that the command or the change itself is among it.
     fn render_permission_details(
         &self,
         index: usize,
         permission: &PendingPermission,
         window: &Window,
         cx: &App,
-    ) -> Option<AnyElement> {
+    ) -> Option<(AnyElement, bool)> {
         let thread = self.thread.read(cx);
         let sections = thread
             .permission_tool(permission)
@@ -886,8 +878,14 @@ impl ComposerArea {
                     .sections
             })
             .filter(|sections| !sections.is_empty())?;
+        let shows_call = sections.iter().any(|section| {
+            matches!(
+                section,
+                ToolSection::Command { .. } | ToolSection::Diff { .. }
+            )
+        });
         let scroll = self.permission_prompts.read(cx).details_scroll(permission);
-        Some(
+        Some((
             request_inset(("permission-details", index), &scroll, cx)
                 .debug_selector(move || format!("permission-details-{index}"))
                 .children(
@@ -895,6 +893,7 @@ impl ComposerArea {
                         &format!("permission-{}", permission.request_id),
                         &sections,
                         &thread.directory,
+                        None,
                         window,
                         cx,
                     )
@@ -902,7 +901,8 @@ impl ComposerArea {
                     .map(|section| div().flex_none().w_full().min_w_0().child(section)),
                 )
                 .into_any_element(),
-        )
+            shows_call,
+        ))
     }
 
     /// Keeps one card per form the agent waits on, so what the user has
@@ -1002,7 +1002,15 @@ impl ComposerArea {
             right.push(self.render_model_picker(model, has_effort));
         }
         for effort in efforts {
-            right.push(self.render_option_menu(effort, true));
+            let menu = self.render_option_menu(effort, true);
+            // The two buttons read as one label, "Opus 5.6 Max".
+            right.push(
+                div()
+                    .min_w_0()
+                    .ml(design::EFFORT_PULL)
+                    .child(menu)
+                    .into_any_element(),
+            );
         }
         (left, right)
     }
@@ -1528,7 +1536,7 @@ impl ComposerArea {
                 let label: SharedString = usage::quota_label(window).into();
                 let percent = usage::quota_percent(window);
                 let value: SharedString = match usage::quota_reset(window, now) {
-                    Some(reset) => format!("{percent}{RESET_SEPARATOR}resets in {reset}").into(),
+                    Some(reset) => format!("{percent} · resets in {reset}").into(),
                     None => percent.into(),
                 };
                 rows.push((label, value));
@@ -1827,8 +1835,21 @@ impl ComposerArea {
                 is_kept
             });
         }
-        let (right, left): (Vec<_>, Vec<_>) = parts.into_iter().partition(|part| part.is_trailing);
+        let (mut right, left): (Vec<_>, Vec<_>) =
+            parts.into_iter().partition(|part| part.is_trailing);
         let details = self.usage_details(cx);
+        // The details need something to point at, also without limits or room for them.
+        if right.is_empty() && !details.is_empty() {
+            right.push(FooterPart {
+                rank: FooterRank::Quota,
+                selector: "footer-usage-details",
+                icon: None,
+                text: "Usage".into(),
+                color: Color::Placeholder,
+                is_trailing: true,
+                tooltip: None,
+            });
+        }
         let tooltip_rows = details.clone();
         let right = h_flex()
             .id("session-footer-right")
@@ -2227,14 +2248,6 @@ fn option_menu(
     }))
 }
 
-fn placeholder(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Omp => "Send follow-up…  / for commands, @ for files, ^ for models",
-        Harness::Codex => "Send follow-up…  / for commands, $ for skills, @ for files",
-        Harness::ClaudeCode | Harness::KiroCli => "Send follow-up…  / for commands, @ for files",
-    }
-}
-
 pub(super) fn context_ring_track(cx: &App) -> Hsla {
     cx.theme().colors().border
 }
@@ -2318,49 +2331,58 @@ fn footer_parts_row(parts: Vec<FooterPart>, with_separators: bool) -> Div {
         .children(elements)
 }
 
-/// The details of the limits. A tooltip of its own, as the text of an ordinary one
-/// is too narrow for the reset times.
+/// The card has room to spell out the short names of the line under the message field.
+fn limit_name(label: &SharedString) -> SharedString {
+    match label.as_ref() {
+        "5h" => "5 hours".into(),
+        "7d" => "7 days".into(),
+        _ => label.clone(),
+    }
+}
+
+/// The card of the limits. A plain tooltip stops at the width of a sentence, which cuts it off.
 struct UsageCard {
     rows: Vec<(SharedString, SharedString)>,
 }
 
 impl Render for UsageCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        tooltip_container(cx, |card, _| card.child(usage_details_table(&self.rows)))
+        ui::tooltip_container(cx, |container, _| {
+            container.child(usage_details_table(&self.rows))
+        })
     }
 }
 
 fn usage_details_table(rows: &[(SharedString, SharedString)]) -> AnyElement {
-    let text = |content: SharedString, color: Color| {
-        Label::new(content).size(LabelSize::Small).color(color)
-    };
     v_flex()
-        .debug_selector(|| "usage-details".into())
-        .w(px(300.))
-        .gap(px(4.))
-        .children(rows.iter().enumerate().map(|(index, (label, value))| {
+        .w(px(306.))
+        .gap(px(2.))
+        .children(rows.iter().map(|(label, value)| {
             if value.is_empty() {
-                return text(label.clone(), Color::Default).into_any_element();
+                Label::new(label.clone())
+                    .color(Color::Default)
+                    .into_any_element()
+            } else {
+                // A limit reads "3% · resets in 2h": the reset stands alone at the right.
+                let (amount, reset) = match value.split_once(" · ") {
+                    Some((amount, reset)) => (SharedString::from(amount.to_string()), Some(reset)),
+                    None => (value.clone(), None),
+                };
+                h_flex()
+                    .w_full()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .w(px(92.))
+                            .flex_none()
+                            .child(Label::new(limit_name(label)).color(Color::Muted)),
+                    )
+                    .child(div().flex_1().min_w_0().child(Label::new(amount)))
+                    .children(
+                        reset.map(|reset| Label::new(reset.to_string()).color(Color::Placeholder)),
+                    )
+                    .into_any_element()
             }
-            // The footer has room for the short names only.
-            let name = match label.as_ref() {
-                "5h" => "5 hours".into(),
-                "7d" => "7 days".into(),
-                "mo" => "Month".into(),
-                _ => label.clone(),
-            };
-            let (value, reset) = match value.split_once(RESET_SEPARATOR) {
-                Some((value, reset)) => (value.to_string().into(), Some(reset.to_string())),
-                None => (value.clone(), None),
-            };
-            h_flex()
-                .debug_selector(move || format!("usage-details-row-{index}"))
-                .w_full()
-                .gap(px(10.))
-                .child(div().w(px(92.)).flex_none().child(text(name, Color::Muted)))
-                .child(div().flex_1().min_w_0().child(text(value, Color::Default)))
-                .children(reset.map(|reset| text(reset.into(), Color::Placeholder)))
-                .into_any_element()
         }))
         .into_any_element()
 }
