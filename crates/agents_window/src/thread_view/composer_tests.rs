@@ -1296,7 +1296,25 @@ pub(crate) fn open_composer_menu(cx: &mut VisualTestContext) {
 
 pub(crate) fn press_composer_menu(cx: &mut VisualTestContext, label: &str) {
     open_composer_menu(cx);
-    click_at(cx, &format!("MENU_ITEM-{label}"));
+    let entry = format!("MENU_ITEM-{label}");
+    draw(cx);
+    if !has_bounds(cx, &entry) {
+        open_more_commands(cx);
+    }
+    click_at(cx, &entry);
+}
+
+pub(super) fn open_more_commands(cx: &mut VisualTestContext) {
+    draw(cx);
+    let trigger = if has_bounds(cx, "MENU_ITEM-More omp commands") {
+        "MENU_ITEM-More omp commands"
+    } else {
+        "MENU_ITEM-More Kiro commands"
+    };
+    click_at(cx, trigger);
+    // The submenu is placed by the frame after the one that opens it.
+    draw(cx);
+    draw(cx);
 }
 
 fn scroll_wheel(

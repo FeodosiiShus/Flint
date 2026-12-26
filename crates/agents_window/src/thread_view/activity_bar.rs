@@ -8,6 +8,7 @@ use agent_client_protocol_schema::v1::PlanEntryStatus;
 use editor::{Editor, EditorEvent};
 use gpui::{AnyElement, App, Context, Entity, Focusable as _, SharedString, Stateful, Window};
 use theme::ActiveTheme as _;
+use util::ResultExt as _;
 use ui::{ContextMenu, GLASS_RADIUS_SMALL, Tooltip, prelude::*, right_click_menu};
 use workspace::AppState;
 
@@ -59,7 +60,7 @@ struct QueuedRow {
     text: SharedString,
     pictures: usize,
     /// When the agent gets it.
-    note: &'static str,
+    label: &'static str,
     /// Set while the message is still here to be changed.
     id: Option<QueuedMessageId>,
     is_edited: bool,
@@ -692,22 +693,23 @@ impl ComposerArea {
             .map(|(_, text)| QueuedRow {
                 text: shown_text(text, 0),
                 pictures: 0,
-                note: "Joins this turn",
+                label: "Joins this turn",
                 id: None,
                 is_edited: false,
             });
         let queue = thread.queue();
-        let note = if queue.is_paused() {
-            "Waits for you"
-        } else {
-            "Sent when this turn ends"
-        };
-        let waiting = queue.iter().map(|queued| {
+        let is_paused = queue.is_paused();
+        let waiting = queue.iter().enumerate().map(move |(index, queued)| {
+            let label = match index {
+                _ if is_paused => "Waits for you",
+                0 => "Next",
+                _ => "Then",
+            };
             let pictures = queued.message.images.len();
             QueuedRow {
                 text: shown_text(&queued.message.text, pictures),
                 pictures,
-                note,
+                label,
                 id: Some(queued.id),
                 is_edited: queue.edited() == Some(queued.id),
             }
@@ -729,7 +731,9 @@ impl ComposerArea {
                 .border_color(cx.theme().colors().border_variant)
                 .child(
                     self.section_rows(ActivitySection::Queue, "thread-queue-messages")
-                        .pt(px(6.))
+                        .px_0()
+                        .pb_0()
+                        .gap_0()
                         .children(queued.iter().enumerate().map(|(index, row)| {
                             match (row.is_edited, &self.queued_edit) {
                                 (true, Some((editor, _))) => {
@@ -907,7 +911,9 @@ fn render_queued_edit(
         .flex_none()
         .w_full()
         .min_w_0()
-        .px_1()
+        .pl(px(15.))
+        .pr(px(8.))
+        .py(px(6.))
         .gap_2()
         .on_action(cx.listener(|this, _: &SendMessage, window, cx| {
             this.save_queued_edit(window, cx);
@@ -995,15 +1001,6 @@ fn render_queued_row(
                 ))
             })
             .child(named(
-                format!("thread-queue-send-{index}"),
-                IconButton::new(("queued-send", index), IconName::Send)
-                    .icon_size(IconSize::Small)
-                    .icon_color(Color::Muted)
-                    .aria_label("Send Now")
-                    .tooltip(Tooltip::text("Send Now"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.send_queued_now(id, cx))),
-            ))
-            .child(named(
                 format!("thread-queue-change-{index}"),
                 IconButton::new(("queued-change", index), IconName::Pencil)
                     .icon_size(IconSize::Small)
@@ -1016,7 +1013,7 @@ fn render_queued_row(
             ))
             .child(named(
                 format!("thread-queue-remove-{index}"),
-                IconButton::new(("queued-remove", index), IconName::Trash)
+                IconButton::new(("queued-remove", index), IconName::Close)
                     .icon_size(IconSize::Small)
                     .icon_color(Color::Muted)
                     .aria_label("Remove")
@@ -1024,21 +1021,24 @@ fn render_queued_row(
                     .on_click(cx.listener(move |this, _, _, cx| this.remove_queued(id, cx))),
             ))
     });
-    h_flex()
+    let element = h_flex()
         .debug_selector(move || format!("thread-queue-item-{index}"))
         .flex_none()
         .w_full()
         .min_w_0()
-        .px_1()
-        .gap_2()
+        .h(px(36.))
+        .pl(px(15.))
+        .pr(px(8.))
+        .gap(px(6.))
         .child(
-            Icon::new(IconName::Circle)
+            Icon::new(IconName::QueueMessage)
                 .size(IconSize::Small)
-                .color(if index == 0 {
-                    Color::Accent
-                } else {
-                    Color::Muted
-                }),
+                .color(Color::Muted),
+        )
+        .child(
+            Label::new(row.label)
+                .size(LabelSize::Small)
+                .color(Color::Muted),
         )
         .child(
             div()
@@ -1060,13 +1060,33 @@ fn render_queued_row(
                     .truncate(),
                 ),
         )
-        .child(
-            div().min_w_0().child(
-                Label::new(row.note)
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder)
-                    .truncate(),
-            ),
-        )
-        .children(buttons)
+        .children(buttons);
+    let Some(id) = row.id else {
+        return element.into_any_element();
+    };
+    let view = cx.weak_entity();
+    right_click_menu(("thread-queue-row-menu", id.0))
+        .trigger(move |_, _, _| element)
+        .menu(move |window, cx| {
+            let view = view.clone();
+            ContextMenu::build(window, cx, move |menu, _, _| {
+                let send = view.clone();
+                let edit = view.clone();
+                let remove = view;
+                menu.entry("Send Now", None, move |_, cx| {
+                    send.update(cx, |this, cx| this.send_queued_now(id, cx))
+                        .log_err();
+                })
+                .entry("Edit", None, move |window, cx| {
+                    edit.update(cx, |this, cx| this.edit_queued(id, window, cx))
+                        .log_err();
+                })
+                .entry("Remove", None, move |_, cx| {
+                    remove
+                        .update(cx, |this, cx| this.remove_queued(id, cx))
+                        .log_err();
+                })
+            })
+        })
+        .into_any_element()
 }

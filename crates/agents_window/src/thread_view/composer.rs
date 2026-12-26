@@ -22,6 +22,7 @@ use gpui::{
 };
 use picker::Picker;
 use theme::ActiveTheme as _;
+use util::ResultExt as _;
 use ui::{
     ButtonLike, CircularProgress, ContextMenu, ContextMenuEntry, GLASS_RADIUS_MEDIUM,
     GatedSurface as _, LoadingGate, PopoverMenu, PopoverMenuHandle, ReadyGate, SurfaceMotion,
@@ -70,6 +71,7 @@ use crate::{
     usage::{self, UsageMonitor, UsageReport, UsageState},
 };
 
+const RESET_SEPARATOR: &str = " · ";
 const TRANSCRIPT_FADE_HEIGHT: Pixels = px(24.);
 const TRANSCRIPT_FADE_STEPS: usize = 12;
 
@@ -1347,19 +1349,27 @@ impl ComposerArea {
                     cx,
                     move |mut menu, _window, cx| {
                         let attach_view = weak_view.clone();
-                        menu = menu.entry("Attach files…", None, move |window, cx| {
-                            attach_view
-                                .update(cx, |_, cx| {
-                                    pick_files(
-                                        window,
-                                        cx,
-                                        |this: &mut ComposerArea, paths, window, cx| {
-                                            this.attach(Incoming::Files(paths), window, cx);
-                                        },
-                                    );
-                                })
-                                .ok();
-                        });
+                        menu = menu.item(
+                            ContextMenuEntry::new("Attach files…")
+                                .icon(IconName::Image)
+                                .handler(move |window, cx| {
+                                    attach_view
+                                        .update(cx, |_, cx| {
+                                            pick_files(
+                                                window,
+                                                cx,
+                                                |this: &mut ComposerArea, paths, window, cx| {
+                                                    this.attach(
+                                                        Incoming::Files(paths),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            );
+                                        })
+                                        .log_err();
+                                }),
+                        );
                         let history = weak_thread
                             .read_with(cx, |thread, _| history_entry_label(thread))
                             .ok()
@@ -1369,8 +1379,17 @@ impl ComposerArea {
                                 .read_with(cx, |thread, _| thread.status.is_running())
                                 .unwrap_or(true);
                             let show = history_menu.clone();
+                            let can_resume = weak_thread
+                                .read_with(cx, |thread, _| thread.can_resume())
+                                .unwrap_or(false);
+                            let icon = if can_resume {
+                                IconName::Clock
+                            } else {
+                                IconName::Plus
+                            };
+                            let entry = ContextMenuEntry::new(label).icon(icon);
                             menu =
-                                menu.item(ContextMenuEntry::new(label).disabled(running).handler(
+                                menu.item(entry.disabled(running).handler(
                                     move |window, cx| {
                                         let show = show.clone();
                                         // Opened after this menu has given the focus back, so
@@ -1516,7 +1535,9 @@ impl ComposerArea {
                 let label: SharedString = usage::quota_label(window).into();
                 let percent = usage::quota_percent(window);
                 let value: SharedString = match usage::quota_reset(window, now) {
-                    Some(reset) => format!("{percent} · resets in {reset}").into(),
+                    Some(reset) => {
+                        format!("{percent}{RESET_SEPARATOR}resets in {reset}").into()
+                    }
                     None => percent.into(),
                 };
                 rows.push((label, value));
@@ -2306,34 +2327,36 @@ fn footer_parts_row(parts: Vec<FooterPart>, with_separators: bool) -> Div {
 }
 
 fn usage_details_table(rows: &[(SharedString, SharedString)]) -> AnyElement {
+    let text = |content: SharedString, color: Color| {
+        Label::new(content).size(LabelSize::Small).color(color)
+    };
     v_flex()
-        .w(px(330.))
-        .gap(px(2.))
-        .children(rows.iter().map(|(label, value)| {
+        .debug_selector(|| "usage-details".into())
+        .w(px(300.))
+        .gap(px(4.))
+        .children(rows.iter().enumerate().map(|(index, (label, value))| {
             if value.is_empty() {
-                Label::new(label.clone())
-                    .color(Color::Default)
-                    .into_any_element()
-            } else {
-                h_flex()
-                    .w_full()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .w(px(92.))
-                            .flex_none()
-                            .child(Label::new(label.clone()).color(Color::Muted)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .justify_end()
-                            .child(Label::new(value.clone()).color(Color::Placeholder)),
-                    )
-                    .into_any_element()
+                return text(label.clone(), Color::Default).into_any_element();
             }
+            // The footer has room for the short names only.
+            let name = match label.as_ref() {
+                "5h" => "5 hours".into(),
+                "7d" => "7 days".into(),
+                "mo" => "Month".into(),
+                _ => label.clone(),
+            };
+            let (value, reset) = match value.split_once(RESET_SEPARATOR) {
+                Some((value, reset)) => (value.to_string().into(), Some(reset.to_string())),
+                None => (value.clone(), None),
+            };
+            h_flex()
+                .debug_selector(move || format!("usage-details-row-{index}"))
+                .w_full()
+                .gap(px(10.))
+                .child(div().w(px(92.)).flex_none().child(text(name, Color::Muted)))
+                .child(div().flex_1().min_w_0().child(text(value, Color::Default)))
+                .children(reset.map(|reset| text(reset.into(), Color::Placeholder)))
+                .into_any_element()
         }))
         .into_any_element()
 }

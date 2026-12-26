@@ -23,16 +23,24 @@ use crate::{
 const REWIND_PREVIEW_CHARS: usize = 120;
 
 pub(super) fn add_kiro_menu_entries(
-    mut menu: ContextMenu,
+    menu: ContextMenu,
     view: &WeakEntity<ComposerArea>,
 ) -> ContextMenu {
-    for tab in KiroTab::ALL {
-        let view = view.clone();
-        menu = menu.entry(tab.label(), None, move |_, cx| {
-            view.update(cx, |this, cx| this.open_kiro_tab(tab, cx)).ok();
-        });
-    }
-    menu
+    let view = view.clone();
+    menu.submenu_with_icon(
+        "More Kiro commands",
+        IconName::Ellipsis,
+        move |mut menu, _, _| {
+            for tab in KiroTab::ALL {
+                let view = view.clone();
+                menu = menu.entry(tab.label(), None, move |_, cx| {
+                    view.update(cx, |this, cx| this.open_kiro_tab(tab, cx))
+                        .log_err();
+                });
+            }
+            menu
+        },
+    )
 }
 
 impl ComposerArea {
