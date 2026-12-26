@@ -3224,7 +3224,15 @@ async fn sessions_that_arrive_after_the_history_opens_are_drawn(cx: &mut TestApp
     });
     let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     open_composer_menu(cx);
-    open_popover(cx, "MENU_ITEM-Past conversations");
+    // By keyboard: a pointer left on the menu would pick the row that opens under it.
+    cx.simulate_keystrokes("up enter");
+    for _ in 0..2 {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
     draw(cx);
     assert_bounds(cx, "session-row-0");
     assert_bounds(cx, "session-row-1");
