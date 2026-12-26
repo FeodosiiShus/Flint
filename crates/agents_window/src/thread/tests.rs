@@ -2336,8 +2336,14 @@ proptest::proptest! {
 
 #[test]
 fn an_excerpt_does_not_keep_context_that_a_later_edit_removed() {
-    check_excerpts(vec![(53, 1, 2), (58, 3, 0), (0, 1, 0), (53, 2, 0)])
-        .expect("the excerpts add up");
+    for changes in [
+        vec![(53, 1, 2), (58, 3, 0), (0, 1, 0), (53, 2, 0)],
+        vec![(5, 0, 1), (0, 2, 0), (0, 1, 0)],
+        vec![(5, 0, 1), (0, 2, 0), (2, 3, 0)],
+        vec![(53, 1, 0), (56, 3, 0), (54, 0, 1), (52, 2, 0)],
+    ] {
+        check_excerpts(changes).expect("the excerpts add up");
+    }
 }
 
 #[test]

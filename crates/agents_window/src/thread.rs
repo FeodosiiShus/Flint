@@ -5589,13 +5589,7 @@ fn combine_excerpt(
             new_text: earlier.new_text.replacen(old_text, &edit.new_text, 1),
         };
         *holder = CombinedExcerpt::new(holder.edit, Arc::new(file), true);
-        for (index, other) in excerpts.iter_mut().enumerate() {
-            if index != held
-                && let Some(file) = without_changed_context(other.text(as_shown), edit)
-            {
-                *other = CombinedExcerpt::new(other.edit, Arc::new(file), true);
-            }
-        }
+        drop_changed_context(excerpts, edit, as_shown, Some(held));
         return true;
     }
     let mut touched = excerpts
@@ -5617,8 +5611,25 @@ fn combine_excerpt(
         index += 1;
         !is_touched
     });
+    drop_changed_context(excerpts, edit, as_shown, None);
     excerpts.push(CombinedExcerpt::new(added.edit, Arc::new(file), true));
     true
+}
+
+/// Takes the lines that `edit` changes out of the context of the excerpts it was not combined with.
+fn drop_changed_context(
+    excerpts: &mut [CombinedExcerpt],
+    edit: &FileDiff,
+    as_shown: bool,
+    combined: Option<usize>,
+) {
+    for (index, excerpt) in excerpts.iter_mut().enumerate() {
+        if combined != Some(index)
+            && let Some(file) = without_changed_context(excerpt.text(as_shown), edit)
+        {
+            *excerpt = CombinedExcerpt::new(excerpt.edit, Arc::new(file), true);
+        }
+    }
 }
 
 /// `earlier` without the context lines that `edit` removed or rewrote. Excerpts that share only
@@ -5637,33 +5648,26 @@ fn without_changed_context(earlier: &FileDiff, edit: &FileDiff) -> Option<FileDi
         .min(before.len().min(after.len()) - start);
     let end = before.len() - kept_at_end;
 
-    let written = earlier.new_text.split('\n').collect::<Vec<_>>();
-    let replaced = earlier.old_text.as_deref()?.split('\n').collect::<Vec<_>>();
+    let mut written = earlier.new_text.split('\n').collect::<Vec<_>>();
+    let mut replaced = earlier.old_text.as_deref()?.split('\n').collect::<Vec<_>>();
     let first = edited.get(..place)?.matches('\n').count();
-    let past = first + written.len();
-    if start >= end || end <= first || start >= past {
-        return None;
-    }
-    let (written, replaced) = if start <= first {
-        let cut = end - first;
-        let context = written.iter().zip(&replaced).take_while(same).count();
-        if cut > context {
-            return None;
-        }
-        (written.get(cut..)?, replaced.get(cut..)?)
-    } else if end >= past {
-        let cut = past - start;
-        let context = written.iter().rev().zip(replaced.iter().rev());
-        if cut > context.take_while(same).count() {
-            return None;
-        }
-        (
-            written.get(..written.len() - cut)?,
-            replaced.get(..replaced.len().checked_sub(cut)?)?,
-        )
+    // The lines of `earlier` that the edit changes, none of them if it only inserts between two.
+    let from = start.saturating_sub(first).min(written.len());
+    let to = end.saturating_sub(first).min(written.len());
+    let leading = written.iter().zip(&replaced).take_while(same).count();
+    let trailing = written.iter().rev().zip(replaced.iter().rev());
+    let trailing = trailing.take_while(same).count();
+    // Everything from there to the edge goes, so that what is left stays in one piece.
+    if to <= leading && to > 0 {
+        written.drain(..to);
+        replaced.drain(..to);
+    } else if from >= written.len() - trailing && from < written.len() {
+        let cut = written.len() - from;
+        written.truncate(from);
+        replaced.truncate(replaced.len().checked_sub(cut)?);
     } else {
         return None;
-    };
+    }
     Some(FileDiff {
         path: earlier.path.clone(),
         old_text: Some(replaced.join("\n")),
