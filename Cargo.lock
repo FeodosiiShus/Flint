@@ -12652,7 +12652,11 @@ name = "ui_input"
 version = "0.1.0"
 dependencies = [
  "component",
+ "editor",
  "gpui",
+ "settings",
+ "theme",
+ "theme_settings",
  "ui",
 ]
 

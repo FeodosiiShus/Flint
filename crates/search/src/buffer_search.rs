@@ -7,8 +7,8 @@ use crate::{
     buffer_search::registrar::WithResultsOrExternalQuery,
     search_bar::{
         ActionButtonState, HistoryNavigationDirection, alignment_element,
-        filter_search_results_input, input_base_styles, render_action_button, render_text_input,
-        should_navigate_history,
+        filter_search_results_input, input_base_styles, input_error_line, render_action_button,
+        render_text_input, should_navigate_history,
     },
 };
 use any_vec::AnyVec;
@@ -34,7 +34,10 @@ use settings::{SeedQuerySetting, Settings};
 use std::{any::TypeId, sync::Arc};
 use zed_actions::{outline::ToggleOutline, workspace::CopyPath, workspace::CopyRelativePath};
 
-use ui::{BASE_REM_SIZE_IN_PX, IconButtonShape, Tooltip, prelude::*, utils::SearchInputWidth};
+use ui::{
+    BASE_REM_SIZE_IN_PX, IconButtonShape, SurfaceMotion, SurfacePresence, Tooltip, prelude::*,
+    utils::SearchInputWidth,
+};
 use util::{ResultExt, paths::PathMatcher};
 use workspace::{
     ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, Workspace,
@@ -91,6 +94,8 @@ pub struct BufferSearchBar {
     search_history: SearchHistory,
     search_history_cursor: SearchHistoryCursor,
     replace_enabled: bool,
+    entrance: SurfacePresence,
+    replace_entrance: SurfacePresence,
     selection_search_enabled: Option<FilteredSearchRange>,
     scroll_handle: ScrollHandle,
     regex_language: Option<Arc<Language>>,
@@ -381,6 +386,7 @@ impl Render for BufferSearchBar {
             .child(query_column)
             .child(mode_column);
 
+        self.replace_entrance.follow(should_show_replace_input);
         let replace_line = should_show_replace_input.then(|| {
             let replace_column = input_base_styles(replacement_border).child(
                 div()
@@ -418,19 +424,26 @@ impl Render for BufferSearchBar {
                 .child(replace_actions)
         });
 
+        let replace_line = replace_line.map(|row| {
+            self.replace_entrance.present(
+                "buffer-search-replace",
+                SurfaceMotion::SEARCH_ROW,
+                true,
+                row,
+                cx,
+            )
+        });
+
         let mut key_context = KeyContext::new_with_defaults();
         key_context.add("BufferSearchBar");
         if in_replace {
             key_context.add("in_replace");
         }
 
-        let query_error_line = self.query_error.as_ref().map(|error| {
-            Label::new(error)
-                .size(LabelSize::Small)
-                .color(Color::Error)
-                .mt_neg_1()
-                .ml_2()
-        });
+        let query_error_line = self
+            .query_error
+            .as_ref()
+            .map(|error| input_error_line(("buffer-search-error", cx.entity_id()), error, cx));
 
         let search_line =
             h_flex()
@@ -457,7 +470,7 @@ impl Render for BufferSearchBar {
                     )
                 });
 
-        v_flex()
+        let bar = v_flex()
             .id("buffer_search")
             .gap_2()
             .w_full()
@@ -506,8 +519,13 @@ impl Render for BufferSearchBar {
             })
             .child(search_line)
             .children(query_error_line)
-            .children(replace_line)
-            .into_any_element()
+            .children(replace_line);
+        if self.entrance.is_shown() {
+            self.entrance
+                .present("buffer-search", SurfaceMotion::SEARCH_ROW, true, bar, cx)
+        } else {
+            bar.into_any_element()
+        }
     }
 }
 
@@ -815,6 +833,8 @@ impl BufferSearchBar {
             search_history_cursor: Default::default(),
             active_search: None,
             replace_enabled: false,
+            entrance: SurfacePresence::new(),
+            replace_entrance: SurfacePresence::new(),
             selection_search_enabled: None,
             scroll_handle: ScrollHandle::new(),
             regex_language: None,
@@ -829,6 +849,8 @@ impl BufferSearchBar {
 
     pub fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         self.dismissed = true;
+        self.entrance.hide_at_once();
+        self.replace_entrance = SurfacePresence::new();
         cx.emit(Event::Dismissed);
         self.query_error = None;
         self.sync_select_search_options(cx);
@@ -946,6 +968,9 @@ impl BufferSearchBar {
         // This isn't a normal setting; it's only applicable to vim search.
         self.search_options.remove(SearchOptions::BACKWARDS);
 
+        if self.dismissed {
+            self.entrance.show();
+        }
         self.dismissed = false;
         self.sync_select_search_options(cx);
         self.adjust_query_regex_language(cx);
@@ -2113,6 +2138,8 @@ mod tests {
         let (_, search_bar, cx) = init_test(cx);
         let outline = outline_color(cx);
         draw(cx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        draw(cx);
         for _ in 0..2 {
             search_bar.update_in(cx, |search_bar, window, cx| {
                 search_bar.toggle_replace(&ToggleReplace, window, cx)
@@ -2131,6 +2158,7 @@ mod tests {
         let (editor, search_bar, cx) = init_test(cx);
         outline_color(cx);
         cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+        draw(cx);
         cx.executor().advance_clock(Duration::from_secs(1));
         draw(cx);
         ui::assert_stands_still(cx);

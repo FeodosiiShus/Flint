@@ -5,7 +5,7 @@ use gpui::{
     A11ySubtreeBuilder, AccessibleAction, ElementId, Entity, Focusable, Role,
     accesskit::{self, ActionData},
 };
-use ui::{component_corner_radii, prelude::*};
+use ui::{component_corner_radii, field_focus_ring, prelude::*};
 
 use crate::components::{
     CONTROL_HEIGHT, CONTROL_TEXT_MARGIN_BOTTOM, CONTROL_TEXT_MARGIN_LEFT,
@@ -197,6 +197,14 @@ impl RenderOnce for SettingsInputField {
             .border_1()
             .border_color(theme_colors.border)
             .bg(theme_colors.panel_background)
+            .relative()
+            .when(editor.focus_handle(cx).is_focused(window), |this| {
+                this.child(field_focus_ring(
+                    ("field-focus", editor.entity_id()),
+                    corner_radius,
+                    cx,
+                ))
+            })
             .map(|this| {
                 let focus_handle = editor.focus_handle(cx);
                 let focus_handle = if let Some(tab_index) = self.tab_index {
@@ -205,7 +213,6 @@ impl RenderOnce for SettingsInputField {
                     focus_handle
                 };
                 this.track_focus(&focus_handle)
-                    .focus(|s| s.border_color(theme_colors.border_focused))
             })
             .child(editor)
             .when_some(self.confirm, |this, confirm| {
