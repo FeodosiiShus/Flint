@@ -492,7 +492,7 @@ mod tests {
             let content = || {
                 div()
                     .child("Plain text")
-                    .child(div().id("save").role(Role::Button).child("Save"))
+                    .child(div().id("more").role(Role::Link).child("Read more"))
                     .into_any_element()
             };
             let prepaint = canvas(
@@ -532,7 +532,7 @@ mod tests {
                 .map(|node| node.label().unwrap_or_default())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(Role::Button), ["Save"]);
+        assert_eq!(names(Role::Link), ["Read more"]);
         assert_eq!(names(Role::ListItem), ["Item Plain text"]);
     }
 
