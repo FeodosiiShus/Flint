@@ -877,7 +877,7 @@ fn render_plan_item((index, item): (usize, &PlanItem)) -> impl IntoElement {
     // Only what is being done now stands out: what is done steps back, what comes next waits.
     let (icon, color) = match item.status {
         PlanEntryStatus::Completed => (IconName::TodoComplete, Color::Placeholder),
-        PlanEntryStatus::InProgress => (IconName::TodoProgress, Color::Default),
+        PlanEntryStatus::InProgress => (IconName::LoadCircle, Color::Default),
         _ => (IconName::TodoPending, Color::Muted),
     };
     h_flex()
