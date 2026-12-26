@@ -7,9 +7,10 @@
   script/ui-check type 'some text'               type into what has the focus
   script/ui-check key p --held Meta,Shift        press a shortcut of the Mac app
   script/ui-check screenshot --out after.png     save a picture
-  script/ui-check compare before.png after.png   tell how much two pictures differ and mark where
   script/ui-check stop                           end Flint and all it started
-  script/ui-check test [PYTEST ARGUMENTS]        run the tests in ui-tests
+  script/ui-check test [PYTEST ARGUMENTS]        run the tests in script/ui-tests
+
+Compare pictures with "npx --yes odiff-bin@4.5.1 before.png after.png difference.png".
 
 Every other command goes to xa11y as it is ("script/ui-check guide" explains it), with the running
 Flint as the target. Flint gets a home, settings and a project of its own, only a made-up agent,
@@ -24,7 +25,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-UI_TESTS = ROOT / "ui-tests"
+UI_TESTS = ROOT / "script" / "ui-tests"
 sys.path.insert(0, str(UI_TESTS))
 sys.dont_write_bytecode = True
 
@@ -44,12 +45,12 @@ class CheckError(Exception):
 
 
 def python():
-    """The Python that has the packages of ui-tests/requirements.txt."""
+    """The Python that has the packages of script/ui-tests/requirements.txt."""
     requirements = UI_TESTS / "requirements.txt"
     installed = PYTHON_FOLDER / "installed.txt"
     program = PYTHON_FOLDER / "bin" / "python"
     if not installed.exists() or installed.read_text() != requirements.read_text():
-        print("Installing the packages of ui-tests/requirements.txt", file=sys.stderr)
+        print("Installing the packages of script/ui-tests/requirements.txt", file=sys.stderr)
         subprocess.run([sys.executable, "-m", "venv", "--clear", str(PYTHON_FOLDER)], check=True)
         install = [str(program), "-m", "pip", "install", "--quiet", "--disable-pip-version-check"]
         subprocess.run([*install, "--require-hashes", "-r", str(requirements)], check=True)
@@ -193,14 +194,6 @@ def click(arguments):
     return xa11y(["click", *arguments])
 
 
-def compare(arguments):
-    """compare EXPECTED ACTUAL [DIFFERENCE]"""
-    if len(arguments) not in (2, 3):
-        raise CheckError(compare.__doc__)
-    difference = arguments[2] if len(arguments) == 3 else str(OUTPUT / "difference.png")
-    return subprocess.run([python(), str(UI_TESTS / "compare_pictures.py"), *arguments[:2], difference]).returncode
-
-
 def run_tests(arguments):
     """test [PYTEST ARGUMENTS]. Builds Flint first, unless --flint names a binary."""
     install_missing_packages()
@@ -209,7 +202,7 @@ def run_tests(arguments):
     return subprocess.run([python(), "-B", "-m", "pytest", *arguments], cwd=UI_TESTS).returncode
 
 
-COMMANDS = {"start": start, "stop": stop, "click": click, "compare": compare, "test": run_tests}
+COMMANDS = {"start": start, "stop": stop, "click": click, "test": run_tests}
 
 
 def main():

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 FOLDER = Path(__file__).resolve().parent
-ROOT = FOLDER.parent
+ROOT = FOLDER.parent.parent
 AGENT_SESSION = ROOT / "crates/agents_window/src/thread/fixtures/claude_session.json"
 SOFTWARE_VULKAN = "lvp_icd*.json"
 VULKAN_DRIVERS = Path("/usr/share/vulkan/icd.d")
