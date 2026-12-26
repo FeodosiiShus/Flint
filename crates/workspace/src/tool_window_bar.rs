@@ -26,6 +26,8 @@ const SERVICES_TITLE: &str = "Language Services";
 const CHANGES_TITLE: &str = "Changes";
 const SEARCH_FIELD_PLACEHOLDER: &str = "Search everywhere";
 const MORE_TOOL_WINDOWS_TOOLTIP: &str = "More tool windows";
+/// Puts the icon and the placeholder where the design has them.
+const SEARCH_FIELD_PADDING: Pixels = px(9.);
 const BUTTON_TITLE: &str = "Tool windows";
 const BUTTON_ICON_SIZE: Pixels = px(16.);
 
@@ -103,7 +105,9 @@ fn tool_window_tab(
     let tab = SideTab::new(("tool-window-tab", panel_id), name)
         .toggle_state(visible)
         .count(count)
-        .when(title == PROBLEMS_TITLE, |tab| tab.count_color(Color::Error))
+        .when(title == PROBLEMS_TITLE, |tab| {
+            tab.count_color(Color::VersionControlDeleted)
+        })
         .debug_selector(move || format!("tool_window_tab_{position_key}_{index}"))
         .on_click(move |_, window, cx| {
             if visible {
@@ -325,6 +329,8 @@ pub(crate) fn sidebar_search_field(cx: &App) -> AnyElement {
                 .aria_label(SEARCH_FIELD_PLACEHOLDER)
                 .tab_index(0)
                 .h(ui::SEARCH_FIELD_HEIGHT)
+                .px(SEARCH_FIELD_PADDING)
+                .gap_2()
                 .cursor_text()
                 .focus_visible(move |style| style.border_color(focus_color))
                 // The keyboard stays where it is, so Search Everywhere opens for the focused
@@ -334,7 +340,7 @@ pub(crate) fn sidebar_search_field(cx: &App) -> AnyElement {
                 .tooltip(tooltip)
                 .child(
                     Icon::new(IconName::MagnifyingGlass)
-                        .size(IconSize::Small)
+                        .size(IconSize::Medium)
                         .color(Color::Muted),
                 )
                 .child(
@@ -403,7 +409,7 @@ pub(crate) fn bottom_side_button(open: bool, errors: usize, cx: &App) -> AnyElem
                             .child(
                                 Label::new(errors.to_string())
                                     .size(LabelSize::Small)
-                                    .color(Color::Error),
+                                    .color(Color::VersionControlDeleted),
                             ),
                     )
                 }),
