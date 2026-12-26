@@ -5809,7 +5809,14 @@ impl AgentsWindow {
         let is_linked_worktree = session.view.read(cx).is_linked_worktree();
         let command = session.thread.read(cx).agent_command().clone();
         let model = session.model.clone();
-        let effort = session.thread.read(cx).lasting_effort();
+        let thread = session.thread.read(cx);
+        let effort = thread.lasting_effort();
+        // Not the default one, or work spawned by a session that asks would not ask.
+        let mode = thread.unapplied_mode().or_else(|| {
+            thread
+                .access_option()
+                .map(|option| option.current.clone())
+        });
         let thread = self.start_thread(
             StartOptions {
                 harness,
@@ -5817,7 +5824,7 @@ impl AgentsWindow {
                 directory: directory.clone(),
                 model,
                 effort,
-                mode: None,
+                mode,
                 client_version: release_channel::AppVersion::global(cx).to_string(),
             },
             Some(prompt),

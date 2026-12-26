@@ -84,7 +84,7 @@ The page that starts a session has the same drop-down under its message field. T
 
 The page shows the modes the agent offered last. For an agent that hasn't run yet, it has only the mode in the table.
 
-A mode you change in the drop-down under a conversation counts for that session only.
+A mode you change in the drop-down under a conversation counts for that session only. A session that Kiro CLI's `/spawn` starts gets the mode of the session that asked for it.
 
 Claude Code and Codex leave out the modes that your administrator doesn't allow. Claude Code still asks before a few commands in Bypass permissions, such as one that deletes your home folder, and the deny rules in its settings go on to apply.
 
