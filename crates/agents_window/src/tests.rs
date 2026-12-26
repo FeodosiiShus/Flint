@@ -1243,6 +1243,29 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    async fn committed_files_in_another_repository_leave_changes(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.clone();
+        let fake_fs = fs.as_fake();
+        fake_fs.insert_tree("/code/app", json!({".git": {}})).await;
+        fake_fs.insert_tree("/code/other", json!({".git": {}, "a.rs": "new\n"})).await;
+        fake_fs.set_head_and_index_for_repo(Path::new("/code/other/.git"), &[("a.rs", "old\n".to_string())]);
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
+        let id = add_session(&view, Harness::ClaudeCode, "edit", &mut cx);
+        let agent = launcher.agent();
+        agent.update("s", json!({"sessionUpdate": "tool_call", "toolCallId": "edit", "title": "Edit", "kind": "edit", "status": "completed", "content": [{"type": "diff", "path": "/code/other/a.rs", "oldText": "old\n", "newText": "new\n"}]}));
+        cx.run_until_parked();
+        fake_fs.set_head_and_index_for_repo(Path::new("/code/other/.git"), &[("a.rs", "new\n".to_string())]);
+        agent.update("s", json!({"sessionUpdate": "tool_call", "toolCallId": "commit", "title": "git commit", "kind": "execute", "status": "in_progress"}));
+        agent.update("s", json!({"sessionUpdate": "tool_call_update", "toolCallId": "commit", "status": "completed"}));
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(4));
+        cx.run_until_parked();
+        view.read_with(&cx, |this, cx| assert!(this.session(id).unwrap().thread.read(cx).changed_files().is_empty()));
+    }
+
+    #[gpui::test]
     async fn only_what_is_new_since_a_commit_is_shown(cx: &mut TestAppContext) {
         let app_state = init(cx);
         let fs = app_state.fs.clone();
