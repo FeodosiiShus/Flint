@@ -105,5 +105,11 @@ Lists the running [language servers](languages.md) with their status, version an
 
 ### Project
 
+The name of the project stands above its files; click it to close or open the whole tree. The colour of a name says its state: changed, new, or ignored or excluded.
+
 - The ⌖ button selects the current file in the tree. To do that automatically, set `"project_panel": { "auto_reveal_entries": true }`.
 - Right-click a folder and choose Mark Directory As → Excluded to keep Flint from scanning, searching and checking it. Cancel Exclusion undoes it. `node_modules` is excluded by default through the `excluded_directories` setting, which takes more patterns.
+
+### Changes
+
+Lists the uncommitted files of the repository, with the number of added and removed lines. The letter in front of a name is its state: M modified, A added, D deleted, U untracked, ! conflicted. Only the last one or two folders are shown; hover a row to see the whole path. Click a row to open its diff.

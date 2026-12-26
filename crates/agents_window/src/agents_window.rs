@@ -7161,9 +7161,7 @@ pub(crate) fn floating_card(cx: &App) -> Div {
 }
 
 pub(crate) fn composer_card(cx: &App) -> Div {
-    ui::raised_card(design::CARD_RADIUS, cx)
-        .v_flex()
-        .w_full()
+    ui::raised_card(design::CARD_RADIUS, cx).v_flex().w_full()
 }
 
 #[cfg(test)]

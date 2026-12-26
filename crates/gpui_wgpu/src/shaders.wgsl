@@ -988,7 +988,8 @@ struct Shadow {
     element_corner_radii: Corners,
     // 0 = drop shadow, 1 = inset shadow.
     inset: u32,
-    pad: u32, // align to 8 bytes
+    // 1 keeps a drop shadow out from under its element.
+    outside_element: u32,
 }
 
 struct ShadowVarying {
@@ -1057,6 +1058,12 @@ fn shadow_fragment_color(input: ShadowVarying) -> vec4<f32> {
             alpha +=  blur * gaussian(y, shadow.blur_radius) * step;
             y += step;
         }
+    }
+
+    if (shadow.inset == 0u && shadow.outside_element != 0u) {
+        let element_distance = quad_sdf(input.position.xy, shadow.element_bounds,
+                                        shadow.element_corner_radii);
+        alpha *= saturate(0.5 + element_distance);
     }
 
     if (shadow.inset != 0u) {
