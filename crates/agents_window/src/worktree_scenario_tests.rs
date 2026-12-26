@@ -661,7 +661,12 @@ impl AgentsTest {
             self.cx.executor().timer(Duration::from_millis(10)).await;
         }
         assert_eq!(shown, expected);
-        assert_eq!(rows, expected.len(), "the files in the Changes tab");
+        let painted = self.cx.debug_bounds_with_prefix("inspector");
+        assert_eq!(
+            rows,
+            expected.len(),
+            "the files in the Changes tab, which paints {painted:#?}"
+        );
     }
 }
 
@@ -670,6 +675,7 @@ async fn session_with_changes_shown(folder: &Path, cx: &mut TestAppContext) -> A
     test.write_task("fix the build");
     test.start().await;
     test.click("toggle-review");
+    test.expect_bounds("inspector-changes-header");
     test
 }
 
