@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use futures::{FutureExt as _, future::Shared};
-use gpui::{Context, SharedString, Task, Window};
+use gpui::{AppContext as _, Context, SharedString, Task, Window};
 use util::ResultExt as _;
 
 use super::HistoryView;
