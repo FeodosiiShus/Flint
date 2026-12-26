@@ -1068,7 +1068,8 @@ impl AgentThread {
                             None => true,
                         };
                         if !is_set && mode_is_missing.get() {
-                            set_up_this.update(cx, |this, cx| this.fail(MODE_NOT_SET.into(), cx))?;
+                            set_up_this
+                                .update(cx, |this, cx| this.fail(MODE_NOT_SET.into(), cx))?;
                         }
                         mode_is_missing.set(false);
                     }

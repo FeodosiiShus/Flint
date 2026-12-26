@@ -9,7 +9,9 @@ use ui::{PopoverMenu, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 use crate::{
-    AgentsWindow, forget, harness::Harness, remember,
+    AgentsWindow, forget,
+    harness::Harness,
+    remember,
     thread::{self, OptionCategory, OptionChoice, OptionSource, ThreadOption},
     thread_view::composer::{choices_menu, option_trigger_colored},
 };

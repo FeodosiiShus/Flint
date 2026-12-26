@@ -71,11 +71,11 @@ use harness::Harness;
 use open_timer::OpenTimer;
 use opening::StoredConversation;
 use session_switcher::{SessionSwitcher, SessionSwitcherEvent, SwitcherEntry};
-use start_mode::StartModes;
 use sidebar::{
     AgentsSidebar, AgentsSidebarEvent, DraggedAgentsSidebar, SessionSummary, SessionWorktree,
     SidebarSnapshot, row_fills,
 };
+use start_mode::StartModes;
 use text_style::{AgentText, text_field};
 use thread::{
     AgentOffer, AgentThread, OptionCategory, OptionChoice, SessionChange, StartOptions,

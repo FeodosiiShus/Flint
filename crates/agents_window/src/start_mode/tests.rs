@@ -117,7 +117,10 @@ async fn open_start_page(
     cx.run_until_parked();
     let command = AgentCommand {
         program: PathBuf::from("/bin/agent"),
-        arguments: arguments.iter().map(|argument| argument.to_string()).collect(),
+        arguments: arguments
+            .iter()
+            .map(|argument| argument.to_string())
+            .collect(),
         environment: Vec::new(),
     };
     view.update(&mut cx, |this, cx| {

@@ -2154,7 +2154,11 @@ fn option_trigger(id: &'static str, label: SharedString) -> Button {
     option_trigger_colored(id, label, Color::Default)
 }
 
-pub(crate) fn option_trigger_colored(id: &'static str, label: SharedString, color: Color) -> Button {
+pub(crate) fn option_trigger_colored(
+    id: &'static str,
+    label: SharedString,
+    color: Color,
+) -> Button {
     Button::new(id, label)
         .style(ButtonStyle::Transparent)
         .size(ButtonSize::Compact)
