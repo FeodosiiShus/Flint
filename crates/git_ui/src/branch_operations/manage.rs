@@ -539,7 +539,7 @@ fn deleted_branch_notice(
     if plan.restore {
         let context = context.clone();
         let details = details.clone();
-        notice = notice.action("Restore", move |window, cx| {
+        notice = notice.restore_action(move |window, cx| {
             restore_branch(context.clone(), details.clone(), window, cx);
         });
     }
@@ -929,9 +929,8 @@ fn deleted_tag_notice(context: &BranchContext, deleted: &DeletedTag) -> BranchNo
     let restore_context = context.clone();
     let restore_name = deleted.name.clone();
     let restore_sha = deleted.object_sha.clone();
-    let mut notice = BranchNotice::info(deleted_tag_message(&deleted.name)).action(
-        "Restore",
-        move |window, cx| {
+    let mut notice =
+        BranchNotice::info(deleted_tag_message(&deleted.name)).restore_action(move |window, cx| {
             restore_tag(
                 restore_context.clone(),
                 restore_name.clone(),
@@ -939,8 +938,7 @@ fn deleted_tag_notice(context: &BranchContext, deleted: &DeletedTag) -> BranchNo
                 window,
                 cx,
             );
-        },
-    );
+        });
     if let Some(label) = delete_tag_on_remotes_label(deleted.remote_count) {
         let remote_context = context.clone();
         let remote_name = deleted.name.clone();
