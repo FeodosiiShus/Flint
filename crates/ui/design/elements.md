@@ -104,6 +104,6 @@ A button that waits for its own action shows `Spinner` in place of its icon and 
 | `Tab` | `PillTab` | the look of before; `TabBar` stays as the row that holds the tabs |
 | `Facepile` | nothing | only the theme preview uses it |
 | `TreeViewItem` | `ListItem` | nothing uses it |
-| `Callout` | `Banner` | nothing uses it |
+| today's `Callout` | `Banner` | nothing uses it; the name goes to the callouts of Markdown, see `planned/planned.md` |
 | `CountBadge` | `Label` | nothing uses it, numbers have no fill |
 | `SpinnerLabel` | `Spinner` | nothing uses it |
