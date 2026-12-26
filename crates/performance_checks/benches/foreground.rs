@@ -1,7 +1,9 @@
 use gungraun::{
     Callgrind, EventKind, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main,
 };
-use performance_checks::{ClosedEditor, OpenAgents, OpenEditor};
+use git_ui::changes_panel;
+use performance_checks::{ClosedEditor, EditorWindow, OpenAgents, OpenEditor};
+use zed_actions::search_everywhere;
 
 const ALLOWED_GROWTH_PERCENT: f64 = 10.0;
 const TYPED_TEXT: &str = "let total = ";
@@ -96,6 +98,73 @@ fn switch_sessions(mut agents: OpenAgents) -> OpenAgents {
     agents
 }
 
+fn window_with_tree() -> EditorWindow {
+    let mut window = EditorWindow::open();
+    window.prepare(project_panel::ToggleFocus);
+    window
+}
+
+fn window_with_changes() -> EditorWindow {
+    let mut window = EditorWindow::open();
+    window.prepare(changes_panel::ToggleFocus);
+    window
+}
+
+fn window_with_search() -> EditorWindow {
+    let mut window = EditorWindow::open();
+    window.prepare(search_everywhere::Toggle::default());
+    window
+}
+
+#[library_benchmark]
+#[bench::tree(args = (), setup = window_with_tree)]
+#[bench::changes(args = (), setup = window_with_changes)]
+fn scroll_sidebar(mut window: EditorWindow) -> EditorWindow {
+    window.scroll_sidebar(SCROLLED_FRAMES);
+    window
+}
+
+#[library_benchmark]
+#[bench::tabs_20(args = (), setup = window_with_tree)]
+fn switch_file_tabs(mut window: EditorWindow) -> EditorWindow {
+    window.repeat(&[&workspace::pane::ActivatePreviousItem::default()], 10);
+    window
+}
+
+#[library_benchmark]
+#[bench::left_and_all(args = (), setup = window_with_tree)]
+fn toggle_sides(mut window: EditorWindow) -> EditorWindow {
+    window.repeat(&[&workspace::ToggleLeftDock, &workspace::ToggleLeftDock], 3);
+    window.repeat(&[&workspace::ToggleAllDocks, &workspace::ToggleAllDocks], 3);
+    window
+}
+
+#[library_benchmark]
+#[bench::tree(args = (), setup = window_with_tree)]
+fn type_in_window(mut window: EditorWindow) -> EditorWindow {
+    window.prepare(workspace::pane::ActivateLastItem);
+    window.type_text(TYPED_TEXT);
+    window
+}
+
+#[library_benchmark]
+#[bench::files_2000(args = (), setup = window_with_search)]
+fn search_in_everything(mut window: EditorWindow) -> EditorWindow {
+    window.type_text("file_0123");
+    window
+}
+
+library_benchmark_group!(
+    name = window,
+    benchmarks = [
+        scroll_sidebar,
+        switch_file_tabs,
+        toggle_sides,
+        type_in_window,
+        search_in_everything
+    ]
+);
+
 library_benchmark_group!(
     name = file,
     benchmarks = [open_file, type_in_file, scroll_file]
@@ -124,5 +193,5 @@ main!(
             Callgrind::with_args(["--cache-sim=no"])
                 .soft_limits([(EventKind::Ir, ALLOWED_GROWTH_PERCENT)])
         ),
-    library_benchmark_groups = [file, diff, agents]
+    library_benchmark_groups = [file, diff, agents, window]
 );

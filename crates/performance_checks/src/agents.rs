@@ -167,7 +167,7 @@ impl OpenAgents {
     }
 }
 
-fn app_state(app: &mut AppContext) -> Arc<AppState> {
+pub(crate) fn app_state(app: &mut AppContext) -> Arc<AppState> {
     use_empty_data_directory();
     app.update(|cx| cx.set_global(AppDatabase::new()));
     let session = app.update(|cx| {

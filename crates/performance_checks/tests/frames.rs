@@ -1,11 +1,17 @@
-use performance_checks::{OpenAgents, OpenEditor};
+use git_ui::changes_panel;
+use performance_checks::{EditorWindow, OpenAgents, OpenEditor, Shown};
+use zed_actions::{search_everywhere, search_panel};
 
 const TYPED_TEXT: &str = "let total = ";
 
 /// The frames are counted and not timed, so one more redraw of something shows on every machine.
 /// A higher number needs a reason in the pull request that changes it here.
 fn main() {
+    // Runs first, because the others keep the timers from firing.
+    let idle_frames = EditorWindow::with_running_timers().stay_idle();
+    let window_counts = editor_window();
     let counts = [
+        ("an idle window", 0, idle_frames),
         (
             "typing in a file",
             36,
@@ -67,4 +73,131 @@ fn main() {
         is_expected,
         "the window redraws more or less often than before"
     );
+    check_window(window_counts);
+}
+
+fn check_window(scenarios: Vec<(&'static str, Shown, Shown)>) {
+    let mut is_expected = true;
+    for (name, expected, shown) in scenarios {
+        println!(
+            "{name}: {} frames, at most {} looks for one action",
+            shown.frames, shown.looks
+        );
+        if shown != expected {
+            is_expected = false;
+            println!(
+                "::error title=Different frames::{name} takes {} frames and {} looks, not {} and {}",
+                shown.frames, shown.looks, expected.frames, expected.looks
+            );
+        }
+    }
+    assert!(
+        is_expected,
+        "the editor window redraws differently: more than one look for one action is a flicker"
+    );
+}
+
+/// What the user does in the window of the editor, by the actions and keys they use, so that the
+/// same scenarios measure every design of the window.
+fn editor_window() -> Vec<(&'static str, Shown, Shown)> {
+    let expected = |frames, looks| Shown { frames, looks };
+    let mut window = EditorWindow::open();
+    assert_eq!(window.tab_count(), 20);
+    let mut scenarios = Vec::new();
+
+    window.prepare(project_panel::ToggleFocus);
+    scenarios.push((
+        "scrolling in the project tree",
+        expected(0, 1),
+        window.scroll_sidebar(10),
+    ));
+    window.prepare(changes_panel::ToggleFocus);
+    scenarios.push((
+        "scrolling in the list of changes",
+        expected(0, 1),
+        window.scroll_sidebar(10),
+    ));
+    scenarios.push((
+        "switching the tabs of the left side",
+        expected(0, 1),
+        window.repeat(
+            &[&project_panel::ToggleFocus, &changes_panel::ToggleFocus],
+            3,
+        ),
+    ));
+    scenarios.push((
+        "switching file tabs",
+        expected(0, 1),
+        window.repeat(&[&workspace::pane::ActivatePreviousItem::default()], 10),
+    ));
+    scenarios.push((
+        "closing and opening the left side",
+        expected(0, 1),
+        window.repeat(&[&workspace::ToggleLeftDock, &workspace::ToggleLeftDock], 3),
+    ));
+
+    window.prepare(search_panel::ToggleFocus);
+    window.prepare(workspace::ToggleBottomDock);
+    scenarios.push((
+        "opening and closing the bottom side",
+        expected(0, 1),
+        window.repeat(
+            &[&workspace::ToggleBottomDock, &workspace::ToggleBottomDock],
+            3,
+        ),
+    ));
+    window.prepare(workspace::ToggleBottomDock);
+    scenarios.push((
+        "switching the tabs of the bottom side",
+        expected(0, 1),
+        window.repeat(&[&zed_actions::git_panel::ToggleFocus, &search_panel::ToggleFocus], 3),
+    ));
+
+    window.prepare(diagnostics::Deploy);
+    window.prepare(workspace::ToggleRightDock);
+    scenarios.push((
+        "opening and closing the right side",
+        expected(0, 1),
+        window.repeat(
+            &[&workspace::ToggleRightDock, &workspace::ToggleRightDock],
+            3,
+        ),
+    ));
+    window.prepare(workspace::ToggleRightDock);
+    assert_eq!(window.open_panels().len(), 3, "{:?}", window.open_panels());
+    scenarios.push((
+        "hiding all sides and showing them again",
+        expected(0, 1),
+        window.repeat(&[&workspace::ToggleAllDocks, &workspace::ToggleAllDocks], 3),
+    ));
+
+    window.prepare(workspace::pane::ActivateLastItem);
+    scenarios.push((
+        "typing with the sides open",
+        expected(0, 1),
+        window.type_text("let total = "),
+    ));
+    scenarios.push((
+        "scrolling with the sides open",
+        expected(0, 1),
+        window.scroll_editor(10),
+    ));
+
+    scenarios.push((
+        "opening and closing Search Everywhere",
+        expected(0, 1),
+        window.repeat(&[&search_everywhere::Toggle::default(), &menu::Cancel], 3),
+    ));
+    window.prepare(search_everywhere::Toggle::default());
+    scenarios.push((
+        "typing in Search Everywhere",
+        expected(0, 1),
+        window.type_text("file_0123"),
+    ));
+    scenarios.push((
+        "switching the tabs of Search Everywhere",
+        expected(0, 1),
+        window.repeat(&[&search_everywhere::NextTab], 6),
+    ));
+    scenarios
 }

@@ -1,6 +1,7 @@
 #![cfg(feature = "bench-support")]
 
 mod agents;
+mod editor_window;
 
 use std::{cell::RefCell, fmt::Write as _, rc::Rc, sync::Arc};
 
@@ -15,6 +16,7 @@ use multi_buffer::{MultiBuffer, PathKey};
 use settings::SettingsStore;
 
 pub use agents::OpenAgents;
+pub use editor_window::{EditorWindow, Shown};
 
 const LINES_PER_FUNCTION: usize = 8;
 const LINES_PER_CHANGE: usize = 40;
@@ -190,8 +192,15 @@ fn draw_until_still(app: &AppContext) -> usize {
     panic!("the window doesn't stop drawing");
 }
 
+type RendererFactory =
+    Box<dyn Fn() -> anyhow::Result<Option<Box<dyn gpui::PlatformHeadlessRenderer>>>>;
+
 fn start_app() -> AppContext {
-    let platform = gpui::bench_platform(None, gpui_platform::bench_text_system());
+    start_app_on(None)
+}
+
+fn start_app_on(renderer: Option<RendererFactory>) -> AppContext {
+    let platform = gpui::bench_platform(renderer, gpui_platform::bench_text_system());
     let mut app = BenchAppContext::without_bencher(platform);
     app.update(|cx| {
         release_channel::init(semver::Version::new(0, 0, 0), cx);
