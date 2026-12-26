@@ -682,7 +682,7 @@ vte = { version = "0.15.0", features = ["ansi"] }
 walkdir = "2.5"
 wasm-encoder = "0.254"
 wasmparser = "0.254"
-wasmtime = { version = "48", default-features = false, features = [
+wasmtime = { version = "52", default-features = false, features = [
     "anyhow",
     "async",
     "demangle",
@@ -693,7 +693,7 @@ wasmtime = { version = "48", default-features = false, features = [
     "parallel-compilation",
 ] }
 wasm-bindgen = "0.2.120"
-wasmtime-wasi = { version = "48", default-features = false, features = ["p2"] }
+wasmtime-wasi = { version = "52", default-features = false, features = ["p2"] }
 wax = "0.7"
 web-time = "1.1.0"
 webpki-roots = "1.0.8"
