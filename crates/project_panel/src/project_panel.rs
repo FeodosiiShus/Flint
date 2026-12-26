@@ -7440,7 +7440,11 @@ impl ProjectPanel {
             .get(&(worktree_id, entry.path.clone()))
             .copied();
 
-        let diagnostic_mark = if icon.is_some() || chevron.is_some() {
+        let marks_shown =
+            entry.is_file() || ProjectPanelSettings::get_global(cx).folder_diagnostics;
+        let diagnostic_mark = if !marks_shown {
+            None
+        } else if icon.is_some() || chevron.is_some() {
             entry_diagnostic_aware_icon_decoration_and_color(diagnostic_severity).map(
                 |(kind, _)| {
                     let kind = if entry.kind.is_file() {

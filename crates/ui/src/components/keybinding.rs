@@ -54,6 +54,7 @@ pub struct KeyBinding {
     vim_mode: bool,
     /// Indicates whether the keybinding is currently disabled.
     disabled: bool,
+    joins_repeated_keys: bool,
 }
 
 /// Controls how a [`KeyBinding`] is presented.
@@ -134,6 +135,7 @@ impl KeyBinding {
             vim_mode: KeyBinding::is_vim_mode(cx),
             platform_style: PlatformStyle::platform(),
             disabled: false,
+            joins_repeated_keys: false,
         }
     }
 
@@ -146,12 +148,20 @@ impl KeyBinding {
             vim_mode,
             platform_style: PlatformStyle::platform(),
             disabled: false,
+            joins_repeated_keys: false,
         }
     }
 
     /// Sets the [`PlatformStyle`] for this [`KeyBinding`].
     pub fn platform_style(mut self, platform_style: PlatformStyle) -> Self {
         self.platform_style = platform_style;
+        self
+    }
+
+    /// Leaves no room between the keystrokes of a binding that repeats one key, such as Double
+    /// Shift. Different keystrokes stay apart.
+    pub fn join_repeated_keys(mut self) -> Self {
+        self.joins_repeated_keys = true;
         self
     }
 
@@ -277,7 +287,11 @@ impl RenderOnce for KeyBinding {
                             .join(" ")
                     )
                 })
-                .gap(DynamicSpacing::Base04.rems(cx))
+                .when(
+                    !(self.joins_repeated_keys
+                        && keystrokes.windows(2).all(|pair| pair[0] == pair[1])),
+                    |this| this.gap(DynamicSpacing::Base04.rems(cx)),
+                )
                 .flex_none()
                 .children(keystrokes.iter().map(|keystroke| {
                     h_flex()

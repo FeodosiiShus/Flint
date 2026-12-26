@@ -968,6 +968,8 @@
     "sort_order": "default",
     // Whether to show error and warning count badges next to file names in the project panel.
     "diagnostic_badges": false,
+    // Whether folders carry the error and warning marks of the files in them.
+    "folder_diagnostics": false,
     // Whether to show the git status indicator next to file names in the project panel.
     "git_status_indicator": false,
     // Whether to enable drag-and-drop operations in the project panel.

@@ -315,7 +315,10 @@ impl Element for ShownIf {
 pub(crate) fn sidebar_search_field(cx: &App) -> AnyElement {
     let action: Box<dyn Action> = Box::new(zed_actions::search_everywhere::Toggle { tab: None });
     // Flint is a macOS app, so the key reads as it does there, also where it is only drawn.
-    let shortcut = KeyBinding::for_action(action.as_ref(), cx).platform_style(PlatformStyle::Mac);
+    let shortcut = KeyBinding::for_action(action.as_ref(), cx)
+        .platform_style(PlatformStyle::Mac)
+        // The two Shift of Double Shift read as one key.
+        .join_repeated_keys();
     let tooltip = Tooltip::for_action_title(SEARCH_FIELD_PLACEHOLDER, action.as_ref());
     let focus_color = cx.theme().colors().border_focused;
     div()

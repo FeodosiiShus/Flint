@@ -884,6 +884,10 @@ pub struct ProjectPanelSettingsContent {
     ///
     /// Default: false
     pub git_status_indicator: Option<bool>,
+    /// Whether folders carry the error and warning marks of the files in them.
+    ///
+    /// Default: false
+    pub folder_diagnostics: Option<bool>,
 }
 
 /// Controls the width of the git diff hunk indicators in the gutter.

@@ -4659,6 +4659,9 @@ impl Render for Pane {
                     .relative()
                     .group("")
                     .overflow_hidden()
+                    .when(self.active_item().is_some() && display_tab_bar, |content| {
+                        content.pt(ui::TAB_ROW_GAP)
+                    })
                     .on_drag_move::<DraggedTab>(cx.listener(Self::handle_drag_move))
                     .on_drag_move::<DraggedSelection>(cx.listener(Self::handle_drag_move))
                     .when(accepts_external_paths, |div| {
@@ -9171,6 +9174,25 @@ mod tests {
             button_bounds.right() <= more_button_bounds.left(),
             "the hidden tabs button should sit before the tab bar more button"
         );
+    }
+
+    #[gpui::test]
+    async fn what_a_tab_shows_starts_2_px_below_the_tab_row(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+
+        add_labeled_item(&pane, "A", false, cx);
+
+        let tab = cx.debug_bounds("TAB-0").expect("the tab should be painted");
+        let item = cx
+            .debug_bounds("test_item")
+            .expect("the item of the tab should be painted");
+        let row_bottom = tab.bottom() + (ui::TAB_ROW_HEIGHT - ui::PILL_TAB_HEIGHT) / 2.;
+        assert_eq!(item.top() - row_bottom, px(2.));
     }
 
     #[gpui::test]

@@ -13394,6 +13394,29 @@ async fn test_diagnostic_mark_decorates_the_row_glyph(cx: &mut gpui::TestAppCont
     toggle_expand_dir(&panel, "root/dir", cx);
     cx.run_until_parked();
 
+    let marks = visible_entry_diagnostic_marks(&panel, 0..50, cx);
+    assert_eq!(
+        mark_for(&marks, "dir"),
+        None,
+        "a folder tells its state by the colour of its name alone"
+    );
+    assert_eq!(mark_for(&marks, "root"), None);
+    assert_eq!(
+        mark_for(&marks, "nested.rs"),
+        Some(DiagnosticMark::OnIcon(IconDecorationKind::X))
+    );
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .project_panel
+                    .get_or_insert_default()
+                    .folder_diagnostics = Some(true);
+            });
+        });
+    });
+    cx.run_until_parked();
+
     for (indicator, expected_dir_mark, expected_file_mark) in [
         (
             FolderIndicator::Icon,
