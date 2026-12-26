@@ -323,7 +323,7 @@ fn write_to_terminal(project: &mut Project) {
 }
 
 /// A soft blue-grey gradient, like the one behind the glass in the design pictures.
-async fn set_gradient_picture(project: &mut Project, fs: &FakeFs) {
+pub(super) async fn set_gradient_picture(project: &mut Project, fs: &FakeFs) {
     let picture = image::RgbaImage::from_fn(567, 355, |x, y| {
         let (x, y) = (x as f32 / 566., y as f32 / 354.);
         let glow =

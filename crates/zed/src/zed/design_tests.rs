@@ -2346,8 +2346,11 @@ mod design_pixels {
         run_pixel_test(async |cx| {
             let (mut project, fs) = open_design_project(cx).await;
             apply(&mut project, DEFAULT_CONFIGURATION);
-            set_picture(&mut project, &fs, Some(BLUE_PICTURE)).await;
+            super::super::design_picture::set_gradient_picture(&mut project, &fs).await;
             let mut agents = open_agents_window(&mut project);
+            agents.simulate_resize(size(px(1512.), px(945.)));
+            agents.simulate_scale_factor_change(1.5);
+            settle_window(&mut agents);
             for (theme_name, theme_key) in [("Eva Dark", "dark"), ("One Light", "light")] {
                 set_theme(&mut project, theme_name);
                 settle_window(&mut agents);
