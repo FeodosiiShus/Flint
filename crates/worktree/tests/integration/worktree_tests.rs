@@ -2732,6 +2732,64 @@ async fn test_removing_a_folder_removes_the_repositories_in_it(cx: &mut TestAppC
 }
 
 #[gpui::test]
+async fn test_new_folders_follow_the_rules_that_changed_with_them(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    // Switching a branch changes the rules and creates folders at once. The first folder comes
+    // before the file with the rules, and the second after it.
+    let mut still_ignored = Vec::new();
+    for new_rules in [None, Some("")] {
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(path!("/root"), json!({ ".gitignore": "*.log\n" }))
+            .await;
+        let worktree = Worktree::local(
+            path!("/root").as_ref(),
+            true,
+            fs.clone(),
+            Default::default(),
+            true,
+            WorktreeId::from_proto(0),
+            &mut cx.to_async(),
+        )
+        .await
+        .unwrap();
+        worktree
+            .update(cx, |tree, _| tree.as_local().unwrap().scan_complete())
+            .await;
+
+        fs.pause_events();
+        match new_rules {
+            Some(rules) => {
+                fs.insert_file(path!("/root/.gitignore"), rules.into())
+                    .await
+            }
+            None => fs
+                .remove_file(path!("/root/.gitignore").as_ref(), Default::default())
+                .await
+                .unwrap(),
+        }
+        for folder in [".config", "output"] {
+            fs.insert_tree(
+                Path::new(path!("/root")).join(folder),
+                json!({ "one.log": "" }),
+            )
+            .await;
+        }
+        fs.unpause_events_and_flush();
+        cx.executor().run_until_parked();
+
+        worktree.read_with(cx, |tree, _| {
+            for path in [".config/one.log", "output/one.log"] {
+                if tree.entry_for_path(rel_path(path)).unwrap().is_ignored {
+                    still_ignored.push((path, new_rules));
+                }
+            }
+        });
+    }
+    assert_eq!(still_ignored, []);
+}
+
+#[gpui::test]
 async fn test_dirs_no_longer_ignored(cx: &mut TestAppContext) {
     init_test(cx);
     stop_excluding_node_modules(cx);
