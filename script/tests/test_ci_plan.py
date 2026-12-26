@@ -434,6 +434,14 @@ class ShardTest(PlanTest):
 
 
 class LoadTest(unittest.TestCase):
+    ALONE = f"maximum-shards={ci_plan.MAXIMUM_SHARDS}"
+    BUSY = f"maximum-shards={ci_plan.MAXIMUM_SHARDS_WHEN_BUSY}"
+
+    def setUp(self):
+        slots = mock.patch.object(ci_plan, "FULL_RUN_SLOTS", 2)
+        slots.start()
+        self.addCleanup(slots.stop)
+
     def load(self, places, unfinished, own_run=9):
         def answer(repository, path, query):
             if path.startswith("workflows/checks.yml"):
@@ -451,16 +459,16 @@ class LoadTest(unittest.TestCase):
 
     def test_a_run_alone_gets_all_shards(self):
         finished = {1: {1, 2}, 2: {3}}
-        self.assertEqual(self.load(finished, set()), ["slot=1", "maximum-shards=5"])
+        self.assertEqual(self.load(finished, set()), ["slot=1", self.ALONE])
 
     def test_a_run_takes_the_place_with_the_shortest_queue(self):
         self.assertEqual(
-            self.load({1: {1, 2}, 2: {3}}, {1, 2, 3}), ["slot=2", "maximum-shards=3"]
+            self.load({1: {1, 2}, 2: {3}}, {1, 2, 3}), ["slot=2", self.BUSY]
         )
-        self.assertEqual(self.load({1: {1}, 2: {3}}, {3}), ["slot=1", "maximum-shards=3"])
+        self.assertEqual(self.load({1: {1}, 2: {3}}, {3}), ["slot=1", self.BUSY])
 
     def test_a_run_does_not_wait_for_itself(self):
-        self.assertEqual(self.load({1: {9}, 2: set()}, {9}), ["slot=1", "maximum-shards=5"])
+        self.assertEqual(self.load({1: {9}, 2: set()}, {9}), ["slot=1", self.ALONE])
 
     def test_without_an_answer_it_assumes_that_others_run(self):
         output = io.StringIO()
@@ -471,7 +479,7 @@ class LoadTest(unittest.TestCase):
             contextlib.redirect_stderr(io.StringIO()),
         ):
             ci_plan.load("owner/name", 8)
-        self.assertEqual(output.getvalue().split(), ["slot=1", "maximum-shards=3"])
+        self.assertEqual(output.getvalue().split(), ["slot=1", self.BUSY])
 
     def test_only_runs_with_more_than_quick_checks_take_a_place(self):
         self.assertFalse(ci_plan.is_heavy(ci_plan.PendingChecks({}, {"format": "key"})))

@@ -83,11 +83,11 @@ NEXTEST_TESTS_FAILED = 100
 # four minutes. The costs below are only what a crate adds to that.
 SOURCE_BYTES_PER_COMPILE_SECOND = 116_000
 TESTS_AT_ONCE = 4
-MINIMUM_SHARD_BUDGET_SECONDS = 400
+MINIMUM_SHARD_BUDGET_SECONDS = 300
 # How many full runs of checks.yml work at once, and into how many shards each splits its tests when
-# it is alone and when it is not. Next to the tests a full run has six jobs, so two runs that are
-# not alone use 2 * (6 + 3) = 18 runners. The rest of the runners is for drafts.
-FULL_RUN_SLOTS, MAXIMUM_SHARDS, MAXIMUM_SHARDS_WHEN_BUSY = 2, 5, 3
+# it is alone and when it is not. Next to the tests a full run has six jobs, so one run that began
+# alone and two that came later use (6 + 9) + 2 * (6 + 5) = 37 of 40 runners.
+FULL_RUN_SLOTS, MAXIMUM_SHARDS, MAXIMUM_SHARDS_WHEN_BUSY = 3, 9, 5
 SLOT_ARTIFACT = "full-checks-{}"
 UNFINISHED_STATUSES = ("in_progress", "queued", "pending", "waiting", "requested")
 MAXIMUM_PLAUSIBLE_TEST_SECONDS = 1_000_000_000
