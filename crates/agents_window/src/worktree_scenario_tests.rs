@@ -661,17 +661,17 @@ impl AgentsTest {
             self.cx.executor().timer(Duration::from_millis(10)).await;
         }
         assert_eq!(shown, expected);
-        let painted = self.cx.debug_bounds_with_prefix("inspector");
-        assert_eq!(
-            rows,
-            expected.len(),
-            "the files in the Changes tab, which paints {painted:#?}"
-        );
+        assert_eq!(rows, expected.len(), "the files in the Changes tab");
     }
 }
 
 async fn session_with_changes_shown(folder: &Path, cx: &mut TestAppContext) -> AgentsTest {
     let mut test = AgentsTest::open(folder, cx).await;
+    // The side panel is made only with the global state, which the app always has.
+    let app_state = test
+        .view
+        .read_with(&test.cx, |this, _| this.app_state.clone());
+    test.cx.update(|_, cx| AppState::set_global(app_state, cx));
     test.write_task("fix the build");
     test.start().await;
     // Not a click: the start page is still leaving over the button.
@@ -683,20 +683,7 @@ async fn session_with_changes_shown(folder: &Path, cx: &mut TestAppContext) -> A
         test.cx.executor().advance_clock(Duration::from_millis(400));
         frames += 1;
     }
-    let is_open = test.view.read_with(&test.cx, |this, cx| {
-        this.active_session()
-            .is_some_and(|session| session.view.read(cx).review_open)
-    });
-    let painted = test
-        .cx
-        .debug_bounds_with_prefix("")
-        .into_iter()
-        .map(|(selector, _)| selector)
-        .collect::<Vec<_>>();
-    assert!(
-        test.bounds("inspector-changes-header").is_some(),
-        "the changes are shown; open: {is_open}, painted: {painted:?}"
-    );
+    test.expect_bounds("inspector-changes-header");
     test
 }
 
