@@ -14381,37 +14381,32 @@ mod background_image_pixels {
                 0,
                 "no island paints the panel colour over its own fill ({window_size:?})"
             );
-            let island_pixels = count(island_with_image);
+            let island_pixels = count(island_with_image) + count(EDITOR);
             assert!(
                 island_pixels * 10 > pixels.len(),
-                "the islands show the background image over the editor colour \
-                 ({island_pixels} of {} pixels, {window_size:?})",
+                "the editor island is filled ({island_pixels} of {} pixels, {window_size:?})",
                 pixels.len()
             );
 
+            // The project panel has no island: it lies on the frame up to the window's left
+            // edge, and the editor's island starts where the sidebar ends.
             let row = height * 7 / 8;
-            let is_island = |column: u32| {
-                let color = rgb(&screenshot, column, row);
-                near(color, EDITOR) || near(color, island_with_image)
-            };
-            let is_frame = |column: u32| near(rgb(&screenshot, column, row), frame_with_image);
-            let panel_left = (0..width)
-                .find(|&column| is_island(column))
-                .expect("the row crosses the project panel");
-            let panel_right = (panel_left..width)
-                .find(|&column| is_frame(column))
-                .expect("the frame shows right of the project panel");
-            let editor_left = (panel_right..width)
-                .find(|&column| is_island(column))
-                .expect("the row crosses the editor island right of the project panel");
-            let separator = (panel_right..editor_left)
-                .filter(|&column| is_frame(column))
-                .count() as u32;
-            let scale = width / f32::from(window_size.width) as u32;
+            let editor_left = (0..width)
+                .find(|&column| {
+                    let color = rgb(&screenshot, column, row);
+                    near(color, EDITOR) || near(color, island_with_image)
+                })
+                .expect("the row crosses the editor island");
+            let scale = width as f32 / f32::from(window_size.width);
+            let sidebar_width = (f32::from(ui::SIDEBAR_WIDTH) * scale) as u32;
             assert!(
-                separator >= 4 * scale,
-                "{separator} device pixels of frame separate the project panel (ends at \
-                 {panel_right}) from the editor (starts at {editor_left}) ({window_size:?})"
+                editor_left.abs_diff(sidebar_width) <= (8. * scale) as u32,
+                "the editor starts where the sidebar ends: {editor_left} ({window_size:?})"
+            );
+            assert!(
+                near(rgb(&screenshot, 0, row), frame_with_image),
+                "the sidebar shows the frame and the background image: {:?} ({window_size:?})",
+                rgb(&screenshot, 0, row)
             );
 
             for row in 0..height {
@@ -14489,10 +14484,11 @@ mod background_image_pixels {
 
             let scale = screenshot.width() as f32 / 1000.;
             let device = |value: Pixels| (f32::from(value) * scale).round() as u32;
+            // The panel lies on the frame, so the sticky row covers with the frame's colour.
             let island = if has_background_image {
-                over(IMAGE, EDITOR, IMAGE_OPACITY)
+                over(IMAGE, FRAME, ui::frame_image_opacity(IMAGE_OPACITY))
             } else {
-                EDITOR
+                FRAME
             };
             let fill = cx.update(|cx| ui::window_fills(cx).open.to_rgb());
             let selected = over(
@@ -14518,7 +14514,7 @@ mod background_image_pixels {
                     let color = rgb(&screenshot, column, row);
                     assert!(
                         near(color, island),
-                        "the sticky row shows only the island at ({column}, {row}), not the row \
+                        "the sticky row shows only the frame at ({column}, {row}), not the row \
                          under it: {color:?} (background image: {has_background_image})"
                     );
                 }

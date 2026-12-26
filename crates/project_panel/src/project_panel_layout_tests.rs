@@ -948,15 +948,15 @@ async fn project_panel_default_size_comes_from_settings(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-async fn project_panel_default_size_is_300_pixels(cx: &mut TestAppContext) {
+async fn project_panel_default_size_is_the_sidebar_width(cx: &mut TestAppContext) {
     let (panel, _workspace, cx) = panel_workspace(cx).await;
     _workspace.update_in(cx, |_workspace, window, cx| {
-        assert_eq!(panel.read(cx).default_size(window, cx), px(300.));
+        assert_eq!(panel.read(cx).default_size(window, cx), ui::SIDEBAR_WIDTH);
     });
 }
 
 #[gpui::test]
-async fn new_project_panel_opens_300_pixels_wide(cx: &mut TestAppContext) {
+async fn new_project_panel_opens_at_the_sidebar_width(cx: &mut TestAppContext) {
     let (_panel, workspace, cx) = panel_workspace(cx).await;
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_panel::<ProjectPanel>(window, cx);
@@ -966,8 +966,7 @@ async fn new_project_panel_opens_300_pixels_wide(cx: &mut TestAppContext) {
     let island = cx
         .debug_bounds("tool_window_left")
         .expect("the project panel is open in the left dock");
-    let column_gap = cx.update(|_, cx| ui::IslandMetrics::current(cx).half_column_gap() * 2.);
-    assert_eq!(island.size.width + column_gap, px(300.));
+    assert_eq!(island.size.width, ui::SIDEBAR_WIDTH);
 }
 
 #[gpui::test]
