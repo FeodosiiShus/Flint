@@ -674,7 +674,9 @@ async fn session_with_changes_shown(folder: &Path, cx: &mut TestAppContext) -> A
     let mut test = AgentsTest::open(folder, cx).await;
     test.write_task("fix the build");
     test.start().await;
-    test.click("toggle-review");
+    // Not a click: the start page is still leaving over the button.
+    test.cx.dispatch_action(ToggleReview);
+    test.cx.run_until_parked();
     test.expect_bounds("inspector-changes-header");
     test
 }
