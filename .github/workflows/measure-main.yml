@@ -59,19 +59,14 @@ jobs:
           fi
           script/ci-measure-main "${arguments[@]}"
 
-  # A trial, never to be merged: what debug information costs the measured build. Both variants
-  # build without a cache on the same kind of machine. The numbers get names that no check reads.
   measure:
-    name: Trial (debug ${{ matrix.debug }})
+    name: Measure
     needs: plan
+    if: needs.plan.outputs.needed == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        debug: [line-tables-only, "false"]
+    timeout-minutes: 60
     env:
-      CARGO_PROFILE_RELEASE_FAST_DEBUG: ${{ matrix.debug }}
+      CARGO_PROFILE_RELEASE_FAST_DEBUG: line-tables-only
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -80,24 +75,27 @@ jobs:
 
       - name: Set up Rust
         uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-performance
 
       - name: Build the scenarios
         run: script/ci-performance build "${RUNNER_TEMP}/head"
-
-      - name: Show the size of the build and of its binary
-        run: du -sh target "${RUNNER_TEMP}/head"
 
       - name: Install gungraun-runner and Valgrind
         uses: gungraun/setup-gungraun@c4b0ee72531e780f10f46002e9fbca5d2e31558b
 
       - name: Measure
-        run: script/ci-performance measure "${RUNNER_TEMP}/head" --numbers "${RUNNER_TEMP}/numbers"
+        id: measure
+        run: |
+          environment="$(script/ci-performance environment "${RUNNER_TEMP}/head")"
+          echo "environment=${environment}" >> "$GITHUB_OUTPUT"
+          script/ci-performance measure "${RUNNER_TEMP}/head" --numbers "${RUNNER_TEMP}/numbers"
 
       - name: Keep the numbers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: trial-debug-${{ matrix.debug }}
+          name: performance-${{ needs.plan.outputs.code }}-${{ steps.measure.outputs.environment }}
           path: ${{ runner.temp }}/numbers
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
           overwrite: true
