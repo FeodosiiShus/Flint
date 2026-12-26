@@ -66,7 +66,6 @@ use ui::{
     ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize, ContextMenu,
     ContextMenuEntry, GLASS_RADIUS_MEDIUM, Indicator, IslandMetrics, PanelEdge, PopoverMenu,
     PopoverMenuHandle, SurfaceMotion, SurfacePresence, ToolbarWidgetColors, Tooltip, prelude::*,
-    utils::TRAFFIC_LIGHT_PADDING,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -939,6 +938,7 @@ pub struct AgentsWindow {
     prompt_editor: Entity<Editor>,
     start_prompt: Entity<start_prompt::StartPrompt>,
     prompt_images: Vec<PastedImage>,
+    picture_viewer: Option<thread_view::picture_viewer::OpenPictureViewer>,
     /// Made the first time New worktree is chosen, then kept so its fields survive
     /// switching back and forth.
     worktree_form: Option<Entity<NewWorktreeForm>>,
@@ -1198,6 +1198,7 @@ impl AgentsWindow {
             prompt_editor,
             start_prompt,
             prompt_images: Vec::new(),
+            picture_viewer: None,
             worktree_form: None,
             window_handle: window.window_handle(),
             folder_menu: PopoverMenuHandle::default(),
@@ -6342,7 +6343,7 @@ impl AgentsWindow {
                     .flex_none()
                     .h_full()
                     .items_center()
-                    .pl(window_controls_inset(window))
+                    .pl(design::window_controls_inset(window))
                     .gap_1()
                     .when_some(sidebar_width, |this, width| this.w(width))
                     .child(self.render_toggle_sidebar_button(cx))
@@ -7449,6 +7450,8 @@ impl Render for AgentsWindow {
         v_flex()
             .key_context(key_context)
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::view_pictures))
+            .on_action(cx.listener(Self::view_attached_images))
             .on_action(cx.listener(Self::start_session))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::close_session))
@@ -7530,16 +7533,8 @@ impl Render for AgentsWindow {
                 )
                 .with_priority(1)
             }))
+            .children(self.picture_viewer_overlay())
             .children(self.render_open_timer(cx))
-    }
-}
-
-/// Where the contents of the title row start, to keep clear of the window's buttons.
-fn window_controls_inset(window: &Window) -> Pixels {
-    let hides_controls = window.is_fullscreen() || window.is_simple_fullscreen();
-    match PlatformStyle::platform() {
-        PlatformStyle::Mac if !hides_controls => px(TRAFFIC_LIGHT_PADDING),
-        PlatformStyle::Mac | PlatformStyle::Linux | PlatformStyle::Windows => px(8.),
     }
 }
 

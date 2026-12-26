@@ -42,6 +42,7 @@ pub(crate) mod model_picker;
 mod omp_panel;
 mod omp_tools;
 mod permission_prompts;
+pub(crate) mod picture_viewer;
 mod pictures;
 mod prompt_history;
 mod pulse;

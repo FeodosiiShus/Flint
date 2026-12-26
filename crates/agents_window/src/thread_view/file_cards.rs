@@ -8,6 +8,7 @@ use std::time::Instant;
 use std::{
     collections::HashSet,
     hash::{DefaultHasher, Hash as _, Hasher as _},
+    io::{BufReader, Cursor},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -29,6 +30,7 @@ mod remembered;
 
 use super::{
     links::{self, LinkTarget},
+    picture_viewer::{ViewPictures, ViewedPicture},
     pictures::{rendered, shown_size},
     timeline::{Timeline, TimelineEvent},
 };
@@ -36,7 +38,7 @@ use crate::{
     design::{BLOCK_GAP, BUBBLE_RADIUS},
     inspector, open_in_editor,
     text_style::{AgentText, StyledAgentText as _},
-    thread::{AgentFile, FileKind, FileSource, decode_picture},
+    thread::{AgentFile, FileKind, FileSource, decode_picture, size_in},
 };
 
 /// A larger picture is not read for its thumbnail.
@@ -655,6 +657,8 @@ struct FileCard {
     /// The agent may still be writing the file, so it is read again once the turn ends.
     is_typing: bool,
     timeline: WeakEntity<Timeline>,
+    /// The picture files of its row, which the viewer goes through.
+    gallery: Arc<[PathBuf]>,
 }
 
 impl RenderOnce for FileCard {
@@ -665,6 +669,7 @@ impl RenderOnce for FileCard {
             file,
             is_typing,
             timeline,
+            gallery,
         } = self;
         let mut hasher = DefaultHasher::new();
         (&file, is_typing).hash(&mut hasher);
@@ -706,7 +711,11 @@ impl RenderOnce for FileCard {
             })
             .on_click({
                 let file = file.clone();
-                move |_, window, cx| open(&file, &timeline, window, cx)
+                move |_, window, cx| {
+                    if !view_picture(&file, &gallery, window, cx) {
+                        open(&file, &timeline, window, cx)
+                    }
+                }
             });
         let menu = right_click_menu(key)
             .trigger(move |_, _, _| card)
@@ -720,10 +729,59 @@ impl RenderOnce for FileCard {
     }
 }
 
+/// The key of a picture whose size is worth reading ahead: one that is not known yet.
+pub(super) fn unsized_picture(file: &AgentFile, cx: &App) -> Option<u64> {
+    if file.kind() != FileKind::Image || matches!(file.source, FileSource::Remote(_)) {
+        return None;
+    }
+    let key = remembered::key(&file.source);
+    remembered::size(key, cx).is_none().then_some(key)
+}
+
+/// Reads the size `source` is shown in from the header of its picture. Belongs into the
+/// background.
+pub(super) async fn read_size(source: FileSource, fs: Arc<dyn Fs>) -> Option<Size<f32>> {
+    let size = match source {
+        FileSource::Local(path) => {
+            let metadata = fs.metadata(&path).await.log_err()??;
+            if metadata.is_dir || metadata.len > MAX_THUMBNAIL_BYTES {
+                return None;
+            }
+            size_in(BufReader::new(fs.open_sync(&path).await.log_err()?))
+        }
+        FileSource::Data { data, is_base64 } => {
+            size_in(Cursor::new(data_bytes(&data, is_base64).log_err()?))
+        }
+        FileSource::Remote(_) => None,
+    };
+    size.map(shown_size)
+}
+
+pub(super) fn remember_size(key: u64, shown: Size<f32>, cx: &mut App) {
+    remembered::remember_size(key, shown, cx);
+}
+
 /// Whether `source` was read and takes its place at once from now on.
 #[cfg(test)]
 pub(super) fn has_known_size(source: &FileSource, cx: &App) -> bool {
     remembered::size(remembered::key(source), cx).is_some()
+}
+
+fn is_viewed_picture(path: &Path) -> bool {
+    FileKind::of(path) == FileKind::Image
+}
+
+/// Shows a picture file large over the window. Returns whether `file` is one.
+fn view_picture(file: &AgentFile, gallery: &[PathBuf], window: &mut Window, cx: &mut App) -> bool {
+    let FileSource::Local(path) = &file.source else {
+        return false;
+    };
+    let Some(index) = gallery.iter().position(|picture| picture == path) else {
+        return false;
+    };
+    let pictures = gallery.iter().cloned().map(ViewedPicture::File).collect();
+    window.dispatch_action(Box::new(ViewPictures { pictures, index }), cx);
+    true
 }
 
 /// Draws the cards of `files` below each other; `prefix` tells them from those of every other row.
@@ -741,6 +799,13 @@ pub(super) fn render_file_cards(
             })
             .ok();
     });
+    let gallery: Arc<[PathBuf]> = files
+        .iter()
+        .filter_map(|file| match &file.source {
+            FileSource::Local(path) if is_viewed_picture(path) => Some(path.clone()),
+            FileSource::Local(_) | FileSource::Remote(_) | FileSource::Data { .. } => None,
+        })
+        .collect();
     (!files.is_empty()).then(|| {
         h_flex()
             .flex_wrap()
@@ -754,6 +819,7 @@ pub(super) fn render_file_cards(
                 file: file.clone(),
                 is_typing,
                 timeline: timeline.clone(),
+                gallery: gallery.clone(),
             }))
             .into_any_element()
     })
