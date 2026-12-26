@@ -15,10 +15,12 @@ path = "src/ui.rs"
 [dependencies]
 chrono.workspace = true
 component.workspace = true
+dify = { workspace = true, optional = true }
 documented.workspace = true
 gpui.workspace = true
 gpui_macros.workspace = true
 icons.workspace = true
+image = { workspace = true, optional = true }
 itertools.workspace = true
 log.workspace = true
 menu.workspace = true
@@ -30,9 +32,11 @@ strum.workspace = true
 theme.workspace = true
 ui_macros.workspace = true
 web-time.workspace = true
+webp = { workspace = true, optional = true }
 gpui_util.workspace = true
 
 [dev-dependencies]
+assets.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["test-support"] }
 image.workspace = true
@@ -44,4 +48,4 @@ ignored = ["log"]
 
 [features]
 default = []
-test-support = ["gpui/test-support"]
+test-support = ["gpui/test-support", "dep:dify", "dep:image", "dep:webp"]

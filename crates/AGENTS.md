@@ -15,3 +15,7 @@ The traps that break the app or hide errors are in the root `AGENTS.md`. Before 
 - Rendering and entity updates block the foreground thread. Move slow work to `cx.background_spawn(...)` and apply its result from `cx.spawn(...)`.
 - Call `cx.notify()` after changing state that affects rendering.
 - Doc comments on actions are shown to the user.
+
+# What the user sees
+
+Buttons, fields, menus, rows, dialogs, notifications, spinners and glass come from `crates/ui`. Read `crates/ui/AGENTS.md` before you draw one, change one or add one: it says where the design and its pictures are.
