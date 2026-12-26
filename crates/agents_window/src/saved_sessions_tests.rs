@@ -4029,6 +4029,72 @@ async fn omp_starts_again_in_its_session_when_its_approvals_change(cx: &mut Test
 }
 
 #[gpui::test]
+async fn a_notification_outlasts_the_restart_for_approvals(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    cx.update(|cx| cx.set_app_identity("flint.test", "Flint"));
+    let held_prompt = Arc::new(Mutex::new(None::<Value>));
+    let launcher = agent(Harness::Omp, {
+        let held_prompt = held_prompt.clone();
+        move |message, _| {
+            let holds = method(message) == Some("session/prompt");
+            if holds {
+                *held_prompt.lock() = Some(message["id"].clone());
+            }
+            holds
+        }
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let command = install_omp(&mut window);
+    window.view.update_in(&mut window.cx, |this, window, cx| {
+        let thread = this.start_thread(
+            thread::StartOptions {
+                harness: Harness::Omp,
+                command,
+                directory: PathBuf::from("/code/app"),
+                model: None,
+                effort: None,
+                client_version: "0.0.0".into(),
+            },
+            Some("fix the build".into()),
+            cx,
+        );
+        this.add_session(
+            NewAgentSession {
+                harness: Harness::Omp,
+                project: PathBuf::from("/code/app"),
+                directory: PathBuf::from("/code/app"),
+                branch: None,
+                is_linked_worktree: false,
+                thread,
+            },
+            window,
+            cx,
+        );
+    });
+    window.cx.run_until_parked();
+    choose_mode(&mut window, "default");
+    window.cx.deactivate_window();
+    let prompt = held_prompt.lock().clone().expect("the prompt was sent");
+    launcher
+        .agent()
+        .respond(&prompt, json!({"stopReason": "end_turn"}));
+    window.cx.run_until_parked();
+
+    assert_eq!(launcher.launched.lock().len(), 2, "omp started again");
+    let shown = window.cx.cx.shown_system_notifications();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].body.as_ref(), "Finished");
+    assert!(window.cx.cx.dismissed_system_notifications().is_empty());
+
+    window.cx.update(|window, _| window.activate_window());
+    window.cx.run_until_parked();
+    assert_eq!(
+        window.cx.cx.dismissed_system_notifications(),
+        [shown[0].tag.clone()]
+    );
+}
+
+#[gpui::test]
 async fn a_new_omp_session_runs_commands_until_it_is_told_to_ask(cx: &mut TestAppContext) {
     a_new_session_runs_commands_until_it_is_told_to_ask(Harness::Omp, "mode", "default", cx).await;
 }

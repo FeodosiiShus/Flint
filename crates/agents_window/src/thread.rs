@@ -1786,6 +1786,7 @@ pub struct AgentThread {
     pub cost: Option<SessionCost>,
     pub last_turn: Option<TurnStats>,
     last_turn_failed: bool,
+    last_turn_stopped: bool,
     /// omp's subscription reports for every account it can use; the footer
     /// picks the ones of the model's provider.
     pub quota_reports: Option<Value>,
@@ -2089,6 +2090,7 @@ impl AgentThread {
             context_percent: None,
             credits: None,
             last_turn_failed: false,
+            last_turn_stopped: false,
             turn_credits: None,
             permissions: Vec::new(),
             elicitations: Vec::new(),
@@ -2513,6 +2515,25 @@ impl AgentThread {
         self.last_turn_failed
     }
 
+    /// Whether the user stopped the last turn that ended.
+    pub fn last_turn_stopped(&self) -> bool {
+        self.last_turn_stopped
+    }
+
+    /// Whether the first message of this run still has to be answered.
+    pub fn awaits_first_answer(&self) -> bool {
+        self.opening_prompt.is_some()
+    }
+
+    /// What the agent asks the user first.
+    pub fn open_question(&self) -> Option<SharedString> {
+        let permission = self
+            .permissions
+            .first()
+            .map(|request| request.title.clone());
+        permission.or_else(|| Some(self.elicitations.first()?.question()))
+    }
+
     /// Shows a message and starts a turn with it.
     fn start_turn(&mut self, message: UserMessage, cx: &mut Context<Self>) {
         self.show_user_message(&message, cx);
@@ -2818,6 +2839,7 @@ impl AgentThread {
             &response,
             Ok(response) if response.stop_reason == schema::StopReason::Cancelled
         );
+        self.last_turn_stopped = was_cancelled || turn.is_stopping();
         let ended_early = match &response {
             Ok(response) => response.stop_reason != schema::StopReason::EndTurn,
             Err(_) => true,

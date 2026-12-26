@@ -88,6 +88,14 @@ To change the mode, use the drop-down, or `⇧Tab`. A mode of another kind that 
 
 When an agent asks, its question appears as a card in the conversation, and the session gets a warning sign in the sidebar until you answer. These modes only allow tools: questions the agent has for you, such as which plan to follow, still wait for your answer. In omp, the agents that a task starts don't ask on their own: allowing the task allows what they do.
 
+## Notifications
+
+macOS shows a notification when an agent finishes, fails or waits for your answer while you aren't looking at its session: no Flint window is in front, or the one in front shows something else. The first time, macOS asks whether Flint may send notifications.
+
+Click a notification to open its session. It goes away once you open the session or the question is answered. A turn you stop yourself isn't reported.
+
+To turn notifications off, open Settings and switch off **General > Agents Window > Notifications**, or set `"agents_window_notifications": false`. They need the Flint app: a binary run outside it, as with `cargo run`, shows none.
+
 ## Usage limits
 
 The line under the message field shows how much of your subscription is used and when each limit resets. Current versions of the Claude Code and Codex adapters report this themselves. If they have no numbers yet, it says "No usage data". If they could not be read again, for Kiro CLI and omp too, the last numbers stay and "Not up to date, from 14:05" says when they came.
