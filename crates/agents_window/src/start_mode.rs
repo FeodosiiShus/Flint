@@ -146,7 +146,7 @@ impl AgentsWindow {
         let harness = self.selected_harness;
         let option = self.start_modes.shown(harness);
         let label = option.current_name();
-        let tooltip = option.name.clone();
+        let tooltip = option.name;
         let weak_this = cx.weak_entity();
         div()
             .min_w_0()
