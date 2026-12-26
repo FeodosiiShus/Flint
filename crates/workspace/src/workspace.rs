@@ -8949,9 +8949,13 @@ impl Render for Workspace {
                                                         );
                                                     }
                                                     DockPosition::Bottom => {
+                                                        // The handle lies in the middle of the
+                                                        // gap above the island.
                                                         workspace.resize_bottom_dock(
                                                             workspace.bounds.bottom()
-                                                                - e.event.position.y,
+                                                                - e.event.position.y
+                                                                + ui::IslandMetrics::current(cx)
+                                                                    .half_gap(),
                                                             window,
                                                             cx,
                                                         );
@@ -15467,7 +15471,8 @@ mod tests {
                 cx.update(|window, _| window.painted_backdrops()).is_empty(),
                 "neither the islands nor the bars blur live, reduce transparency: {reduce_transparency}"
             );
-            for selector in ["tool_window_bottom"] {
+            {
+                let selector = "tool_window_bottom";
                 let scale_factor = cx.update(|window, _| window.scale_factor());
                 let island = painted_bounds(selector, cx).scale(scale_factor);
                 let editor_fill = cx

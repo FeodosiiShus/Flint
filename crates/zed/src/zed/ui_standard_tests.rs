@@ -490,7 +490,11 @@ async fn every_tool_window_is_an_island_filled_like_the_editor(cx: &mut TestAppC
     for open in selectors {
         let selector = open(&mut project);
         project.cx.run_until_parked();
-        for island in ["center_island", selector] {
+        // Navigation lies on the frame; only content has islands.
+        for island in ["center_island", selector]
+            .into_iter()
+            .filter(|island| *island != "tool_window_left")
+        {
             let fill = island_quad(&mut project, island);
             assert_eq!(
                 fill.background.as_solid(),
@@ -515,6 +519,10 @@ async fn every_tool_window_is_an_island_filled_like_the_editor(cx: &mut TestAppC
 fn opaque_fills_covering_the_island<T: workspace::Panel>(project: &mut Project) -> Vec<String> {
     let selector = open_tool_window::<T>(project);
     let mut offenders = Vec::new();
+    // Navigation lies on the frame, which has no island and no picture of its own.
+    if selector == "tool_window_left" {
+        return offenders;
+    }
     for stage in ["while starting", "once loaded"] {
         if stage == "while starting" {
             project.cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -619,7 +627,7 @@ async fn neither_the_editor_nor_a_tool_window_blurs_what_is_behind_it(cx: &mut T
     project.cx.run_until_parked();
     project.cx.update(|window, cx| window.draw(cx).clear(cx));
 
-    for island in ["center_island", "tool_window_left", "tool_window_bottom"] {
+    for island in ["center_island", "tool_window_bottom"] {
         let bounds = bounds_of(&mut project, island);
         assert!(
             !pictures_clipped_to(&mut project, bounds).is_empty(),
@@ -686,9 +694,7 @@ async fn the_frame_is_static_glass_and_the_title_bar_shows_the_frame_picture(
 }
 
 #[gpui::test]
-async fn the_empty_breadcrumb_strip_is_solid_and_does_not_show_the_wallpaper(
-    cx: &mut TestAppContext,
-) {
+async fn the_empty_breadcrumb_strip_lies_on_the_same_ground_as_the_code(cx: &mut TestAppContext) {
     let mut project = open_project(cx).await;
     set_background_picture(&mut project);
     project.cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -717,8 +723,8 @@ async fn the_empty_breadcrumb_strip_is_solid_and_does_not_show_the_wallpaper(
         .filter(|image| image.order > fill_order && image.content_mask.bounds.intersects(&strip))
         .count();
     assert_eq!(
-        images_over_the_fill, 0,
-        "an empty strip that shows the wallpaper like the editor reads as a gap between the editor and the tool window"
+        images_over_the_fill, 1,
+        "the strip lies in the editor's island, on the same ground as the code"
     );
 }
 
@@ -958,10 +964,10 @@ async fn the_gutter_beside_the_project_panel_shows_its_resize_handle_only_on_hov
     assert!(divider.size.height >= left_island.size.height - px(32.));
     let gutter_center = (left_island.right() + center_island.left()) / 2.;
     assert!(within(divider.center().x, gutter_center));
-    assert!(left_island.right() < divider.left());
-    assert!(divider.right() < center_island.left());
-    assert!(list.right() < divider.left());
-    assert!(content.right() < divider.left());
+    // The sidebar lies on the frame, so the editor island starts where it ends.
+    assert!(within(left_island.right(), center_island.left()));
+    assert!(list.right() <= left_island.right());
+    assert!(content.right() <= left_island.right());
 
     assert_eq!(handle.size.width, px(6.));
     assert!(handle.contains(&divider.center()));
@@ -1071,9 +1077,9 @@ async fn double_clicking_the_dock_divider_resets_the_panel_size(cx: &mut TestApp
 async fn project_panel_tree_is_inset_below_the_tabs_without_a_line(cx: &mut TestAppContext) {
     let mut project = open_project(cx).await;
     for (density, inset_x, inset_top, inset_bottom, row_inset) in [
-        (UiDensity::Comfortable, px(6.), px(6.), px(4.), px(12.)),
-        (UiDensity::Default, px(6.), px(6.), px(4.), px(12.)),
-        (UiDensity::Compact, px(4.), px(4.), px(2.), px(8.)),
+        (UiDensity::Comfortable, px(0.), px(2.), px(4.), px(8.)),
+        (UiDensity::Default, px(0.), px(2.), px(4.), px(8.)),
+        (UiDensity::Compact, px(0.), px(2.), px(2.), px(8.)),
     ] {
         configure(&mut project, 15., 2., density);
         focus_project_panel(&mut project);
@@ -1100,8 +1106,8 @@ async fn project_panel_tree_is_inset_below_the_tabs_without_a_line(cx: &mut Test
         assert_eq!(content.right() - list.right(), inset_x);
         assert_eq!(list.top() - content.top(), inset_top);
         assert!(within(content.bottom() - blank.bottom(), inset_bottom));
-        assert!(list.right() < divider.left());
-        assert!(content.right() < divider.left());
+        assert!(list.right() <= divider.center().x);
+        assert!(content.right() <= divider.center().x);
 
         let labels = project
             .cx

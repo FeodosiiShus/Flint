@@ -569,7 +569,9 @@ fn every_tool_window_tab_opens_its_panel() {
                 "every tool window has a tab at {configuration:?}: {tabs:?}"
             );
             for (selector, position, index) in tabs {
-                click(&mut project, &selector);
+                // At the largest font a tab is cut by the `⋯` button, so its start is clicked.
+                let tab = painted(&mut project, &selector);
+                click_at(&mut project, point(tab.left() + px(8.), tab.center().y));
                 assert_eq!(
                     dock_state(&mut project, position),
                     (true, Some(index)),
@@ -645,12 +647,15 @@ fn the_branch_widget_opens_the_branches_popup_and_its_ref_menu_beside_it() {
 }
 
 #[test]
-fn the_title_bar_search_field_opens_search_everywhere() {
+fn the_sidebar_search_field_opens_search_everywhere() {
     run_design_test(async |cx| {
         let (mut project, _) = open_design_project(cx).await;
         for configuration in matrix() {
             apply(&mut project, configuration);
             close_all(&mut project);
+            // The field lies on top of the sidebar.
+            focus_panel::<project_panel::ProjectPanel>(&mut project);
+            settle(&mut project);
             click(&mut project, "sidebar_search_field");
             assert!(
                 project.workspace.read_with(&project.cx, |workspace, cx| {
@@ -1260,7 +1265,7 @@ fn islands_never_overlap_leave_the_window_or_lose_their_gaps() {
 }
 
 #[test]
-fn the_branch_widget_is_level_with_the_editor_island() {
+fn the_branch_widget_ends_12_px_before_the_window_edge() {
     run_design_test(async |cx| {
         let (mut project, _) = open_design_project(cx).await;
         for configuration in matrix() {
@@ -1274,9 +1279,11 @@ fn the_branch_widget_is_level_with_the_editor_island() {
                 }
                 let branch = bounds_of(&mut project, "title_bar_worktree_and_branch");
                 let editor = bounds_of(&mut project, "center_island");
+                let window_right = viewport(&mut project).width;
                 assert!(
-                    near(branch.right(), editor.right()),
-                    "the branch widget ends where the editor island ends at {configuration:?}: {branch:?}, {editor:?}"
+                    near(window_right - branch.right(), px(12.))
+                        && branch.right() <= editor.right(),
+                    "the branch widget ends 12 px before the window edge at {configuration:?}: {branch:?}, {editor:?}"
                 );
             }
         }
@@ -1306,6 +1313,8 @@ fn popups_and_submenus_stay_inside_the_window() {
             );
             dismiss_popups(&mut project);
 
+            focus_panel::<project_panel::ProjectPanel>(&mut project);
+            settle(&mut project);
             click(&mut project, "sidebar_search_field");
             assert_surfaces_inside_window(
                 &mut project,
@@ -1424,10 +1433,11 @@ fn blur_groups(project: &mut Project) -> usize {
         .len()
 }
 
-fn gap_beside_the_project_panel(project: &mut Project) -> Point<Pixels> {
-    let panel = bounds_of(project, "tool_window_left");
+/// The sidebar meets the editor island, so the frame shows between the two islands.
+fn gap_between_the_islands(project: &mut Project) -> Point<Pixels> {
     let editor = bounds_of(project, "center_island");
-    point((panel.right() + editor.left()) / 2., editor.center().y)
+    let bottom = bounds_of(project, "tool_window_bottom");
+    point(editor.center().x, (editor.bottom() + bottom.top()) / 2.)
 }
 
 #[test]
@@ -1443,7 +1453,7 @@ fn an_idle_window_with_a_picture_blurs_nothing_and_paints_the_frame_picture_once
         assert_eq!(blur_groups(&mut project), 0, "nothing idle is blurred");
 
         let frame_opacity = ui::frame_image_opacity(PICTURE_OPACITY);
-        let gap = gap_beside_the_project_panel(&mut project);
+        let gap = gap_between_the_islands(&mut project);
         let in_the_gap = pictures_at(&mut project, gap);
         let [frame] = in_the_gap.as_slice() else {
             panic!("one picture is painted in the gap: {in_the_gap:?}");
@@ -1564,7 +1574,7 @@ fn unrelated_cached_panes_are_not_rendered_again() {
             "switching a tab of one pane renders no other pane again"
         );
 
-        let panel_rendered = panel_renders.get();
+        let mut panel_rendered = panel_renders.get();
         for open in [false, true] {
             project
                 .workspace
@@ -1579,10 +1589,12 @@ fn unrelated_cached_panes_are_not_rendered_again() {
                 find_bounds(&mut project, "tool_window_left").is_some(),
                 open
             );
+            // The bottom side lies under the editor, so its width changes with the sidebar.
+            panel_rendered += 1;
             assert_eq!(
                 panel_renders.get(),
                 panel_rendered,
-                "toggling the left dock leaves the bottom tool window cached"
+                "toggling the left dock draws the bottom tool window once, at its new width"
             );
         }
     });
@@ -2015,13 +2027,9 @@ mod design_pixels {
     }
 
     fn check_surfaces(project: &mut Project, picture: Option<[u8; 3]>, name: &str) {
-        let (background, editor_background, elevated_background) = project.cx.update(|_, cx| {
+        let (background, editor_background) = project.cx.update(|_, cx| {
             let colors = cx.theme().colors();
-            (
-                rgb(colors.background),
-                rgb(colors.editor_background),
-                rgb(colors.elevated_surface_background),
-            )
+            (rgb(colors.background), rgb(colors.editor_background))
         });
         let picture =
             picture.map(|[red, green, blue]| [f32::from(red), f32::from(green), f32::from(blue)]);
@@ -2035,7 +2043,16 @@ mod design_pixels {
         let island = picture.map_or(editor_background, |picture| {
             mix(editor_background, picture, PICTURE_OPACITY)
         });
-        let control = mix(frame, elevated_background, ui::GLASS_TINT);
+        // The search field has the light fill of the design: white 6 % on a dark theme, and
+        // a black shade on a light one.
+        let is_light = project
+            .cx
+            .update(|_, cx| cx.theme().appearance().is_light());
+        let search_fill = if is_light {
+            mix(frame, [0.; 3], 0.04)
+        } else {
+            mix(frame, [255.; 3], 0.06)
+        };
 
         close_all(project);
         focus_panel::<project_panel::ProjectPanel>(project);
@@ -2076,7 +2093,7 @@ mod design_pixels {
             project,
             title_bar::platform_title_bar::PLATFORM_TITLE_BAR_DEBUG_SELECTOR,
         );
-        let gap = gap_beside_the_project_panel(project);
+        let gap = gap_between_the_islands(project);
         for (surface, position) in [
             ("gap", gap),
             (
@@ -2095,11 +2112,15 @@ mod design_pixels {
 
         let search = painted(project, "sidebar_search_field");
         let branch = branch_trigger(project);
-        for (surface, bounds) in [("search-field", search), ("branch-widget", branch)] {
+        for (surface, bounds, expected) in [
+            ("search-field", search, search_fill),
+            // At rest the branch is bare text on the frame.
+            ("branch-widget", branch, frame),
+        ] {
             assert_color(
                 &shot,
                 sample(&shot, near_the_top(bounds), scale),
-                control,
+                expected,
                 COLOR_TOLERANCE,
                 &format!("{name}-{surface}"),
             );
@@ -2160,6 +2181,8 @@ mod design_pixels {
             for picture in [RED_PICTURE, BLUE_PICTURE] {
                 set_picture(&mut project, &fs, Some(picture)).await;
                 close_all(&mut project);
+                focus_panel::<project_panel::ProjectPanel>(&mut project);
+                settle(&mut project);
                 let scale = project.cx.update(|window, _| window.scale_factor());
                 let shot = capture(&mut project);
                 let search = painted(&mut project, "sidebar_search_field");
@@ -2180,10 +2203,8 @@ mod design_pixels {
             let [red, blue] = seen.as_slice() else {
                 panic!("both pictures were captured");
             };
-            for (surface, red_color, blue_color) in [
-                ("search-field", red.1, blue.1),
-                ("branch-widget", red.2, blue.2),
-            ] {
+            // The branch has no fill of its own: under it is the frame, which keeps its picture.
+            for (surface, red_color, blue_color) in [("search-field", red.1, blue.1)] {
                 assert_color(
                     &blue.0,
                     blue_color,

@@ -325,6 +325,11 @@ pub(crate) fn sidebar_search_field(cx: &App) -> AnyElement {
             ui::field(cx)
                 .id("sidebar-search-field")
                 .debug_selector(|| "sidebar_search_field".into())
+                // Nothing may show through while the user asks for no transparency.
+                .when(!ui::bar_is_glass(cx), |this| {
+                    let background = cx.theme().colors().background.alpha(1.);
+                    this.bg(background.blend(ui::raised_fill(cx)))
+                })
                 .role(Role::Button)
                 .aria_label(SEARCH_FIELD_PLACEHOLDER)
                 .tab_index(0)
