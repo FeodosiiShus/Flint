@@ -105,12 +105,12 @@ fn compact_gutter_with_five_digit_numbers_widens_further() {
 #[test]
 fn default_gutter_with_single_digit_numbers_uses_default_gaps() {
     let areas = gutter(UiDensity::Default, 1).layout();
-    assert_eq!(areas.line_numbers_x, px(8.));
-    assert_eq!(areas.line_numbers_end, px(22.));
-    assert_eq!(areas.icon_area_x, px(26.));
-    assert_eq!(areas.fold_area_x, px(46.));
-    assert_eq!(areas.vcs_marker_x, Some(px(60.)));
-    assert_eq!(areas.width, px(64.));
+    assert_eq!(areas.line_numbers_x, px(28.));
+    assert_eq!(areas.line_numbers_end, px(42.));
+    assert_eq!(areas.icon_area_x, px(8.));
+    assert_eq!(areas.fold_area_x, px(42.));
+    assert_eq!(areas.vcs_marker_x, Some(px(56.)));
+    assert_eq!(areas.width, px(60.));
 }
 
 #[test]
@@ -124,11 +124,11 @@ fn default_gutter_with_two_digit_numbers_matches_single_digit_width() {
 #[test]
 fn default_gutter_with_four_digit_numbers_widens_columns() {
     let areas = gutter(UiDensity::Default, 4).layout();
-    assert_eq!(areas.line_numbers_end, px(37.));
-    assert_eq!(areas.icon_area_x, px(41.));
-    assert_eq!(areas.fold_area_x, px(61.));
-    assert_eq!(areas.vcs_marker_x, Some(px(75.)));
-    assert_eq!(areas.width, px(79.));
+    assert_eq!(areas.line_numbers_end, px(57.));
+    assert_eq!(areas.icon_area_x, px(8.));
+    assert_eq!(areas.fold_area_x, px(57.));
+    assert_eq!(areas.vcs_marker_x, Some(px(71.)));
+    assert_eq!(areas.width, px(75.));
 }
 
 #[test]
@@ -203,9 +203,9 @@ fn default_gutter_with_only_line_numbers_ends_with_separator() {
     .layout();
     assert_eq!(areas.line_numbers_x, px(8.));
     assert_eq!(areas.line_numbers_end, px(22.));
-    assert_eq!(areas.icon_area_x, px(26.));
-    assert_eq!(areas.fold_area_x, px(26.));
-    assert_eq!(areas.width, px(27.));
+    assert_eq!(areas.icon_area_x, px(22.));
+    assert_eq!(areas.fold_area_x, px(22.));
+    assert_eq!(areas.width, px(23.));
 }
 
 #[test]

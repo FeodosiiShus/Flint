@@ -116,6 +116,14 @@ Images and videos open in a tab.
 
 AVIF, HEIC and JPEG XL images don't open. Videos with AV1 inside don't play in WebM and MKV files; VP8, VP9, H.264 and HEVC do.
 
+## Gutter, guides and scrollbar
+
+Breakpoints and run buttons stand before the line numbers, fold arrows after them.
+
+Indent guides are off. `"indent_guides": { "enabled": true }` shows them.
+
+The scrollbar shows the way macOS is set to show scroll bars, so it is usually there only while you scroll. `"scrollbar": { "show": "auto" }` keeps it on screen while it has something to mark, such as problems or changes.
+
 ## Breadcrumbs
 
 The line at the bottom of the editor shows which class and function the caret is in. Click it for the outline of the file, or right-click it to copy the file's path.
