@@ -10,8 +10,9 @@ updates:
     # zed-font-kit passes CoreGraphics and CoreText types to and from gpui_macos, so these move
     # only together with it. Ubuntu checks stay green when they do not.
     ignore:
+      # cocoa is pinned to =0.26.0: 0.26.1 deprecates appkit and script/clippy denies warnings.
       - dependency-name: cocoa
-        versions: [">=0.27"]
+        versions: [">=0.26.1"]
       - dependency-name: core-graphics
         versions: [">=0.25"]
       - dependency-name: core-text

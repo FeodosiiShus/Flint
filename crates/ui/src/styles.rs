@@ -22,6 +22,8 @@ pub use animation::{
     CONTROL_TRANSITION, PanelEdge, SurfaceMotion, SurfacePresence, enable_surface_motion,
     surfaces_move, toggle_motion, transition_control,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use animation::{assert_fades_in, assert_stands_still};
 pub use appearance::*;
 pub use background_image::*;
 pub use balloon_metrics::*;

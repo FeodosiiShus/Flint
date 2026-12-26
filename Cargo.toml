@@ -642,7 +642,7 @@ tracing = "0.1.40"
 tree-sitter-bash = "0.25.1"
 tree-sitter-c = "0.24.1"
 tree-sitter-cpp = "0.23.4"
-tree-sitter-css = "0.23"
+tree-sitter-css = "0.25"
 tree-sitter-diff = "0.1.0"
 tree-sitter-gitcommit = { git = "https://github.com/zed-industries/tree-sitter-git-commit", rev = "88309716a69dd13ab83443721ba6e0b491d37ee9" }
 tree-sitter-go = "0.25"
@@ -674,7 +674,7 @@ unicode-bidi = { version = "0.3.18", default-features = false, features = [
     "hardcoded-data",
 ] }
 url = "2.2"
-wgpu = "29.0.4"
+wgpu = "31.0.1"
 urlencoding = "2.1.2"
 usvg = { version = "0.51.0", default-features = false }
 uuid = { version = "1.1.2", features = ["v4", "v5", "v7", "serde"] }

@@ -4098,3 +4098,52 @@ async fn clicking_the_branch_trigger_opens_focuses_and_reopens_the_popover(
     visual_cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(visual_cx.update(|_, cx| host.read(cx).handle.is_deployed()));
 }
+
+struct PopoverHost(Entity<BranchesPopup>);
+
+impl Render for PopoverHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+#[gpui::test]
+async fn the_branches_popover_fades_in_and_takes_text_from_its_first_frame(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::open(cx, "/project", |_, _| {}).await;
+    let workspace = fixture.workspace.downgrade();
+    let repository = fixture.repository;
+    cx.update(|cx| {
+        ui::enable_surface_motion(true, cx);
+        // The smooth caret of the search field runs on the real clock.
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .editor
+                    .cursor_animation
+                    .get_or_insert_default()
+                    .enabled = Some(false);
+            });
+        });
+    });
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let host = PopoverHost(cx.new(|cx| {
+            BranchesPopup::new(
+                workspace,
+                Some(repository),
+                BranchesPopupStyle::Popover,
+                window,
+                cx,
+            )
+        }));
+        window.focus(&host.0.focus_handle(cx), cx);
+        host
+    });
+    cx.run_until_parked();
+
+    ui::assert_fades_in(cx, |cx| cx.simulate_input("ma"));
+    ui::assert_stands_still(cx);
+    let query = host.read_with(cx, |host, cx| host.0.read(cx).picker.read(cx).query(cx));
+    assert_eq!(query, "ma");
+}

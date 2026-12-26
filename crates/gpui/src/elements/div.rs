@@ -4674,6 +4674,8 @@ mod tests {
     fn test_a_new_background_fades_in_and_stands_still_after(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| FadingButtons::default());
         cx.run_until_parked();
+        // The mouse starts over the first button.
+        cx.simulate_mouse_move(point(px(150.), px(150.)), None, crate::Modifiers::none());
         assert_eq!(button_color(cx).l, 0.);
         view.update(cx, |view, cx| {
             view.selected = true;
@@ -4714,6 +4716,8 @@ mod tests {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (view, cx) = cx.add_window_view(|_, _| FadingButtons::default());
         cx.run_until_parked();
+        // The mouse starts over the first button.
+        cx.simulate_mouse_move(point(px(150.), px(150.)), None, crate::Modifiers::none());
         button_color(cx);
         view.update(cx, |view, cx| {
             view.selected = true;
