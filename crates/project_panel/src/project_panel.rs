@@ -750,6 +750,22 @@ const PROJECT_PANEL_CONTENT_TOP_INSET_COMPACT: Pixels = px(2.);
 const PROJECT_PANEL_CONTENT_BOTTOM_INSET: Pixels = px(4.);
 const PROJECT_PANEL_CONTENT_BOTTOM_INSET_COMPACT: Pixels = px(2.);
 
+/// What colours a directory's name. An open one leaves it to the rows below it, and a closed
+/// one only says whether something inside is new or changed.
+fn directory_label_status(mut status: GitSummary, is_expanded: bool) -> GitSummary {
+    for tracked in [&mut status.index, &mut status.worktree] {
+        if is_expanded {
+            *tracked = Default::default();
+        } else {
+            tracked.modified += std::mem::take(&mut tracked.deleted);
+        }
+    }
+    if is_expanded {
+        status.untracked = 0;
+    }
+    status
+}
+
 /// 12 px at the default interface font size.
 fn root_header_size() -> LabelSize {
     LabelSize::Custom(rems(0.8))
@@ -7017,6 +7033,10 @@ impl ProjectPanel {
                                 }
                             })
                         })
+                        // The header's smaller text sits a pixel higher than a name in a row.
+                        .when(is_root_header && !show_editor, |this| {
+                            this.relative().top(px(-1.))
+                        })
                         .debug_selector(move || {
                             format!("project_panel_entry_label_{}", entry_id.to_usize())
                         });
@@ -7424,6 +7444,11 @@ impl ProjectPanel {
         let filename_text_color = if is_root_header {
             Color::Placeholder
         } else {
+            let git_status = if entry.is_dir() {
+                directory_label_status(git_status, is_expanded)
+            } else {
+                git_status
+            };
             entry_git_aware_label_color(git_status, entry.is_ignored, is_marked)
         };
 

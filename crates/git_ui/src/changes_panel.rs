@@ -27,7 +27,7 @@ actions!(
 
 const PANEL_KEY: &str = "GitChangesPanel";
 const PANEL_NAME: &str = "Changes";
-const DEFAULT_WIDTH: Pixels = px(380.);
+const DEFAULT_WIDTH: Pixels = ui::SIDEBAR_WIDTH;
 const MIN_WIDTH: Pixels = px(240.);
 const ROW_HEIGHT: Pixels = px(24.);
 const STATUS_WIDTH: Pixels = px(11.);
@@ -231,6 +231,7 @@ impl ChangesPanel {
             .debug_selector(|| "git_changes_summary".into())
             .flex_none()
             .h(ROW_HEIGHT)
+            .mb(px(3.))
             .px(ui::SIDEBAR_INSET + TEXT_INSET)
             .gap_2()
             .overflow_hidden()
