@@ -64,6 +64,12 @@ class NeededTest(unittest.TestCase):
             "needed=false",
         )
 
+    def test_numbers_of_only_one_part_are_not_enough(self):
+        editor = artifact("performance-aaa-editor-env")
+        window = artifact("performance-aaa-agents_and_window-other")
+        self.assertEqual(self.needed("--code", "aaa", artifacts=[editor]), "needed=true")
+        self.assertEqual(self.needed("--code", "aaa", artifacts=[editor, window]), "needed=false")
+
     def test_expired_numbers_and_numbers_from_forks_do_not_count(self):
         unusable = [
             artifact("performance-aaa-env", is_expired=True),
@@ -128,6 +134,15 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("name: performance-${{ inputs.measured-base-code }}-", self.checks)
         self.assertIn("name: performance-${{ needs.plan.outputs.code }}-", self.measure)
         self.assertIn('script/ci-performance environment "${RUNNER_TEMP}/head"', self.measure)
+
+    def test_every_scenario_is_measured_in_one_of_the_parts(self):
+        scenarios = "crates/performance_checks/benches/foreground.rs"
+        source = (SCRIPT_DIRECTORY.parent / scenarios).read_text()
+        groups = re.search(r"library_benchmark_groups = \[(.+)\]", source)[1].split(", ")
+        parts = re.search(r"\n        part: \[(.+)\]", self.checks)[1].split(", ")
+        self.assertEqual(sorted(parts), sorted(groups))
+        self.assertEqual(sorted(parts), sorted(ci_measure_main.PARTS))
+        self.assertIn("GUNGRAUN_FILTER: foreground::${{ matrix.part }}::*", self.checks)
 
     def test_it_runs_after_every_push_to_main(self):
         trigger = self.measure.split("\npermissions:")[0]

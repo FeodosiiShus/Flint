@@ -10,6 +10,10 @@ import sys
 from pathlib import Path
 
 
+# Pull requests measure these in separate jobs, see the job "performance" in run-checks.yml.
+PARTS = frozenset({"editor", "agents_and_window"})
+
+
 def list_artifacts(repository: str) -> str:
     """One JSON object for each line."""
     command = ["gh", "api", "--paginate", f"repos/{repository}/actions/artifacts?per_page=100"]
@@ -23,15 +27,19 @@ def has_numbers(code: str) -> bool:
     except subprocess.CalledProcessError as problem:
         print(f"::warning::Could not list the earlier numbers: {problem}", file=sys.stderr)
         return False
-    # The environment at the end of the name is only known after the build.
-    return any(
-        artifact["name"].startswith(f"performance-{code}-")
+    prefix = f"performance-{code}-"
+    # The environment at the end of the name is only known after the build. Before it is the part,
+    # or nothing for the numbers of all parts.
+    parts = {
+        artifact["name"].removeprefix(prefix).rpartition("-")[0]
+        for artifact in map(json.loads, listing.splitlines())
+        if artifact["name"].startswith(prefix)
         and not artifact["expired"]
         # ci-performance doesn't trust numbers from forks either.
         and artifact["workflow_run"]["head_repository_id"]
         == artifact["workflow_run"]["repository_id"]
-        for artifact in map(json.loads, listing.splitlines())
-    )
+    }
+    return "" in parts or parts >= PARTS
 
 
 def is_needed(code: str, is_forced: bool) -> bool:
