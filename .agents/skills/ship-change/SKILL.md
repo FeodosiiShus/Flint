@@ -58,6 +58,7 @@ script/ci-watch status [--ref <branch>]
 ```
 
 - Never delete, ignore or weaken a test to get green, and don't re-run a job in the hope that it passes. If a test is flaky, find out why with the `gpui-test` skill.
+- At most two full runs work at once, the others wait in a queue. A new push goes to its end, so don't push to a pull request that waits unless it has to change.
 - While a pull request conflicts with `main`, GitHub starts no checks for it, not even after a push or when it is marked as ready. Don't wait: merge `origin/main` into the branch and push. `script/ci-watch checks` names the conflict.
 - Don't run "Build macOS" for a single pull request. The exception is a change that can only be checked on a Mac: then run only the tests it needs. Cut `build-macos.yml` down to them in a temporary commit on the branch, run `script/ci-watch build --ref <branch>`, and take the commit out again before merging.
 
@@ -69,7 +70,11 @@ As soon as the full checks are green, merge without asking:
 script/ci-watch merge <number>
 ```
 
-It refuses unless the full checks of the latest commit passed. The checks of a draft never count, even when the commit is the same. Neither does a run that was started by hand, because it tests the branch without merging it into `main`. `.claude/settings.json` allows it without a prompt, but only as a command of its own, so don't chain it with others. Don't merge in another way, and never while a job is red, still running or cancelled.
+It refuses unless the full checks passed for the latest commit, merged with the current `main`. If `main` has moved since, it compares the inputs of every check. When none is different it merges at once, otherwise it names the checks to repeat. Then only the pull request that is merged next takes in `main`: merge `origin/main` into the branch, push, and wait for `script/ci-watch checks`. The others wait for their turn, because every merge before theirs would make them repeat it. If several sessions work at the same time, whoever coordinates them says which one is next. The comparison needs the `script/ci-plan` of `main`, so run the command from a checkout of `origin/main` if it says so.
+
+The checks of a draft never count, even when the commit is the same. Neither does a run that was started by hand, because it tests the branch without merging it into `main`. `.claude/settings.json` allows it without a prompt, but only as a command of its own, so don't chain it with others. Don't merge in another way, and never while a job is red, still running or cancelled.
+
+Exit status 4 means that the pull request is merged, but `main` had moved in that moment and nothing has tested the combination: stop merging, and tell whoever coordinates.
 
 ## 4. Publish
 

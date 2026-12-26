@@ -3,6 +3,7 @@ import io
 import json
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest import mock
 
 from script_loader import load_script
@@ -10,6 +11,8 @@ from script_loader import load_script
 ci_watch = load_script("ci-watch")
 
 OLD, NEW = "a" * 40, "b" * 40
+MERGE, MAIN = "d" * 40, "e" * 40
+PLAN = f"Plan (merge {MERGE})"
 FULL, DRAFT = "Checks result", "Draft checks result"
 NOW = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
 
@@ -176,6 +179,12 @@ class ReportTest(unittest.TestCase):
             self.assertIn("#5 conflicts with its base", output)
             self.assertIn("Next: merge origin/main into the branch and push", output)
 
+    def test_status_tells_a_turn_from_a_runner(self):
+        jobs = [job("Plan"), job("Full checks / Clippy", status="pending", runner=0, steps=0)]
+        _, output = watch(lambda repository: repository.show_status("topic"), FakeGitHub([(run(), jobs)]))
+        self.assertIn("1 waiting for the turn of this run", output)
+        self.assertNotIn("waiting for a runner", output)
+
     def test_status_names_the_checks_of_a_draft(self):
         github = FakeGitHub([(run("completed", "success"), [job(DRAFT)])])
         _, output = watch(lambda repository: repository.show_status("topic"), github)
@@ -244,7 +253,19 @@ class ReportTest(unittest.TestCase):
 
 
 class MergeTest(unittest.TestCase):
-    def merge(self, *runs, state="open", draft=False, base="main", jobs=(job(FULL),)):
+    def merge(self, *runs, state="open", draft=False, base="main", jobs=(job(PLAN), job(FULL)), **main):
+        """`main` has the main that was tested, the current ones, and what has to be repeated."""
+        tested = main.get("tested", MAIN)
+        current = list(main.get("current", [MAIN]))
+        self.compared = []
+
+        def repeat(*commits):
+            self.compared.append(commits)
+            answer = main.get("repeat", [])
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
         pull = {
             "state": state,
             "draft": draft,
@@ -258,6 +279,15 @@ class MergeTest(unittest.TestCase):
             if path.endswith("/merge"):
                 merges.append(arguments)
                 return json.dumps({"sha": "c" * 40})
+            if path.endswith(f"/git/commits/{MERGE}"):
+                parents = [{"sha": tested}, {"sha": main.get("head", NEW)}]
+                return json.dumps({"parents": parents})
+            if path.endswith(f"/git/commits/{'c' * 40}"):
+                parents = [{"sha": main.get("onto", current[0])}, {"sha": NEW}]
+                return json.dumps({"parents": parents})
+            if "matching-refs" in path:
+                commit = current.pop(0) if len(current) > 1 else current[0]
+                return json.dumps([{"ref": "refs/heads/main", "object": {"sha": commit}}])
             if "/pulls/" in path:
                 return json.dumps(pull)
             if "/jobs?" in path:
@@ -268,8 +298,10 @@ class MergeTest(unittest.TestCase):
             found = [run_ for run_ in runs if run_["event"] == "pull_request"]
             return json.dumps({"workflow_runs": found})
 
-        merged, output = watch(lambda repository: repository.merge(5), github)
-        return merged, merges, output
+        with mock.patch.object(ci_watch, "checks_to_repeat", repeat):
+            self.result, output = watch(lambda repository: repository.merge(5), github)
+        self.assertEqual(self.result is ci_watch.Merge.REFUSED, not merges)
+        return bool(merges), merges, output
 
     def test_merges_exactly_the_commit_whose_checks_passed(self):
         merged, merges, output = self.merge(run("completed", "success", commit=NEW))
@@ -277,6 +309,8 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(len(merges), 1)
         self.assertIn(f"sha={NEW}", merges[0])
         self.assertIn("merged #5", output)
+        self.assertNotIn("WARNING", output)
+        self.assertEqual(self.result.value, 0)
 
     def test_never_merges_without_green_checks_of_the_latest_commit(self):
         for run_ in (
@@ -318,6 +352,57 @@ class MergeTest(unittest.TestCase):
             self.assertEqual(merges, [])
             self.assertIn("are not green", output)
 
+    def test_names_the_checks_that_the_current_main_makes_necessary_again(self):
+        green = run("completed", "success", commit=NEW)
+        merged, merges, output = self.merge(green, tested=OLD, repeat=["clippy", "tests of ui"])
+        self.assertFalse(merged)
+        self.assertEqual(merges, [])
+        self.assertEqual(self.compared, [(OLD, NEW, MAIN)])
+        self.assertIn("To repeat: clippy, tests of ui.", output)
+        self.assertIn("the next one to be merged, merge origin/main", output)
+
+    def test_merges_when_main_moved_without_changing_an_input(self):
+        green = run("completed", "success", commit=NEW)
+        merged, merges, _ = self.merge(green, tested=OLD)
+        self.assertTrue(merged)
+        self.assertEqual(len(merges), 1)
+
+    def test_never_merges_when_the_inputs_can_not_be_compared(self):
+        green = run("completed", "success", commit=NEW)
+        failed_fetch = ci_watch.subprocess.CalledProcessError(1, "git", stderr="no such commit")
+        for error in (RuntimeError("conflict"), ValueError("no JSON"), OSError("gone"), failed_fetch):
+            merged, merges, output = self.merge(green, repeat=error)
+            self.assertFalse(merged)
+            self.assertEqual(merges, [])
+            self.assertIn("can't be compared", output)
+
+    def test_compares_again_when_main_moves_before_the_merge(self):
+        green = run("completed", "success", commit=NEW)
+        merged, _, _ = self.merge(green, current=[OLD, MAIN])
+        self.assertTrue(merged)
+        self.assertEqual(self.compared, [(MAIN, NEW, OLD), (MAIN, NEW, MAIN)])
+
+        merged, merges, output = self.merge(green, current=[OLD, MAIN] * 9)
+        self.assertFalse(merged)
+        self.assertEqual(merges, [])
+        self.assertIn("main keeps moving", output)
+
+    def test_warns_when_the_merge_went_into_another_main(self):
+        green = run("completed", "success", commit=NEW)
+        merged, _, output = self.merge(green, onto=OLD)
+        self.assertTrue(merged)
+        self.assertIn(f"WARNING: this was merged into main at {OLD}", output)
+        self.assertIn("stop merging", output)
+        self.assertNotIn(self.result.value, (0, 1))
+
+    def test_never_merges_when_the_run_does_not_say_what_it_tested(self):
+        green = run("completed", "success", commit=NEW)
+        for options in ({"jobs": [job("Plan"), job(FULL)]}, {"head": OLD}):
+            merged, merges, output = self.merge(green, **options)
+            self.assertFalse(merged)
+            self.assertEqual(merges, [])
+            self.assertIn("don't say which main they tested", output)
+
     def test_a_run_started_by_hand_does_not_allow_a_merge(self):
         by_hand = run("completed", "success", commit=NEW, event="workflow_dispatch")
         merged, merges, output = self.merge(by_hand)
@@ -326,7 +411,7 @@ class MergeTest(unittest.TestCase):
         self.assertIn("no checks ran", output)
 
     def test_a_partial_rerun_counts_only_once_its_result_is_there(self):
-        repeated = [job("Plan"), job("Clippy"), job("Tests (editor)")]
+        repeated = [job(PLAN), job("Clippy"), job("Tests (editor)")]
         running = run("in_progress", attempt=2, commit=NEW)
         self.assertFalse(self.merge(running, jobs=[*repeated, job(FULL)])[0])
         finished = run("completed", "success", attempt=2, commit=NEW)
@@ -340,6 +425,39 @@ class MergeTest(unittest.TestCase):
             self.assertFalse(merged)
             self.assertEqual(merges, [])
             self.assertIn("not merged", output)
+
+
+class ComparisonTest(unittest.TestCase):
+    def repeat(self, planner_on_main):
+        def git(*arguments):
+            return planner_on_main if arguments[0] == "show" else ""
+
+        answer = mock.Mock(returncode=0, stdout='["clippy"]', stderr="")
+        with (
+            mock.patch.object(ci_watch, "git", git),
+            mock.patch.object(ci_watch.subprocess, "run", return_value=answer) as run_planner,
+        ):
+            try:
+                return ci_watch.checks_to_repeat(OLD, NEW, MAIN), run_planner
+            except RuntimeError as error:
+                return str(error), run_planner
+
+    def test_compares_with_the_planner_of_main(self):
+        planner = (Path(ci_watch.__file__).with_name("ci-plan")).read_text(encoding="utf-8")
+        repeat, run_planner = self.repeat(planner.strip())
+        self.assertEqual(repeat, ["clippy"])
+        self.assertEqual(
+            run_planner.call_args.args[0][1:],
+            ["repeat", "--tested-base", OLD, "--head", NEW, "--base", MAIN],
+        )
+
+    def test_refuses_to_compare_with_another_planner(self):
+        error, run_planner = self.repeat("an older planner")
+        self.assertIn("not the one of main", error)
+        run_planner.assert_not_called()
+
+    def test_nothing_is_compared_when_main_has_not_moved(self):
+        self.assertEqual(ci_watch.checks_to_repeat(MAIN, NEW, MAIN), [])
 
 
 class BuildTest(unittest.TestCase):
