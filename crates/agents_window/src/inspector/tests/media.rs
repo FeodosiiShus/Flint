@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     ToggleReview,
     tests::window::{self, add_session, click_painted, draw, echo_agent},
+    thread::{AgentFile, FileSource, ThreadEntry},
 };
 
 #[gpui::test]
@@ -79,4 +80,61 @@ async fn a_video_stops_when_another_session_is_shown(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(!inspector.read_with(&cx, |inspector, cx| inspector.is_playing(cx)));
+}
+
+#[gpui::test]
+async fn a_picture_has_its_place_at_once_when_its_session_is_shown_again(cx: &mut TestAppContext) {
+    let app_state = window::init(cx);
+    cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(100, 60, image::Rgba([255, 0, 0, 255]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("a png can be written");
+    let fs = app_state.fs.as_fake();
+    fs.create_dir(Path::new("/pictures"))
+        .await
+        .expect("the folder is made");
+    fs.insert_file("/pictures/shot.png", bytes.into_inner())
+        .await;
+    let (view, mut cx) = window::open(app_state, Vec::new(), echo_agent(), cx);
+    let first = add_session(&view, Harness::ClaudeCode, "first", &mut cx);
+    let second = add_session(&view, Harness::Codex, "second", &mut cx);
+    view.update_in(&mut cx, |this, window, cx| {
+        this.activate_session(Some(first), window, cx);
+        let session = this.active_session().expect("a session is shown");
+        let thread = session.thread.clone();
+        thread.update(cx, |thread, cx| {
+            let mut tool = crate::tests::simple_tool();
+            tool.id = "shot".into();
+            tool.files = vec![AgentFile {
+                source: FileSource::Local("/pictures/shot.png".into()),
+                name: "shot.png".into(),
+            }];
+            thread.entries.extend([ThreadEntry::Tool(tool)]);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    draw(&mut cx);
+    let shown = cx
+        .debug_bounds("tool-shot-file-0")
+        .expect("the picture is shown");
+    assert_eq!(shown.size, gpui::size(px(100.), px(60.)));
+
+    view.update_in(&mut cx, |this, window, cx| {
+        this.activate_session(Some(second), window, cx)
+    });
+    draw(&mut cx);
+    draw(&mut cx);
+    view.update_in(&mut cx, |this, window, cx| {
+        this.activate_session(Some(first), window, cx)
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let again = cx
+        .debug_bounds("tool-shot-file-0")
+        .expect("the picture has its place");
+    assert_eq!(again.size, shown.size);
 }

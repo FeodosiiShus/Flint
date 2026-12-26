@@ -397,11 +397,14 @@ struct CardState {
 impl CardState {
     fn new(file: AgentFile, is_typing: bool, cx: &mut Context<Self>) -> Self {
         let key = remembered::key(&file.source);
+        let recalled = remembered::recall(key, cx);
+        // Its place is taken, so the frame that fills it is read even while the agent types.
+        let is_awaited = recalled.is_none() && remembered::size(key, cx).is_some();
         let preview = AppState::try_global(cx)
-            .filter(|_| !is_typing)
+            .filter(|_| !is_typing || is_awaited)
             .map(|app_state| cx.background_spawn(preview_of(file, app_state.fs.clone())));
         Self {
-            preview: remembered::recall(key, cx).unwrap_or_default(),
+            preview: recalled.unwrap_or_default(),
             _loading: cx.spawn(async move |this, cx| {
                 let Some(preview) = preview else {
                     return;
@@ -542,7 +545,7 @@ fn picture(
     selector: &str,
     file: &AgentFile,
     detail: SharedString,
-    frame: Arc<RenderImage>,
+    frame: Option<Arc<RenderImage>>,
     shown: Size<f32>,
 ) -> (Div, Option<SharedString>) {
     let play = (file.kind() == FileKind::Video).then(|| {
@@ -563,14 +566,18 @@ fn picture(
             )
     });
     let ready = format!("{selector}-thumbnail-ready");
-    let tooltip = format!("{} · {detail}", file.name);
+    let tooltip = if detail.is_empty() {
+        file.name.to_string()
+    } else {
+        format!("{} · {detail}", file.name)
+    };
     let picture = div()
         .relative()
         .flex_none()
         .w(px(shown.width))
         .max_w_full()
         .aspect_ratio(shown.width / shown.height)
-        .child(
+        .children(frame.map(|frame| {
             div()
                 .debug_selector(move || ready)
                 .absolute()
@@ -580,8 +587,8 @@ fn picture(
                         .size_full()
                         .rounded(BUBBLE_RADIUS)
                         .object_fit(ObjectFit::Contain),
-                ),
-        )
+                )
+        }))
         .children(play);
     (picture, Some(tooltip.into()))
 }
@@ -671,9 +678,14 @@ impl RenderOnce for FileCard {
             preview.thumbnail.clone(),
             preview.is_missing,
         );
-        let shown = match thumbnail {
-            Some((frame, shown)) => picture(&selector, &file, detail, frame, shown),
-            None => row_of_text(&selector, &file, detail, is_missing, cx),
+        let remembered = detail
+            .is_empty()
+            .then(|| remembered::size(remembered::key(&file.source), cx))
+            .flatten();
+        let shown = match (thumbnail, remembered) {
+            (Some((frame, shown)), _) => picture(&selector, &file, detail, Some(frame), shown),
+            (None, Some(shown)) => picture(&selector, &file, detail, None, shown),
+            (None, None) => row_of_text(&selector, &file, detail, is_missing, cx),
         };
         let (shown, tooltip) = shown;
         let is_row = tooltip.is_none();
@@ -706,6 +718,12 @@ impl RenderOnce for FileCard {
             .when(is_row, |this| this.w_full().flex().flex_col())
             .child(menu)
     }
+}
+
+/// Whether `source` was read and takes its place at once from now on.
+#[cfg(test)]
+pub(super) fn has_known_size(source: &FileSource, cx: &App) -> bool {
+    remembered::size(remembered::key(source), cx).is_some()
 }
 
 /// Draws the cards of `files` below each other; `prefix` tells them from those of every other row.

@@ -6,6 +6,7 @@ use fs::Fs as _;
 use gpui::{Modifiers, MouseButton, MouseDownEvent};
 
 use super::{view_tests::copied, *};
+use crate::{thread::FileSource, thread_view::file_cards};
 
 const CLIP: &[u8] = include_bytes!("../../../test_data/red_then_blue.webm");
 
@@ -476,6 +477,7 @@ async fn a_picture_that_loads_below_leaves_what_is_read_in_place(cx: &mut TestAp
 
     send(&launcher, says(link(Path::new("/code/app/tall.png"))), cx);
     assert_eq!(scroll_top(&view, cx), read);
+    assert!(is_read(Path::new("/code/app/tall.png"), cx));
 }
 
 #[gpui::test]
@@ -500,6 +502,11 @@ async fn a_picture_unfolds_once_and_stays(cx: &mut TestAppContext) {
     }
 }
 
+fn is_read(path: &Path, cx: &mut VisualTestContext) -> bool {
+    let source = FileSource::Local(path.to_path_buf());
+    cx.update(|_, cx| file_cards::has_known_size(&source, cx))
+}
+
 fn scroll_to_entry(view: &Entity<ThreadView>, item_ix: usize, cx: &mut VisualTestContext) {
     view.update(cx, |view, cx| {
         view.timeline.update(cx, |timeline, cx| {
@@ -521,7 +528,7 @@ fn entry_top(view: &Entity<ThreadView>, ix: usize, cx: &mut VisualTestContext) -
 }
 
 #[gpui::test]
-async fn a_picture_that_loads_above_leaves_what_is_read_in_place(cx: &mut TestAppContext) {
+async fn a_picture_above_the_screen_is_not_read_and_moves_nothing(cx: &mut TestAppContext) {
     let app_state = init(cx);
     write(&app_state, Path::new("/code/app/tall.png"), &tall_png()).await;
     let launcher = agent(json!([]), json!([]));
@@ -550,6 +557,7 @@ async fn a_picture_that_loads_above_leaves_what_is_read_in_place(cx: &mut TestAp
     draw(cx);
     assert_eq!(scroll_top(&view, cx), read);
     assert_eq!(entry_top(&view, 1, cx), top);
+    assert!(!is_read(Path::new("/code/app/tall.png"), cx));
 
     // Once read, the picture is there at once when its step comes back into sight.
     scroll_to_entry(&view, 0, cx);
@@ -585,4 +593,53 @@ async fn a_picture_drawn_again_is_there_at_once_while_the_answer_is_typed(cx: &m
     );
     send(&launcher, says(tall), cx);
     assert_bounds(cx, "answer-2-file-0-thumbnail-ready");
+}
+
+/// As large as a picture is shown at all, so that a few of them fill what is kept of frames.
+fn wide_png() -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(1440, 800, image::Rgba([0, 255, 0, 255]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("a png can be written");
+    bytes.into_inner()
+}
+
+#[gpui::test]
+async fn a_picture_whose_frame_was_let_go_keeps_its_place(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let bytes = wide_png();
+    for index in 0..9 {
+        write(
+            &app_state,
+            Path::new(&format!("/code/app/{index}.png")),
+            &bytes,
+        )
+        .await;
+    }
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    for index in 0..9 {
+        let picture = link(Path::new(&format!("/code/app/{index}.png")));
+        send(
+            &launcher,
+            finished_tool(
+                &format!("shot{index}"),
+                json!({"content": [{"type": "content", "content": picture}]}),
+            ),
+            cx,
+        );
+    }
+
+    scroll_to_entry(&view, 0, cx);
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert!(!has_bounds(cx, "tool-shot0-file-0-thumbnail-ready"));
+    let place = assert_bounds(cx, "tool-shot0-file-0").size;
+    assert_eq!(place, gpui::size(px(720.), px(400.)));
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "tool-shot0-file-0-thumbnail-ready");
+    assert_eq!(assert_bounds(cx, "tool-shot0-file-0").size, place);
 }

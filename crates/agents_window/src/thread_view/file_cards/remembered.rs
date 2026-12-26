@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{App, Global, RenderImage};
+use gpui::{App, Global, RenderImage, Size};
 
 use super::Preview;
 use crate::thread::FileSource;
@@ -16,6 +16,8 @@ const KEPT_FRAME_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Default)]
 struct Remembered {
+    /// Kept without limit, so that a picture has its place even when its frame is gone.
+    sizes: HashMap<u64, Size<f32>>,
     previews: HashMap<u64, Preview>,
     /// The keys of the previews that hold a frame, oldest first.
     frames: VecDeque<u64>,
@@ -35,6 +37,10 @@ pub(super) fn recall(key: u64, cx: &App) -> Option<Preview> {
     cx.try_global::<Remembered>()?.previews.get(&key).cloned()
 }
 
+pub(super) fn size(key: u64, cx: &App) -> Option<Size<f32>> {
+    cx.try_global::<Remembered>()?.sizes.get(&key).copied()
+}
+
 /// Whether the cache holds `frame`, and so keeps its place on the graphics card.
 pub(super) fn keeps(key: u64, frame: &Arc<RenderImage>, cx: &App) -> bool {
     recall(key, cx)
@@ -51,6 +57,10 @@ fn frame_bytes(preview: &Preview) -> usize {
 pub(super) fn remember(key: u64, preview: &Preview, cx: &mut App) {
     let remembered = cx.default_global::<Remembered>();
     let mut dropped = Vec::new();
+    match &preview.thumbnail {
+        Some((_, shown)) => remembered.sizes.insert(key, *shown),
+        None => remembered.sizes.remove(&key),
+    };
     if let Some(old) = remembered.previews.remove(&key) {
         remembered.bytes -= frame_bytes(&old);
         remembered.frames.retain(|kept| *kept != key);
