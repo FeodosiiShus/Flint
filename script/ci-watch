@@ -227,11 +227,20 @@ class Repository:
     def latest_checks(self, commit):
         return self.latest_run(CHECKS_WORKFLOW, f"event=pull_request&head_sha={commit}")
 
-    def is_ready(self, commit):
-        return any(
-            pull["state"] == "open" and not pull["draft"] and pull["head"]["sha"] == commit
+    def open_pulls(self, commit):
+        return [
+            pull
             for pull in github_json(f"{self.commits}/{commit}/pulls")
-        )
+            if pull["state"] == "open" and pull["head"]["sha"] == commit
+        ]
+
+    def conflicting_pull(self, pulls):
+        """GitHub starts no checks for a pull request that conflicts with its base."""
+        for pull in pulls:
+            # None means that GitHub has not found out yet.
+            if github_json(f"{self.pulls}/{pull['number']}")["mergeable"] is False:
+                return pull["number"]
+        return None
 
     def branch_head(self, branch):
         # Unlike "git/ref", this answers with an empty list when the branch is gone.
@@ -284,6 +293,7 @@ class Repository:
         deadline = time.monotonic() + RUN_START_TIMEOUT.total_seconds()
         while True:
             run = self.latest_checks(commit)
+            pulls = None
             if run:
                 if run["id"] != waiting_for:
                     waiting_for = run["id"]
@@ -293,14 +303,20 @@ class Repository:
                 state = checks_state(run, jobs)
                 if state is State.WAITING:
                     deadline = time.monotonic() + RUN_START_TIMEOUT.total_seconds()
-                elif (
-                    state is State.PASSED
-                    and not full_checks_passed(run, jobs)
-                    and self.is_ready(commit)
-                ):
-                    missing = "full checks"
                 else:
-                    return self.finish(CHECKS_WORKFLOW, state, run, jobs)
+                    if state is State.PASSED and not full_checks_passed(run, jobs):
+                        pulls = [pull for pull in self.open_pulls(commit) if not pull["draft"]]
+                    if not pulls:
+                        return self.finish(CHECKS_WORKFLOW, state, run, jobs)
+                    missing = "full checks"
+            else:
+                pulls = self.open_pulls(commit)
+            if pulls and (number := self.conflicting_pull(pulls)):
+                say(
+                    f"\nResult: failed, no {missing} started for {commit}: #{number} conflicts with "
+                    "its base\nNext: merge origin/main into the branch and push. Waiting doesn't help."
+                )
+                return State.FAILED
             if time.monotonic() > deadline:
                 say(
                     f"\nResult: failed, no {missing} started for {commit}\nNext: push the commit, "

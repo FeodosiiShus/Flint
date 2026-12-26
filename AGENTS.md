@@ -13,6 +13,7 @@ Every change goes the same way, on a Mac and in a cloud session. The `ship-chang
 5. Merge with `script/ci-watch merge <number>` as soon as the full checks are green, without asking. Never merge before that. The checks of a draft, or a run started by hand, never allow a merge.
 6. If the app changed, publish it once from `main`, when everything planned is merged, and don't build single pull requests on macOS: `script/publish-mac` on a Mac, `script/ci-watch build` everywhere else.
 
+- While a pull request conflicts with `main`, GitHub starts no checks for it. Don't wait for them: merge `origin/main` into the branch and push.
 - After a push GitHub still reports failures of the run that the push cancelled, most often "Checks result". Before acting on a CI notification, run `script/ci-watch status` and ignore every run that it calls OUT OF DATE.
 - Run cargo and `ci-watch` in the background and end your turn when nothing else is left to do: you are woken when they finish. Waiting in the foreground with `sleep` or a loop hides a failure until the wait ends, so a Claude Code hook refuses it.
 

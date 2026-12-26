@@ -51,11 +51,12 @@ def run(
 class FakeGitHub:
     """Answers with one snapshot of the run and its jobs after another."""
 
-    def __init__(self, snapshots, head=OLD, newest=None, draft=True):
+    def __init__(self, snapshots, head=OLD, newest=None, draft=True, mergeable=True):
         self.snapshots = snapshots
         self.head = head
         self.newest = newest
         self.draft = draft
+        self.mergeable = mergeable
         self.posts = []
 
     def __call__(self, *arguments):
@@ -74,7 +75,10 @@ class FakeGitHub:
             # The checks of a pull request that is ready appear a moment later.
             if not self.draft and len(self.snapshots) > 1:
                 self.snapshots.pop(0)
-            return json.dumps([{"state": "open", "draft": self.draft, "head": {"sha": OLD}}])
+            pull = {"number": 5, "state": "open", "draft": self.draft, "head": {"sha": OLD}}
+            return json.dumps([pull])
+        if path.endswith("/pulls/5"):
+            return json.dumps({"mergeable": self.mergeable})
         if "/workflows/" in path:
             return json.dumps({"workflow_runs": [self.newest or current]})
         if "/jobs?" in path:
@@ -163,6 +167,14 @@ class ReportTest(unittest.TestCase):
             state, output = self.checks([(run("completed", "success"), [job(DRAFT)])], draft=False)
         self.assertEqual(state, ci_watch.State.FAILED)
         self.assertIn("no full checks started", output)
+
+    def test_says_at_once_that_a_conflict_keeps_the_checks_from_starting(self):
+        draft = (run("completed", "success"), [job(DRAFT)])
+        for snapshot, is_draft in (((None, []), True), (draft, False)):
+            state, output = self.checks([snapshot], draft=is_draft, mergeable=False)
+            self.assertEqual(state, ci_watch.State.FAILED)
+            self.assertIn("#5 conflicts with its base", output)
+            self.assertIn("Next: merge origin/main into the branch and push", output)
 
     def test_status_names_the_checks_of_a_draft(self):
         github = FakeGitHub([(run("completed", "success"), [job(DRAFT)])])
