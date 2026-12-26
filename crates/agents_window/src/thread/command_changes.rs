@@ -1,7 +1,8 @@
 //! Files that something else than an edit tool changed while the agent worked: a formatter, a
 //! generator, `mv` or `rm`. Agents don't tell about these, so what Git reports at the start of a
-//! turn is compared with what it reports after a command and at the end of the turn. What the
-//! user changes in the meantime can't be told apart, so it counts too.
+//! turn is compared with the disk after a command and at the end of the turn: the files that Git
+//! reports then, and those it reported at the start, which a command may have taken back. What
+//! the user changes in the meantime can't be told apart, so it counts too.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -47,6 +48,18 @@ pub(super) struct CommandChange {
     pub after: Option<Arc<FileDiff>>,
     pub writes: usize,
     turn: Instant,
+    /// Set if Git no longer reported the file when the change was found, as after
+    /// `git checkout -- .`. It is as in this commit without having been committed.
+    clean_at: Option<Option<String>>,
+}
+
+/// A file that was left as in the last commit without a commit.
+pub(crate) struct TakenBack {
+    pub path: PathBuf,
+    /// HEAD at that time.
+    pub head: Option<String>,
+    /// The text before the turn, unless that would not tell whether the file is put back.
+    pub before: Option<Option<String>>,
 }
 
 /// A turn that has just started.
@@ -254,7 +267,20 @@ impl CommandCheck {
         };
         let mut bytes_left = MAX_BYTES;
         let mut written = Vec::new();
-        for path in worktree::changed_paths(&found).await? {
+        let reported = worktree::changed_paths(&found)
+            .await?
+            .into_iter()
+            .collect::<HashSet<_>>();
+        let mut paths = reported.iter().cloned().collect::<Vec<_>>();
+        paths.extend(
+            start
+                .files
+                .keys()
+                .filter(|path| !reported.contains(*path))
+                .cloned(),
+        );
+        paths.sort();
+        for path in paths {
             if written.len() == MAX_FILES {
                 break;
             }
@@ -283,7 +309,10 @@ impl CommandCheck {
                 .map(|(path, ..)| format!("{revision}:{}", path.as_unix_str()))
                 .collect::<Vec<_>>()
         };
-        let committed = found.repository.load_revisions(revisions("HEAD")).await?;
+        let committed = found
+            .repository
+            .load_revisions_filtered(revisions("HEAD"))
+            .await?;
         let had_changes = written
             .iter()
             .any(|(path, ..)| start.files.contains_key(path));
@@ -294,7 +323,10 @@ impl CommandCheck {
         };
         let committed_before = match &start.head {
             Some(before) if head.as_ref() != Some(before) => {
-                found.repository.load_revisions(revisions(before)).await?
+                found
+                    .repository
+                    .load_revisions_filtered(revisions(before))
+                    .await?
             }
             Some(_) => committed.clone(),
             None => vec![None; committed.len()],
@@ -329,9 +361,13 @@ impl CommandCheck {
                     }
                 }
             };
+            let clean_at = (!reported.contains(&path)).then(|| head.clone());
             let path = edited.get(&path).cloned().unwrap_or(absolute);
             if !is_claude_plan(&path) {
-                changes.extend(self.change_of(path, before, now));
+                changes.extend(
+                    self.change_of(path, before, now)
+                        .map(|change| CommandChange { clean_at, ..change }),
+                );
             }
         }
         Ok(changes)
@@ -423,6 +459,7 @@ impl CommandCheck {
             after,
             writes,
             turn: self.start.started,
+            clean_at: None,
         })
     }
 }
@@ -499,6 +536,31 @@ impl AgentThread {
         if let Some(start) = &mut self.command_changes.start {
             Arc::make_mut(start).add(Arc::new(checkout));
         }
+    }
+
+    pub(crate) fn taken_back(&self) -> Vec<TakenBack> {
+        self.command_changes
+            .files
+            .iter()
+            .filter_map(|change| {
+                Some(TakenBack {
+                    path: change.diff.path().to_path_buf(),
+                    head: change.clean_at.clone()?,
+                    before: change
+                        .covers
+                        .is_empty()
+                        .then(|| change.diff.file.old_text.clone()),
+                })
+            })
+            .collect()
+    }
+
+    /// Drops the changes of the files whose text of before the turn is back.
+    pub(crate) fn note_put_back(&mut self, paths: &HashSet<PathBuf>, cx: &mut Context<Self>) {
+        self.command_changes
+            .files
+            .retain(|change| change.clean_at.is_none() || !paths.contains(change.diff.path()));
+        self.refresh_changed_files(cx);
     }
 
     pub(crate) fn command_check(&self) -> Option<CommandCheck> {

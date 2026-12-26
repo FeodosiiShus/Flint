@@ -23,6 +23,8 @@ The handling of Kiro in `crates/agents_window/src/thread` that makes Stop wait f
 
 The checks before a worktree with submodules is deleted, in `crates/agents_window/src/worktree.rs`, follow `src/main/git/worktrees/removal/worktree-removal-preflight.ts` and `worktree-submodule-repositories.ts` of [Orca](https://github.com/stablyai/orca), commit `0e01758944468a7d8b2db96c149f6fd787579fed`, MIT, Copyright (c) 2026 Lovecast Inc.
 
+Comparing after a turn the files that were changed at its start, in `crates/agents_window/src/thread/command_changes.rs`, follows the idea of the checkpoint comparison in `apps/server/src/vcs/GitVcsDriver.ts` of [T3 Code](https://github.com/pingdotgg/t3code), and reading committed texts through the filters of the checkout follows `src/main/git/source-control/diffs/git-blob-read.ts` of [Orca](https://github.com/stablyai/orca). No code was copied. Both are licensed under MIT: Copyright (c) 2026 T3 Tools Inc. and Copyright (c) 2026 Lovecast Inc.
+
 The rest of this page lists what comes from [JetBrains/intellij-community](https://github.com/JetBrains/intellij-community), licensed under Apache-2.0. JetBrains and IntelliJ names and logos are trademarks of JetBrains s.r.o.
 
 ## Code and colors

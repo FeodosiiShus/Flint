@@ -199,11 +199,13 @@ pub async fn text_on_disk(fs: &dyn Fs, path: &Path) -> Result<Option<String>> {
 /// in no repository whose own folder is gone, as with a removed worktree, is gone as a whole.
 /// Below the session's folder that only says that the agent deleted a folder, which stays listed,
 /// unless the file was seen in a repository before. Those are kept in `seen_repositories`.
+/// The files in `taken_back` are left out while their repository is still at the given HEAD.
 pub async fn committed_files(
     fs: &dyn Fs,
     folder: &Path,
     git_binary: Option<&Path>,
     paths: &[PathBuf],
+    taken_back: &HashMap<PathBuf, Option<String>>,
     seen_repositories: &mut HashSet<PathBuf>,
 ) -> HashMap<PathBuf, Committed> {
     let mut committed = HashMap::new();
@@ -249,7 +251,7 @@ pub async fn committed_files(
     for (work_directory, paths) in repositories {
         let read = async {
             match repository_for_folder(fs, work_directory, git_binary).await? {
-                Some(found) => committed_in_repository(fs, &found, &paths).await,
+                Some(found) => committed_in_repository(fs, &found, &paths, taken_back).await,
                 None => Ok(HashMap::new()),
             }
         };
@@ -269,6 +271,7 @@ async fn committed_in_repository(
     fs: &dyn Fs,
     found: &FolderRepository,
     paths: &[PathBuf],
+    taken_back: &HashMap<PathBuf, Option<String>>,
 ) -> Result<HashMap<PathBuf, Committed>> {
     let in_repository = repo_paths(fs, found, paths).await?;
     if in_repository.is_empty() {
@@ -288,9 +291,20 @@ async fn committed_in_repository(
         .iter()
         .map(|(_, repo_path)| format!("HEAD:{}", repo_path.as_unix_str()))
         .collect();
-    let committed_texts = found.repository.load_revisions(revisions).await?;
+    let committed_texts = found.repository.load_revisions_filtered(revisions).await?;
+    let head = if in_repository
+        .iter()
+        .any(|(path, _)| taken_back.contains_key(*path))
+    {
+        found.repository.head_sha().await
+    } else {
+        None
+    };
     let mut committed = HashMap::new();
     for ((path, repo_path), text) in in_repository.into_iter().zip(committed_texts) {
+        if taken_back.get(path) == Some(&head) {
+            continue;
+        }
         let is_file = fs.is_file(path).await;
         let is_in_commit = text.is_some();
         let text = text
