@@ -899,10 +899,19 @@ def post(path: str, *fields: str) -> None:
     ci_plan.command_output("gh", "api", "--method", "POST", path, *arguments)
 
 
+def cancel(repository: str, run_id: int) -> None:
+    command = ["gh", "api", "--method", "POST", f"repos/{repository}/actions/runs/{run_id}/cancel"]
+    completed = subprocess.run(command, capture_output=True, check=False)
+    # GitHub answers 409 for a run that finished after it was listed.
+    if completed.returncode != 0 and b"HTTP 409" not in completed.stderr:
+        report(completed.stderr.decode(errors="replace"))
+        sys.exit(completed.returncode)
+
+
 def cancel_replaced(repository: str) -> None:
     for run in unfinished_runs(repository, "mutants.yml", "&event=workflow_dispatch"):
         if branch_head(repository, run["head_branch"]) != run["head_sha"]:
-            post(f"repos/{repository}/actions/runs/{run['id']}/cancel")
+            cancel(repository, run["id"])
             report(f"Cancelled mutation testing of the replaced commit {run['head_sha']}.")
 
 
