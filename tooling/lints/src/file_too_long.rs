@@ -98,11 +98,13 @@ impl<'tcx> LateLintPass<'tcx> for FileTooLong {
 }
 
 fn check_expectation(cx: &LateContext<'_>, id: HirId, lines: usize, advice: &str) {
-    let LintLevelSource::Node { span, reason, .. } =
-        cx.tcx.lint_level_at_node(FILE_TOO_LONG, id).src
-    else {
+    let level = cx.tcx.lint_level_at_node(FILE_TOO_LONG, id);
+    let LintLevelSource::Node { span, reason, .. } = level.src else {
         return;
     };
+    if level.level.is_error() {
+        return;
+    }
     let allowed = reason.and_then(|reason| {
         let text = reason.as_str().strip_prefix("at most ")?;
         text.strip_suffix(" lines")?.parse::<usize>().ok()

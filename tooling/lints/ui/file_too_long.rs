@@ -28,6 +28,10 @@ mod shortened;
 #[path = "../test_files/file_too_long/with_long_child.rs"]
 mod with_long_child;
 
+// Reported once, without asking for a reason.
+#[path = "../test_files/file_too_long/long_and_forbidden.rs"]
+mod long_and_forbidden;
+
 // 1000 lines, so the attribute isn't needed.
 #[path = "../test_files/file_too_long/short_enough.rs"]
 mod short_enough;

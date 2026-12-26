@@ -39,6 +39,18 @@ error: this file has 1001 lines, the limit is 1000: move one topic to a module i
 LL | pub fn topic() {}
    | ^^^^^^^^^^^^^^^^^
 
+error: this file has 1001 lines, the limit is 1000: move one topic to a module in a file of its own, and its tests with it
+  --> $DIR/../test_files/file_too_long/long_and_forbidden.rs:1:1
+   |
+LL | #![forbid(file_too_long)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the lint level is defined here
+  --> $DIR/../test_files/file_too_long/long_and_forbidden.rs:1:11
+   |
+LL | #![forbid(file_too_long)]
+   |           ^^^^^^^^^^^^^
+
 error: this file has only 1000 lines: remove the attribute
   --> $DIR/../test_files/file_too_long/short_enough.rs:1:10
    |
@@ -57,5 +69,5 @@ error: the reason has to be "at most 1001 lines"
 LL | #![expect(file_too_long)]
    |           ^^^^^^^^^^^^^
 
-error: aborting due to 9 previous errors
+error: aborting due to 10 previous errors
 
