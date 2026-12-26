@@ -2451,7 +2451,7 @@ mod tests {
         assert_eq!(lhs_content, expected_lhs, "lhs");
     }
 
-    #[gpui::test(iterations = 25)]
+    #[gpui::test(iterations = 25, seeds(4014))]
     async fn test_random_split_editor(mut rng: StdRng, cx: &mut gpui::TestAppContext) {
         use multi_buffer::ExpandExcerptDirection;
         use rand::prelude::*;
