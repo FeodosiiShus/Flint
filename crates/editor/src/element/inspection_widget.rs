@@ -474,6 +474,7 @@ fn render_inspection_widget(
     // that the counts stay at the right edge and nothing moves.
     let navigation = model.shows_navigation.then(|| {
         h_flex()
+            .block_mouse_except_scroll()
             .invisible()
             .group_hover(WIDGET_GROUP, |style| style.visible())
             .child(
@@ -559,7 +560,6 @@ fn render_inspection_widget(
         .pt(WIDGET_TOP_MARGIN)
         .pr(WIDGET_RIGHT_MARGIN)
         .font_ui(cx)
-        .block_mouse_except_scroll()
         .child(
             h_flex()
                 .items_stretch()
@@ -570,7 +570,8 @@ fn render_inspection_widget(
                     style.bg(cx.theme().colors().editor_background.alpha(1.))
                 })
                 .children(navigation)
-                .child(status_button),
+                // Only what is drawn takes the mouse: the room of the hidden arrows is code.
+                .child(div().block_mouse_except_scroll().child(status_button)),
         )
         .into_any_element()
 }

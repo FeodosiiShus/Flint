@@ -1059,12 +1059,14 @@ impl TitleBar {
 
         Some(
             h_flex()
+                // With many projects the last tabs are reached by scrolling.
+                .id("project-tabs")
                 .debug_selector(|| PROJECT_TABS_DEBUG_SELECTOR.into())
                 .h_full()
                 .flex_shrink_1()
                 .min_w_0()
                 .gap(PILL_TAB_GAP)
-                .overflow_x_hidden()
+                .overflow_x_scroll()
                 .children(tab_elements)
                 .children(menu)
                 .into_any_element(),
