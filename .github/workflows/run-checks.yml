@@ -261,7 +261,7 @@ jobs:
             echo "found=true" >> "$GITHUB_OUTPUT"
           else
             script/ci-performance find "performance-${MEASURED_BASE_CODE}-${MEASURED_ENVIRONMENT}" \
-              --numbers "${RUNNER_TEMP}/numbers/base"
+              --numbers "${RUNNER_TEMP}/numbers/base" --wait-for "$MEASURED_BASE_CODE"
           fi
 
       - name: Measure the base branch
