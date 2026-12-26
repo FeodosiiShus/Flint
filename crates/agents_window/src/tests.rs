@@ -543,7 +543,7 @@ pub(crate) mod window {
         });
     }
 
-    fn attaching_agent() -> Arc<FakeLauncher> {
+    pub(crate) fn attaching_agent() -> Arc<FakeLauncher> {
         Arc::new(FakeLauncher::new(
             |message: &Value, agent: &FakeAgentHandle| {
                 let id = &message["id"];
@@ -561,7 +561,7 @@ pub(crate) mod window {
         ))
     }
 
-    fn sent_prompts(launcher: &Arc<FakeLauncher>) -> Vec<Value> {
+    pub(crate) fn sent_prompts(launcher: &Arc<FakeLauncher>) -> Vec<Value> {
         launcher
             .agent()
             .received
@@ -581,7 +581,11 @@ pub(crate) mod window {
             .collect()
     }
 
-    fn choose_harness(view: &Entity<AgentsWindow>, harness: Harness, cx: &mut VisualTestContext) {
+    pub(crate) fn choose_harness(
+        view: &Entity<AgentsWindow>,
+        harness: Harness,
+        cx: &mut VisualTestContext,
+    ) {
         view.update(cx, |this, cx| {
             this.installed = Harness::ALL
                 .iter()
@@ -593,11 +597,11 @@ pub(crate) mod window {
         cx.run_until_parked();
     }
 
-    fn prompt_text(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) -> String {
+    pub(crate) fn prompt_text(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) -> String {
         view.read_with(cx, |this, cx| this.prompt_editor.read(cx).text(cx))
     }
 
-    fn draw(cx: &mut VisualTestContext) {
+    pub(crate) fn draw(cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
@@ -605,7 +609,7 @@ pub(crate) mod window {
         cx.run_until_parked();
     }
 
-    fn painted(cx: &mut VisualTestContext, selector: &str) -> bool {
+    pub(crate) fn painted(cx: &mut VisualTestContext, selector: &str) -> bool {
         draw(cx);
         cx.debug_bounds_with_prefix(selector)
             .into_iter()
@@ -799,6 +803,7 @@ pub(crate) mod window {
     async fn send_path_accepts_open_command_suggestion_instead_of_sending_partial_text(
         cx: &mut TestAppContext,
     ) {
+        use crate::thread_view::Completes as _;
         let app_state = init(cx);
         app_state
             .fs

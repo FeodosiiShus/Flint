@@ -8,8 +8,7 @@ use std::{
     ops::Range,
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, atomic::AtomicBool},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use agent_client_protocol_schema::v1::PlanEntryStatus;
@@ -18,7 +17,7 @@ use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset};
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, EventEmitter, ExternalPaths, FocusHandle,
     Focusable, HighlightStyle, Hsla, Pixels, Point, Rems, ScrollHandle, SharedString, Subscription,
-    Task, TextRun, UniformListScrollHandle, WeakEntity, Window, deferred, px, rems,
+    Task, TextRun, WeakEntity, Window, deferred, px, rems,
 };
 use picker::Picker;
 use theme::ActiveTheme as _;
@@ -52,7 +51,7 @@ use super::{
     prompt_history::{Recall, RecalledPrompt},
     pulse::Pulses,
     session_controls::{SessionPickerDelegate, history_entry_label},
-    suggestions::{EarlyKey, SuggestionKind, Suggestions},
+    suggestions::{Completes, Completion, EarlyKey, SuggestionKind},
     timeline::EntryKey,
     tool_body::ToolSection,
     tool_body::{ToolCache, ToolLook, render_sections},
@@ -68,7 +67,6 @@ use crate::{
         elicitation::ElicitationResponse,
         keywords,
         kiro::{self, KiroTab},
-        mentions::FileIndex,
         message_queue::UserMessage,
     },
     usage::{self, UsageMonitor, UsageReport, UsageState},
@@ -252,7 +250,6 @@ pub(crate) struct ComposerArea {
     pub(super) harness_panel_gate: Option<ReadyGate>,
     pub(super) harness_panel_scroll: ScrollHandle,
     pub(super) harness_panel_loading: LoadingGate,
-    pub(super) suggestions_loading: LoadingGate,
     /// The cards above the composer now; `None` until it is drawn for the first time.
     cards: Option<HashMap<ComposerCard, SurfacePresence>>,
     pub(super) permission_prompts: Entity<PermissionPrompts>,
@@ -269,17 +266,9 @@ pub(crate) struct ComposerArea {
     pub(super) recalled: Option<RecalledPrompt>,
     /// Drafts older than the one in the composer, most recent first.
     pub(super) below_drafts: Vec<ComposerDraft>,
-    pub(crate) suggestions: Option<Suggestions>,
-    pub(super) suggestion_scroll: UniformListScrollHandle,
-    /// The session folder's files for `@`, built when first needed.
-    pub(crate) mention_index: Option<Arc<FileIndex>>,
-    pub(super) mention_index_built: Option<Instant>,
-    pub(super) mention_index_building: bool,
-    pub(super) mention_cancel: Arc<AtomicBool>,
+    pub(crate) completion: Completion,
     /// The keyword colours painted in the composer now.
     pub(super) highlighted_stops: Vec<usize>,
-    pub(super) _mention_index_task: Task<()>,
-    pub(super) _mention_search: Task<()>,
     pub(super) elicitation_cards: Vec<Entity<ElicitationCard>>,
     elicitation_subscriptions: Vec<Subscription>,
     /// The tools permission is asked for, with their diffs ready to draw.
@@ -323,6 +312,7 @@ impl ComposerArea {
                 this.sync_elicitation_cards(window, cx);
                 // New commands from the agent show in an open list right away.
                 if this
+                    .completion
                     .suggestions
                     .as_ref()
                     .is_some_and(|suggestions| suggestions.kind == SuggestionKind::Commands)
@@ -383,7 +373,6 @@ impl ComposerArea {
             harness_panel_gate: None,
             harness_panel_scroll: ScrollHandle::new(),
             harness_panel_loading: LoadingGate::new(),
-            suggestions_loading: LoadingGate::new(),
             cards: None,
             permission_prompts,
             toggled_sections: HashSet::default(),
@@ -395,15 +384,8 @@ impl ComposerArea {
             queued_edit_images: Vec::new(),
             recalled: None,
             below_drafts: Vec::new(),
-            suggestions: None,
-            suggestion_scroll: UniformListScrollHandle::new(),
-            mention_index: None,
-            mention_index_built: None,
-            mention_index_building: false,
-            mention_cancel: Arc::new(AtomicBool::new(false)),
+            completion: Completion::new(),
             highlighted_stops: Vec::new(),
-            _mention_index_task: Task::ready(()),
-            _mention_search: Task::ready(()),
             elicitation_cards: Vec::new(),
             elicitation_subscriptions: Vec::new(),
             permission_tools: ToolCache::default(),
@@ -666,7 +648,7 @@ impl ComposerArea {
         if !self.can_send(cx) {
             return;
         }
-        self.suggestions = None;
+        self.completion.suggestions = None;
         let text = self.composer.read(cx).text(cx);
         if text.trim().is_empty() {
             self.press_enter_on_card(window, cx);
@@ -784,7 +766,7 @@ impl ComposerArea {
         if !self.thread.read(cx).status.is_running() {
             return;
         }
-        self.suggestions = None;
+        self.completion.suggestions = None;
         self.thread.update(cx, |thread, cx| thread.cancel(cx));
         cx.notify();
     }
@@ -2028,10 +2010,13 @@ impl Render for ComposerArea {
             }
         }
         let is_searching = self
+            .completion
             .suggestions
             .as_ref()
             .is_some_and(|suggestions| suggestions.searching);
-        self.suggestions_loading.set_loading(is_searching, cx);
+        self.completion
+            .suggestions_loading
+            .set_loading(is_searching, cx);
         let suggestions = self.render_suggestions(cx);
         let model_hub = self.render_model_hub();
         self.fit_placeholder(window, cx);

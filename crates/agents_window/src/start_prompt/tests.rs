@@ -1,0 +1,194 @@
+use std::{path::PathBuf, sync::Arc};
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use serde_json::json;
+use workspace::AppState;
+
+use crate::{
+    AgentsWindow, NewSession,
+    harness::Harness,
+    tests::window::{
+        attaching_agent, choose_harness, draw, echo_agent, init, open, painted, prompt_text,
+        sent_prompts,
+    },
+    thread_view::{Completes as _, MENTION_SEARCH_DELAY, Suggestion},
+};
+
+async fn folders(cx: &mut TestAppContext) -> Arc<AppState> {
+    let app_state = init(cx);
+    cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree(
+        "/code/app",
+        json!({"README.md": "# App", "src": {"main.rs": "", "lib.rs": ""}}),
+    )
+    .await;
+    fs.insert_tree("/code/other", json!({"notes.txt": "notes"}))
+        .await;
+    app_state
+}
+
+fn suggested(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) -> Vec<String> {
+    view.read_with(cx, |this, cx| {
+        let prompt = this.start_prompt.read(cx);
+        if !prompt.has_open_suggestions(cx) {
+            return Vec::new();
+        }
+        prompt
+            .completion
+            .suggestions
+            .iter()
+            .flat_map(|suggestions| &suggestions.items)
+            .map(|item| match item {
+                Suggestion::File { path, .. } => path.to_string(),
+                Suggestion::Command(command) => command.invocation(),
+                Suggestion::Model { value, .. } => value.to_string(),
+            })
+            .collect()
+    })
+}
+
+fn wait_for_files(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(MENTION_SEARCH_DELAY);
+    cx.run_until_parked();
+}
+
+fn session_count(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) -> usize {
+    view.read_with(cx, |this, _| this.sessions.len())
+}
+
+#[gpui::test]
+async fn an_at_sign_lists_the_files_and_folders_of_the_chosen_folder(cx: &mut TestAppContext) {
+    let app_state = folders(cx).await;
+    let (view, mut cx) = open(
+        app_state,
+        vec![PathBuf::from("/code/app")],
+        echo_agent(),
+        cx,
+    );
+    cx.run_until_parked();
+    choose_harness(&view, Harness::ClaudeCode, &mut cx);
+
+    cx.simulate_input("@");
+    wait_for_files(&mut cx);
+    assert_eq!(
+        suggested(&view, &mut cx),
+        ["README.md", "src/", "src/lib.rs", "src/main.rs"]
+    );
+    assert!(painted(&mut cx, "suggestion-0"));
+
+    cx.simulate_keystrokes("down tab");
+    assert_eq!(prompt_text(&view, &mut cx), "@src/ ");
+    assert!(!painted(&mut cx, "suggestion-0"));
+
+    // Enter pressed before the files are found takes the first of them.
+    cx.simulate_input("@ma");
+    cx.simulate_keystrokes("enter");
+    wait_for_files(&mut cx);
+    assert_eq!(prompt_text(&view, &mut cx), "@src/ @src/main.rs ");
+    assert_eq!(session_count(&view, &mut cx), 0);
+
+    cx.simulate_input("@");
+    wait_for_files(&mut cx);
+    cx.simulate_keystrokes("escape");
+    assert!(suggested(&view, &mut cx).is_empty());
+    assert!(!painted(&mut cx, "suggestion-0"));
+    assert_eq!(prompt_text(&view, &mut cx), "@src/ @src/main.rs @");
+
+    view.update(&mut cx, |this, cx| {
+        this.select_folder(PathBuf::from("/code/other"), cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_input("n");
+    wait_for_files(&mut cx);
+    assert_eq!(suggested(&view, &mut cx), ["notes.txt"]);
+
+    draw(&mut cx);
+    let row = cx.debug_bounds("suggestion-0").expect("the row is drawn");
+    cx.simulate_click(row.center(), Modifiers::none());
+    assert_eq!(
+        prompt_text(&view, &mut cx),
+        "@src/ @src/main.rs @notes.txt "
+    );
+    assert_eq!(session_count(&view, &mut cx), 0);
+}
+
+#[gpui::test]
+async fn a_mentioned_folder_reaches_the_agent_as_a_link(cx: &mut TestAppContext) {
+    let app_state = folders(cx).await;
+    let launcher = attaching_agent();
+    let (view, mut cx) = open(
+        app_state,
+        vec![PathBuf::from("/code/app")],
+        launcher.clone(),
+        cx,
+    );
+    cx.run_until_parked();
+    choose_harness(&view, Harness::ClaudeCode, &mut cx);
+
+    cx.simulate_input("list @sr");
+    wait_for_files(&mut cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(prompt_text(&view, &mut cx), "list @src/ ");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let sent = sent_prompts(&launcher);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0][1]["type"], "resource_link");
+    assert_eq!(sent[0][1]["uri"], "file:///code/app/src");
+}
+
+#[gpui::test]
+async fn a_slash_lists_the_commands_the_agent_last_announced_for_the_folder(
+    cx: &mut TestAppContext,
+) {
+    let app_state = folders(cx).await;
+    let (view, mut cx) = open(
+        app_state,
+        vec![PathBuf::from("/code/app")],
+        echo_agent(),
+        cx,
+    );
+    cx.run_until_parked();
+    choose_harness(&view, Harness::ClaudeCode, &mut cx);
+
+    cx.simulate_input("/");
+    cx.run_until_parked();
+    assert!(
+        !painted(&mut cx, "suggestion-0"),
+        "no agent has announced any"
+    );
+    cx.simulate_keystrokes("backspace");
+
+    cx.simulate_input("fix the build");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(session_count(&view, &mut cx), 1);
+    cx.dispatch_action(NewSession);
+    cx.run_until_parked();
+
+    cx.simulate_input("/co");
+    assert_eq!(suggested(&view, &mut cx), ["/compact", "/context"]);
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(prompt_text(&view, &mut cx), "/context ");
+    assert_eq!(session_count(&view, &mut cx), 1);
+
+    cx.simulate_keystrokes("cmd-a backspace");
+    view.update(&mut cx, |this, cx| {
+        this.select_folder(PathBuf::from("/code/other"), cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_input("/");
+    assert!(suggested(&view, &mut cx).is_empty(), "another folder");
+
+    cx.simulate_keystrokes("backspace");
+    view.update(&mut cx, |this, cx| {
+        this.select_folder(PathBuf::from("/code/app"), cx)
+    });
+    cx.run_until_parked();
+    choose_harness(&view, Harness::Codex, &mut cx);
+    cx.simulate_input("/");
+    assert!(suggested(&view, &mut cx).is_empty(), "another agent");
+}

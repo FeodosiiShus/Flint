@@ -12,6 +12,7 @@ mod session_switcher;
 mod session_titles;
 mod shell_environment;
 mod sidebar;
+mod start_prompt;
 mod text_style;
 mod thread;
 mod thread_store;
@@ -905,6 +906,7 @@ pub struct AgentsWindow {
     checkout_mode: CheckoutMode,
     selected_worktree: Option<PathBuf>,
     prompt_editor: Entity<Editor>,
+    start_prompt: Entity<start_prompt::StartPrompt>,
     prompt_images: Vec<PastedImage>,
     /// Made the first time New worktree is chosen, then kept so its fields survive
     /// switching back and forth.
@@ -1020,6 +1022,9 @@ impl AgentsWindow {
         let agents_window = cx.entity();
         let content = cx.new(|cx| AgentsContent::new(&agents_window, cx));
         let title_row = cx.new(|cx| AgentsTitleRow::new(&agents_window, cx));
+        let start_prompt = cx.new(|cx| {
+            start_prompt::StartPrompt::new(prompt_editor.clone(), &agents_window, window, cx)
+        });
         // A harness installed while the window was open is picked up when the
         // user comes back to it.
         let subscriptions = vec![
@@ -1158,6 +1163,7 @@ impl AgentsWindow {
             checkout_mode: CheckoutMode::Local,
             selected_worktree: None,
             prompt_editor,
+            start_prompt,
             prompt_images: Vec::new(),
             worktree_form: None,
             window_handle: window.window_handle(),
@@ -1644,6 +1650,7 @@ impl AgentsWindow {
             self.unanswered_efforts.clear();
         }
         self.selected_folder = Some(folder.clone());
+        cx.notify();
         self.schedule_state_save(cx);
         self.fetch_effort_unasked(cx);
         self.read_checkouts(folder, cx);
@@ -5337,7 +5344,9 @@ impl AgentsWindow {
             cx.observe(&thread, {
                 let mut changed_files = thread.read(cx).changed_file_count();
                 let mut has_loaded_changes = false;
+                let project = new_session.project.clone();
                 move |this, thread, cx| {
+                    start_prompt::remember_commands(&thread, &project, cx);
                     let id = this.session_of(&thread);
                     if let Some(id) = id {
                         this.sync_changed_session(id, cx);
@@ -6716,7 +6725,7 @@ impl AgentsWindow {
                     .map(|strip| strip.px(px(12.)).pt(px(12.))),
             )
             .child(
-                div()
+                start_prompt::capture_keys(&self.start_prompt, div())
                     .key_context("AgentPrompt")
                     .track_focus(&prompt_focus_handle)
                     .px(px(15.))
@@ -6770,6 +6779,8 @@ impl AgentsWindow {
                 this.attach_to_prompt(Incoming::Files(paths.paths().to_vec()), window, cx)
             }),
         );
+
+        let card = start_prompt::with_list(&self.start_prompt, card);
 
         let location = h_flex()
             .w_full()
