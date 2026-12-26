@@ -1,5 +1,5 @@
-pub(crate) mod gutter_geometry;
 mod accessibility;
+pub(crate) mod gutter_geometry;
 mod header;
 pub(crate) mod inlay_hint_pill;
 mod inspection_widget;

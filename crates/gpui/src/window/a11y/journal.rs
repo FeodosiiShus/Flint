@@ -19,6 +19,8 @@ use std::{
 pub(crate) enum JournalEntry {
     Open {
         id: NodeId,
+        /// Decides what becomes of the text in the node.
+        role: Role,
         bounds: Bounds<Pixels>,
     },
     /// Holds the finished node, with its name and children.
@@ -52,12 +54,12 @@ impl A11y {
         let previous = std::mem::take(&mut self.nodes.previous_journal);
         for entry in previous.get(range).unwrap_or_default() {
             match entry.clone() {
-                JournalEntry::Open { id, bounds } => {
+                JournalEntry::Open { id, role, bounds } => {
                     // The paint that would register these again doesn't run either.
                     if let Some(listeners) = self.previous_action_listeners.remove(&id) {
                         self.action_listeners.insert(id, listeners);
                     }
-                    self.open_node(id, Node::new(Role::Unknown), bounds);
+                    self.open_node(id, Node::new(role), bounds);
                     #[cfg(debug_assertions)]
                     self.nodes.keep_node_info(id);
                 }
@@ -81,11 +83,12 @@ impl A11y {
 
     /// Adds the node of an element whose children follow. Returns whether it was added.
     pub(crate) fn open_node(&mut self, id: NodeId, node: Node, bounds: Bounds<Pixels>) -> bool {
+        let role = node.role();
         self.node_bounds.insert(id, bounds);
         if !self.nodes.push(id, node) {
             return false;
         }
-        self.nodes.journal.push(JournalEntry::Open { id, bounds });
+        self.nodes.journal.push(JournalEntry::Open { id, role, bounds });
         true
     }
 }
@@ -247,5 +250,100 @@ pub(crate) fn scaled_rect(bounds: Bounds<Pixels>, scale: f32) -> accesskit::Rect
         y0: scaled(bounds.top()),
         x1: scaled(bounds.right()),
         y1: scaled(bounds.bottom()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{A11y, JournalEntry};
+    use crate::{Bounds, SharedString};
+    use accesskit::{Node, NodeId, Rect, Role, TreeUpdate};
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    fn add_text(a11y: &mut A11y, id: u64, text: &str) {
+        a11y.nodes.push_text(
+            NodeId(id),
+            SharedString::from(text.to_string()),
+            Rect::ZERO,
+        );
+    }
+
+    fn node(update: &TreeUpdate, id: u64) -> Option<&Node> {
+        update
+            .nodes
+            .iter()
+            .find_map(|(node_id, node)| (*node_id == NodeId(id)).then_some(node))
+    }
+
+    /// A panel with some text and a button that shows its name and a number.
+    fn draw_panel(a11y: &mut A11y) {
+        a11y.open_node(NodeId(1), Node::new(Role::Complementary), Bounds::default());
+        add_text(a11y, 2, "Two files changed");
+        a11y.open_node(NodeId(3), Node::new(Role::Button), Bounds::default());
+        add_text(a11y, 4, "Commit");
+        add_text(a11y, 5, "2");
+        a11y.nodes.pop();
+        a11y.nodes.pop();
+    }
+
+    fn assert_shows_panel(update: &TreeUpdate) {
+        let panel = node(update, 1).expect("the panel is in the tree");
+        assert_eq!(panel.children(), [NodeId(2), NodeId(3)]);
+        let text = node(update, 2).expect("the text has a node");
+        assert_eq!(text.role(), Role::Label);
+        assert_eq!(text.value(), Some("Two files changed"));
+        let button = node(update, 3).expect("the button is in the tree");
+        assert_eq!(button.label(), Some("Commit 2"), "its text is its name");
+        assert_eq!(update.nodes.len(), 4, "the name's text has no node of its own");
+    }
+
+    fn new_a11y() -> A11y {
+        A11y::new(Arc::new(AtomicBool::new(true)), false, None)
+    }
+
+    #[test]
+    fn text_is_readable_and_names_the_control_around_it() {
+        let mut a11y = new_a11y();
+        a11y.begin_frame();
+        draw_panel(&mut a11y);
+        assert_shows_panel(&a11y.end_frame(Default::default()));
+    }
+
+    #[test]
+    fn a_view_that_is_not_drawn_again_stays_in_the_tree() {
+        let mut a11y = new_a11y();
+        a11y.begin_frame();
+        draw_panel(&mut a11y);
+        let entries = 0..a11y.nodes.journal.len();
+        a11y.end_frame(Default::default());
+
+        for _ in 0..2 {
+            a11y.begin_frame();
+            a11y.replay(entries.clone());
+            assert_shows_panel(&a11y.end_frame(Default::default()));
+        }
+    }
+
+    #[test]
+    fn a_name_that_was_given_wins_over_the_text() {
+        let mut a11y = new_a11y();
+        a11y.begin_frame();
+        let mut given = Node::new(Role::Button);
+        given.set_label("Commit and push");
+        a11y.open_node(NodeId(1), given, Bounds::default());
+        add_text(&mut a11y, 2, "Push");
+        a11y.nodes.pop();
+        let mut described = Node::new(Role::Button);
+        described.set_description("Collapse All");
+        a11y.open_node(NodeId(3), described, Bounds::default());
+        a11y.nodes.pop();
+        let update = a11y.end_frame(Default::default());
+        assert_eq!(node(&update, 1).and_then(Node::label), Some("Commit and push"));
+        assert_eq!(
+            node(&update, 3).and_then(Node::label),
+            Some("Collapse All"),
+            "an icon button is named by its tooltip"
+        );
+        assert!(matches!(a11y.nodes.journal.first(), Some(JournalEntry::Open { .. })));
     }
 }
