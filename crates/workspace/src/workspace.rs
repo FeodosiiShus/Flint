@@ -71,9 +71,9 @@ use gpui::{
     AsyncWindowContext, Axis, Bounds, ClipboardItem, Context, CursorStyle, Decorations,
     DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Global, HitboxBehavior,
     Hsla, KeyContext, Keystroke, ManagedView, MouseButton, PathPromptOptions, Point, PromptLevel,
-    Render, ResizeEdge, Size, Stateful, Subscription, SystemWindowTabController, Task, TaskExt,
-    Tiling, WeakEntity, WindowBounds, WindowHandle, WindowId, WindowOptions, actions, canvas,
-    point, relative, size, transparent_black,
+    Render, ResizeEdge, Size, Stateful, StyleRefinement, Subscription, SystemWindowTabController,
+    Task, TaskExt, Tiling, WeakEntity, WindowBounds, WindowHandle, WindowId, WindowOptions,
+    actions, canvas, point, relative, size, transparent_black,
 };
 pub use history_manager::*;
 pub use item::{
@@ -9222,6 +9222,10 @@ impl Render for Workspace {
                                         .when(zoomed_view.is_some(), |this| this.opacity(0.))
                                 })
                                 .children(zoomed_view.map(|zoomed_view| {
+                                    // Cached like the panes beside it, so that what moves around
+                                    // it does not draw the editor or terminal again.
+                                    let zoomed_view = zoomed_view
+                                        .cached(StyleRefinement::default().v_flex().size_full());
                                     let zoomed_element = match zoomed_paddings {
                                         (None, None) => zoomed_view.into_any_element(),
                                         (left, right) => h_flex()

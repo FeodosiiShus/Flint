@@ -1694,7 +1694,7 @@ mod tests {
     impl Render for CountedItem {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             self.draws += 1;
-            div().size_full()
+            div().size_full().track_focus(&self.focus_handle)
         }
     }
 
@@ -1730,6 +1730,29 @@ mod tests {
             workspace.toggle_dock(workspace::dock::DockPosition::Left, window, cx);
         });
         cx.run_until_parked();
+        let position = cx
+            .debug_bounds(TOOL_WINDOWS_BUTTON_DEBUG_SELECTOR)
+            .expect("the button is painted")
+            .center();
+        ui::assert_hover_fades_in(cx, position, |cx| item.read_with(cx, |item, _| item.draws));
+    }
+
+    #[gpui::test]
+    async fn hovering_the_title_bar_does_not_draw_a_zoomed_editor(cx: &mut TestAppContext) {
+        let (workspace, _title_bar, cx) = open_project_title_bar_with_repository(cx, None).await;
+        let item = add_counted_item(&workspace, cx);
+        // The title row shows its own buttons while the sidebar is away.
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_dock(workspace::dock::DockPosition::Left, window, cx);
+        });
+        cx.run_until_parked();
+        cx.focus(&item);
+        cx.run_until_parked();
+        cx.dispatch_action(workspace::ToggleZoom);
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |workspace, cx| {
+            workspace.active_pane().read(cx).is_zoomed()
+        }));
         let position = cx
             .debug_bounds(TOOL_WINDOWS_BUTTON_DEBUG_SELECTOR)
             .expect("the button is painted")
