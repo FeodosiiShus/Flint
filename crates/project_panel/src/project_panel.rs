@@ -7461,7 +7461,8 @@ impl ProjectPanel {
             } else {
                 git_status
             };
-            entry_git_aware_label_color(git_status, entry.is_ignored, is_marked)
+            // Every name in the tree has the text colour, not only a selected one.
+            entry_git_aware_label_color(git_status, entry.is_ignored, true)
         };
 
         let is_cut = self
