@@ -1,11 +1,11 @@
-use gpui::{AnyView, DefiniteLength, Hsla};
+use gpui::{AnyView, DefiniteLength, Hsla, Transformation, radians};
 
 use super::button_like::{ButtonCommon, ButtonLike, ButtonSize, ButtonStyle};
 use crate::{
     ElevationIndex, Icon, IconWithIndicator, Indicator, SelectableButton, TintColor, Tooltip,
     icon_button_icon_size, icon_button_side, prelude::*, ui_density,
 };
-use crate::{IconName, IconSize};
+use crate::{IconName, IconSize, traits::transformable::Transformable as _};
 
 /// The shape of an [`IconButton`].
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)]
@@ -28,6 +28,7 @@ pub struct IconButton {
     indicator_border_color: Option<Hsla>,
     alpha: Option<f32>,
     box_side: Option<Pixels>,
+    turn: Option<bool>,
 }
 
 impl IconButton {
@@ -45,6 +46,7 @@ impl IconButton {
             indicator_border_color: None,
             alpha: None,
             box_side: None,
+            turn: None,
         };
         this.base.base = this.base.base.debug_selector(|| format!("ICON-{:?}", icon));
         this
@@ -52,6 +54,13 @@ impl IconButton {
 
     pub fn shape(mut self, shape: IconButtonShape) -> Self {
         self.shape = shape;
+        self
+    }
+
+    /// Turns the chevron from pointing right to pointing down as `open` changes. The icon must
+    /// be the chevron that fits `open`.
+    pub(crate) fn turning_chevron(mut self, open: bool) -> Self {
+        self.turn = Some(open);
         self
     }
 
@@ -339,7 +348,22 @@ impl RenderOnce for IconButton {
             Some(indicator) => IconWithIndicator::new(icon_element, Some(indicator))
                 .indicator_border_color(self.indicator_border_color)
                 .into_any_element(),
-            None => icon_element.into_any_element(),
+            None => match self.turn {
+                Some(open) => crate::toggle_motion(
+                    "chevron-turn",
+                    open,
+                    icon_element,
+                    move |icon, openness| {
+                        // The icon drawn is the one at rest, so it starts turned a quarter back.
+                        let quarters = if open { openness - 1. } else { openness };
+                        icon.transform(Transformation::rotate(radians(
+                            quarters * std::f32::consts::FRAC_PI_2,
+                        )))
+                    },
+                    cx,
+                ),
+                None => icon_element.into_any_element(),
+            },
         })
     }
 }

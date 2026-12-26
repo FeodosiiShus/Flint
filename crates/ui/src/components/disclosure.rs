@@ -91,6 +91,8 @@ impl VisibleOnHover for Disclosure {
 
 impl RenderOnce for Disclosure {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let turns =
+            self.opened_icon == IconName::ChevronDown && self.closed_icon == IconName::ChevronRight;
         IconButton::new(
             self.id,
             match self.is_open {
@@ -98,6 +100,7 @@ impl RenderOnce for Disclosure {
                 false => self.closed_icon,
             },
         )
+        .when(turns, |this| this.turning_chevron(self.is_open))
         .icon_color(Color::Muted)
         .icon_size(IconSize::Small)
         .aria_label(if self.is_open { "Collapse" } else { "Expand" })
