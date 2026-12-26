@@ -597,8 +597,8 @@ async fn first_enabled_panel_index_is_zero_for_enabled_panel(cx: &mut TestAppCon
     let (workspace, cx) = workspace_window(cx).await;
     let _panel = add_test_panel(&workspace, DockPosition::Left, 100, cx);
     let dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
-    dock.update(cx, |dock, cx| {
-        assert_eq!(dock.first_enabled_panel_idx(cx).unwrap(), 0);
+    dock.update_in(cx, |dock, window, cx| {
+        assert_eq!(dock.first_enabled_panel_idx(window, cx).unwrap(), 0);
     });
 }
 
@@ -606,8 +606,8 @@ async fn first_enabled_panel_index_is_zero_for_enabled_panel(cx: &mut TestAppCon
 async fn first_enabled_panel_index_errors_for_empty_left_dock(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_window(cx).await;
     let dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
-    dock.update(cx, |dock, cx| {
-        let error = dock.first_enabled_panel_idx(cx).unwrap_err();
+    dock.update_in(cx, |dock, window, cx| {
+        let error = dock.first_enabled_panel_idx(window, cx).unwrap_err();
         assert!(format!("{error}").contains("Left dock"));
     });
 }
@@ -616,8 +616,8 @@ async fn first_enabled_panel_index_errors_for_empty_left_dock(cx: &mut TestAppCo
 async fn first_enabled_panel_index_errors_for_empty_bottom_dock(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_window(cx).await;
     let dock = workspace.read_with(cx, |workspace, _| workspace.bottom_dock().clone());
-    dock.update(cx, |dock, cx| {
-        let error = dock.first_enabled_panel_idx(cx).unwrap_err();
+    dock.update_in(cx, |dock, window, cx| {
+        let error = dock.first_enabled_panel_idx(window, cx).unwrap_err();
         assert!(format!("{error}").contains("Bottom dock"));
     });
 }
@@ -626,8 +626,8 @@ async fn first_enabled_panel_index_errors_for_empty_bottom_dock(cx: &mut TestApp
 async fn first_enabled_panel_index_errors_for_empty_right_dock(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_window(cx).await;
     let dock = workspace.read_with(cx, |workspace, _| workspace.right_dock().clone());
-    dock.update(cx, |dock, cx| {
-        let error = dock.first_enabled_panel_idx(cx).unwrap_err();
+    dock.update_in(cx, |dock, window, cx| {
+        let error = dock.first_enabled_panel_idx(window, cx).unwrap_err();
         assert!(format!("{error}").contains("Right dock"));
     });
 }

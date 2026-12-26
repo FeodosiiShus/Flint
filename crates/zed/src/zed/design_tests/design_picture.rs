@@ -6,15 +6,18 @@ use std::path::PathBuf;
 use fs::Fs as _;
 use git::repository::UpstreamTracking;
 use git::repository::UpstreamTrackingStatus;
-use theme::ActiveTheme as _;
+use ui::ActiveTheme as _;
 use workspace::{AppState, OpenOptions, open_paths};
 
 use super::*;
 
 const WINDOW: Size<Pixels> = Size {
-    width: px(1134.),
-    height: px(709.),
+    width: px(1512.),
+    height: px(945.),
 };
+/// The pictures are 2268 × 1418: the window at this scale, so that the 40 px title row of the
+/// design is 60 pixels of the picture.
+const SCALE: f32 = 1.5;
 const ROOT: &str = path!("/web-app");
 const WORKTREE_ROOT: &str = path!("/web-app-fix-login");
 
@@ -127,6 +130,10 @@ async fn open_web_app(cx: &mut TestAppContext) -> (Project, Arc<FakeFs>) {
             node_runtime::NodeRuntime::unavailable(),
             cx,
         );
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.set_default_settings(&settings::default_settings(), cx)
+        })
+        .expect("the shipped settings parse");
         let themes = theme::ThemeRegistry::global(cx);
         let theme = assets::Assets
             .load("themes/eva/eva.json")
@@ -158,6 +165,12 @@ async fn open_web_app(cx: &mut TestAppContext) -> (Project, Arc<FakeFs>) {
     (project, fs)
 }
 
+fn numbered(prefix: &str, lines: usize) -> String {
+    (1..=lines)
+        .map(|line| format!("{prefix} {line}\n"))
+        .collect()
+}
+
 async fn insert_web_app(cx: &mut TestAppContext, fs: &Arc<FakeFs>) {
     let readme = "# web-app\n";
     let manifest = "{\n  \"name\": \"web-app\"\n}\n";
@@ -183,8 +196,8 @@ async fn insert_web_app(cx: &mut TestAppContext, fs: &Arc<FakeFs>) {
                 "ui": {
                     "src": {
                         "button.tsx": BUTTON,
-                        "button.module.css": ".button {\n  display: inline-flex;\n}\n\n.loading {\n  opacity: 0.6;\n}\n",
-                        "button.test.tsx": "test('shows the medium size by default', () => {});\n",
+                        "button.module.css": numbered(".new", 18),
+                        "button.test.tsx": numbered("// test", 41),
                     },
                     "package.json": "{\n  \"name\": \"ui\"\n}\n",
                 },
@@ -227,11 +240,14 @@ async fn insert_web_app(cx: &mut TestAppContext, fs: &Arc<FakeFs>) {
         head.push((relative, contents));
     }
     head.push((changed[0].into(), BUTTON_BEFORE.into()));
-    head.push((changed[1].into(), ".button {\n  display: flex;\n}\n".into()));
-    head.push((changed[3].into(), "# Variables\n\n- `--gap`\n".into()));
+    head.push((changed[1].into(), numbered(".old", 4)));
+    head.push((
+        changed[3].into(),
+        "# Variables\n\n- `--gap`\n- `--corner`\n".into(),
+    ));
     head.push((
         "packages/ui/src/old-button.css".into(),
-        ".old {\n}\n".repeat(18),
+        numbered(".gone", 37),
     ));
     let head = head
         .iter()
@@ -240,7 +256,22 @@ async fn insert_web_app(cx: &mut TestAppContext, fs: &Arc<FakeFs>) {
 
     let dot_git = Path::new(ROOT).join(".git");
     let branch = "feature/css-modules";
-    fs.set_head_and_index_for_repo(&dot_git, &head);
+    // The new test file is staged, so it counts as added with its lines.
+    fs.set_head_for_repo(&dot_git, &head, "0000000");
+    let mut index = head.clone();
+    let test_file = numbered("// test", 41);
+    index.push((changed[2], test_file));
+    fs.set_index_for_repo(&dot_git, &index);
+    // The counts of the picture.
+    for (path, added, deleted) in [
+        (changed[0], 12, 3),
+        (changed[1], 18, 4),
+        (changed[2], 41, 0),
+        (changed[3], 2, 2),
+        ("packages/ui/src/old-button.css", 0, 37),
+    ] {
+        fs.set_diff_stat_for_repo(&dot_git, path, added, deleted);
+    }
     fs.insert_branches(&dot_git, &["main", branch, "origin/feature/css-modules"]);
     fs.set_branch_name(&dot_git, Some(branch));
     fs.set_remote_for_repo(&dot_git, "origin", "https://example.com/web-app.git");
@@ -280,6 +311,61 @@ async fn open_root(cx: &mut TestAppContext, app_state: Arc<AppState>) -> Project
     Project { workspace, cx }
 }
 
+/// Two errors and a warning in the file that is open beside the bottom side.
+fn report_problems(project: &mut Project) {
+    let uri = lsp::Uri::from_file_path(Path::new(ROOT).join("packages/ui/src/button.tsx"))
+        .expect("the path is absolute");
+    let diagnostics = [
+        (6, lsp::DiagnosticSeverity::ERROR),
+        (13, lsp::DiagnosticSeverity::ERROR),
+        (15, lsp::DiagnosticSeverity::WARNING),
+    ]
+    .into_iter()
+    .map(|(line, severity)| lsp::Diagnostic {
+        range: lsp::Range::new(lsp::Position::new(line, 6), lsp::Position::new(line, 10)),
+        severity: Some(severity),
+        message: lsp::DiagnosticMessage::from("a problem of the design picture"),
+        ..Default::default()
+    })
+    .collect();
+    let lsp_store = project.workspace.read_with(&project.cx, |workspace, cx| {
+        workspace.project().read(cx).lsp_store()
+    });
+    lsp_store.update(&mut project.cx, |lsp_store, cx| {
+        lsp_store
+            .update_diagnostics(
+                lsp::LanguageServerId(0),
+                lsp::PublishDiagnosticsParams {
+                    uri,
+                    diagnostics,
+                    version: None,
+                },
+                None,
+                language::DiagnosticSourceKind::Pushed,
+                &[],
+                cx,
+            )
+            .expect("the diagnostics are taken");
+    });
+    settle(project);
+}
+
+/// Opens a file the way a single click does: in the tab that the next one takes over.
+async fn preview_file(project: &mut Project, relative: &str) {
+    let open = project
+        .workspace
+        .update_in(&mut project.cx, |workspace, window, cx| {
+            let path = workspace
+                .project()
+                .read(cx)
+                .find_project_path(Path::new(ROOT).join(relative), cx)
+                .expect("the file is in the project");
+            workspace.open_path_preview(path, None, true, true, true, window, cx)
+        });
+    open.await.expect("the file opens");
+    settle(project);
+}
+
 async fn open_file(project: &mut Project, relative: &str, line: u32) {
     let open = project
         .workspace
@@ -294,6 +380,7 @@ async fn open_file(project: &mut Project, relative: &str, line: u32) {
     let item = open.await.expect("the file opens");
     if let Some(editor) = item.downcast::<editor::Editor>() {
         editor.update_in(&mut project.cx, |editor, window, cx| {
+            editor.unfold_all(&editor::actions::UnfoldAll, window, cx);
             let position = language::Point::new(line - 1, 0);
             editor.change_selections(Default::default(), window, cx, |selections| {
                 selections.select_ranges([position..position])
@@ -310,9 +397,8 @@ fn write_to_terminal(project: &mut Project) {
             .expect("the terminal panel is loaded");
         let item = panel
             .read(cx)
-            .panes()
-            .into_iter()
-            .find_map(|pane| pane.read(cx).active_item())
+            .pane()
+            .and_then(|pane| pane.read(cx).active_item())
             .expect("the panel opened a terminal");
         let view = item
             .downcast::<terminal_view::TerminalView>()
@@ -369,7 +455,144 @@ async fn set_gradient_picture(project: &mut Project, fs: &FakeFs) {
     settle(project);
 }
 
-fn save(cx: &mut VisualTestContext, name: &str) {
+fn output_directory() -> PathBuf {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/design-pictures");
+    std::fs::create_dir_all(&directory).expect("the output directory is created");
+    directory
+}
+
+/// The design picture `name`, from the checkout or else as `script/design-picture` fetched it
+/// from the branch that holds the design. Without it there is nothing to compare with.
+fn design(folder: &str, name: &str) -> Option<image::RgbaImage> {
+    let file = format!("{name}.webp");
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(folder)
+        .join("design")
+        .join(&file);
+    [checkout, output_directory().join("design").join(&file)]
+        .iter()
+        .find(|path| path.exists())
+        .map(|path| image::open(path).expect("the picture decodes").to_rgba8())
+}
+
+/// Left, top, width and height in pixels of a picture.
+type Region = (u32, u32, u32, u32);
+
+const SEPARATOR: image::Rgba<u8> = image::Rgba([255, 0, 200, 255]);
+const GAP: u32 = 12;
+
+fn crop(image: &image::RgbaImage, (x, y, width, height): Region) -> image::RgbaImage {
+    image::imageops::crop_imm(image, x, y, width, height).to_image()
+}
+
+fn doubled(image: &image::RgbaImage) -> image::RgbaImage {
+    image::imageops::resize(
+        image,
+        image.width() * 2,
+        image.height() * 2,
+        image::imageops::FilterType::Nearest,
+    )
+}
+
+/// The design left of the window, or above it when the two don't fit side by side.
+fn pair(design: &image::RgbaImage, window: &image::RgbaImage, limit: u32) -> image::RgbaImage {
+    let beside = design.width() + GAP + window.width() <= limit;
+    let (width, height) = if beside {
+        (
+            design.width() + GAP + window.width(),
+            design.height().max(window.height()),
+        )
+    } else {
+        (
+            design.width().max(window.width()),
+            design.height() + GAP + window.height(),
+        )
+    };
+    let mut pair = image::RgbaImage::from_pixel(width, height, SEPARATOR);
+    image::imageops::replace(&mut pair, design, 0, 0);
+    let (x, y) = if beside {
+        (design.width() + GAP, 0)
+    } else {
+        (0, design.height() + GAP)
+    };
+    image::imageops::replace(&mut pair, window, x.into(), y.into());
+    pair
+}
+
+fn stacked(parts: &[image::RgbaImage], name: &str) {
+    let width = parts.iter().map(|part| part.width()).max().unwrap_or(1);
+    let height = parts
+        .iter()
+        .map(|part| part.height() + 3 * GAP)
+        .sum::<u32>();
+    let mut sheet = image::RgbaImage::from_pixel(width, height, SEPARATOR);
+    let mut top = 0;
+    for part in parts {
+        image::imageops::replace(&mut sheet, part, 0, top);
+        top += i64::from(part.height() + 3 * GAP);
+    }
+    sheet
+        .save(output_directory().join(format!("{name}.png")))
+        .expect("the comparison is saved");
+}
+
+/// `compare-<name>.png`: the design left of the window, then the named places twice as large.
+fn compare(folder: &str, name: &str, window: &image::RgbaImage, places: &[Region]) {
+    let Some(design) = design(folder, name) else {
+        eprintln!("no design picture {name}, so nothing to compare");
+        return;
+    };
+    let limit = 2 * window.width() + GAP;
+    let mut parts = vec![pair(&design, window, limit)];
+    parts.extend(places.iter().map(|&place| {
+        pair(
+            &doubled(&crop(&design, place)),
+            &doubled(&crop(window, place)),
+            limit,
+        )
+    }));
+    stacked(&parts, &format!("compare-{name}"));
+}
+
+/// `compare-<name>.png` for a sheet of parts: each part above or beside the same place of the
+/// window, both twice as large. A part is the region in the sheet, the window and where its
+/// region starts there.
+fn compare_parts(folder: &str, name: &str, parts: &[(Region, &image::RgbaImage, (u32, u32))]) {
+    let Some(sheet) = design(folder, name) else {
+        eprintln!("no design picture {name}, so nothing to compare");
+        return;
+    };
+    let parts = parts
+        .iter()
+        .map(|&(place, window, (x, y))| {
+            pair(
+                &doubled(&crop(&sheet, place)),
+                &doubled(&crop(window, (x, y, place.2, place.3))),
+                2 * sheet.width() + GAP,
+            )
+        })
+        .collect::<Vec<_>>();
+    stacked(&parts, &format!("compare-{name}"));
+}
+
+const TITLE_ROW: Region = (0, 0, 2268, 60);
+const SIDEBAR: Region = (0, 60, 390, 1358);
+const FILE_TABS: Region = (390, 60, 1134, 80);
+
+fn settle_agents(agents: &mut VisualTestContext) {
+    for _ in 0..=FRAMES_UNTIL_A_MENU_TAKES_FOCUS {
+        agents.run_until_parked();
+        agents.executor().advance_clock(SETTLE);
+        agents.run_until_parked();
+        agents.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+}
+
+fn save(cx: &mut VisualTestContext, name: &str) -> image::RgbaImage {
     let image = cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
@@ -378,11 +601,10 @@ fn save(cx: &mut VisualTestContext, name: &str) {
             .expect("the headless renderer captures the window")
     });
     assert_eq!(image.dimensions(), (2268, 1418), "{name}");
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/design-pictures");
-    std::fs::create_dir_all(&directory).expect("the output directory is created");
     image
-        .save(directory.join(format!("{name}.png")))
+        .save(output_directory().join(format!("{name}.png")))
         .expect("the image is saved");
+    image
 }
 
 #[test]
@@ -394,14 +616,19 @@ fn draws_the_windows_of_the_design_pictures() {
             .await;
         let worktree =
             project::Project::test(fs.clone(), [Path::new(WORKTREE_ROOT)], &mut project.cx).await;
-        multi_workspace(&mut project).update_in(&mut project.cx, |multi_workspace, window, cx| {
-            multi_workspace.test_add_workspace(worktree, window, cx);
-        });
+        let worktree = multi_workspace(&mut project)
+            .update_in(&mut project.cx, |multi_workspace, window, cx| {
+                multi_workspace.test_add_workspace(worktree, window, cx)
+            });
+        settle(&mut project);
+        let agent = add_terminal_tab(&mut project, &worktree);
+        simulate_terminal_command(&mut project, &agent, "omp", "π ⠙ Fix login");
         activate(&mut project, &first);
         apply(
             &mut project,
             Configuration {
                 window: WINDOW,
+                scale: SCALE,
                 ..DEFAULT_CONFIGURATION
             },
         );
@@ -412,16 +639,29 @@ fn draws_the_windows_of_the_design_pictures() {
             (".agents/skills/css-best-practices/SKILL.md", 13),
             ("packages/ui/src/button.tsx", 14),
             ("packages/ui/src/button.module.css", 1),
-            ("packages/ui/package.json", 1),
-            (".agents/skills/css-best-practices/SKILL.md", 13),
         ] {
             open_file(&mut project, file, line).await;
         }
+        preview_file(&mut project, "packages/ui/package.json").await;
+        open_file(
+            &mut project,
+            ".agents/skills/css-best-practices/SKILL.md",
+            13,
+        )
+        .await;
         leave(&mut project);
         settle(&mut project);
-        save(&mut project.cx, "editor");
+        let editor = save(&mut project.cx, "editor");
+        compare(
+            "workspace",
+            "editor",
+            &editor,
+            &[TITLE_ROW, SIDEBAR, FILE_TABS, (0, 1298, 1134, 120)],
+        );
 
+        open_file(&mut project, "packages/ui/src/button.test.tsx", 1).await;
         open_file(&mut project, "packages/ui/src/button.tsx", 14).await;
+        report_problems(&mut project);
         focus_panel::<terminal_view::terminal_panel::TerminalPanel>(&mut project);
         settle(&mut project);
         write_to_terminal(&mut project);
@@ -429,26 +669,71 @@ fn draws_the_windows_of_the_design_pictures() {
         settle(&mut project);
         leave(&mut project);
         settle(&mut project);
-        save(&mut project.cx, "editor-panels");
+        let panels = save(&mut project.cx, "editor-panels");
+        compare(
+            "workspace",
+            "editor-panels",
+            &panels,
+            &[TITLE_ROW, SIDEBAR, FILE_TABS, (390, 955, 1134, 463)],
+        );
+        compare_parts(
+            "workspace",
+            "editor-parts",
+            &[
+                // Title row: its left and its right end.
+                ((453, 164, 600, 60), &editor, (0, 0)),
+                ((1308, 164, 400, 60), &editor, (1868, 0)),
+                // Left tool windows, rows of the tree, file tabs.
+                ((453, 691, 390, 75), &editor, (0, 104)),
+                ((453, 896, 390, 211), &editor, (0, 190)),
+                ((453, 1188, 1255, 80), &editor, (390, 60)),
+                // Button for the bottom side, tabs of the bottom side.
+                ((1227, 1473, 390, 70), &panels, (0, 1346)),
+                ((453, 1733, 1255, 57), &panels, (390, 959)),
+            ],
+        );
 
         let code_window = project.cx.update(|window, _| window.window_handle());
         let agents_window = TestAppContext::update(&mut project.cx, |cx| {
-            agents_window::test_support::open_with_conversation(code_window, cx)
+            agents_window::test_support::open_design_conversation(code_window, cx)
         })
         .expect("the agents window opens");
         let mut agents = VisualTestContext::from_window(agents_window, &project.cx);
         agents.simulate_resize(WINDOW);
-        agents.simulate_scale_factor_change(DEFAULT_CONFIGURATION.scale);
-        for _ in 0..=FRAMES_UNTIL_A_MENU_TAKES_FOCUS {
-            agents.run_until_parked();
-            agents.executor().advance_clock(SETTLE);
-            agents.run_until_parked();
-            agents.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
-            });
-        }
-        save(&mut agents, "agents-window");
+        agents.simulate_scale_factor_change(SCALE);
+        settle_agents(&mut agents);
+        let conversation = save(&mut agents, "agents-window");
+        compare(
+            "agents_window",
+            "conversation",
+            &conversation,
+            &[
+                TITLE_ROW,
+                (0, 60, 390, 620),
+                (749, 1170, 1150, 234),
+                (0, 1340, 390, 78),
+            ],
+        );
+        compare_parts(
+            "agents_window",
+            "message-field",
+            &[((438, 819, 1152, 175), &conversation, (749, 1176))],
+        );
+        compare_parts(
+            "agents_window",
+            "steps",
+            &[((450, 160, 700, 40), &conversation, (765, 235))],
+        );
+
+        agents.dispatch_action(agents_window::NewSession);
+        settle_agents(&mut agents);
+        let start_page = save(&mut agents, "agents-start-page");
+        compare(
+            "agents_window",
+            "start-page",
+            &start_page,
+            &[TITLE_ROW, (0, 60, 390, 620), (749, 500, 1150, 360)],
+        );
     });
 }
 

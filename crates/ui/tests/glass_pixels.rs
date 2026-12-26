@@ -561,10 +561,6 @@ fn pixels_static_frame_glass_shows_the_blurred_tinted_picture_without_a_backdrop
 }
 
 #[test]
-#[cfg_attr(
-    not(target_os = "macos"),
-    ignore = "the wgpu renderer does not blur backdrops"
-)]
 fn pixels_static_frame_glass_matches_live_glass_over_the_same_frame() {
     let mut cx = frame_app();
     let mut static_window = open_frame(&mut cx, FrameContent::StaticGlass, striped_picture());

@@ -154,9 +154,10 @@
     // Values are clamped to the [0.0, 1.0] range.
     "inactive_opacity": 1.0,
   },
-  // Layout mode of the bottom dock. Defaults to "full"
+  // Layout mode of the bottom dock. Defaults to "contained"
   //   choices: contained, full, left_aligned, right_aligned
-  "bottom_dock_layout": "full",
+  "bottom_dock_layout": "contained",
+  // The window has no icon bars any more, so these change nothing.
   "tool_window_bars": {
     "show_names": false,
   },
@@ -856,14 +857,14 @@
     },
   },
   "project_panel": {
-    // Whether to show the project panel button in the tool window bar
+    // Whether to show the project panel tab among the tool windows
     "button": true,
     // Whether to hide the gitignore entries in the project panel.
     "hide_gitignore": false,
     // Delay in milliseconds before tooltips appear for project panel titles.
     "title_tooltip_delay": "default",
     // Default width of the project panel.
-    "default_width": 300,
+    "default_width": 260,
     // Where to dock the project panel. Can be 'left' or 'right'.
     "dock": "left",
     // Spacing between worktree entries in the project panel. Can be 'comfortable' or 'standard'.
@@ -882,7 +883,7 @@
     // Whether to show the git status in the project panel.
     "git_status": true,
     // Amount of indentation for nested items.
-    "indent_size": 19,
+    "indent_size": 16,
     // Whether to reveal it in the project panel automatically,
     // when a corresponding project entry becomes active.
     // Gitignored entries are never auto revealed.
@@ -1002,7 +1003,7 @@
     "default_height": 320,
   },
   "git_panel": {
-    // Whether to show the git panel button in the tool window bar.
+    // Whether to show the git panel tab among the tool windows.
     "button": true,
     // Where to dock the git panel. Can be 'left', 'right' or 'bottom'.
     //
@@ -1655,7 +1656,7 @@
     // instead, and hyperlinks can still be opened with shift-cmd-click
     // (shift-ctrl-click).
     "open_links_in_mouse_mode": true,
-    // Whether to show the terminal button in the tool window bar
+    // Whether to show the terminal tab among the tool windows
     "button": true,
     "default_app": "built_in",
     // Any key-value pairs added to this list will be added to the terminal's
@@ -1807,8 +1808,8 @@
     // Timeout for hover and Cmd-click path hyperlink discovery in milliseconds. Specifying a
     // timeout of `0` will disable path hyperlinking in terminal.
     "path_hyperlink_timeout_ms": 1,
-    // Whether to show a badge on the terminal panel icon with the count of open terminals.
-    "show_count_badge": true,
+    // Whether to show the number of open terminals beside the Terminal tab.
+    "show_count_badge": false,
     // Whether to invoke the OS-specific alert sound when the terminal bell (BEL character) is printed.
     "bell": "off",
   },

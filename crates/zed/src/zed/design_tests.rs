@@ -35,14 +35,14 @@ const PICTURE_OPACITY: f32 = 0.4;
 const CHANGED_NOTES: usize = 12;
 const SETTLE: Duration = Duration::from_millis(500);
 const FRAMES_UNTIL_A_MENU_TAKES_FOCUS: usize = 2;
-const ISLANDS: [&str; 6] = [
-    "tool_window_bar_left",
+/// The two sidebars, which lie on the frame, and the islands between them.
+const ISLANDS: [&str; 4] = [
     "tool_window_left",
     "center_island",
     "tool_window_right",
     "tool_window_bottom",
-    "tool_window_bar_right",
 ];
+const SIDEBARS: [&str; 2] = ["tool_window_left", "tool_window_right"];
 
 #[derive(Clone, Copy, Debug)]
 struct Configuration {
@@ -289,14 +289,14 @@ fn island_selector(position: DockPosition) -> &'static str {
     }
 }
 
-fn tool_window_buttons(project: &mut Project) -> Vec<(String, DockPosition, usize)> {
+fn tool_window_tabs(project: &mut Project) -> Vec<(String, DockPosition, usize)> {
     let mut buttons = project
         .cx
-        .debug_bounds_with_prefix("tool_window_button_")
+        .debug_bounds_with_prefix("tool_window_tab_")
         .into_iter()
         .filter_map(|(selector, _)| {
             let (position, index) = selector
-                .strip_prefix("tool_window_button_")?
+                .strip_prefix("tool_window_tab_")?
                 .split_once('_')?;
             let position = [
                 DockPosition::Left,
@@ -312,6 +312,24 @@ fn tool_window_buttons(project: &mut Project) -> Vec<(String, DockPosition, usiz
     buttons.sort_by(|left, right| left.0.cmp(&right.0));
     buttons.dedup_by(|left, right| left.0 == right.0);
     buttons
+}
+
+fn right_click(project: &mut Project, selector: &str) {
+    let position = painted(project, selector).center();
+    project
+        .cx
+        .simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+    project
+        .cx
+        .simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+    settle(project);
+}
+
+/// The menu of a tool window's tab, which opens the sidebar first if it is closed.
+fn open_tool_window_menu(project: &mut Project) {
+    focus_panel::<project_panel::ProjectPanel>(project);
+    settle(project);
+    right_click(project, "tool_window_tab_left_0");
 }
 
 fn surfaces(project: &mut Project) -> Vec<(String, Bounds<Pixels>)> {
@@ -537,56 +555,58 @@ fn drag(project: &mut Project, selector: &str, offset: Point<Pixels>) {
 }
 
 #[test]
-fn every_tool_window_button_opens_and_closes_its_panel() {
+fn every_tool_window_tab_opens_its_panel() {
     run_design_test(async |cx| {
         let (mut project, _) = open_design_project(cx).await;
         for configuration in matrix() {
             apply(&mut project, configuration);
             close_all(&mut project);
-            let buttons = tool_window_buttons(&mut project);
+            focus_panel::<project_panel::ProjectPanel>(&mut project);
+            settle(&mut project);
+            click(&mut project, "tool_windows_button");
+            let tabs = tool_window_tabs(&mut project);
             assert_eq!(
-                buttons.len(),
+                tabs.len(),
                 7,
-                "every tool window has a button at {configuration:?}: {buttons:?}"
+                "every tool window has a tab at {configuration:?}: {tabs:?}"
             );
-            for (selector, position, index) in buttons {
-                let island = island_selector(position);
+            for (selector, position, index) in tabs {
                 click(&mut project, &selector);
                 assert_eq!(
                     dock_state(&mut project, position),
                     (true, Some(index)),
                     "{selector} opens its panel at {configuration:?}"
                 );
-                painted(&mut project, island);
-                click(&mut project, &selector);
-                assert!(
-                    !dock_state(&mut project, position).0,
-                    "{selector} closes its panel at {configuration:?}"
-                );
-                assert!(
-                    find_bounds(&mut project, island).is_none(),
-                    "{island} leaves the screen at {configuration:?}"
-                );
+                painted(&mut project, island_selector(position));
             }
+            click(&mut project, "tool_windows_button");
+            assert!(
+                !dock_state(&mut project, DockPosition::Bottom).0,
+                "the button closes the bottom side at {configuration:?}"
+            );
+            assert!(
+                find_bounds(&mut project, "tool_window_bottom").is_none(),
+                "the bottom side leaves the screen at {configuration:?}"
+            );
         }
     });
 }
 
 #[test]
-fn the_more_button_opens_its_menu() {
+fn the_menu_of_a_tab_stays_inside_the_window() {
     run_design_test(async |cx| {
         let (mut project, _) = open_design_project(cx).await;
         for configuration in matrix() {
             apply(&mut project, configuration);
             close_all(&mut project);
-            click(&mut project, "tool_window_more_button");
+            open_tool_window_menu(&mut project);
             assert!(
                 !project.cx.debug_bounds_with_prefix("MENU_ITEM-").is_empty(),
-                "the More menu lists the tool windows at {configuration:?}"
+                "the menu opens at {configuration:?}"
             );
             assert_surfaces_inside_window(
                 &mut project,
-                &format!("the More menu at {configuration:?}"),
+                &format!("the menu of a tab at {configuration:?}"),
             );
             dismiss_popups(&mut project);
         }
@@ -939,10 +959,10 @@ async fn open_and_close_every_surface(project: &mut Project) {
     dismiss_popups(project);
     dispatch(project, zed_actions::command_palette::Toggle);
     dismiss_popups(project);
-    for button in ["title_bar_search_field", "tool_window_more_button"] {
-        click(project, button);
-        dismiss_popups(project);
-    }
+    click(project, "title_bar_search_field");
+    dismiss_popups(project);
+    open_tool_window_menu(project);
+    dismiss_popups(project);
     project.workspace.update(&mut project.cx, |workspace, cx| {
         workspace.forget_last_picker(cx)
     });
@@ -1060,18 +1080,35 @@ fn assert_island_layout(project: &mut Project, expected: &[&str], configuration:
             .map(|(_, other)| other.left())
             .min()
             .unwrap_or(viewport.width);
+        let is_sidebar = SIDEBARS.contains(&name);
+        let right_neighbour_is_sidebar = islands.iter().any(|(other_name, other)| {
+            SIDEBARS.contains(other_name)
+                && shares_rows(other)
+                && near(other.left(), next_right)
+        });
+        let right_gap = if right_neighbour_is_sidebar || (is_sidebar && next_right < viewport.width)
+        {
+            px(0.)
+        } else {
+            metrics.gap
+        };
         assert!(
-            near(next_right - bounds.right(), metrics.column_gap),
-            "the gap right of {name} is the column gap at {configuration:?}: {:?}",
+            near(next_right - bounds.right(), right_gap),
+            "the gap right of {name} at {configuration:?}: {:?}",
             next_right - bounds.right()
         );
         let has_left_neighbour = islands
             .iter()
             .any(|(_, other)| shares_rows(other) && other.right() <= bounds.left() + px(1.));
         if !has_left_neighbour {
+            let left_gap = if name == "tool_window_left" {
+                px(0.)
+            } else {
+                metrics.gap
+            };
             assert!(
-                near(bounds.left(), metrics.column_gap),
-                "{name} keeps the column gap to the window edge at {configuration:?}: {bounds:?}"
+                near(bounds.left(), left_gap),
+                "{name} keeps its gap to the window edge at {configuration:?}: {bounds:?}"
             );
         }
         let next_below = islands
@@ -1203,18 +1240,13 @@ fn islands_never_overlap_leave_the_window_or_lose_their_gaps() {
         for configuration in matrix() {
             apply(&mut project, configuration);
             close_all(&mut project);
-            assert_island_layout(
-                &mut project,
-                &["tool_window_bar_left", "center_island"],
-                configuration,
-            );
+            assert_island_layout(&mut project, &["center_island"], configuration);
             focus_panel::<project_panel::ProjectPanel>(&mut project);
             focus_panel::<diagnostics::ProjectDiagnosticsPanel>(&mut project);
             settle(&mut project);
             assert_island_layout(
                 &mut project,
                 &[
-                    "tool_window_bar_left",
                     "tool_window_left",
                     "center_island",
                     "tool_window_bottom",
@@ -1275,10 +1307,10 @@ fn popups_and_submenus_stay_inside_the_window() {
             );
             dismiss_popups(&mut project);
 
-            click(&mut project, "tool_window_more_button");
+            open_tool_window_menu(&mut project);
             assert_surfaces_inside_window(
                 &mut project,
-                &format!("the More menu at {configuration:?}"),
+                &format!("the menu of a tab at {configuration:?}"),
             );
             dismiss_popups(&mut project);
 
@@ -1459,8 +1491,8 @@ fn a_popup_adds_one_blur_group_and_its_submenu_a_second() {
         dismiss_popups(&mut project);
         assert_eq!(blur_groups(&mut project), 0);
 
-        click(&mut project, "tool_window_more_button");
-        assert_eq!(blur_groups(&mut project), 1, "the More menu");
+        open_tool_window_menu(&mut project);
+        assert_eq!(blur_groups(&mut project), 1, "the menu of a tab");
         dismiss_popups(&mut project);
         assert_eq!(blur_groups(&mut project), 0);
     });
@@ -1497,19 +1529,19 @@ fn unrelated_cached_panes_are_not_rendered_again() {
         let rendered = (item_renders.get(), panel_renders.get());
         assert!(rendered.0 > 0 && rendered.1 > 0, "both panes were painted");
 
-        let button = bounds_of(&mut project, "tool_window_button_left_0");
+        let button = bounds_of(&mut project, "tool_windows_button");
         project
             .cx
             .simulate_mouse_move(button.center(), None, Modifiers::none());
         settle(&mut project);
         assert!(
             find_bounds(&mut project, SurfaceKind::Tooltip.debug_selector()).is_some(),
-            "the bar button is hovered"
+            "the Tool windows button is hovered"
         );
         assert_eq!(
             (item_renders.get(), panel_renders.get()),
             rendered,
-            "hovering a bar button renders no pane again"
+            "hovering the button renders no pane again"
         );
         leave(&mut project);
         settle(&mut project);
@@ -1866,9 +1898,10 @@ mod design_pixels {
                 .cx
                 .dispatch_action(zed_actions::command_palette::Toggle);
         });
-        let more = painted(project, "tool_window_more_button");
-        film_popup(project, "more-menu", moving, |project| {
-            click_and_leave(project, more.center())
+        focus_panel::<project_panel::ProjectPanel>(project);
+        settle(project);
+        film_popup(project, "tab-menu", moving, |project| {
+            right_click(project, "tool_window_tab_left_0")
         });
         let search = painted(project, "title_bar_search_field");
         film_popup(project, "search-everywhere", moving, |project| {
@@ -2010,7 +2043,6 @@ mod design_pixels {
         let island = picture.map_or(editor_background, |picture| {
             mix(editor_background, picture, PICTURE_OPACITY)
         });
-        let bar = mix(frame, editor_background, ui::GLASS_TINT);
         let control = mix(frame, elevated_background, ui::GLASS_TINT);
 
         close_all(project);
@@ -2033,18 +2065,20 @@ mod design_pixels {
         );
         let project_island = bounds_of(project, "tool_window_left");
         let terminal_island = bounds_of(project, "tool_window_bottom");
-        for (surface, position) in [
-            ("project-island", low_and_right(project_island)),
-            ("terminal-island", low_and_right(terminal_island)),
-        ] {
-            assert_color(
-                &shot,
-                sample(&shot, position, scale),
-                editor_pixel,
-                2.,
-                &format!("{name}-{surface}"),
-            );
-        }
+        assert_color(
+            &shot,
+            sample(&shot, low_and_right(terminal_island), scale),
+            editor_pixel,
+            2.,
+            &format!("{name}-terminal-island"),
+        );
+        assert_color(
+            &shot,
+            sample(&shot, low_and_right(project_island), scale),
+            frame,
+            COLOR_TOLERANCE,
+            &format!("{name}-sidebar"),
+        );
 
         let title_bar = bounds_of(
             project,
@@ -2067,14 +2101,6 @@ mod design_pixels {
             );
         }
 
-        let empty_bar = painted(project, "tool_window_bar_empty_area_left");
-        assert_color(
-            &shot,
-            sample(&shot, empty_bar.center(), scale),
-            bar,
-            COLOR_TOLERANCE,
-            &format!("{name}-tool-window-bar"),
-        );
         let search = painted(project, "title_bar_search_field");
         let branch = branch_trigger(project);
         for (surface, bounds) in [("search-field", search), ("branch-widget", branch)] {
@@ -2090,13 +2116,13 @@ mod design_pixels {
         focus_panel::<git_ui::changes_panel::ChangesPanel>(project);
         settle(project);
         let shot = capture(project);
-        let changes_island = bounds_of(project, "tool_window_left");
+        let changes = bounds_of(project, "tool_window_content_left");
         assert_color(
             &shot,
-            sample(&shot, near_the_bottom(changes_island), scale),
-            editor_pixel,
-            2.,
-            &format!("{name}-changes-island"),
+            sample(&shot, near_the_bottom(changes), scale),
+            frame,
+            COLOR_TOLERANCE,
+            &format!("{name}-changes"),
         );
     }
 
@@ -2144,20 +2170,8 @@ mod design_pixels {
                 close_all(&mut project);
                 let scale = project.cx.update(|window, _| window.scale_factor());
                 let shot = capture(&mut project);
-                let empty_bar = painted(&mut project, "tool_window_bar_empty_area_left");
                 let search = painted(&mut project, "title_bar_search_field");
                 let branch = branch_trigger(&mut project);
-                let bar = sample(&shot, empty_bar.center(), scale);
-                let editor_background = project
-                    .cx
-                    .update(|_, cx| rgb(cx.theme().colors().editor_background));
-                assert_color(
-                    &shot,
-                    bar,
-                    editor_background,
-                    COLOR_TOLERANCE,
-                    "reduce-transparency-bar",
-                );
                 let search = sample(&shot, near_the_top(search), scale);
                 let branch = sample(&shot, near_the_top(branch), scale);
 
@@ -2169,15 +2183,14 @@ mod design_pixels {
                 );
                 let popup = crop(&capture(&mut project), popup, scale);
                 dismiss_popups(&mut project);
-                seen.push((shot, bar, search, branch, popup));
+                seen.push((shot, search, branch, popup));
             }
             let [red, blue] = seen.as_slice() else {
                 panic!("both pictures were captured");
             };
             for (surface, red_color, blue_color) in [
-                ("bar", red.1, blue.1),
-                ("search-field", red.2, blue.2),
-                ("branch-widget", red.3, blue.3),
+                ("search-field", red.1, blue.1),
+                ("branch-widget", red.2, blue.2),
             ] {
                 assert_color(
                     &blue.0,
@@ -2187,9 +2200,9 @@ mod design_pixels {
                     &format!("reduce-transparency-{surface}"),
                 );
             }
-            if changed_pixels(&red.4, &blue.4) != 0 {
-                let red_path = save(&red.4, "reduce-transparency-popup-red");
-                let blue_path = save(&blue.4, "reduce-transparency-popup-blue");
+            if changed_pixels(&red.3, &blue.3) != 0 {
+                let red_path = save(&red.3, "reduce-transparency-popup-red");
+                let blue_path = save(&blue.3, "reduce-transparency-popup-blue");
                 panic!(
                     "the picture shows through the popup, see {} and {}",
                     red_path.display(),
@@ -2405,7 +2418,7 @@ mod design_pixels {
             dispatch(&mut project, zed_actions::command_palette::Toggle);
             shots.push(capture(&mut project));
             dismiss_popups(&mut project);
-            click(&mut project, "tool_window_more_button");
+            open_tool_window_menu(&mut project);
             shots.push(capture(&mut project));
             dismiss_popups(&mut project);
             click(&mut project, "title_bar_search_field");
@@ -2650,57 +2663,70 @@ mod tool_window_film {
         assert_tool_windows_open_and_close_in_one_frame(DockPosition::Bottom);
     }
 
-    fn assert_tool_windows_open_and_close_in_one_frame(bar: DockPosition) {
+    fn assert_tool_windows_open_and_close_in_one_frame(side: DockPosition) {
         run_design_test_with_renderer(gpui_platform::current_headless_renderer, async |cx| {
             let (mut project, _) = open_design_project(cx).await;
             apply(&mut project, DEFAULT_CONFIGURATION);
             close_all(&mut project);
             open_file(&mut project, "long_a.txt").await;
+            focus_panel::<project_panel::ProjectPanel>(&mut project);
             settle(&mut project);
 
             let mut problems = Vec::new();
-            let buttons = tool_window_buttons(&mut project)
-                .into_iter()
-                .filter(|(_, position, _)| *position == bar)
-                .collect::<Vec<_>>();
-            assert!(!buttons.is_empty(), "the bar has buttons");
-            for (selector, position, _) in buttons {
-                for step in ["opened first", "closed", "opened again", "closed again"] {
-                    let button = painted(&mut project, &selector).center();
-                    press(&mut project, button);
-                    let film = film(&mut project, release(button));
-                    let what = format!("{selector} {step} with the mouse");
-                    // A panel loads its content when it is opened for the first time.
-                    if step == "opened first" {
-                        continue;
-                    }
-                    problems.extend(
-                        film.flickers()
-                            .into_iter()
-                            .map(|flicker| format!("{what}: {flicker}")),
-                    );
-                    if !film.changed_later.is_empty() {
-                        problems.push(format!("{what}: {}", describe_change(&film.changed_later)));
-                    }
+            let mut film_click = |project: &mut Project, selector: &str, loaded: bool| {
+                let button = painted(project, selector).center();
+                press(project, button);
+                let film = film(project, release(button));
+                // A panel loads its content when it is opened for the first time.
+                if !loaded {
+                    return;
                 }
-                for step in ["opened", "closed"] {
-                    let film = film(&mut project, |window, cx| {
-                        let action: Box<dyn Action> = match position {
-                            DockPosition::Left => Box::new(workspace::ToggleLeftDock),
-                            DockPosition::Bottom => Box::new(workspace::ToggleBottomDock),
-                            DockPosition::Right => Box::new(workspace::ToggleRightDock),
-                        };
-                        window.dispatch_action(action, cx);
-                    });
-                    let what = format!("{selector} {step} with the keyboard");
-                    problems.extend(
-                        film.flickers()
-                            .into_iter()
-                            .map(|flicker| format!("{what}: {flicker}")),
-                    );
-                    if !film.changed_later.is_empty() {
-                        problems.push(format!("{what}: {}", describe_change(&film.changed_later)));
-                    }
+                let what = format!("{selector} with the mouse");
+                problems.extend(
+                    film.flickers()
+                        .into_iter()
+                        .map(|flicker| format!("{what}: {flicker}")),
+                );
+                if !film.changed_later.is_empty() {
+                    problems.push(format!("{what}: {}", describe_change(&film.changed_later)));
+                }
+            };
+            if side == DockPosition::Bottom {
+                for round in 0..3 {
+                    film_click(&mut project, "tool_windows_button", round > 0);
+                    film_click(&mut project, "tool_windows_button", round > 0);
+                }
+                click(&mut project, "tool_windows_button");
+            }
+            let tabs = tool_window_tabs(&mut project)
+                .into_iter()
+                .filter(|(_, position, _)| *position == side)
+                .collect::<Vec<_>>();
+            assert!(tabs.len() > 1, "the side has tabs: {tabs:?}");
+            for round in 0..2 {
+                for (selector, _, _) in &tabs {
+                    film_click(&mut project, selector, round > 0);
+                }
+            }
+            let action = || -> Box<dyn Action> {
+                match side {
+                    DockPosition::Left => Box::new(workspace::ToggleLeftDock),
+                    DockPosition::Bottom => Box::new(workspace::ToggleBottomDock),
+                    DockPosition::Right => Box::new(workspace::ToggleRightDock),
+                }
+            };
+            for step in ["closed", "opened"] {
+                let film = film(&mut project, |window, cx| {
+                    window.dispatch_action(action(), cx);
+                });
+                let what = format!("{side:?} {step} with the keyboard");
+                problems.extend(
+                    film.flickers()
+                        .into_iter()
+                        .map(|flicker| format!("{what}: {flicker}")),
+                );
+                if !film.changed_later.is_empty() {
+                    problems.push(format!("{what}: {}", describe_change(&film.changed_later)));
                 }
             }
             assert!(

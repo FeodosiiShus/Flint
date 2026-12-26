@@ -17,9 +17,7 @@ use super::{
     named,
     timeline::{Timeline, TimelineEvent},
 };
-use crate::{
-    text_style::{AgentText, text_field},
-};
+use crate::text_style::{AgentText, text_field};
 
 const REFRESH_DELAY: Duration = Duration::from_millis(300);
 const FIND_BAR_WIDTH: gpui::Pixels = gpui::px(380.);
