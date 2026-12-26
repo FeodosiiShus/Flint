@@ -766,8 +766,8 @@ async fn pasted_images_go_with_the_message(cx: &mut TestAppContext) {
         composer_text(&view, cx),
         "Why is this red? [Image #1] [Image #2] "
     );
-    // The second marker is deleted, and its image with it.
-    cx.simulate_keystrokes(&["backspace"; 11].join(" "));
+    // The second marker is deleted as a whole, and its image with it.
+    cx.simulate_keystrokes("backspace");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
 
@@ -1410,7 +1410,7 @@ async fn wide_layout_fills_the_window_for_timeline_plan_and_composer(cx: &mut Te
     assert_eq!(column.size.width, crate::design::COLUMN_WIDTH);
     assert!(column.right() <= timeline.right());
     let plan = assert_bounds(cx, "thread-plan");
-    assert_eq!(plan.size.width, crate::design::COLUMN_WIDTH);
+    assert_eq!(plan.size.width, crate::design::COLUMN_WIDTH - px(2.));
     let composer = assert_bounds(cx, "thread-composer");
     assert_eq!(composer.size.width, crate::design::COLUMN_WIDTH);
     assert!(composer.right() <= timeline.right());
@@ -1647,7 +1647,7 @@ async fn plan_card_tracks_unfinished_running_and_completed_lists(cx: &mut TestAp
     );
     draw(cx);
     let card = assert_bounds(cx, "thread-plan");
-    assert!(card.size.width.as_f32() > 900.);
+    assert_eq!(card.size.width, crate::design::COLUMN_WIDTH - px(2.));
     assert_bounds(cx, "thread-plan-header");
     assert_bounds(cx, "thread-plan-item-0");
     assert_bounds(cx, "thread-plan-item-1");

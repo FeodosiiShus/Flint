@@ -738,7 +738,7 @@ pub(crate) mod window {
             "Read @\"docs/a b.txt\" [Image #1] "
         );
 
-        crate::thread_view::composer_tests::press_composer_menu(&mut cx, "Attach files…");
+        click_painted("attach-files", &mut cx);
         draw(&mut cx);
         cx.simulate_path_prompt_response(|options| {
             assert!(options.files && options.multiple && !options.directories);
@@ -5246,6 +5246,12 @@ pub(crate) mod window {
         let row = session_bounds(&mut cx, format!("agent-session-row-{id}"))
             .expect("the session row is painted");
         cx.simulate_click(row.center(), gpui::Modifiers::none());
+        // Under the mouse the row shows its action in place of its state.
+        cx.simulate_mouse_move(
+            gpui::point(row.right() + gpui::px(200.), row.center().y),
+            None::<gpui::MouseButton>,
+            gpui::Modifiers::none(),
+        );
         cx.run_until_parked();
         draw_agents_window(&mut cx);
 

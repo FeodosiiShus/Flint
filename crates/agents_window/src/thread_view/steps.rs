@@ -129,7 +129,13 @@ pub(super) fn is_unfinished(entry: &ThreadEntry) -> bool {
 
 pub(super) fn live_words(entry: &ThreadEntry) -> Option<SharedString> {
     match entry {
-        ThreadEntry::Tool(tool) => Some(super::format::tool_label(tool)),
+        ThreadEntry::Tool(tool) => {
+            let label = super::format::tool_label(tool);
+            Some(match label.strip_prefix("$ ") {
+                Some(command) => format!("Running {command}").into(),
+                None => label,
+            })
+        }
         ThreadEntry::Thought { duration: None, .. } => Some("Thinking".into()),
         ThreadEntry::Thought { .. }
         | ThreadEntry::User { .. }
@@ -828,7 +834,16 @@ mod tests {
         );
         assert!(is_unfinished(&pending));
         assert_eq!(live_words(&pending).as_deref(), Some("pending"));
-        let mut background = pending.clone();
+        let command = tool(
+            "$ cargo check",
+            ToolKind::Execute,
+            ToolCallStatus::InProgress,
+            &[],
+            &[],
+            None,
+        );
+        assert_eq!(live_words(&command).as_deref(), Some("Running cargo check"));
+        let mut background = pending;
         if let ThreadEntry::Tool(tool) = &mut background {
             tool.background = true;
         }

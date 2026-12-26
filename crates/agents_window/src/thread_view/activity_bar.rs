@@ -866,10 +866,10 @@ fn section_rows(id: &'static str) -> Stateful<Div> {
 
 fn render_plan_item((index, item): (usize, &PlanItem)) -> impl IntoElement {
     let is_done = item.status == PlanEntryStatus::Completed;
-    let (icon, icon_color) = match item.status {
-        PlanEntryStatus::Completed => (IconName::TodoComplete, Color::Success),
-        PlanEntryStatus::InProgress => (IconName::TodoProgress, Color::Accent),
-        _ => (IconName::TodoPending, Color::Muted),
+    let icon = match item.status {
+        PlanEntryStatus::Completed => IconName::TodoComplete,
+        PlanEntryStatus::InProgress => IconName::TodoProgress,
+        _ => IconName::TodoPending,
     };
     h_flex()
         .debug_selector(move || format!("thread-plan-item-{index}"))
@@ -880,12 +880,11 @@ fn render_plan_item((index, item): (usize, &PlanItem)) -> impl IntoElement {
         .px_1()
         .gap_2()
         .items_start()
-        .child(Icon::new(icon).size(IconSize::Small).color(icon_color))
+        .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
         .child(
             Label::new(item.content.clone())
                 .flex_1()
                 .size(LabelSize::Small)
-                .when(is_done, |label| label.strikethrough())
                 .color(if is_done {
                     Color::Muted
                 } else {

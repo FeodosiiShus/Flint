@@ -90,6 +90,7 @@ impl Transcript {
             .collect::<Vec<_>>();
         self.user_image_numbers.insert(index, numbers);
         self.user_images.insert(index, images);
+        self.note_update(index);
     }
 
     pub fn user_images(&self, index: usize) -> Option<&[Arc<Image>]> {

@@ -299,7 +299,10 @@ impl Timeline {
     fn rebuild_runs_from_row(&mut self, row: usize, cx: &App) {
         let split = self.runs.partition_point(|run| run.rows.start < row);
         let keep = split.saturating_sub(1);
-        let from = self.runs.get(keep).map_or(row, |run| run.rows.start);
+        let from = self
+            .runs
+            .get(keep)
+            .map_or(row, |run| run.rows.start.min(row));
         let old_runs = self.runs.split_off(keep);
         let entries_len = self.thread.read(cx).shown_entries().len();
         let new_runs = {
@@ -645,7 +648,13 @@ impl Timeline {
                     .shown_images(row)
                     .map_or(0, |images| images.len());
                 let shown = shown_text(text.as_ref(), image_count);
-                if self.messages.get(row).and_then(Option::as_ref).is_none() {
+                // A picture that is reported after its message takes the marker out of the text.
+                if self
+                    .messages
+                    .get(row)
+                    .and_then(Option::as_ref)
+                    .is_none_or(|message| message.markdown.read(cx).source() != shown.as_ref())
+                {
                     let markdown = cx.new(|cx| Markdown::new_text(shown.clone(), cx));
                     if self.messages.len() <= row {
                         self.messages.resize_with(row + 1, || None);
@@ -1156,6 +1165,7 @@ impl Timeline {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub(crate) fn entry_key(&self, index: usize) -> Option<EntryKey> {
         if let Some((run, key)) = self.folded_run_at(index)
             && run.rows.start == index
@@ -1345,7 +1355,6 @@ impl Timeline {
                     .into_any_element()
             }
         };
-        let click_key = key.clone();
         h_flex()
             .id(id)
             .debug_selector(move || selector)
@@ -1356,12 +1365,8 @@ impl Timeline {
             .cursor_pointer()
             .text_color(colors.text_muted)
             .hover(|style| style.text_color(colors.text))
-            .when(key.is_some(), |this| {
-                this.on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(key) = click_key.as_ref() {
-                        this.toggle(key, is_open, cx);
-                    }
-                }))
+            .when_some(key, |this, key| {
+                this.on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, is_open, cx)))
             })
             .child(inner)
     }
@@ -1568,7 +1573,6 @@ impl Timeline {
                         .color(Color::Placeholder),
                 )
             });
-        let click_key = key.clone();
         let row = h_flex()
             .id(SharedString::from(format!("thread-thought-{index}")))
             .debug_selector(move || format!("thread-thought-{index}"))
@@ -1578,7 +1582,7 @@ impl Timeline {
             .gap_2()
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(key) = click_key.as_ref() {
+                if let Some(key) = key.as_ref() {
                     this.toggle(key, opened, cx);
                 }
             }))
@@ -1762,8 +1766,7 @@ impl Timeline {
                             .w_full()
                             .min_w_0()
                             .child(
-                                StyledText::new(shown.clone())
-                                    .with_highlights(keyword_highlights(letters)),
+                                StyledText::new(shown).with_highlights(keyword_highlights(letters)),
                             )
                             .into_any_element()
                     }

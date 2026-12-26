@@ -251,9 +251,12 @@ impl Timeline {
                     .debug_selector(move || format!("thread-tool-detail-{index}"))
                     .child(tool_detail(detail))
             });
-        let label = if is_rail && tool.kind == ToolKind::Execute && summary.label.starts_with("$ ")
-        {
-            Label::new(summary.label.clone())
+        let rail_command = summary
+            .label
+            .strip_prefix("$ ")
+            .filter(|_| is_rail && tool.kind == ToolKind::Execute);
+        let label = if let Some(command) = rail_command {
+            Label::new(command.to_string())
                 .size(LabelSize::Small)
                 .buffer_font(cx)
                 .color(Color::Muted)
@@ -307,7 +310,8 @@ impl Timeline {
             .child(self.tool_status_icon(tool, cx));
         let line = if is_rail {
             line.items_center()
-                .child(div().flex_1().min_w_0().child(label))
+                // A flex row, so that a file link is only as wide as its text.
+                .child(h_flex().flex_1().min_w_0().child(label))
                 .children(detail)
                 .children(background_time)
                 .children(counts)
