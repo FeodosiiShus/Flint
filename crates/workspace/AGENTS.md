@@ -27,7 +27,7 @@ The approved pictures are in `design/`: `editor.webp` (the window as a project o
 
 ## Editor
 
-- File tabs are 28 px high in a row of 40 px: icon and name, a light fill on the open one. No blue outline and no line under the row. The cross shows on the open tab and under the mouse. A tab of a file or project that isn't open keeps no empty room for it: under the mouse it lies over the right edge (`PillTab::hover_slot`), and neither the tab nor its neighbours move. Test files keep a faint green.
+- File tabs are 28 px high in a row of 40 px: icon and name, a light fill on the open one. No blue outline and no line under the row. The cross shows on the open tab and under the mouse. Every tab of a file or project that can be closed always keeps the room for it (`TabCloseSlot`), so the cross never covers the name and neither the tab nor its neighbours move. The dot of unsaved changes and the pin share that place. Test files keep a faint green.
 - Code keeps its font, size and colours, and the background picture stays as strong behind it. Line numbers, the right margin and hints are faint.
 - In the gutter breakpoints and run buttons stand before the line numbers. By default there are no indent guides, and the scrollbar follows the system, so a resting window shows none.
 - File icons are the design's marks (`TS`, `JS`, `#`, `Y`) where it has one. Breadcrumbs at the bottom name symbols without `#` or `fn`.
@@ -45,7 +45,7 @@ The user requires that the design costs no speed and that nothing flickers.
 - No scenario of "Memory and performance" is more than 3 % slower than on `main`, and the numbers in `crates/performance_checks/tests/frames.rs` don't grow.
 - Every opening, closing and switching has a test that it is done in one frame, such as `left_tool_windows_open_and_close_in_one_frame` in `crates/zed/src/zed/design_tests.rs`.
 - No measuring, allocating or reading of settings per frame beyond what `main` does, and no extra blurs or layers. `cx.notify` only on a real change of state.
-- Hover changes no size and moves no neighbour. Buttons that show on hover keep their place from the start; the close cross of a tab that isn't open lies over it instead.
+- Hover changes no size and moves no neighbour. Buttons that show on hover, the close cross of a tab among them, keep their place from the start.
 
 ## Shared parts
 

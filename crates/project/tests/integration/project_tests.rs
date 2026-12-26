@@ -1,7 +1,7 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 24333 lines")
+    expect(file_too_long, reason = "at most 24317 lines")
 )]
 #![allow(clippy::format_collect)]
 
@@ -17,11 +17,14 @@ mod lsp_command;
 mod lsp_store;
 mod manifest_tree;
 mod project_search;
+mod remote_reset;
 mod search;
 mod search_history;
 mod signature_help;
 mod trusted_worktrees;
 mod yarn;
+
+use remote_reset::open_real_git_project;
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -22090,12 +22093,7 @@ async fn test_undo_encoding_change(cx: &mut gpui::TestAppContext) {
     });
     cx.executor().run_until_parked();
 
-    // Wait for reload to complete
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "The error has to be handled"
-    )]
-    let _ = reload_receiver.await;
+    reload_receiver.await.unwrap().unwrap();
 
     // Verify the encoding changed, text is different, and still not dirty (we reloaded from disk)
     let (reloaded_encoding, reloaded_text, reloaded_dirty) = buffer.read_with(cx, |buffer, _| {
@@ -22139,6 +22137,7 @@ async fn test_undo_encoding_change(cx: &mut gpui::TestAppContext) {
             buffer.reload_with_encoding(encoding_rs::UTF_16LE, cx)
         })
         .await
+        .unwrap()
         .unwrap();
     assert_eq!(buffer.read_with(cx, |buffer, _| buffer.text()), thai);
 }
@@ -22163,6 +22162,7 @@ async fn test_save_refuses_characters_the_encoding_cannot_hold(cx: &mut gpui::Te
             buffer.reload_with_encoding(encoding_rs::WINDOWS_1252, cx)
         })
         .await
+        .unwrap()
         .unwrap();
     buffer.update(cx, |buffer, cx| {
         buffer.edit([(2..2, " Ж")], None, cx);
@@ -24240,22 +24240,6 @@ async fn test_commit_reloads_the_repository_without_waiting_for_file_events(
         assert_eq!(repository.cached_status().count(), 0);
         assert_ne!(repository.head_commit, head_before);
     });
-}
-
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
-async fn open_real_git_project(
-    dir: &Path,
-    cx: &mut gpui::TestAppContext,
-) -> (Entity<Project>, Entity<Worktree>, Entity<Repository>) {
-    let project = Project::test(RealFs::new(None, cx.executor()), [dir], cx).await;
-    let tree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
-    tree.flush_fs_events(cx).await;
-    project
-        .update(cx, |project, cx| project.git_scans_complete(cx))
-        .await;
-    cx.executor().run_until_parked();
-    let repository = project.read_with(cx, |project, cx| project.active_repository(cx).unwrap());
-    (project, tree, repository)
 }
 
 #[expect(clippy::unwrap_used, reason = "Has to return an error")]
