@@ -63,7 +63,7 @@ fn linked_file(link: &str, directory: &Path, is_picture: bool) -> Option<AgentFi
 
 /// The paths that stand in plain text. Only those that say where they start: other words with a
 /// dot are more often names than files.
-fn bare_paths<'a>(text: &'a str) -> impl Iterator<Item = &'a str> {
+fn bare_paths(text: &str) -> impl Iterator<Item = &str> {
     text.split_whitespace()
         .map(|word| word.trim_matches(|character: char| "()[]<>\"'*,;:!?.".contains(character)))
         .zip(text.split_whitespace())
@@ -465,10 +465,7 @@ impl RenderOnce for FileCard {
         let name = file.name.clone();
         let card = ui::raised_card(BUBBLE_RADIUS, cx)
             .id(key.clone())
-            .debug_selector({
-                let selector = selector.clone();
-                move || selector
-            })
+            .debug_selector(move || selector)
             .flex()
             .flex_none()
             .w(FILE_CARD_WIDTH)
