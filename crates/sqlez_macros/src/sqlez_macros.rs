@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 use proc_macro::{Delimiter, Span, TokenStream, TokenTree};
 use syn::Error;
 

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1254 lines")
+)]
 use crate::{OffsetUtf16, Point, PointUtf16, TextSummary, Unclipped};
 use heapless::String as ArrayString;
 use std::{cmp, ops::Range};
@@ -954,6 +958,7 @@ mod tests {
         v
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn verify_chunk(chunk: ChunkSlice<'_>, text: &str) {
         let mut offset = 0;
         let mut offset_utf16 = OffsetUtf16(0);

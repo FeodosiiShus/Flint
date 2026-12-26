@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2753 lines")
+)]
 use crate::handle_open_request;
 use crate::restore_or_create_workspace;
 use anyhow::{Context as _, Result, anyhow};
@@ -943,6 +947,10 @@ async fn open_local_workspace(
             item_release_futures.push(release_rx);
             subscriptions.push(workspace.update(cx, |_, _, cx| {
                 cx.on_release(move |_, _| {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = release_tx.send(());
                 })
             }));
@@ -981,6 +989,10 @@ async fn open_local_workspace(
     if open_options.wait {
         let wait = async move {
             let _subscriptions = subscriptions;
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = future::try_join_all(item_release_futures).await;
         }
         .fuse();
@@ -1430,6 +1442,10 @@ mod tests {
                     &mut cx,
                 )
                 .await;
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "The error has to be handled"
+                )]
                 let _ = done_tx.send(errored);
             }
         })

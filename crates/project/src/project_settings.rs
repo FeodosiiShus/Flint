@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1199 lines")
+)]
 use anyhow::Context as _;
 use collections::HashMap;
 use dap::adapters::DebugAdapterName;

@@ -385,6 +385,7 @@ pub(crate) fn construct_initial_buffer_versions_map<
     initial_buffer_versions
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub(crate) fn handle_from(
     editor: &Editor,
     initial_buffer_versions: InitialBufferVersionsMap,

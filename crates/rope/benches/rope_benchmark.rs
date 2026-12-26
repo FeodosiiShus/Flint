@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 use std::ops::Range;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
@@ -69,6 +73,7 @@ fn generate_random_rope_points(rng: &mut StdRng, rope: &Rope) -> Vec<Point> {
     points
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn rope_benchmarks(c: &mut Criterion) {
     static SEED: u64 = 9999;
     static KB: usize = 1024;

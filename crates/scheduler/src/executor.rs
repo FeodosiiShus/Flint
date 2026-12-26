@@ -275,6 +275,10 @@ impl BackgroundExecutor {
             .spawn(
                 move |_| future,
                 move |runnable| {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = tx.send(runnable);
                 },
             );
@@ -384,6 +388,10 @@ impl DedicatedExecutor {
             .spawn(
                 move |_| future,
                 move |runnable| {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = sender.send(runnable);
                 },
             );

@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 use std::time::Duration;
 
 use anyhow::Result;
@@ -42,6 +46,7 @@ struct AnimationExample {
 }
 
 impl Render for AnimationExample {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         const MINIMUM_DAMPING: f32 = 2.0;
         const MAXIMUM_DAMPING: f32 = 32.0;

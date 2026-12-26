@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, Result};

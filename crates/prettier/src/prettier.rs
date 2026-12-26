@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1410 lines")
+)]
 use anyhow::Context as _;
 use collections::{HashMap, HashSet};
 use fs::{Fs, linked_worktree_for_path};
@@ -407,6 +411,7 @@ impl Prettier {
         }))
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub async fn format(
         &self,
         buffer: &Entity<Buffer>,

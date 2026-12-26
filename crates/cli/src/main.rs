@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1357 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 #![allow(
     clippy::disallowed_methods,
     reason = "We are not in an async environment, so std::process::Command is fine"
@@ -627,6 +635,7 @@ fn main() {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn run() -> Result<()> {
     #[cfg(unix)]
     util::prevent_root_execution();
@@ -779,6 +788,10 @@ fn run() -> Result<()> {
     // files (e.g., when RPC-ing into an already-running instance). The files
     // live in the OS temp directory and will be cleaned up on reboot.
     for temp_dir in temp_dirs {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = temp_dir.keep();
     }
 

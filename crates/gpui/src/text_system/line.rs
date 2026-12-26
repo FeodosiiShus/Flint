@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2051 lines")
+)]
 use crate::{
     App, Bounds, DevicePixels, Half, Hsla, LineLayout, Pixels, Point, RenderGlyphParams, Result,
     SharedString, StrikethroughStyle, TextAlign, UnderlineStyle, Window, WrapBoundary,
@@ -518,6 +522,7 @@ impl WrappedLine {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn paint_line(
     origin: Point<Pixels>,
     layout: &LineLayout,

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6302 lines")
+)]
 use std::{
     collections::hash_map,
     ops::{ControlFlow, Range},
@@ -631,6 +635,7 @@ impl Editor {
             .cloned()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn update_inlay_link_and_hover_points(
         &mut self,
         snapshot: &EditorSnapshot,
@@ -898,6 +903,7 @@ impl Editor {
         hint_tasks
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn apply_fetched_hints(
         &mut self,
         buffer_id: BufferId,
@@ -1809,6 +1815,7 @@ pub mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_no_hint_updates_for_unrelated_language_files(cx: &mut gpui::TestAppContext) {
         init_test(cx, &|settings| {
             settings.defaults.inlay_hints = Some(InlayHintSettingsContent {
@@ -2056,6 +2063,7 @@ pub mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_hint_setting_changes(cx: &mut gpui::TestAppContext) {
         let allowed_hint_kinds = HashSet::from_iter([None, Some(InlayHintKind::Type)]);
         init_test(cx, &|settings| {
@@ -2677,6 +2685,7 @@ pub mod tests {
     }
 
     #[gpui::test(iterations = 4)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_large_buffer_inlay_requests_split(cx: &mut gpui::TestAppContext) {
         init_test(cx, &|settings| {
             settings.defaults.inlay_hints = Some(InlayHintSettingsContent {
@@ -2902,6 +2911,7 @@ pub mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_multiple_excerpts_large_multibuffer(cx: &mut gpui::TestAppContext) {
         init_test(cx, &|settings| {
             settings.defaults.inlay_hints = Some(InlayHintSettingsContent {
@@ -3278,6 +3288,7 @@ pub mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_editing_in_multi_buffer(cx: &mut gpui::TestAppContext) {
         init_test(cx, &|settings| {
             settings.defaults.inlay_hints = Some(InlayHintSettingsContent {
@@ -3518,6 +3529,7 @@ let c = 3;"#
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_excerpts_removed(cx: &mut gpui::TestAppContext) {
         init_test(cx, &|settings| {
             settings.defaults.inlay_hints = Some(InlayHintSettingsContent {
@@ -4009,6 +4021,7 @@ let c = 3;"#
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_modifiers_change(cx: &mut gpui::TestAppContext) {
         init_test(cx, &|settings| {
             settings.defaults.inlay_hints = Some(InlayHintSettingsContent {
@@ -4444,6 +4457,7 @@ let c = 3;"#
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_invalidation_and_addition_race(cx: &mut gpui::TestAppContext) {
         init_test(cx, &|settings| {
             settings.defaults.inlay_hints = Some(InlayHintSettingsContent {
@@ -4817,6 +4831,7 @@ let c = 3;"#
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_edit_then_scroll_race(cx: &mut gpui::TestAppContext) {
         // Bug 1: An edit fires with a long debounce, and a scroll brings new lines
         // before that debounce elapses. The edit task's apply_fetched_hints removes
@@ -5015,6 +5030,7 @@ let c = 3;"#
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_refresh_requested_multi_server(cx: &mut gpui::TestAppContext) {
         // Bug 2: When one LSP server sends workspace/inlayHint/refresh, the editor
         // wipes all tracking state via clear(), then spawns tasks that call
@@ -5231,6 +5247,7 @@ let c = 3;"#
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_late_server_hint_shares_bias_with_displayed_hint(cx: &mut gpui::TestAppContext) {
         init_test(cx, &|settings| {
             settings.defaults.inlay_hints = Some(InlayHintSettingsContent {
@@ -5427,6 +5444,7 @@ let c = 3;"#
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_multi_language_multibuffer_no_duplicate_hints(cx: &mut gpui::TestAppContext) {
         init_test(cx, &|settings| {
             settings.defaults.inlay_hints = Some(InlayHintSettingsContent {
@@ -5990,6 +6008,7 @@ let c = 3;"#
             .unwrap();
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn check_multi_server_identical_hints(
         cx: &mut gpui::TestAppContext,
         b_returns_type_hint: bool,

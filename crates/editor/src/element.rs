@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 14044 lines")
+)]
 pub(crate) mod gutter_geometry;
 mod header;
 pub(crate) mod inlay_hint_pill;
@@ -389,6 +393,7 @@ impl EditorElement {
         self.split_side = Some(side);
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn register_actions(&self, window: &mut Window, cx: &mut App) {
         let editor = &self.editor;
         editor.update(cx, |editor, cx| {
@@ -1105,6 +1110,7 @@ impl EditorElement {
         cursors
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn layout_visible_cursors(
         &self,
         snapshot: &EditorSnapshot,
@@ -3017,6 +3023,7 @@ impl EditorElement {
         line_elements
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_block(
         &self,
         block: &Block,
@@ -3351,6 +3358,7 @@ impl EditorElement {
             .into_any()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_blocks(
         &self,
         rows: Range<DisplayRow>,
@@ -4129,6 +4137,7 @@ impl EditorElement {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn layout_hover_popovers(
         &self,
         snapshot: &EditorSnapshot,
@@ -4712,6 +4721,7 @@ impl EditorElement {
         window.defer_draw(element, final_origin, 2, None);
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn paint_background(&self, layout: &EditorLayout, window: &mut Window, cx: &mut App) {
         // On glass these fills are left transparent by the surface (`Styled::glass_fills`), while
         // the style keeps the theme's background that text and selection colors are blended
@@ -5784,6 +5794,7 @@ impl EditorElement {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn paint_scrollbars(&mut self, layout: &mut EditorLayout, window: &mut Window, cx: &mut App) {
         let Some(scrollbars_layout) = layout.scrollbars_layout.take() else {
             return;
@@ -6037,6 +6048,7 @@ impl EditorElement {
         scrollbar_layout.marker_quads_for_ranges(cursor_ranges, ScrollbarMarkerLane::Cursor)
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn refresh_slow_scrollbar_markers(
         &self,
         layout: &EditorLayout,
@@ -7180,6 +7192,7 @@ impl fmt::Debug for LineFragment {
 }
 
 impl LineWithInvisibles {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn from_chunks<'a>(
         chunks: impl Iterator<Item = HighlightedChunk<'a>>,
         editor_style: &EditorStyle,
@@ -7706,6 +7719,7 @@ impl LineWithInvisibles {
         );
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn draw_with_custom_offset(
         &self,
         layout: &EditorLayout,
@@ -8422,6 +8436,8 @@ impl Element for EditorElement {
         })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::excessive_nesting, reason = "Has to be split")]
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,

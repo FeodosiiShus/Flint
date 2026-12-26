@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 use assets::Assets;
 use gpui::{Entity, KeyBinding, Length, StyleRefinement, WindowOptions, rgb};
 use language::LanguageRegistry;
@@ -32,6 +36,10 @@ pub fn main() {
         Assets.load_fonts(cx).unwrap();
 
         cx.activate(true);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = cx.open_window(WindowOptions::default(), |_, cx| {
             cx.new(|cx| {
                 let markdown = cx.new(|cx| Markdown::new(MARKDOWN_EXAMPLE.into(), None, None, cx));

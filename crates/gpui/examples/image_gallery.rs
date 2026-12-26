@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, ElementId, Entity, ImageCache,
     ImageCacheProvider, KeyBinding, Menu, MenuItem, RetainAllImageCache, SharedString,

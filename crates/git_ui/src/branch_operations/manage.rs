@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1451 lines")
+)]
 use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
 use git::repository::{Branch, GitFailure, GitFailureKind, RemoteCommandOutput, RemoteTagTarget};

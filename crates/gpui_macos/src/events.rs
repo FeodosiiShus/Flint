@@ -101,6 +101,10 @@ unsafe fn read_modifiers(native_event: id) -> Modifiers {
     }
 }
 
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::too_many_lines, reason = "Has to be split")
+)]
 pub(crate) unsafe fn platform_input_from_native(
     native_event: id,
     window_height: Option<Pixels>,

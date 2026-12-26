@@ -1,4 +1,8 @@
 //! Runs `prettier_server.js` in Node, the way the editor starts it.
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 
 use prettier::{PRETTIER_SERVER_FILE, PRETTIER_SERVER_JS};
 use serde_json::{Value, json};

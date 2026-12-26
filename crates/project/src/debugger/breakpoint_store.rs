@@ -1,6 +1,10 @@
 //! Module for managing breakpoints in a project.
 //!
 //! Breakpoints are separate from a session because they're not associated with any particular debug session. They can also be set up without a session running.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1007 lines")
+)]
 use anyhow::{Context as _, Result};
 pub use breakpoints_in_file::{BreakpointSessionState, BreakpointWithPosition};
 use breakpoints_in_file::{BreakpointsInFile, StatefulBreakpoint};
@@ -334,6 +338,7 @@ impl BreakpointStore {
             .map(Arc::<Path>::from)
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn toggle_breakpoint(
         &mut self,
         buffer: Entity<Buffer>,
@@ -521,6 +526,10 @@ impl BreakpointStore {
                 })
                 .unwrap_or_default();
 
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = client.send(proto::BreakpointsForFile {
                 project_id: *project_id,
                 path: abs_path.to_string_lossy().into_owned(),

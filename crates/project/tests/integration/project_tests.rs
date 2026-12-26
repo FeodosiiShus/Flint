@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 24237 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 #![allow(clippy::format_collect)]
 
 mod bookmark_store;
@@ -1048,6 +1056,7 @@ async fn test_managing_project_specific_settings(cx: &mut gpui::TestAppContext) 
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_running_multiple_instances_of_a_single_server_in_one_worktree(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -1511,6 +1520,7 @@ async fn test_dropping_a_project_shuts_down_only_its_language_servers(
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_managing_language_servers(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -2656,6 +2666,7 @@ async fn test_excluded_directories_are_hidden_from_language_servers_and_search(
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_reporting_fs_changes_to_language_servers(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -4965,6 +4976,7 @@ async fn test_updating_lsp_settings_sends_one_did_change_configuration(
 }
 
 #[gpui::test(iterations = 3)]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_transforming_diagnostics(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -8723,6 +8735,7 @@ async fn test_completions_with_text_edit(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_dynamic_completion_registration_honors_document_selector(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -11000,6 +11013,7 @@ async fn test_buffer_deduping(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_buffer_is_dirty(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -11724,6 +11738,7 @@ async fn assert_line_endings_after_format(
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_grouped_diagnostics(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -14987,6 +15002,7 @@ async fn test_create_entry(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_multiple_language_server_hovers(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -17216,6 +17232,7 @@ async fn test_staged_diff_without_unstaged_diff(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_uncommitted_diff_for_buffer(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -17408,6 +17425,7 @@ async fn test_uncommitted_diff_for_buffer(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_staging_hunks(cx: &mut gpui::TestAppContext) {
     use DiffHunkSecondaryStatus::*;
     init_test(cx);
@@ -17786,6 +17804,7 @@ async fn test_uncommitted_diff_opened_before_unstaged_diff(cx: &mut gpui::TestAp
 }
 
 #[gpui::test(seeds(340, 472))]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_staging_hunks_with_delayed_fs_event(cx: &mut gpui::TestAppContext) {
     use DiffHunkSecondaryStatus::*;
     init_test(cx);
@@ -18324,6 +18343,7 @@ async fn test_staging_hunk_the_encoding_cannot_hold_leaves_index_alone(
 }
 
 #[gpui::test(iterations = 25)]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_staging_random_hunks(
     mut rng: StdRng,
     _executor: BackgroundExecutor,
@@ -18499,6 +18519,7 @@ async fn test_staging_random_hunks(
 }
 
 #[gpui::test(iterations = 25)]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_staging_random_hunks_with_edits(
     mut rng: StdRng,
     _executor: BackgroundExecutor,
@@ -19314,6 +19335,7 @@ async fn test_home_dir_as_git_repository(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_git_repository_status(cx: &mut gpui::TestAppContext) {
     init_test(cx);
     cx.executor().allow_parking();
@@ -20789,6 +20811,7 @@ async fn test_rename_work_directory(cx: &mut gpui::TestAppContext) {
 // See: https://stackoverflow.com/questions/41365318/access-is-denied-when-renaming-folder
 // See: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_file_status(cx: &mut gpui::TestAppContext) {
     init_test(cx);
     cx.executor().allow_parking();
@@ -21577,6 +21600,7 @@ async fn test_rescan_with_gitignore(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_git_worktrees_and_submodules(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -21977,6 +22001,10 @@ async fn test_undo_encoding_change(cx: &mut gpui::TestAppContext) {
     cx.executor().run_until_parked();
 
     // Wait for reload to complete
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "The error has to be handled"
+    )]
     let _ = reload_receiver.await;
 
     // Verify the encoding changed, text is different, and still not dirty (we reloaded from disk)
@@ -23534,6 +23562,7 @@ async fn test_initial_scan_completes_when_creation_caller_is_cancelled(
 /// while git still had it unstaged, and unstaging it inserted a duplicate
 /// copy of its contents into the index on every click.
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_staging_hunks_with_ambiguous_placement(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 

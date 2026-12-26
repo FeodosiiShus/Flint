@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
@@ -7,6 +11,7 @@ use syn::{
 };
 
 #[proc_macro_derive(Refineable, attributes(refineable))]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn derive_refineable(input: TokenStream) -> TokenStream {
     let DeriveInput {
         ident,
@@ -23,6 +28,10 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
     let mut refinement_traits_to_derive = vec![];
 
     if let Some(refineable_attr) = refineable_attr {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = refineable_attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("Debug") {
                 impl_debug_on_refinement = true;

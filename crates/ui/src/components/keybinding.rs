@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1058 lines")
+)]
 use std::rc::Rc;
 
 use crate::PlatformStyle;

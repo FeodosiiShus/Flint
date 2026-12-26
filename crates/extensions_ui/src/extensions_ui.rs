@@ -92,6 +92,7 @@ fn update_rebuild_dev_extension_visibility(store: &Entity<ExtensionStore>, cx: &
     });
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn init(cx: &mut App) {
     project_extensions::init(cx);
     let store = ExtensionStore::global(cx);

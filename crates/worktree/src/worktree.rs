@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8001 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 mod ignore;
 mod worktree_settings;
 
@@ -820,6 +828,10 @@ impl Worktree {
                         while let Some((scan_id, _)) = this.snapshot_subscriptions.front() {
                             if this.observed_snapshot(*scan_id) {
                                 let (_, tx) = this.snapshot_subscriptions.pop_front().unwrap();
+                                #[expect(
+                                    clippy::let_underscore_must_use,
+                                    reason = "The error has to be handled"
+                                )]
                                 let _ = tx.send(());
                             } else {
                                 break;
@@ -2425,6 +2437,10 @@ impl LocalWorktree {
                 };
 
                 for update in proto::split_worktree_update(update) {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = resume_updates_rx.try_recv();
                     loop {
                         let result = callback(update.clone());
@@ -2556,6 +2572,10 @@ impl RemoteWorktree {
     ) -> impl Future<Output = Result<()>> + use<> {
         let (tx, rx) = oneshot::channel();
         if self.observed_snapshot(scan_id) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = tx.send(());
         } else if self.disconnected {
             drop(tx);
@@ -4717,6 +4737,7 @@ enum BackgroundScannerPhase {
 }
 
 impl BackgroundScanner {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn run(&mut self, mut fs_events_rx: Pin<Box<dyn Send + Stream<Item = Vec<PathEvent>>>>) {
         let root_abs_path;
         let scanning_enabled;
@@ -5205,6 +5226,7 @@ impl BackgroundScanner {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn process_events(&self, mut events: Vec<PathEvent>) {
         let root_path = self.state.lock().await.snapshot.abs_path.clone();
         let root_canonical_path = match self.fs.canonicalize(root_path.as_path()).await {
@@ -5784,6 +5806,7 @@ impl BackgroundScanner {
             .is_ok()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn scan_dir(&self, job: &ScanJob) -> Result<()> {
         let root_abs_path;
         let root_char_bag;
@@ -6087,6 +6110,7 @@ impl BackgroundScanner {
     }
 
     /// All list arguments should be sorted before calling this function
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn reload_entries_for_paths(
         &self,
         root_abs_path: &SanitizedPath,

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 7758 lines")
+)]
 mod acp;
 mod adapter_install;
 mod design;
@@ -1014,6 +1018,7 @@ impl AgentsWindow {
     }
 
     /// If the last session is the one of `conversation`, it is there from the first frame on.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn with_conversation(
         app_state: Arc<AppState>,
         services: AgentsServices,
@@ -4899,6 +4904,7 @@ impl AgentsWindow {
     }
 
     /// Starts what the start page says, whether or not it is shown.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn start_composed_session(
         &mut self,
         base_fetch: BaseFetch,
@@ -5183,6 +5189,7 @@ impl AgentsWindow {
     }
 
     /// Lists a session whose agent runs from now on.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn insert_session(
         &mut self,
         id: ThreadId,
@@ -5561,6 +5568,7 @@ impl AgentsWindow {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn queue_checkout_read(&mut self, id: ThreadId, cx: &mut Context<Self>) {
         let Some(session) = self.session_mut(id) else {
             return;
@@ -6852,6 +6860,7 @@ impl AgentsWindow {
             })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let harness_buttons = Harness::ALL
             .iter()

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1762 lines")
+)]
 use crate::branch_refs::remote_names;
 use anyhow::Result;
 use git::Oid;

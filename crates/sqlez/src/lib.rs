@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 pub mod bindable;
 pub mod connection;
 pub mod domain;

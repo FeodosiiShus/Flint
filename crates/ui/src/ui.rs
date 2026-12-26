@@ -6,6 +6,10 @@
 //!
 //! - [`ui_macros`] - proc_macros support for this crate
 //! - `ui_input` - the single line input component
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 
 pub mod component_prelude;
 mod components;

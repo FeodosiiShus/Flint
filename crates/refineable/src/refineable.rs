@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 pub use derive_refineable::Refineable;
 
 /// A trait for types that can be refined with partial updates.

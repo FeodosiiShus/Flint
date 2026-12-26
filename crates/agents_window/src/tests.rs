@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8375 lines")
+)]
 use super::*;
 
 /// Services for windows the code under test opens itself.
@@ -4476,6 +4480,7 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn checkouts_resolve_to_the_folder_the_session_runs_in(cx: &mut TestAppContext) {
         use git_ui_core::worktree_dialog::{NewWorktreeRequest, WorktreeBranch};
         let fs = fs::FakeFs::new(cx.executor());

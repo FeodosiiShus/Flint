@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3137 lines")
+)]
 use super::*;
 
 const ORDERED_LIST_MAX_MARKER_LEN: usize = 16;
@@ -74,6 +78,8 @@ impl Editor {
         self.handle_input(text, window, cx);
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::excessive_nesting, reason = "Has to be split")]
     pub fn handle_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text: Arc<str> = text.into();
 
@@ -535,6 +541,7 @@ impl Editor {
         });
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only(cx) {
             return;
@@ -1208,6 +1215,7 @@ impl Editor {
             .log_err();
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn toggle_block_comments(
         &mut self,
         _: &ToggleBlockComments,
@@ -1398,6 +1406,7 @@ impl Editor {
         });
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn toggle_comments(
         &mut self,
         action: &ToggleComments,

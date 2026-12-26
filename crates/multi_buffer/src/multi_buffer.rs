@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8505 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 mod anchor;
 #[cfg(test)]
 thread_local! {
@@ -2848,6 +2856,7 @@ impl MultiBuffer {
         output_edits
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn recompute_diff_transforms_for_edit(
         edit: &Edit<ExcerptOffset>,
         excerpts: &mut Cursor<Excerpt, ExcerptOffset>,

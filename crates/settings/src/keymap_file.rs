@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2946 lines")
+)]
 use anyhow::{Context as _, Result};
 use collections::{BTreeMap, HashMap, IndexMap};
 use fs::Fs;
@@ -383,14 +387,26 @@ impl KeymapFile {
 
             for (context, section_errors) in errors {
                 if context.is_empty() {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = write!(error_message, "\nIn section without context predicate:");
                 } else {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = write!(
                         error_message,
                         "\nIn section with {}:",
                         MarkdownInlineCode(&format!("context = \"{}\"", context))
                     );
                 }
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "The error has to be handled"
+                )]
                 let _ = write!(error_message, "{section_errors}");
             }
 
@@ -671,6 +687,7 @@ impl KeymapFile {
         None
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn generate_json_schema<'a>(
         mut generator: schemars::SchemaGenerator,
         action_schemas: Vec<(&'a str, Option<schemars::Schema>)>,
@@ -925,6 +942,7 @@ impl KeymapFile {
         })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn update_keybinding_inner<'a>(
         mut operation: KeybindUpdateOperation<'a>,
         mut keymap_contents: String,
@@ -1956,6 +1974,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn keymap_update() {
         zlog::init_test();
 

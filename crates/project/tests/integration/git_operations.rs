@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4210 lines")
+)]
 #![allow(clippy::disallowed_methods)]
 
 use std::{

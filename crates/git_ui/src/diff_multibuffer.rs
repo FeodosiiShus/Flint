@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1075 lines")
+)]
 use crate::{
     commit_modal::ForceMode, conflict_view, git_panel::GitPanel,
     git_panel_settings::GitPanelSettings,

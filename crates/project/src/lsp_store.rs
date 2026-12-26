@@ -9,6 +9,10 @@
 //! - [`LspStore`], which unifies the two under one consistent interface for interacting with language servers.
 //!
 //! Most of the interesting work happens at the local layer, as bulk of the complexity is with managing the lifecycle of language servers. The actual implementation of the LSP protocol is handled by [`lsp`] crate.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 18156 lines")
+)]
 pub mod code_lens;
 mod document_colors;
 mod document_links;
@@ -589,6 +593,7 @@ impl LocalLspStore {
         );
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn start_language_server(
         &mut self,
         worktree_handle: &Entity<Worktree>,
@@ -869,6 +874,7 @@ impl LocalLspStore {
         server_id
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn get_language_server_binary(
         &self,
         worktree_abs_path: Arc<Path>,
@@ -1073,6 +1079,7 @@ impl LocalLspStore {
         ))
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn setup_lsp_messages(
         lsp_store: WeakEntity<LspStore>,
         language_server: &LanguageServer,
@@ -1465,6 +1472,10 @@ impl LocalLspStore {
                     let request =
                         LanguageServerPromptRequest::new(level, params.message, vec![], name, tx);
 
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = this.update(&mut cx, |_, cx| {
                         cx.emit(LspStoreEvent::LanguageServerPrompt(request));
                     });
@@ -1826,6 +1837,7 @@ impl LocalLspStore {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn format_buffer_locally(
         lsp_store: WeakEntity<LspStore>,
         buffer: &FormattableBuffer,
@@ -2071,6 +2083,7 @@ impl LocalLspStore {
         )
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn apply_formatter(
         formatter: &Formatter,
         lsp_store: &WeakEntity<LspStore>,
@@ -3358,6 +3371,7 @@ impl LocalLspStore {
             .then_some((longest_line_length, maximum_line_length))
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn register_buffer_with_language_servers(
         &mut self,
         buffer_handle: &Entity<Buffer>,
@@ -3956,6 +3970,7 @@ impl LocalLspStore {
         }))
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(crate) async fn deserialize_workspace_edit(
         this: Entity<LspStore>,
         edit: lsp::WorkspaceEdit,
@@ -5799,6 +5814,7 @@ impl LspStore {
         handle
     }
 
+    #[expect(clippy::excessive_nesting, reason = "Has to be split")]
     fn maintain_buffer_languages(
         languages: Arc<LanguageRegistry>,
         cx: &mut Context<Self>,
@@ -8181,6 +8197,7 @@ impl LspStore {
     }
 
     #[inline(never)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn completions(
         &self,
         buffer: &Entity<Buffer>,
@@ -9070,6 +9087,7 @@ impl LspStore {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn inlay_hints(
         &mut self,
         invalidate: InvalidationStrategy,
@@ -9802,6 +9820,7 @@ impl LspStore {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn symbols(&self, query: &str, cx: &mut Context<Self>) -> Task<Result<Vec<Symbol>>> {
         let language_registry = self.languages.clone();
 
@@ -11410,6 +11429,7 @@ impl LspStore {
         })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn handle_lsp_query(
         lsp_store: Entity<Self>,
         envelope: TypedEnvelope<proto::LspQuery>,
@@ -14088,6 +14108,7 @@ impl LspStore {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn insert_newly_running_language_server(
         &mut self,
         adapter: Arc<CachedLspAdapter>,
@@ -16094,6 +16115,7 @@ fn subscribe_to_binary_statuses(
     })
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn lsp_workspace_diagnostics_refresh(
     registration_id: Option<String>,
     options: DiagnosticServerCapabilities,

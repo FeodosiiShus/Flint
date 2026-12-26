@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2869 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 mod input_handler;
 
 pub use lsp_types::request::*;
@@ -864,6 +872,7 @@ impl LanguageServer {
         Ok(())
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn default_initialize_params(
         &self,
         pull_diagnostics: bool,

@@ -285,6 +285,7 @@ impl CommitTooltip {
 }
 
 impl Render for CommitTooltip {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let avatar = CommitAvatar::from_commit_details(&self.commit).render(window, cx);
 

@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1521 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 mod capability_granter;
 pub mod extension_settings;
 pub mod wasm_host;
@@ -809,6 +817,7 @@ impl ExtensionStore {
     /// Then it loads any themes, languages, or grammars that are newly
     /// added to the manifest, or whose files have changed on disk.
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn extensions_updated(
         &mut self,
         mut new_index: ExtensionIndex,

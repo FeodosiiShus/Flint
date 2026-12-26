@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2568 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 mod chunk;
 mod offset_utf16;
 mod point;
@@ -1923,6 +1931,7 @@ mod tests {
     }
 
     #[gpui::test(iterations = 100)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_random_rope(mut rng: StdRng) {
         let operations = env::var("OPERATIONS")
             .map(|i| i.parse().expect("invalid `OPERATIONS` variable"))

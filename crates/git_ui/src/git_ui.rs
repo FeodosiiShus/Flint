@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1568 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 use anyhow::anyhow;
 use commit_modal::CommitModal;
 use editor::{Editor, actions::DiffClipboardWithSelectionData};
@@ -69,6 +77,7 @@ pub mod stash_picker;
 pub mod text_diff_view;
 pub mod unstaged_diff;
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn init(cx: &mut App) {
     editor::set_blame_renderer(blame_ui::GitBlameRenderer, cx);
     commit_view::init(cx);
@@ -1514,6 +1523,10 @@ mod view_commit_tests {
             })
             .unwrap_or(false);
 
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = workspace.update(cx, |workspace, window, cx| {
             show_ref_picker(workspace, &git::ViewCommit, window, cx);
         });

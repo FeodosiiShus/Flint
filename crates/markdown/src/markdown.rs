@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8352 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 pub mod html;
 pub mod parser;
 mod path_range;
@@ -2016,6 +2024,7 @@ impl MarkdownElement {
         builder.pop_div();
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn paint_mouse_listeners(
         &mut self,
         hitbox: &Hitbox,
@@ -2342,6 +2351,7 @@ impl Element for MarkdownElement {
         None
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn request_layout(
         &mut self,
         _id: Option<&GlobalElementId>,

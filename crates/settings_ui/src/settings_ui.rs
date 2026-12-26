@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6011 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 pub mod components;
 mod page_data;
 
@@ -1075,6 +1083,7 @@ impl SettingsPageItem {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(
         &self,
         settings_window: &SettingsWindow,
@@ -1673,6 +1682,7 @@ impl SettingsUiFile {
 }
 
 impl SettingsWindow {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn new(
         original_window: Option<WindowHandle<MultiWorkspace>>,
         window: &mut Window,
@@ -2871,6 +2881,7 @@ impl SettingsWindow {
             .into_any_element()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_nav(
         &self,
         sidebar_width: Pixels,
@@ -3456,6 +3467,7 @@ impl SettingsWindow {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_page(
         &mut self,
         window: &mut Window,
@@ -4308,6 +4320,10 @@ impl ProjectSettingsUpdateQueue {
                 .await
                 .context("Failed to open settings file")?;
 
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = settings_window.update(cx, |this, _cx| {
                 this.project_setting_file_buffers
                     .insert(project_path, buffer.clone());

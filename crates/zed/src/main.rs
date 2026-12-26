@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1549 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 // Disable command line from opening on release mode
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -170,6 +178,7 @@ fn fail_to_open_window(e: anyhow::Error, cx: &mut App) {
 }
 static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn main() {
     STARTUP_TIME.get_or_init(|| Instant::now());
 
@@ -750,6 +759,7 @@ async fn serve_open_requests(
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut App) {
     if let Some(kind) = request.kind {
         match kind {

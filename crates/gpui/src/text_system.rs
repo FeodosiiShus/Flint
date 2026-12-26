@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1509 lines")
+)]
 mod font_fallbacks;
 mod font_features;
 mod line;

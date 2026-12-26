@@ -3,6 +3,10 @@
 //! This is in its own crate as we want other crates to be able to enable or
 //! disable Vim/Helix modes without having to depend on the `vim` crate in its
 //! entirety.
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 
 use gpui::App;
 use settings::{RegisterSetting, Settings, SettingsContent};

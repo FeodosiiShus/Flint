@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 fn main() {
     println!("cargo:rerun-if-changed=proto");
     let file_descriptors = protox::compile(["proto/zed.proto"], ["proto"]).unwrap();

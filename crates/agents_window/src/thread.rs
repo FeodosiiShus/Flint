@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6328 lines")
+)]
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
@@ -587,6 +591,7 @@ pub struct Subagent {
     pub output: Option<String>,
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
     let Some(details) = raw_output.get("details") else {
         return Vec::new();
@@ -2080,6 +2085,7 @@ impl AgentThread {
         this
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn new(
         options: StartOptions,
         prompt: Option<UserMessage>,
@@ -2865,6 +2871,7 @@ impl AgentThread {
         self.entries.answer_images(index)
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn finish_turn(&mut self, response: Result<schema::PromptResponse>, cx: &mut Context<Self>) {
         if response.is_err() && self.is_agent_gone() {
             // The connection's end follows, which says why and ends the rest.
@@ -4040,6 +4047,7 @@ impl AgentThread {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn apply_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
         self.end_retry(&update);
         match update {
@@ -4861,6 +4869,7 @@ impl AgentThread {
 
     /// A file one tool changed keeps that tool's diff, and a file changed again
     /// only gets a new diff when one of its texts did.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn refresh_changed_files(&mut self, cx: &mut Context<Self>) {
         #[cfg(test)]
         {

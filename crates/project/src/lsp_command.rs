@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 5903 lines")
+)]
 pub mod signature_help;
 
 use crate::{

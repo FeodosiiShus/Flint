@@ -1,4 +1,8 @@
 //! # zlog_settings
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 use collections::HashMap;
 
 use gpui::App;

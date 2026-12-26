@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4575 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 use std::{
     cell::RefCell,
     cmp::{self},
@@ -1910,6 +1918,7 @@ impl Item for KeymapEditor {
 }
 
 impl Render for KeymapEditor {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, _window: &mut Window, cx: &mut ui::Context<Self>) -> impl ui::IntoElement {
         if let SearchMode::KeyStroke { exact_match } = self.search_mode {
             let button = IconButton::new("keystrokes-exact-match", IconName::CaseSensitive)

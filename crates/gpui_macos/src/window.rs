@@ -1,3 +1,7 @@
+#![cfg_attr(
+    all(dylint_lib = "lints", target_os = "macos"),
+    expect(file_too_long, reason = "at most 5267 lines")
+)]
 use crate::{
     BoolExt, MacDisplay, NSRange, NSStringExt, TISCopyCurrentKeyboardInputSource,
     TISGetInputSourceProperty, WindowFrameSource, events::platform_input_from_native,
@@ -144,6 +148,10 @@ pub enum UserTabbingPreference {
     InFullScreen,
 }
 
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::too_many_lines, reason = "Has to be split")
+)]
 fn build_classes() -> WindowClasses {
     // SAFETY: each class is declared once, under a name nothing else registers, and every method
     // added takes the arguments its selector passes.
@@ -1238,6 +1246,10 @@ unsafe impl Send for MacWindowState {}
 pub(crate) struct MacWindow(Arc<Mutex<MacWindowState>>, MainThreadMarker);
 
 impl MacWindow {
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::too_many_lines, reason = "Has to be split")
+    )]
     pub fn open(
         handle: AnyWindowHandle,
         WindowParams {
@@ -2723,6 +2735,13 @@ impl PlatformWindow for MacWindow {
 
         let block = RcBlock::new(move |answer: NSInteger| {
             if let Some(done_tx) = done_tx.take() {
+                #[cfg_attr(
+                    target_os = "macos",
+                    expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )
+                )]
                 let _ = done_tx.send(answer.try_into().unwrap());
             }
         });

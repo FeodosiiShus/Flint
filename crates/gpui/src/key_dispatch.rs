@@ -48,6 +48,10 @@
 //! sequences by separating the keys with a space:
 //!
 //!  KeyBinding::new("cmd-k left", pane::SplitLeft, Some("Pane"))
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2201 lines")
+)]
 
 use crate::{
     Action, ActionRegistry, App, DispatchPhase, EntityId, FocusId, KeyBinding, KeyContext, Keymap,
@@ -1145,6 +1149,7 @@ mod tests {
     }
 
     #[crate::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_pending_input_observers_notified_on_focus_change_and_blur(cx: &mut TestAppContext) {
         #[derive(Clone)]
         struct CustomElement {

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1024 lines")
+)]
 use anyhow::{Context as _, Result, anyhow, bail};
 #[cfg(any(test, feature = "test-support"))]
 use async_pipe::{PipeReader, PipeWriter};

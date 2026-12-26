@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1949 lines")
+)]
 use crate::{
     CollaboratorId, DelayedDebouncedEditAction, FollowableViewRegistry, ItemNavHistory,
     SerializableItemRegistry, ToolbarItemLocation, ViewId, Workspace, WorkspaceId,
@@ -801,6 +805,7 @@ impl<T: Item> ItemHandle for Entity<T> {
         })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn added_to_pane(
         &self,
         workspace: &mut Workspace,

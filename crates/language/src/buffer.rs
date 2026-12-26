@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6786 lines")
+)]
 mod bracket_ranges;
 pub mod row_chunk;
 
@@ -746,6 +750,10 @@ impl HighlightedTextBuilder {
     /// `style`.
     pub fn push_styled(&mut self, value: impl std::fmt::Display, style: HighlightStyle) {
         let start = self.text.len();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = write!(&mut self.text, "{value}");
         let end = self.text.len();
         if end > start {
@@ -755,6 +763,10 @@ impl HighlightedTextBuilder {
 
     /// Append a displayable value to the text without any highlighting.
     pub fn push_plain(&mut self, value: impl std::fmt::Display) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = write!(&mut self.text, "{value}");
     }
 
@@ -2412,6 +2424,8 @@ impl Buffer {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::excessive_nesting, reason = "Has to be split")]
     fn compute_autoindents(
         &self,
     ) -> Option<impl Future<Output = BTreeMap<u32, IndentSize>> + use<>> {
@@ -4185,6 +4199,7 @@ impl BufferSnapshot {
         result
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn suggest_autoindents(
         &self,
         row_range: Range<u32>,

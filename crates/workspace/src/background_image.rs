@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1345 lines")
+)]
 use std::{
     io::Cursor,
     ops::Range,

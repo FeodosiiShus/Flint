@@ -25,6 +25,10 @@
 //!     - "1. Write code"
 //!     - "2. Run tests"
 //!     - "3. Ship it"
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 
 use gpui::{
     AccessibleAction, App, Bounds, Context, FocusHandle, KeyBinding, Role, SharedString, Toggled,
@@ -53,6 +57,7 @@ impl A11yDemo {
 }
 
 impl Render for A11yDemo {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("root")

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1767 lines")
+)]
 use anyhow::{Context as _, Result};
 use buffer_diff::BufferDiff;
 use collections::HashMap;
@@ -378,6 +382,7 @@ impl CommitView {
             .detach();
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn new(
         commit: CommitDetails,
         commit_diff: CommitDiff,

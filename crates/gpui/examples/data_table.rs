@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 use std::{ops::Range, rc::Rc, time::Duration};
 
 use gpui::{

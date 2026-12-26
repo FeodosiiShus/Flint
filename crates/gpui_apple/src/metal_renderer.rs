@@ -1,3 +1,7 @@
+#![cfg_attr(
+    all(dylint_lib = "lints", target_os = "macos"),
+    expect(file_too_long, reason = "at most 1794 lines")
+)]
 use crate::backdrop_blur::{self, BackdropBlur};
 use crate::metal_atlas::MetalAtlas;
 use anyhow::{Context as _, Result};
@@ -244,6 +248,10 @@ impl MetalRenderer {
         })
     }
 
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::too_many_lines, reason = "Has to be split")
+    )]
     fn new_internal(
         device: metal::Device,
         layer: Option<metal::MetalLayer>,

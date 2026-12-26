@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4881 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 pub mod bookmark_store;
 pub mod buffer_store;
 pub mod color_extractor;
@@ -2383,6 +2391,7 @@ impl Project {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn on_lsp_store_event(
         &mut self,
         _: Entity<LspStore>,
@@ -3586,6 +3595,10 @@ impl Project {
         let release_subscription =
             cx.observe_release(&worktree, move |_project, _released_worktree, _cx| {
                 if let Some(released_tx) = released_tx.lock().take() {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = released_tx.send(());
                 }
             });

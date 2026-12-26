@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1764 lines")
+)]
 use crate::{
     MultiWorkspace, SuppressNotification, Toast, Workspace, workspace_error::WorkspaceError,
 };
@@ -179,6 +183,10 @@ impl Workspace {
                                 cx.background_executor()
                                     .timer(Duration::from_millis(dismiss_duration_ms))
                                     .await;
+                                #[expect(
+                                    clippy::let_underscore_must_use,
+                                    reason = "The error has to be handled"
+                                )]
                                 let _ = this.update(cx, |workspace, cx| {
                                     workspace.dismiss_notification(&id, cx);
                                 });
@@ -1046,6 +1054,7 @@ pub mod simple_message_notification {
             optional title, secondary message, copy button, and primary/secondary action buttons."
         }
 
+        #[expect(clippy::too_many_lines, reason = "Has to be split")]
         fn preview(_window: &mut Window, cx: &mut App) -> AnyElement {
             let normal =
                 cx.new(|cx| MessageNotification::new("A regular informational notification.", cx));

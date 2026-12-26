@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3056 lines")
+)]
 use crate::backdrop_blur::BackdropBlur;
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
@@ -666,6 +670,7 @@ impl WgpuRendererCore {
         )
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn create_pipelines(
         device: &wgpu::Device,
         layouts: &WgpuBindGroupLayouts,
@@ -1527,6 +1532,7 @@ impl WgpuRendererCore {
             })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn record_frame(
         &mut self,
         scene: &Scene,

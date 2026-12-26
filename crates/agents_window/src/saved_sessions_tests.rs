@@ -1,5 +1,9 @@
 //! Sessions beyond the life of their agents: restarts, the history, names and deletion, driven
 //! with clicks and keys.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 5806 lines")
+)]
 
 use std::{
     path::{Path, PathBuf},

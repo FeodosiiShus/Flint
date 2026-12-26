@@ -1,4 +1,8 @@
 //! Paths to locations used by Flint.
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 
 use std::env;
 use std::path::{Path, PathBuf};

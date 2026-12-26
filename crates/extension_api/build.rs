@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 fn main() {
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
     let out_dir = std::env::var("OUT_DIR").unwrap();

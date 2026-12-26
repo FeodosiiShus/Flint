@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1340 lines")
+)]
 pub mod wit;
 
 use crate::capability_granter::CapabilityGranter;

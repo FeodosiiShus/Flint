@@ -13,6 +13,14 @@
 //! Modifying existing migrations means they will only work for users upgrading from version x-1 to x, but not from x-2 to x, and so on, where x is the latest version.
 //!
 //! You only need to write replacement logic for x-1 to x because you can be certain that, internally, every user will be at x-1, regardless of their on disk state.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 5089 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 
 use anyhow::{Context as _, Result};
 use settings_json::{infer_json_indent_size, parse_json_with_comments, update_value_in_json_text};
@@ -1419,6 +1427,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_flatten_code_action_formatters_array_with_format_on_save_and_multiple_languages() {
         assert_migrate_with_migrations(
             &[MigrationType::Json(
@@ -2450,6 +2459,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_migrate_experimental_sweep_mercury() {
         assert_migrate_with_migrations(
             &[MigrationType::Json(
@@ -2672,6 +2682,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_migrate_always_allow_tool_actions_to_default() {
         // No agent settings - no change
         assert_migrate_with_migrations(

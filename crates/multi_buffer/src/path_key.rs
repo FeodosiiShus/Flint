@@ -360,6 +360,7 @@ impl MultiBuffer {
         )
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn update_path_excerpts(
         &mut self,
         path_key: PathKey,

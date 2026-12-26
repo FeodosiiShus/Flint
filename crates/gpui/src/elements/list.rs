@@ -6,6 +6,10 @@
 //! on your own views, so that your code can coordinate directly with the list element's cached state.
 //!
 //! If all of your elements are the same height, see [`crate::UniformList`] for a simpler API
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2992 lines")
+)]
 
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Edges, Element, EntityId,
@@ -1024,6 +1028,7 @@ impl StateInner {
         self.items = SumTree::from_iter(measured_items, ());
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn layout_items(
         &mut self,
         available_width: Option<Pixels>,

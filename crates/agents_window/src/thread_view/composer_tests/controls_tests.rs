@@ -1,4 +1,8 @@
 //! Every control of the conversation, used the way a person does: by clicking it or by its key.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6365 lines")
+)]
 
 use std::collections::HashMap;
 

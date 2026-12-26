@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1153 lines")
+)]
 mod since_v0_0_1;
 mod since_v0_0_4;
 mod since_v0_0_6;

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3692 lines")
+)]
 use scheduler::Instant;
 use std::{
     any::{TypeId, type_name},
@@ -866,6 +870,7 @@ pub struct App {
 
 impl App {
     #[allow(clippy::new_ret_no_self)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(crate) fn new_app(
         platform: Rc<dyn Platform>,
         asset_source: Arc<dyn AssetSource>,
@@ -2454,6 +2459,10 @@ impl App {
     {
         let window_handle = window.handle;
         self.observe_release(handle, move |entity, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window_handle.update(cx, |_, window, cx| on_release(entity, window, cx));
         })
     }

@@ -354,11 +354,19 @@ mod test {
                                 PRAGMA case_sensitive_like=TRUE;
                             "});
 
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "The error has to be handled"
+                )]
                 let _ = pollster::block_on(builder.build()).unwrap().deref();
             }));
         }
 
         for handle in handles {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = handle.join();
         }
     }

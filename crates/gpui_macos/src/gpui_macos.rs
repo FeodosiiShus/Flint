@@ -1,3 +1,10 @@
+#![cfg_attr(
+    target_os = "macos",
+    expect(
+        clippy::unwrap_used,
+        reason = "Older code, has to return errors instead"
+    )
+)]
 #![cfg(target_os = "macos")]
 #![expect(
     clippy::undocumented_unsafe_blocks,

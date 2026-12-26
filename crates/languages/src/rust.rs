@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1879 lines")
+)]
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -295,6 +299,7 @@ impl ManifestProvider for CargoManifestProvider {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 #[async_trait(?Send)]
 impl LspAdapter for RustLspAdapter {
     fn name(&self) -> LanguageServerName {
@@ -1032,6 +1037,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_rust_label_for_completion() {
         let adapter = Arc::new(RustLspAdapter);
         let language = language("rust", tree_sitter_rust::LANGUAGE.into());

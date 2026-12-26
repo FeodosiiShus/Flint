@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6522 lines")
+)]
 use std::{
     ops::{Range, RangeInclusive},
     sync::Arc,
@@ -708,6 +712,7 @@ impl SplittableEditor {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.lhs.is_some() {
             return;
@@ -1424,6 +1429,7 @@ impl SplittableEditor {
 
 #[cfg(test)]
 impl SplittableEditor {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn check_invariants(&self, quiesced: bool, cx: &mut App) {
         use text::Bias;
 
@@ -1607,6 +1613,7 @@ impl SplittableEditor {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn debug_print(&self, cx: &mut App) {
         use crate::DisplayRow;
         use crate::display_map::Block;
@@ -2452,6 +2459,7 @@ mod tests {
     }
 
     #[gpui::test(iterations = 25)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_random_split_editor(mut rng: StdRng, cx: &mut gpui::TestAppContext) {
         use multi_buffer::ExpandExcerptDirection;
         use rand::prelude::*;
@@ -4817,6 +4825,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_custom_block_deletion_and_resplit_sync(cx: &mut gpui::TestAppContext) {
         use rope::Point;
         use unindent::Unindent as _;
@@ -5039,6 +5048,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_custom_block_sync_with_unsplit_start(cx: &mut gpui::TestAppContext) {
         use rope::Point;
         use unindent::Unindent as _;

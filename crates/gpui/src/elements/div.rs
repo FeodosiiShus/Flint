@@ -14,6 +14,10 @@
 //! as several associated traits. Together, these provide the full suite of Dom-like events
 //! and Tailwind-like styling that you can use to build your own custom elements. Div is
 //! constructed by combining these two systems into an all-in-one element.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6344 lines")
+)]
 
 use crate::{
     Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, Bounds, ClickEvent, DispatchPhase,
@@ -1975,6 +1979,9 @@ impl Element for Div {
     }
 
     #[cfg_attr(feature = "stacker", stacksafe::stacksafe)]
+    // Not `expect`, because `stacksafe` moves the body away from the attribute. Remove this when
+    // the function is split.
+    #[allow(clippy::excessive_nesting, reason = "Has to be split")]
     fn prepaint(
         &mut self,
         global_id: Option<&GlobalElementId>,
@@ -2531,6 +2538,7 @@ impl Interactivity {
     ///
     /// the final computed style will be passed to the provided function, along
     /// with the current scroll offset
+    #[expect(clippy::excessive_nesting, reason = "Has to be split")]
     pub fn paint(
         &mut self,
         global_id: Option<&GlobalElementId>,
@@ -2782,6 +2790,7 @@ impl Interactivity {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn paint_mouse_listeners(
         &mut self,
         hitbox: &Hitbox,

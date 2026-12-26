@@ -1,5 +1,9 @@
 //! Tests for dynamic (un)registration of language server capabilities, handled in
 //! `project::lsp_store::dynamic_registration`.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3297 lines")
+)]
 
 use std::collections::BTreeMap;
 
@@ -1875,6 +1879,7 @@ async fn test_multi_registration_diagnostics(cx: &mut gpui::TestAppContext) {
 /// at the data level that per-server refreshes never disturb other servers:
 /// neither the second server on the same buffer, nor a server of an unrelated language.
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_per_server_refreshes_keep_other_servers_data(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -2084,6 +2089,7 @@ async fn test_per_server_refreshes_keep_other_servers_data(cx: &mut gpui::TestAp
 /// static and dynamic capabilities (e.g. completion trigger characters), and which
 /// servers get [re-]queried after the capability changes.
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_dynamic_registration_refreshes_lsp_data(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 

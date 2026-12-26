@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 15774 lines")
+)]
 mod conflict_set;
 pub mod diff_buffer_list;
 pub mod git_traversal;
@@ -2351,6 +2355,7 @@ impl GitStore {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn open_diff_internal(
         this: WeakEntity<Self>,
         kind: DiffKind,
@@ -6364,6 +6369,7 @@ impl BufferGitState {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn recalculate_diffs(&mut self, buffer: text::BufferSnapshot, cx: &mut Context<Self>) {
         *self.recalculating_tx.borrow_mut() = true;
 
@@ -7467,6 +7473,7 @@ impl Repository {
         self.git_store.upgrade()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn reload_buffer_diff_bases(&mut self, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let git_store = self.git_store.clone();
@@ -9281,6 +9288,7 @@ impl Repository {
         cx.background_spawn(async move { receiver.await? })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn stage_or_unstage_entries(
         &mut self,
         stage: bool,
@@ -15406,6 +15414,7 @@ async fn load_revisions_of_files(
 /// running the git commands on the background thread. We update branch, head,
 /// remotes, and worktrees first so the UI can react sooner, then compute file
 /// state and emit those events immediately after.
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn compute_snapshot(
     this: Entity<Repository>,
     backend: Arc<dyn GitRepository>,

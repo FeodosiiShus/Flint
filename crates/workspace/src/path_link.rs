@@ -164,6 +164,7 @@ pub fn resolve_open_target_with_fs_checks(
     )
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn resolve_open_target_internal(
     workspace: &WeakEntity<Workspace>,
     matching: PathMatching,

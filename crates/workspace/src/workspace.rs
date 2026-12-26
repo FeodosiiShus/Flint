@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 20801 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 mod agent_activity;
 mod autosave;
 mod background_image;
@@ -1661,6 +1669,7 @@ pub enum OpenMode {
 }
 
 impl Workspace {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn new(
         workspace_id: Option<WorkspaceId>,
         project: Entity<Project>,
@@ -2104,6 +2113,7 @@ impl Workspace {
 
     /// Like [`Self::new_local`], for callers that decide with [`OpenOptions::raise_window`]
     /// whether the window comes to the front.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn new_local_with_options(
         abs_paths: Vec<PathBuf>,
         app_state: Arc<AppState>,
@@ -5463,6 +5473,7 @@ impl Workspace {
         window.focus(&last_pane.focus_handle(cx), cx);
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn activate_pane_in_direction(
         &mut self,
         direction: SplitDirection,
@@ -7217,6 +7228,10 @@ impl Workspace {
                 .await
                 .log_err();
 
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = project
                 .update(cx, |project, cx| {
                     project
@@ -7319,6 +7334,7 @@ impl Workspace {
     }
 
     /// Multiworkspace uses this to add workspace action handling to itself
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn actions(&self, div: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let active_item_is_read_only = self
             .active_item(cx)
@@ -8730,6 +8746,7 @@ impl Render for DraggedDock {
 }
 
 impl Render for Workspace {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         static FIRST_PAINT: AtomicBool = AtomicBool::new(true);
         if FIRST_PAINT.swap(false, std::sync::atomic::Ordering::Relaxed) {
@@ -10104,6 +10121,7 @@ pub fn open_workspace_by_id(
 }
 
 #[allow(clippy::type_complexity)]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn open_paths(
     abs_paths: &[PathBuf],
     app_state: Arc<AppState>,
@@ -17185,6 +17203,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_panels(cx: &mut gpui::TestAppContext) {
         init_test(cx);
         let fs = FakeFs::new(cx.executor());

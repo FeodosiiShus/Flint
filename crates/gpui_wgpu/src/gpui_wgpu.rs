@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 // Flint ships for macOS only; this renderer serves the Linux build used in
 // development containers.
 #![cfg(target_os = "linux")]

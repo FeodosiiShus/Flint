@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2538 lines")
+)]
 #[cfg(test)]
 mod syntax_map_tests;
 
@@ -59,6 +63,10 @@ impl Drop for SyntaxSnapshot {
                 tx
             });
         // This does allocate a new Arc, but it's cheap and avoids blocking the main thread without needing to use an `Option` or `MaybeUninit`.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = DROP_TX.send(std::mem::replace(
             &mut self.layers,
             SumTree::from_summary(SyntaxLayerSummary {
@@ -677,6 +685,7 @@ impl SyntaxSnapshot {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn reparse_with_ranges(
         &mut self,
         text: &BufferSnapshot,

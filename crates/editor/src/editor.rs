@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 12845 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 #![allow(rustdoc::private_intra_doc_links)]
 //! This is the place where everything editor-related is stored (data-wise) and displayed (ui-wise).
 //! The main point of interest in this crate is [`Editor`] type, which is used in every other Zed part as a user input element.
@@ -1911,6 +1919,7 @@ impl Editor {
         });
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn new(
         mode: EditorMode,
         multi_buffer: Entity<MultiBuffer>,
@@ -4274,6 +4283,7 @@ impl Editor {
         breakpoint_display_points
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn gutter_context_menu(
         &self,
         anchor: Anchor,
@@ -7884,6 +7894,7 @@ impl Editor {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn rename(
         &mut self,
         _: &Rename,
@@ -9751,6 +9762,7 @@ impl Editor {
         });
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn on_buffer_event(
         &mut self,
         multibuffer: &Entity<MultiBuffer>,

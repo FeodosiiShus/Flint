@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1651 lines")
+)]
 use std::{
     cell::{OnceCell, RefCell},
     future::Future,

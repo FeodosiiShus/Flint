@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1187 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 pub mod file_finder_settings;
 
 #[cfg(test)]
@@ -315,6 +323,7 @@ impl PickerDelegate for OpenPathDelegate {
         cx.notify();
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn update_matches(
         &mut self,
         query: String,

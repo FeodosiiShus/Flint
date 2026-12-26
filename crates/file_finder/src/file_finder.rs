@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2297 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 #[cfg(test)]
 mod file_finder_tests;
 #[cfg(test)]
@@ -1919,6 +1927,10 @@ impl PickerDelegate for FileFinderDelegate {
                 if was_in_flight {
                     cx.background_executor().timer(SEARCH_DEBOUNCE).await;
                 }
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "The error has to be handled"
+                )]
                 let _ = maybe!(async move {
                     let is_absolute_path = path.is_absolute();
                     let did_resolve_abs_path = is_absolute_path

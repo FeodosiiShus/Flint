@@ -5,6 +5,10 @@
 //! registration time.
 //!
 //! To run:  cargo run -p gpui --example move_entity_between_windows
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 
 use std::time::Duration;
 

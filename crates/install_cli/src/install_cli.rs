@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 #[cfg(not(target_os = "windows"))]
 mod install_cli_binary;
 mod register_zed_scheme;

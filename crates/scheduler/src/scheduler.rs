@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 mod clock;
 mod executor;
 mod test_scheduler;
@@ -198,6 +202,10 @@ where
     let thread_body = move || {
         let (runnable_sender, runnable_receiver) = flume::unbounded::<Runnable<RunnableMeta>>();
         let dispatch = move |runnable: Runnable<RunnableMeta>| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = runnable_sender.send(runnable);
         };
         let executor = LocalExecutor::new(session_id, scheduler, dispatch);

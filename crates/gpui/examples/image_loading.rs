@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 use std::{path::Path, sync::Arc, time::Duration};
 
 use gpui::{

@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3474 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 mod fake_fs_contract_tests;
 mod fake_git_contract_tests;
 mod fake_git_repo_tests;
@@ -2070,7 +2078,15 @@ extra_fs_test!(extra_fs_metadata_missing_returns_none, |fs| {
 extra_fs_test!(extra_fs_metadata_counts_calls, |fs| {
     fs.create_dir(Path::new("/root")).await.unwrap();
     let before = fs.metadata_call_count();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "The error has to be handled"
+    )]
     let _ = fs.metadata(Path::new("/root")).await;
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "The error has to be handled"
+    )]
     let _ = fs.metadata(Path::new("/missing")).await;
     assert!(fs.metadata_call_count() >= before + 2);
 });
@@ -2818,6 +2834,10 @@ extra_fs_test!(extra_fs_read_dir_returns_sorted_names, |fs| {
 extra_fs_test!(extra_fs_read_dir_counts_calls, |fs| {
     fs.create_dir(Path::new("/root")).await.unwrap();
     let before = fs.read_dir_call_count();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "The error has to be handled"
+    )]
     let _ = fs.read_dir(Path::new("/root")).await.unwrap();
     assert_eq!(fs.read_dir_call_count(), before + 1);
 });

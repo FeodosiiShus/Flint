@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2555 lines")
+)]
 use super::{
     Highlights,
     dimensions::RowDelta,
@@ -735,6 +739,7 @@ impl WrapSnapshot {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn update(
         &mut self,
         new_tab_snapshot: TabSnapshot,
@@ -2144,6 +2149,7 @@ mod tests {
     }
 
     #[gpui::test(iterations = 100)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_random_wraps(cx: &mut gpui::TestAppContext, mut rng: StdRng) {
         // todo this test is flaky
         init_test(cx);

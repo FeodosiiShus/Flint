@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1119 lines")
+)]
 #[cfg(any(test, feature = "test-support"))]
 use crate::NoopTextSystem;
 #[cfg(any(test, feature = "test-support"))]

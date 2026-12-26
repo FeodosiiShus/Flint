@@ -10,6 +10,10 @@
 //!                 the editor internally) OR an `Editor` (so you can read the cursor).
 //!
 //! Run: `cargo run -p gpui --example view_example`
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 
 mod example_editor;
 mod example_input;

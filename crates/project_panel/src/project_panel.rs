@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8784 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 pub mod project_panel_settings;
 mod undo;
 mod utils;
@@ -976,6 +984,7 @@ enum RemovalKind {
 }
 
 impl ProjectPanel {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn new(
         workspace: &mut Workspace,
         window: &mut Window,
@@ -1386,6 +1395,7 @@ impl ProjectPanel {
                 .is_some_and(|context_menu| context_menu.menu.focus_handle(cx).is_focused(window))
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn deploy_context_menu(
         &mut self,
         placement: ContextMenuPlacement,
@@ -2336,6 +2346,7 @@ impl ProjectPanel {
         cx.notify();
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn confirm_edit(
         &mut self,
         refocus: bool,
@@ -4824,6 +4835,7 @@ impl ProjectPanel {
             });
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn update_visible_entries(
         &mut self,
         new_selected_entry: Option<(WorktreeId, ProjectEntryId)>,
@@ -5414,6 +5426,7 @@ impl ProjectPanel {
         Self::file_drag_paths_for_selections(&self.project, entries, cx)
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn drag_onto(
         &mut self,
         selections: &DraggedSelection,
@@ -6273,6 +6286,7 @@ impl ProjectPanel {
         false
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_entry(
         &self,
         entry_id: ProjectEntryId,
@@ -7782,6 +7796,7 @@ fn item_width_estimate(depth: usize, item_text_chars: usize, is_symlink: bool) -
 }
 
 impl Render for ProjectPanel {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !cx.has_active_drag() {
             self.clear_drag_state(cx);

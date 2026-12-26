@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3042 lines")
+)]
 use editor::{CursorLayout, EditorSettings, HighlightedRange, HighlightedRangeLine};
 use gpui::{
     AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element,
@@ -1143,6 +1147,7 @@ impl Element for TerminalElement {
         (layout_id, ())
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn prepaint(
         &mut self,
         global_id: Option<&GlobalElementId>,
@@ -1555,6 +1560,7 @@ impl Element for TerminalElement {
         )
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn paint(
         &mut self,
         global_id: Option<&GlobalElementId>,

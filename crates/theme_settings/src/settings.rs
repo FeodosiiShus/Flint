@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1160 lines")
+)]
 #![allow(missing_docs)]
 
 use crate::schema::{status_colors_refinement, syntax_overrides, theme_colors_refinement};

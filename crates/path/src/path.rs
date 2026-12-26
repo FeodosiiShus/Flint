@@ -5,6 +5,10 @@
 //! format regardless of host platform.
 //!
 //! Adapted from Zed's `util::rel_path` module.
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 
 use std::{
     borrow::Cow,

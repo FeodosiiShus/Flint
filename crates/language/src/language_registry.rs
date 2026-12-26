@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1975 lines")
+)]
 use crate::available_languages::{AvailableLanguage, LanguageOrigin};
 use crate::{
     CachedLspAdapter, File, Language, LanguageConfig, LanguageId, LanguageMatcher,
@@ -845,6 +849,7 @@ impl LanguageRegistry {
                                 state.mark_language_loaded(language_id);
                                 if let Some(txs) = state.loading_languages.remove(&language_id) {
                                     for tx in txs {
+                                        #[expect(clippy::let_underscore_must_use, reason = "The error has to be handled")]
                                         let _ = tx.send(match &language {
                                             Ok(language) => Ok(language.clone()),
                                             Err(error) => Err(anyhow!(
@@ -878,12 +883,14 @@ impl LanguageRegistry {
                                     match result {
                                         Ok(replacement_language) => {
                                             for tx in txs {
+                                                #[expect(clippy::let_underscore_must_use, reason = "The error has to be handled")]
                                                 let _ = tx.send(Ok(replacement_language.clone()));
                                             }
                                         }
                                         Err(error) => {
                                             let message = format!("{error:#}");
                                             for tx in txs {
+                                                #[expect(clippy::let_underscore_must_use, reason = "The error has to be handled")]
                                                 let _ = tx.send(Err(anyhow!(
                                                     "failed to load language {language_name}: {message}"
                                                 )));
@@ -893,6 +900,7 @@ impl LanguageRegistry {
                                 }
                                 None => {
                                     for tx in txs {
+                                        #[expect(clippy::let_underscore_must_use, reason = "The error has to be handled")]
                                         let _ = tx.send(Err(anyhow!(LanguageNotFound)));
                                     }
                                 }
@@ -916,6 +924,10 @@ impl LanguageRegistry {
     ) -> oneshot::Receiver<Result<Arc<Language>>> {
         let Some(language_id) = language_id else {
             let (tx, rx) = oneshot::channel();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = tx.send(Err(anyhow!(LanguageNotFound)));
             return rx;
         };

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    all(dylint_lib = "lints", target_os = "macos"),
+    expect(file_too_long, reason = "at most 1785 lines")
+)]
 use crate::{
     AppleActivity, AppleDispatcher, BoolExt, MacDisplay, MacKeyboardLayout, MacKeyboardMapper,
     MacWindow, events::key_to_native, ns_string, pasteboard::Pasteboard, renderer,

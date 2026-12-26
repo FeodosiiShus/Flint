@@ -328,6 +328,7 @@ impl Element for UniformList {
         )
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn prepaint(
         &mut self,
         global_id: Option<&GlobalElementId>,

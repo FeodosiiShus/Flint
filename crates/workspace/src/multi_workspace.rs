@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2568 lines")
+)]
 use anyhow::{Context as _, Result};
 use fs::Fs;
 
@@ -2349,6 +2353,7 @@ fn panel_edge(side: SidebarSide) -> PanelEdge {
 pub const WINDOW_FRAME_DEBUG_SELECTOR: &str = "window_frame";
 
 impl Render for MultiWorkspace {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let multi_workspace_enabled = self.multi_workspace_enabled();
         let sidebar_side = self.sidebar_side(cx);

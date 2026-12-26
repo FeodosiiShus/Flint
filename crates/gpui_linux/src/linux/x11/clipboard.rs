@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1291 lines")
+)]
 /*
  * Copyright 2022 - 2025 Zed Industries, Inc.
  * License: Apache-2.0

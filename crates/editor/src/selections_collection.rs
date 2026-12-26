@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2059 lines")
+)]
 use std::{
     cmp,
     collections::BTreeMap,

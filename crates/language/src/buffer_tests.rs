@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6626 lines")
+)]
 use super::*;
 use crate::Buffer;
 use clock::ReplicaId;
@@ -2125,6 +2129,7 @@ fn test_autoindent_with_hard_tabs(cx: &mut App) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn test_autoindent_does_not_adjust_lines_with_unchanged_suggestion(cx: &mut App) {
     init_settings(cx, |_| {});
 
@@ -3190,6 +3195,7 @@ fn test_insert_empty_line(cx: &mut App) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn test_language_scope_at_with_javascript(cx: &mut App) {
     init_settings(cx, |_| {});
 
@@ -4229,6 +4235,7 @@ async fn test_preview_edits(cx: &mut TestAppContext) {
 }
 
 #[gpui::test(iterations = 100)]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn test_random_collaboration(cx: &mut App, mut rng: StdRng) {
     let min_peers = env::var("MIN_PEERS")
         .map(|i| i.parse().expect("invalid `MIN_PEERS` variable"))

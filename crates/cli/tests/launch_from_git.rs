@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 #![cfg(unix)]
 #![allow(
     clippy::disallowed_methods,

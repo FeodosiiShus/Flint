@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 mod async_body;
 #[cfg(not(target_family = "wasm"))]
 pub mod github;

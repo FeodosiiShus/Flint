@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1916 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 mod cursor;
 #[cfg(any(test, feature = "test-support"))]
 pub mod property_test;
@@ -1414,6 +1422,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_random() {
         let mut starting_seed = 0;
         if let Ok(value) = std::env::var("SEED") {
@@ -1591,6 +1600,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_cursor() {
         // Empty tree
         let tree = SumTree::<u8>::default();

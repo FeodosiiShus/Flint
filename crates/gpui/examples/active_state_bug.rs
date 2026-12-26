@@ -1,3 +1,7 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 /// Click the button — the `.active()` background gets stuck on every other click.
 use gpui::*;
 use gpui_platform::application;

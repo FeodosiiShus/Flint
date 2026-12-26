@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2921 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 use anyhow::Result;
 #[cfg(feature = "editing")]
 use serde::Serialize;
@@ -104,6 +112,7 @@ pub fn find_value_range_in_json_text<T: AsRef<str>>(
 
 /// * `replace_key` - When an exact key match according to `key_path` is found, replace the key with `replace_key` if `Some`.
 #[cfg(feature = "editing")]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn replace_value_in_json_text<T: AsRef<str>>(
     text: &str,
     key_path: &[T],
@@ -835,6 +844,7 @@ mod tests {
     use unindent::Unindent;
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn object_replace() {
         #[track_caller]
         fn check_object_replace(
@@ -1338,6 +1348,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn object_replace_array() {
         // Tests replacing values within arrays that are nested inside objects.
         // Uses "#N" syntax in key paths to indicate array indices.
@@ -2021,6 +2032,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn array_replace() {
         #[track_caller]
         fn check_array_replace(
@@ -2411,6 +2423,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn array_append() {
         #[track_caller]
         fn check_array_append(input: impl ToString, value: Value, expected: impl ToString) {

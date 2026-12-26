@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1178 lines")
+)]
 use time::{OffsetDateTime, UtcOffset};
 
 /// The formatting style for a timestamp.

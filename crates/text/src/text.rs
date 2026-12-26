@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3889 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 mod anchor;
 pub mod locator;
 #[cfg(any(test, feature = "test-support"))]
@@ -960,6 +968,7 @@ impl Buffer {
         });
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn apply_remote_edit(
         &mut self,
         version: &clock::Global,

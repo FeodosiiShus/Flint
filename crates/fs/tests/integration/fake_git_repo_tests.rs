@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2466 lines")
+)]
 use collections::HashMap;
 use fs::{FakeFs, FakeGitOperation, Fs};
 use git::{

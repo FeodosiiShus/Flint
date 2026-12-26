@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1527 lines")
+)]
 use std::{
     future::Future,
     path::{Path, PathBuf},

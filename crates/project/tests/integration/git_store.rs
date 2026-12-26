@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4234 lines")
+)]
 mod conflict_set_tests {
     use std::{path::Path, sync::mpsc};
 

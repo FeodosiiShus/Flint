@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4812 lines")
+)]
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use imara_diff::{Algorithm, Diff, InternedInput, sources::lines};
 use language::{
@@ -1537,6 +1541,7 @@ impl HunkSink<'_> {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn compare_hunks(
     new_hunks: &SumTree<InternalDiffHunk>,
     old_hunks: &SumTree<InternalDiffHunk>,
@@ -2829,6 +2834,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_stage_hunk(cx: &mut TestAppContext) {
         struct Example {
             name: &'static str,
@@ -3598,6 +3604,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_buffer_diff_compare(cx: &mut TestAppContext) {
         let base_text = "
             zero
@@ -3903,6 +3910,7 @@ mod tests {
     }
 
     #[gpui::test(iterations = 100)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_staging_and_unstaging_hunks(cx: &mut TestAppContext, mut rng: StdRng) {
         fn gen_line(rng: &mut StdRng) -> String {
             if rng.random_bool(0.2) {
@@ -4277,6 +4285,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_buffer_diff_compare_with_base_text_change(_cx: &mut TestAppContext) {
         // Use a shared base text buffer so that anchors from old and new snapshots
         // share the same remote_id and resolve correctly across versions.
@@ -4557,6 +4566,7 @@ mod tests {
     }
 
     #[gpui::test(iterations = 100)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_patch_for_range_random(cx: &mut TestAppContext, mut rng: StdRng) {
         fn gen_line(rng: &mut StdRng) -> String {
             if rng.random_bool(0.2) {

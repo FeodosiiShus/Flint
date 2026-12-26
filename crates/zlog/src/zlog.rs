@@ -1,4 +1,8 @@
 //! # logger
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 pub use log as log_impl;
 
 mod env_config;

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2048 lines")
+)]
 use alacritty_terminal::{
     Term,
     event::EventListener,
@@ -1577,6 +1581,7 @@ mod tests {
 
     /// Converts to Windows style paths on Windows, like path!(), but at runtime for improved test
     /// readability.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn build_term_from_test_lines<'a>(
         hyperlink_kind: HyperlinkKind,
         term_size: TermSize,

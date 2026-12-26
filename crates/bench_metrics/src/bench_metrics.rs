@@ -26,6 +26,10 @@
 //! }
 //! criterion_main!(group);
 //! ```
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2239 lines")
+)]
 
 use std::{
     cell::{Cell, RefCell},

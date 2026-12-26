@@ -1,3 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8178 lines")
+)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Older code, has to return errors instead"
+)]
 mod mappings;
 
 mod alacritty;
@@ -1080,6 +1088,7 @@ impl TerminalBuilder {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn new(
         working_directory: Option<PathBuf>,
         mode: TerminalMode,

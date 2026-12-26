@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2078 lines")
+)]
 use crate::{
     Action, AnyView, AnyWindowHandle, App, AppCell, AppContext, AssetSource, AsyncApp,
     AvailableSpace, BackgroundExecutor, BorrowAppContext, Bounds, Capslock, ClipboardItem,
@@ -734,6 +738,10 @@ impl TestAppContext {
             cx.observe(entity, {
                 let tx = tx.clone();
                 move |_, _| {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = tx.unbounded_send(());
                 }
             })
@@ -756,6 +764,10 @@ impl TestAppContext {
         entity
             .update(self, |_, cx: &mut Context<T>| {
                 cx.subscribe(entity, move |_entity, _handle, event, _cx| {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = tx.unbounded_send(event.clone());
                 })
             })

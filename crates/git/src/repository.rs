@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 16491 lines")
+)]
 use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
 use crate::console::{GitConsoleRecorder, GitConsoleSink};
 use crate::remote_progress;
@@ -4487,6 +4491,7 @@ impl GitRepository for RealGitRepository {
             .boxed()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn diff_tree(&self, request: DiffTreeType) -> BoxFuture<'_, Result<TreeDiff>> {
         let git = self.git_binary_in_worktree();
         let working_directory = self.working_directory.clone();

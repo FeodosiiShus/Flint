@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1422 lines")
+)]
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
@@ -923,6 +927,7 @@ fn box_prefixes() -> Vec<BoxStylePrefix> {
     ]
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn box_style_suffixes() -> Vec<BoxStyleSuffix> {
     vec![
         BoxStyleSuffix {
