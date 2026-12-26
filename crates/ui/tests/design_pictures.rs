@@ -53,11 +53,19 @@ fn compare(theme: &str, folder: &str) {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "the tolerance for the font smoothing of macOS has to be measured, see design/refactoring.md"
+)]
 fn elements_look_like_their_design_in_the_dark_theme() {
     compare("Eva Dark", "dark");
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "the tolerance for the font smoothing of macOS has to be measured, see design/refactoring.md"
+)]
 fn elements_look_like_their_design_in_the_light_theme() {
     compare("One Light", "light");
 }

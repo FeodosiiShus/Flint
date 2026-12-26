@@ -55,7 +55,7 @@ A button that waits for its own action shows `Spinner` in place of its icon and 
 
 | What | Use | Look | Group |
 | --- | --- | --- | --- |
-| Tab of a project, a file or a terminal | `PillTab` | 28 px, radius 8, light fill when open | done |
+| Tab of a project, a file or a terminal | `PillTab` | 28 px, radius 8, light fill when open. The close cross always has its room, so a long name ends before it | `claude/tab-close-room` |
 | Row that holds the tabs of a pane | `TabBar` | 40 px, no line under it | 3 |
 | Tab of a side or a dialog | `SideTab` | bare word, 14 px apart, strong when open | done |
 | Row of a list | `ListItem` | 28 px, in a sidebar 24 px, radius 6, 8 px to the edges | 3 |

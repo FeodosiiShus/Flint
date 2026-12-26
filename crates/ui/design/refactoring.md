@@ -25,7 +25,13 @@ The elements come first, in this order. Each group ends with its pictures.
 | 4 | menus, popovers, dialogs, notifications | 1 |
 | 5 | spinner, progress, empty and error state, banner, chip, keys | #203 |
 
-Then the areas. The plan for splitting big files into crates moves many of these files. Areas marked "before the split" are cheap to do first, because they make those files smaller. The others wait until their files have moved, so that nobody has to merge a moved file.
+Then the areas. The files that are too long are split first, into modules of the same crate (`docs/structure-plan.md`). **An area starts when none of its files has an `expect(file_too_long)` any more**, so that nobody has to merge a moved file:
+
+```sh
+git grep -l "file_too_long" -- <the files of the area>
+```
+
+Where a table names no split, this still applies.
 
 ### Wave 1
 
@@ -38,7 +44,7 @@ Then the areas. The plan for splitting big files into crates moves many of these
 | Pickers | `picker/`, `picker_preview/`, `command_palette/`, `file_finder/`, `project_symbols/`, `outline/`, `language_selector/`, `encoding_selector/`, `line_ending_selector/`, `recent_projects/`, `go_to_line/`, `open_path_prompt/`, `which_key/` | rows, field, empty state, spinner | groups 2, 3, 5, #213 |
 | Usages | `show_usages/`, `lsp_locations/`, `search_everywhere/` | rows, toggles, checkbox | groups 1 to 3 |
 | Problems and language services | `diagnostics/`, `language_tools/` | spinner, banner, empty state, dropdown | groups 1, 4, 5 |
-| Terminal | `terminal_view/` | field, spinner, scrollbar | groups 2, 3, 5, #214 |
+| Terminal | `terminal_view/` | field, spinner, scrollbar | groups 2, 3, 5 |
 | Start page and notifications | `workspace/src/welcome.rs`, `security_modal.rs`, `invalid_item_view.rs`, `background_tasks.rs`, `notifications.rs`, `toast_layer.rs`, `notifications/`, `ui_prompt/` | rows, dialog, balloon, progress | groups 1, 3, 4, 5 |
 | Windows of the app itself | `zed/src/zed/move_to_applications.rs`, `open_url_modal.rs`, `migrate.rs` | dialog, field, banner, spinner | groups 1, 2, 4, 5 |
 
@@ -52,7 +58,7 @@ Then the areas. The plan for splitting big files into crates moves many of these
 | Git graph | `git_ui/src/git_graph.rs`, `git_ui.rs` | rows, field, spinner, split button | the split of these files |
 | Comparisons | `git_ui/src/*_diff.rs`, `diff_multibuffer.rs`, `multi_diff_view.rs`, `text_diff_view.rs`, `solo_diff_view.rs`, `commit_view.rs`, `commit_tooltip.rs`, `blame_ui.rs`, `branch_operations/compare_view.rs` | one bar for a change instead of two, rows, spinner | groups 1, 3, 5 |
 | Settings | `settings_ui/` without `page_data.rs` | delete its own field, combo box and number field; rows, links | groups 1 to 3, #216 |
-| Search | `search/` | fields, toggles, empty state, spinner | groups 1, 2, 5 |
+| Search | `search/` | fields, toggles, empty state, spinner | groups 1, 2, 5, the split of `project_search.rs` |
 | Title row | `title_bar/`, `platform_title_bar/` | buttons, menus | groups 1, 4 |
 | Panes and sides | `workspace/src/pane.rs`, `pane_group.rs`, `dock.rs`, `toolbar.rs`, `tool_window_bar.rs`, `tool_window_header.rs`, `tab_context_menu.rs` | `SidebarButton`, search field, resize handle, empty state | groups 1 to 3, the split of `pane.rs` |
 | Project | `project_panel/` | rows, rename field, resize handle | group 3, #215, the split of `project_panel.rs` |
@@ -67,11 +73,21 @@ Then the areas. The plan for splitting big files into crates moves many of these
 | Agents: message field | `agents_window/src/thread_view/composer.rs`, `activity_bar.rs`, `attachments.rs`, `find.rs`, `model_picker.rs` | `RoundButton`, fields, rows | #207 |
 | Agents: questions and panels | `agents_window/src/thread_view/elicitation_card.rs`, `permission_prompts.rs`, `kiro_panel.rs`, `omp_panel.rs`, `model_hub.rs`, `suggestions.rs` | radio, tabs, rows, spinner, buttons | groups 1 to 5 |
 | Agents: conversation | `agents_window/src/thread_view/timeline.rs`, `steps.rs`, `tool_card.rs`, `tool_body.rs`, `child_session_view.rs` | links, disclosure, spinner | #204, #207 |
-| Reading | `markdown/`, `markdown_preview/`, `media_viewer/` | copy button, empty and error state | #204 |
+| Reading | `markdown/`, `markdown_preview/`, `media_viewer/` | copy button, empty and error state | #204, the split of `markdown.rs` |
 
 ### Last
 
 One pull request deletes what nobody uses any more: the elements under "Going away" in `elements.md`, their pictures, `workspace/src/theme_preview.rs`, and the constants in `agents_window/src/design.rs` that `ui` has too.
+
+## The same pictures on macOS
+
+`crates/ui/tests/design_pictures.rs` compares the elements on Ubuntu, where the pictures in `elements/` are drawn. On macOS it is `ignore`d until its tolerance has been measured: macOS smooths letters in its own way, and no setting of the renderer changes that.
+
+To measure it, run the test once on a Mac with `-- --ignored`. For each element that differs it prints how many pixels do, and marks them in `target/design-pictures/elements/*.diff.png`.
+
+1. Every marked pixel has to be at the edge of a letter or an icon. If a surface, a line or a position differs, that is a bug to fix, not a tolerance.
+2. The largest share of different pixels, rounded up to the next half percent, becomes the limit for macOS in `utils/design_pictures.rs`.
+3. Take the `ignore` away. The test is in `[profile.macos]` of `.config/nextest.toml` already.
 
 ## Rules for the linter
 

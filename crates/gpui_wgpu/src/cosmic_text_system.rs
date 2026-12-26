@@ -329,8 +329,29 @@ impl CosmicTextSystemState {
     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.font_ids_by_family_cache.clear();
         let db = self.font_system.db_mut();
+        let mut added = Vec::new();
         for bytes in fonts {
-            db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
+            added.extend(db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes))));
+        }
+        // The app's own font wins over an installed one of the same name, as on macOS. Otherwise
+        // the text would look different on every machine.
+        let is_family = |name: &str, id: &cosmic_text::fontdb::ID| {
+            db.face(*id)
+                .is_some_and(|face| face.families.iter().any(|(family, _)| family == name))
+        };
+        let replaced = db
+            .faces()
+            .filter(|face| {
+                !matches!(face.source, cosmic_text::fontdb::Source::Binary(_))
+                    && face
+                        .families
+                        .iter()
+                        .any(|(name, _)| added.iter().any(|id| is_family(name, id)))
+            })
+            .map(|face| face.id)
+            .collect_vec();
+        for id in replaced {
+            db.remove_face(id);
         }
         Ok(())
     }
@@ -1199,6 +1220,7 @@ fn check_is_known_emoji_font(postscript_name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     #[cfg(feature = "test-support")]
     use std::{cell::RefCell, rc::Rc};
 
@@ -1219,6 +1241,36 @@ mod tests {
             Cow::Borrowed(include_bytes!("../../../assets/fonts/lilex/Lilex-Bold.ttf")),
         ])?;
         assert_eq!(text_system.all_font_names(), ["IBM Plex Sans", "Lilex"]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_fonts_of_the_app_replace_installed_ones_of_the_same_name() -> Result<()> {
+        let text_system = CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
+        let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+        {
+            let mut state = text_system.0.write();
+            let installed = state.font_system.db_mut();
+            installed.load_font_file(fonts.join("lilex/Lilex-Regular.ttf"))?;
+            installed.load_font_file(fonts.join("inter/Inter-Regular.ttf"))?;
+        }
+
+        text_system.add_fonts(vec![Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/lilex/Lilex-Regular.ttf"
+        ))])?;
+
+        let state = text_system.0.read();
+        let mut faces = state
+            .font_system
+            .db()
+            .faces()
+            .map(|face| {
+                let from_app = matches!(face.source, cosmic_text::fontdb::Source::Binary(_));
+                (face.families[0].0.clone(), from_app)
+            })
+            .collect_vec();
+        faces.sort();
+        assert_eq!(faces, [("Inter".into(), false), ("Lilex".into(), true)]);
         Ok(())
     }
 

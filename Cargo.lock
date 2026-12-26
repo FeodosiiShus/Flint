@@ -12694,6 +12694,7 @@ dependencies = [
  "strum",
  "theme",
  "theme_settings",
+ "ui",
  "ui_macros",
  "web-time",
  "webp",

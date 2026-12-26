@@ -1,6 +1,6 @@
 # Shared elements
 
-Every button, field, menu, row and surface of the app comes from here. The design continues the pictures the user approved on 26 December 2026 (`crates/agents_window/design`, `crates/workspace/design`). If something here contradicts one of those pictures, the picture is right.
+Every button, field, menu, row and surface of the app comes from here. The design continues the pictures the user approved on 26 December 2026 (`crates/agents_window/design`, `crates/workspace/design`). If something here contradicts one of those pictures, the picture is right. For the two windows their own rules come first: `crates/agents_window/AGENTS.md` and `crates/workspace/AGENTS.md`.
 
 ## Find the design
 
@@ -23,7 +23,7 @@ Not allowed in a screen, that is in any crate outside `ui` and `ui_input`:
 - a spinner, an empty state, a badge or a field built from a `div`;
 - a copy of an element that is almost right.
 
-What only one screen has, such as the graph of the Git log or the text of the editor, stays in that screen. Its colours come from the theme and its sizes from `src/styles/`.
+What only one screen has, such as the graph of the Git log or the text of the editor, stays in that screen. Its colours come from the theme and its sizes from `src/styles/`. The Agents window has a file for sizes that only it uses, `crates/agents_window/src/design.rs`.
 
 ## Rules of the look
 
@@ -32,7 +32,7 @@ What only one screen has, such as the graph of the Git log or the text of the ed
 - **Fills.** Under the mouse 6 %, open or selected 9 %, pressed 14 %, white in dark themes and black in light ones (`window_fills`). A selected row is a light fill, not a blue one. Blue (`text_accent`) is for the one main action, for a switch that is on, for links and for the focus.
 - **Outlines.** Only floating surfaces, checkboxes, and cards that hold a field have one.
 - **Text** is 13 px. Counts, folders, captions and hints are 12 px. Nothing is smaller. Headings are 14, 16, 18 or 22 px. Only what people read and write in the Agents window is 15 px.
-- **Radii** are 4, 6, 8, 12 and 16 px (`GLASS_RADIUS_*`): a checkbox 4, a row 6, a button, field or tab 8, a menu 12, a dialog 16. Only Search Everywhere has 14.
+- **Radii** are 4, 6, 8, 12 and 16 px (`GLASS_RADIUS_*`): a checkbox 4, a row 6, a button, field or tab 8, a menu 12, a dialog 16. The approved windows have three more: islands 10 (`IslandMetrics`), Search Everywhere 14 and the user's message in the Agents window 14 (`BUBBLE_RADIUS`). Don't use these for anything else.
 - **Focus** by keyboard is a 2 px ring in `border_focused`. A click shows none.
 - **Disabled** is the same shape with `text_disabled`. It never reacts to the mouse.
 - **Errors** are said in words. Red alone is not enough.
@@ -40,7 +40,7 @@ What only one screen has, such as the graph of the Git log or the text of the ed
 
 ## Speed
 
-- Hover changes a colour, never a size, a border width or a neighbour. What shows on hover has its room from the start or lies over the element.
+- Hover changes a colour, never a size, a border width or a neighbour. What shows on hover has its room from the start, with a gap to the text before it, which is cut off with an ellipsis if it is too long. It never covers text.
 - Don't measure text, allocate or read settings per frame beyond what the element did before, and add no layer or blur. Floating surfaces are the only ones that blur.
 - `Memory and performance` must stay within 3 % of `main`.
 
