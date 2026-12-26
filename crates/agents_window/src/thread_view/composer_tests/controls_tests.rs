@@ -6053,6 +6053,9 @@ async fn the_sources_of_a_web_search_open_in_the_browser(cx: &mut TestAppContext
         .map(|(name, _)| name)
         .expect("the source is listed");
     click_at(cx, &source);
+    draw(cx);
+    assert_eq!(cx.opened_url(), None);
+    click_at(cx, "MENU_ITEM-Open in Browser");
     assert_eq!(cx.opened_url().as_deref(), Some("https://gpui.rs"));
 }
 
