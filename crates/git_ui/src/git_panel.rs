@@ -4921,6 +4921,8 @@ mod tests {
         cx.executor().run_until_parked();
 
         let panel = workspace.update_in(cx, GitPanel::new);
+        // Amend is unavailable while the repository's commit message loads.
+        cx.run_until_parked();
         panel.read_with(cx, |panel, cx| {
             assert!(panel.active_repository.is_some());
             assert!(panel.head_commit(cx).is_some());
