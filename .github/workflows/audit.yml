@@ -1,0 +1,34 @@
+name: Security advisories
+
+# Pull requests are checked when they change the locked versions. This finds the advisories that were
+# published since for the versions that main already uses.
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Security advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        with:
+          tool: cargo-audit
+
+      - name: Check Cargo.lock against the RustSec advisory database
+        run: cargo audit

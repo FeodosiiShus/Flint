@@ -34,6 +34,7 @@ jobs:
     outputs:
       format: ${{ steps.plan.outputs.format }}
       check-app: ${{ steps.plan.outputs.check-app }}
+      audit: ${{ steps.plan.outputs.audit }}
       clippy: ${{ steps.plan.outputs.clippy }}
       dylint: ${{ steps.plan.outputs.dylint }}
       performance: ${{ steps.plan.outputs.performance }}
@@ -142,7 +143,7 @@ jobs:
       clippy: ${{ needs.plan.outputs.clippy == 'true' }}
       dylint: ${{ needs.plan.outputs.dylint == 'true' }}
       performance: ${{ needs.plan.outputs.performance == 'true' }}
-      audit: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+      audit: ${{ needs.plan.outputs.audit == 'true' }}
       measured-code: ${{ needs.plan.outputs.measured-code }}
       measured-base-code: ${{ needs.plan.outputs.measured-base-code }}
       shards: ${{ needs.plan.outputs.shards }}

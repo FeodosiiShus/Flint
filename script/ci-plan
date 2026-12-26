@@ -61,8 +61,10 @@ PERFORMANCE_PACKAGE = "performance_checks"
 PERFORMANCE_SCRIPT = "script/ci-performance"
 APP_PACKAGES = ("zed", "cli")
 TEST_SUPPORT_PACKAGES = ("fs", "project", "worktree")
-JOBS = ("format", "check-app", "clippy", "dylint", "performance")
-DRAFT_JOBS = ("format",)
+JOBS = ("format", "audit", "check-app", "clippy", "dylint", "performance")
+DRAFT_JOBS = ("format", "audit")
+# The jobs of run-checks.yml in which another job is only some steps.
+SHARED_JOBS = {"audit": "format", "check-app": "clippy"}
 
 TEST_TARGET_DIRECTORIES = ("tests/", "benches/", "examples/")
 TEST_ATTRIBUTE = "#[cfg(test)]"
@@ -85,8 +87,8 @@ SOURCE_BYTES_PER_COMPILE_SECOND = 116_000
 TESTS_AT_ONCE = 4
 MINIMUM_SHARD_BUDGET_SECONDS = 400
 # How many full runs of checks.yml work at once, and into how many shards each splits its tests when
-# it is alone and when it is not. Next to the tests a full run has six jobs, so two runs that are
-# not alone use 2 * (6 + 3) = 18 runners. The rest of the runners is for drafts.
+# it is alone and when it is not. Next to the tests a full run has four jobs, so two runs that are
+# not alone use 2 * (4 + 3) = 14 runners. The rest of the runners is for drafts.
 FULL_RUN_SLOTS, MAXIMUM_SHARDS, MAXIMUM_SHARDS_WHEN_BUSY = 2, 5, 3
 SLOT_ARTIFACT = "full-checks-{}"
 UNFINISHED_STATUSES = ("in_progress", "queued", "pending", "waiting", "requested")
@@ -291,6 +293,10 @@ class Snapshot:
         match job:
             case "format":
                 inputs: object = [self.global_digest, self.rust_files, self.lint_files]
+            case "audit":
+                # `cargo audit` reads its settings from the second file.
+                files = (LOCKFILE, ".cargo/audit.toml")
+                inputs = [self.source_digests.get(path) for path in files]
             case "check-app":
                 names = [name for name in APP_PACKAGES if name in self.packages]
                 inputs = [self.inputs(name, with_tests=False) for name in names]
@@ -686,10 +692,7 @@ def always_run_keys(snapshot: Snapshot) -> dict[str, str]:
         for path, content_digest in snapshot.source_digests.items()
         if path.startswith(("script/", ".github/"))
     }
-    return {
-        "script tests": digest(["scripts", scripts]),
-        "audit": digest(["audit", snapshot.source_digests[LOCKFILE]]),
-    }
+    return {"script tests": digest(["scripts", scripts])}
 
 
 def checks_to_repeat(tested: Snapshot, merge: Snapshot, base: Snapshot) -> list[str]:
@@ -848,7 +851,7 @@ def passed_keys(plan_content: dict, reports: Path, job_results: dict[str, dict])
     keys |= {
         key
         for job, key in plan_content["jobs"].items()
-        if job_results.get(job, {}).get("result") == "success"
+        if job_results.get(SHARED_JOBS.get(job, job), {}).get("result") == "success"
     }
     return keys
 
