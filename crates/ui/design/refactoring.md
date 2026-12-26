@@ -8,7 +8,7 @@ One area is one pull request and one session. No two areas share a file, so all 
 2. Write the tests first: every control of the area is reached with the mouse and the keyboard, does the same as before, and hovering moves nothing. Follow the `gpui-test` skill.
 3. Replace what is built by hand. Change no behaviour, no key and no text.
 4. Add a picture of the screen, dark and light, as a test like `draws_the_windows_of_the_design_pictures` in `crates/zed/src/zed/design_tests/design_picture.rs`, and compare it with the approved pictures. It runs on Ubuntu in CI and on macOS with the app (`[profile.macos]` in `.config/nextest.toml`). Use made-up data only.
-5. Check `Memory and performance`: at most 3 % slower than `main`.
+5. Check `Performance`: at most 3 % slower than `main`.
 6. Delete the section of the area from `inventory.md`.
 
 If an element lacks something, change `ui` in a pull request of its own first. Two areas must not extend the same element at the same time.
