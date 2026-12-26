@@ -240,7 +240,12 @@ fn pixels_tabs_cut_by_the_strip_edges_fade_into_the_strip() {
         let row = image.height() / 2;
         let scale = image.width() as f32 / TAB_STRIP_WIDTH;
         let column_at = |position: f32| (position * scale) as u32;
-        for (column, cut) in [(0, cut_at_start), (image.width() - 1, cut_at_end)] {
+        // The tabs end 8 px before the edges of the row.
+        let inset = column_at(f32::from(ui::SIDEBAR_INSET));
+        for (column, cut) in [
+            (inset, cut_at_start),
+            (image.width() - 1 - inset, cut_at_end),
+        ] {
             assert_pixel_near(
                 pixel_at(&image, column, row),
                 if cut { strip } else { tab },
@@ -259,7 +264,8 @@ fn pixels_tabs_cut_by_the_strip_edges_fade_into_the_strip() {
         if cut_at_end {
             let reds = (0..24)
                 .map(|step| {
-                    pixel_at(&image, column_at(TAB_STRIP_WIDTH - 24. + step as f32), row)[0]
+                    let end = TAB_STRIP_WIDTH - f32::from(ui::SIDEBAR_INSET);
+                    pixel_at(&image, column_at(end - 24. + step as f32), row)[0]
                 })
                 .collect::<Vec<_>>();
             assert!(
