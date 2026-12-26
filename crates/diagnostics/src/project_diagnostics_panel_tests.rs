@@ -308,7 +308,7 @@ async fn test_project_diagnostics_panel_default_size_is_the_height_at_the_bottom
     };
     assert_eq!(
         default_size(cx),
-        px(320.),
+        px(304.),
         "the bottom dock uses project_diagnostics_panel.default_height"
     );
     for position in [DockPosition::Left, DockPosition::Right] {
@@ -466,8 +466,8 @@ async fn test_project_diagnostics_panel_shows_its_tabs_in_the_tool_window_header
         .debug_bounds("tool_window_header_bottom")
         .expect("the open panel has a tool window header");
     let title = cx
-        .debug_bounds("tool_window_header_title_bottom")
-        .expect("the header names the panel");
+        .debug_bounds("tool_window_tab_bottom_0")
+        .expect("the tab of the side names the panel");
     let file_tab = cx
         .debug_bounds("problems-tab-file")
         .expect("the File tab is shown");

@@ -47,6 +47,11 @@ pub use ui_input::ErasedEditor;
 pub const DEFAULT_MODAL_WIDTH: Rems = Rems(34.0);
 pub const DEFAULT_MODAL_MAX_HEIGHT: Rems = Rems(24.0);
 const ITEMS_SHOWN_ABOVE_SELECTION: usize = 3;
+const SHELL_RADIUS: Pixels = gpui::px(14.);
+const SHELL_LIST_PADDING: Pixels = gpui::px(6.);
+const SHELL_ROW_HEIGHT: Pixels = gpui::px(30.);
+/// From the surface's border to the text of the field, the tabs and the footer.
+const SHELL_TEXT_INSET: Pixels = gpui::px(16.);
 
 enum ElementContainer {
     List(ListState),
@@ -157,6 +162,7 @@ pub struct Picker<D: PickerDelegate> {
     actions_menu_handle: PopoverMenuHandle<ContextMenu>,
     reopenable: bool,
     panel_preview_position: PanelPreviewPosition,
+    shell_style: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -652,6 +658,7 @@ impl<D: PickerDelegate> Picker<D> {
             actions_menu_handle: PopoverMenuHandle::default(),
             reopenable: true,
             panel_preview_position: PanelPreviewPosition::default(),
+            shell_style: false,
         };
         // give delegate the initial preview layout
         this.delegate
@@ -697,6 +704,13 @@ impl<D: PickerDelegate> Picker<D> {
         {
             self.size_bounds.min_results.width = rems;
         }
+        self
+    }
+
+    /// The look of the window shell: a surface with a radius of 14 px, rows that keep 6 px to
+    /// the list's edges and a footer that is one quiet line. The delegate draws rows of 30 px.
+    pub fn shell_style(mut self) -> Self {
+        self.shell_style = true;
         self
     }
 
@@ -1586,9 +1600,12 @@ impl<D: PickerDelegate> Picker<D> {
         } else {
             ListSizingBehavior::Infer
         };
-        let popup_vertical_padding = self
-            .draws_own_container()
-            .then_some(ui::POPUP_LIST_METRICS.vertical_padding);
+        let popup_vertical_padding = if self.shell_style {
+            Some(SHELL_LIST_PADDING)
+        } else {
+            self.draws_own_container()
+                .then_some(ui::POPUP_LIST_METRICS.vertical_padding)
+        };
 
         match &self.element_container {
             ElementContainer::UniformList(scroll_handle) => uniform_list(

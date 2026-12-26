@@ -2,15 +2,13 @@ use std::cmp::Ordering;
 
 use gpui::{AnyElement, Hsla, IntoElement, Rgba, Stateful, transparent_black};
 use smallvec::SmallVec;
-use theme::{Appearance, ThemeColors, UiDensity};
+use theme::{ThemeColors, UiDensity};
 
 use crate::prelude::*;
 
 const START_TAB_SLOT_SIZE: Pixels = px(12.);
 const END_TAB_SLOT_SIZE: Pixels = px(14.);
 const TAB_BORDER_WIDTH: Pixels = px(1.);
-const ISLAND_TAB_UNSELECTED_TEXT_WEIGHT: f32 = 0.7;
-const ISLAND_TAB_UNSELECTED_ICON_OPACITY: f32 = 0.75;
 const ISLAND_TAB_FIRST_TAB_OFFSET: Pixels = px(3.);
 const ISLAND_TAB_CLOSE_SLOT_SIZE: Pixels = px(16.);
 const ISLAND_TAB_MINIMUM_TAB_WIDTH: Pixels = px(50.);
@@ -39,13 +37,6 @@ pub struct IslandTabMetrics {
     pub minimum_tab_width: Pixels,
     pub label_font_size_offset: Pixels,
     pub file_color_inset: Pixels,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct IslandTabPadding {
-    pub start: Pixels,
-    pub gap: Pixels,
-    pub end: Pixels,
 }
 
 impl IslandTabMetrics {
@@ -90,21 +81,6 @@ impl IslandTabMetrics {
         (self.pill_radius * 2. - self.file_color_inset - ISLAND_TAB_FILE_COLOR_ARC_SHRINK)
             .max(Pixels::ZERO)
             * 0.5
-    }
-
-    pub fn padding(&self, close_side: TabCloseSide, has_close_slot: bool) -> IslandTabPadding {
-        match (close_side, has_close_slot) {
-            (TabCloseSide::Start, true) => IslandTabPadding {
-                start: self.leading_close_start_padding,
-                gap: self.leading_close_gap,
-                end: self.leading_close_end_padding,
-            },
-            _ => IslandTabPadding {
-                start: self.content_start_padding,
-                gap: self.slot_gap,
-                end: self.content_end_padding,
-            },
-        }
     }
 }
 
@@ -241,54 +217,6 @@ fn alpha_blending(foreground: Hsla, background: Hsla) -> Hsla {
     })
 }
 
-pub fn island_tab_label_color(
-    selected: bool,
-    pane_focused: bool,
-    hovered: bool,
-    colors: &ThemeColors,
-    appearance: Appearance,
-) -> Hsla {
-    if selected && !pane_focused {
-        return match appearance {
-            Appearance::Dark => gpui::white(),
-            Appearance::Light => gpui::black(),
-        };
-    }
-    if selected || hovered {
-        colors.text
-    } else {
-        blend_toward_background(
-            colors.text,
-            colors.editor_background,
-            ISLAND_TAB_UNSELECTED_TEXT_WEIGHT,
-        )
-    }
-}
-
-pub fn island_tab_icon_opacity(selected: bool, hovered: bool) -> f32 {
-    if selected || hovered {
-        1.
-    } else {
-        ISLAND_TAB_UNSELECTED_ICON_OPACITY
-    }
-}
-
-fn blend_toward_background(foreground: Hsla, background: Hsla, foreground_weight: f32) -> Hsla {
-    let foreground = Rgba::from(foreground);
-    let background = Rgba::from(background);
-    let blend_channel = |foreground: f32, background: f32| {
-        (foreground * foreground * foreground_weight
-            + background * background * (1. - foreground_weight))
-            .sqrt()
-    };
-    Hsla::from(Rgba {
-        r: blend_channel(foreground.r, background.r),
-        g: blend_channel(foreground.g, background.g),
-        b: blend_channel(foreground.b, background.b),
-        a: foreground.a,
-    })
-}
-
 fn current_ui_density(cx: &App) -> UiDensity {
     theme::theme_settings(cx).ui_density(cx)
 }
@@ -308,21 +236,11 @@ pub enum TabPosition {
     Last,
 }
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub enum TabCloseSide {
-    Start,
-    End,
-}
-
 #[derive(IntoElement, RegisterComponent)]
 pub struct Tab {
     div: Stateful<Div>,
     selected: bool,
-    focused: bool,
-    islands: bool,
-    file_color: Option<Hsla>,
     position: TabPosition,
-    close_side: TabCloseSide,
     start_slot: Option<AnyElement>,
     end_slot: Option<AnyElement>,
     children: SmallVec<[AnyElement; 2]>,
@@ -336,39 +254,15 @@ impl Tab {
                 .id(id.clone())
                 .debug_selector(|| format!("TAB-{}", id)),
             selected: false,
-            focused: false,
-            islands: false,
-            file_color: None,
             position: TabPosition::First,
-            close_side: TabCloseSide::End,
             start_slot: None,
             end_slot: None,
             children: SmallVec::new(),
         }
     }
 
-    pub fn focused(mut self, focused: bool) -> Self {
-        self.focused = focused;
-        self
-    }
-
-    pub fn file_color(mut self, file_color: Option<Hsla>) -> Self {
-        self.file_color = file_color;
-        self
-    }
-
-    pub fn islands(mut self, islands: bool) -> Self {
-        self.islands = islands;
-        self
-    }
-
     pub fn position(mut self, position: TabPosition) -> Self {
         self.position = position;
-        self
-    }
-
-    pub fn close_side(mut self, close_side: TabCloseSide) -> Self {
-        self.close_side = close_side;
         self
     }
 
@@ -397,16 +291,6 @@ impl Tab {
         let height = height.unwrap_or(default_height);
         let button_height = crate::chrome_fit_height(region, ButtonSize::Default, cx);
         height.max(button_height + TAB_BORDER_WIDTH)
-    }
-
-    pub fn island_strip_height(cx: &App) -> Pixels {
-        let metrics = island_tab_metrics(cx);
-        let container_height = Self::container_height(cx);
-        if crate::chrome_height(crate::ChromeRegion::TabBar, cx).is_some() {
-            container_height
-        } else {
-            container_height + (metrics.strip_height - metrics.header_height)
-        }
     }
 }
 
@@ -451,86 +335,6 @@ impl RenderOnce for Tab {
 
         let slot_scale = crate::chrome_icon_scale(crate::ChromeRegion::TabBar, cx);
 
-        if self.islands {
-            let colors = cx.theme().colors();
-            let metrics = IslandTabMetrics::for_density(current_ui_density(cx));
-            let (pill, fills) = island_tab_colors(self.selected, self.focused, self.file_color, cx);
-            let transparent_border = colors.border_transparent;
-            let border = if self.selected {
-                pill.border
-            } else {
-                transparent_border
-            };
-            let file_color_offset = metrics.file_color_inset - TAB_BORDER_WIDTH;
-            let file_color_inner = fills.file_color_inner.map(|file_color| {
-                div()
-                    .debug_selector(|| "TAB_FILE_COLOR".into())
-                    .absolute()
-                    .top(file_color_offset)
-                    .left(file_color_offset)
-                    .right(file_color_offset)
-                    .bottom(file_color_offset)
-                    .rounded(metrics.file_color_inner_radius())
-                    .bg(file_color)
-            });
-            let strip_height = Tab::island_strip_height(cx);
-            let pill_height = metrics.pill_height.min(strip_height);
-            let first_tab_offset = if self.position == TabPosition::First {
-                metrics.first_tab_offset
-            } else {
-                px(0.)
-            };
-            let close_slot_size = match slot_scale {
-                Some(scale) => metrics.close_slot_size * scale,
-                None => metrics.close_slot_size,
-            };
-            let padding = metrics.padding(self.close_side, self.end_slot.is_some());
-            let close_slot = self.end_slot.map(|end_slot| {
-                h_flex()
-                    .size(close_slot_size)
-                    .flex_none()
-                    .justify_center()
-                    .child(end_slot)
-            });
-            let (leading_slot, trailing_slot) = match self.close_side {
-                TabCloseSide::End => (None, close_slot),
-                TabCloseSide::Start => (close_slot, None),
-            };
-
-            let content = h_flex()
-                .group("")
-                .relative()
-                .h(pill_height)
-                .min_w(metrics.minimum_pill_width())
-                .pl(padding.start - TAB_BORDER_WIDTH)
-                .pr(padding.end - TAB_BORDER_WIDTH)
-                .gap(padding.gap)
-                .text_color(text_color)
-                .rounded(metrics.pill_radius)
-                .border_1()
-                .border_color(border)
-                .children(file_color_inner)
-                .children(self.start_slot)
-                .children(leading_slot)
-                .children(self.children)
-                .children(trailing_slot)
-                .when_some(fills.pill, |this, pill_background| this.bg(pill_background))
-                .when_some(fills.hover, |this, hover_background| {
-                    this.hover(move |style| style.bg(hover_background))
-                });
-
-            return self
-                .div
-                .h(strip_height)
-                .flex()
-                .flex_none()
-                .items_center()
-                .pl(first_tab_offset + metrics.pill_inset)
-                .pr(metrics.pill_inset - TAB_BORDER_WIDTH)
-                .cursor_pointer()
-                .child(content);
-        }
-
         let (start_slot_size, end_slot_size) = match slot_scale {
             Some(scale) => (START_TAB_SLOT_SIZE * scale, END_TAB_SLOT_SIZE * scale),
             None => (START_TAB_SLOT_SIZE, END_TAB_SLOT_SIZE),
@@ -547,10 +351,7 @@ impl RenderOnce for Tab {
                 .justify_center()
                 .children(self.end_slot);
 
-            match self.close_side {
-                TabCloseSide::End => (start_slot, end_slot),
-                TabCloseSide::Start => (end_slot, start_slot),
-            }
+            (start_slot, end_slot)
         };
 
         let content = h_flex()
@@ -656,38 +457,9 @@ impl Component for Tab {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Context, Render, TestAppContext, rgb};
+    use gpui::rgb;
 
-    const LABEL_WIDTH: f32 = 48.;
     const EIGHT_BIT_TOLERANCE: u8 = 1;
-
-    struct IslandTabRow;
-
-    impl Render for IslandTabRow {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            h_flex()
-                .child(
-                    Tab::new("visible_close")
-                        .islands(true)
-                        .position(TabPosition::Middle(Ordering::Equal))
-                        .child(div().w(px(LABEL_WIDTH)))
-                        .end_slot(div().size_full().bg(gpui::red())),
-                )
-                .child(
-                    Tab::new("hidden_close")
-                        .islands(true)
-                        .position(TabPosition::Middle(Ordering::Equal))
-                        .child(div().w(px(LABEL_WIDTH)))
-                        .end_slot(div().size_full().invisible()),
-                )
-                .child(
-                    Tab::new("without_close")
-                        .islands(true)
-                        .position(TabPosition::Middle(Ordering::Equal))
-                        .child(div().w(px(LABEL_WIDTH))),
-                )
-        }
-    }
 
     fn eight_bit(color: Hsla) -> [u8; 3] {
         let rgba = Rgba::from(color);
@@ -746,42 +518,6 @@ mod tests {
     }
 
     #[test]
-    fn island_tab_content_paddings_follow_the_intellij_tab_insets() {
-        let default = IslandTabMetrics::for_density(UiDensity::Default);
-        let compact = IslandTabMetrics::for_density(UiDensity::Compact);
-        let padding = |start: f32, gap: f32, end: f32| IslandTabPadding {
-            start: px(start),
-            gap: px(gap),
-            end: px(end),
-        };
-        assert_eq!(default.close_slot_size, px(16.));
-        assert_eq!(compact.close_slot_size, px(16.));
-        assert_eq!(
-            default.padding(TabCloseSide::End, true),
-            padding(8., 2., 4.)
-        );
-        assert_eq!(
-            compact.padding(TabCloseSide::End, true),
-            padding(4., 0., 2.)
-        );
-        assert_eq!(
-            default.padding(TabCloseSide::Start, true),
-            padding(4., 6., 4.)
-        );
-        assert_eq!(
-            compact.padding(TabCloseSide::Start, true),
-            padding(4., 0., 2.)
-        );
-        for metrics in [default, compact] {
-            assert_eq!(
-                metrics.padding(TabCloseSide::Start, false),
-                metrics.padding(TabCloseSide::End, false),
-                "without a close slot both sides share the right-hand insets"
-            );
-        }
-    }
-
-    #[test]
     fn island_tab_minimum_width_is_fifty_counting_the_pill_insets() {
         for density in [UiDensity::Default, UiDensity::Compact] {
             let metrics = IslandTabMetrics::for_density(density);
@@ -832,150 +568,6 @@ mod tests {
             Some(colors.ghost_element_hover)
         );
         assert_eq!(island_tab_hover_background(true, true, &colors), None);
-    }
-
-    #[test]
-    fn island_tab_unselected_label_is_the_text_blended_toward_the_strip_background() {
-        let mut colors = ThemeColors::dark();
-        colors.text = Hsla::from(rgb(0xD1D3D9));
-        colors.editor_background = Hsla::from(rgb(0x191A1C));
-        let blended = eight_bit(island_tab_label_color(
-            false,
-            true,
-            false,
-            &colors,
-            Appearance::Dark,
-        ));
-        let expected = [0xAF, 0xB1, 0xB6];
-        for (actual, expected) in blended.into_iter().zip(expected) {
-            assert!(
-                actual.abs_diff(expected) <= EIGHT_BIT_TOLERANCE,
-                "blend {blended:?} should match {expected:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn island_tab_selected_and_hovered_labels_use_the_full_text_color_in_a_focused_pane() {
-        let colors = ThemeColors::dark();
-        let label = |selected, hovered| {
-            island_tab_label_color(selected, true, hovered, &colors, Appearance::Dark)
-        };
-        assert_eq!(label(true, false), colors.text);
-        assert_eq!(label(false, true), colors.text);
-        assert_ne!(label(false, false), colors.text);
-    }
-
-    #[test]
-    fn island_tab_selected_label_of_an_unfocused_pane_is_pure_white_or_black() {
-        let colors = ThemeColors::dark();
-        for hovered in [false, true] {
-            assert_eq!(
-                island_tab_label_color(true, false, hovered, &colors, Appearance::Dark),
-                gpui::white()
-            );
-            assert_eq!(
-                island_tab_label_color(true, false, hovered, &colors, Appearance::Light),
-                gpui::black()
-            );
-        }
-        assert_eq!(
-            island_tab_label_color(false, false, true, &colors, Appearance::Dark),
-            colors.text
-        );
-        assert_ne!(
-            island_tab_label_color(false, false, false, &colors, Appearance::Dark),
-            colors.text
-        );
-    }
-
-    #[test]
-    fn island_tab_unselected_icon_is_dimmed_until_selected_or_hovered() {
-        assert_eq!(island_tab_icon_opacity(false, false), 0.75);
-        assert_eq!(island_tab_icon_opacity(true, false), 1.);
-        assert_eq!(island_tab_icon_opacity(false, true), 1.);
-    }
-
-    #[gpui::test]
-    fn island_tab_reserves_the_close_slot_whether_or_not_its_content_is_visible(
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(|cx| {
-            let settings_store = settings::SettingsStore::test(cx);
-            cx.set_global(settings_store);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-        });
-        let (_, cx) = cx.add_window_view(|_, _| IslandTabRow);
-        let visible = cx
-            .debug_bounds("TAB-visible_close")
-            .expect("tab is painted");
-        let hidden = cx.debug_bounds("TAB-hidden_close").expect("tab is painted");
-        let without = cx
-            .debug_bounds("TAB-without_close")
-            .expect("tab is painted");
-        let metrics = IslandTabMetrics::for_density(UiDensity::Default);
-        assert_eq!(visible.size.width, hidden.size.width);
-        assert_eq!(
-            visible.size.width - without.size.width,
-            metrics.close_slot_size + metrics.slot_gap
-        );
-        assert_eq!(
-            visible.size.width,
-            metrics.pill_inset * 2. - TAB_BORDER_WIDTH
-                + metrics.content_start_padding
-                + px(LABEL_WIDTH)
-                + metrics.slot_gap
-                + metrics.close_slot_size
-                + metrics.content_end_padding
-        );
-        assert_eq!(visible.size.height, metrics.strip_height);
-    }
-
-    #[gpui::test]
-    fn island_tab_draws_no_divider_element(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let settings_store = settings::SettingsStore::test(cx);
-            cx.set_global(settings_store);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-        });
-        let (_, cx) = cx.add_window_view(|_, _| IslandTabRow);
-        assert!(cx.debug_bounds("TAB-visible_close").is_some());
-        for (name, selector) in [
-            ("visible_close", "TAB_DIVIDER-visible_close"),
-            ("hidden_close", "TAB_DIVIDER-hidden_close"),
-            ("without_close", "TAB_DIVIDER-without_close"),
-        ] {
-            assert!(
-                cx.debug_bounds(selector).is_none(),
-                "tab {name} must not paint a divider"
-            );
-        }
-    }
-
-    struct IslandFileColorTab {
-        selected: bool,
-    }
-
-    impl Render for IslandFileColorTab {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            h_flex().child(
-                Tab::new("file_color")
-                    .islands(true)
-                    .focused(true)
-                    .toggle_state(self.selected)
-                    .file_color(Some(gpui::green()))
-                    .position(TabPosition::Middle(Ordering::Equal))
-                    .child(div().w(px(LABEL_WIDTH))),
-            )
-        }
-    }
-
-    fn init_island_tab_test(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let settings_store = settings::SettingsStore::test(cx);
-            cx.set_global(settings_store);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-        });
     }
 
     #[test]
@@ -1077,111 +669,5 @@ mod tests {
         let opaque = alpha_blending(white, black.alpha(0.5));
         assert_eq!(opaque.a, 1.);
         assert_eq!(eight_bit(opaque), [0xFF, 0xFF, 0xFF]);
-    }
-
-    #[gpui::test]
-    fn island_tab_selected_file_color_is_inset_inside_the_pill(cx: &mut TestAppContext) {
-        init_island_tab_test(cx);
-        let (_, cx) = cx.add_window_view(|_, _| IslandFileColorTab { selected: true });
-        let tab = cx.debug_bounds("TAB-file_color").expect("tab is painted");
-        let inner = cx
-            .debug_bounds("TAB_FILE_COLOR")
-            .expect("the selected file-colored tab paints an inner fill");
-        let metrics = IslandTabMetrics::for_density(UiDensity::Default);
-        let pill_width = tab.size.width - (metrics.pill_inset * 2. - TAB_BORDER_WIDTH);
-        assert_eq!(
-            inner.origin.x - tab.origin.x,
-            metrics.pill_inset + metrics.file_color_inset
-        );
-        assert_eq!(inner.size.width, pill_width - metrics.file_color_inset * 2.);
-        assert_eq!(
-            inner.size.height,
-            metrics.pill_height - metrics.file_color_inset * 2.
-        );
-    }
-
-    #[gpui::test]
-    fn island_tab_unselected_file_color_paints_no_inner_fill(cx: &mut TestAppContext) {
-        init_island_tab_test(cx);
-        let (_, cx) = cx.add_window_view(|_, _| IslandFileColorTab { selected: false });
-        assert!(cx.debug_bounds("TAB-file_color").is_some());
-        assert!(cx.debug_bounds("TAB_FILE_COLOR").is_none());
-    }
-
-    struct IslandTabSides {
-        label_width: f32,
-    }
-
-    impl Render for IslandTabSides {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            h_flex()
-                .child(
-                    Tab::new("close_end")
-                        .islands(true)
-                        .position(TabPosition::Middle(Ordering::Equal))
-                        .close_side(TabCloseSide::End)
-                        .child(div().w(px(self.label_width)))
-                        .end_slot(div().size_full().debug_selector(|| "CLOSE-end".into())),
-                )
-                .child(
-                    Tab::new("close_start")
-                        .islands(true)
-                        .position(TabPosition::Middle(Ordering::Equal))
-                        .close_side(TabCloseSide::Start)
-                        .child(div().w(px(self.label_width)))
-                        .end_slot(div().size_full().debug_selector(|| "CLOSE-start".into())),
-                )
-        }
-    }
-
-    #[gpui::test]
-    fn island_tab_close_slot_sits_at_the_intellij_inset_on_either_side(cx: &mut TestAppContext) {
-        init_island_tab_test(cx);
-        let (_, cx) = cx.add_window_view(|_, _| IslandTabSides {
-            label_width: LABEL_WIDTH,
-        });
-        let metrics = IslandTabMetrics::for_density(UiDensity::Default);
-        let trailing_tab = cx.debug_bounds("TAB-close_end").expect("tab is painted");
-        let trailing_close = cx.debug_bounds("CLOSE-end").expect("close slot is painted");
-        let trailing_padding = metrics.padding(TabCloseSide::End, true);
-        assert_eq!(trailing_close.size.width, metrics.close_slot_size);
-        assert_eq!(
-            trailing_tab.right() - trailing_close.right(),
-            trailing_padding.end + metrics.pill_inset - TAB_BORDER_WIDTH
-        );
-        let leading_tab = cx.debug_bounds("TAB-close_start").expect("tab is painted");
-        let leading_close = cx
-            .debug_bounds("CLOSE-start")
-            .expect("close slot is painted");
-        let leading_padding = metrics.padding(TabCloseSide::Start, true);
-        assert_eq!(
-            leading_close.left() - leading_tab.left(),
-            metrics.pill_inset + leading_padding.start
-        );
-        assert_eq!(
-            leading_tab.size.width,
-            metrics.pill_inset * 2. - TAB_BORDER_WIDTH
-                + leading_padding.start
-                + metrics.close_slot_size
-                + leading_padding.gap
-                + px(LABEL_WIDTH)
-                + leading_padding.end
-        );
-    }
-
-    #[gpui::test]
-    fn island_tab_without_content_is_as_wide_as_the_intellij_minimum_tab(cx: &mut TestAppContext) {
-        init_island_tab_test(cx);
-        let (_, cx) = cx.add_window_view(|_, _| IslandTabSides { label_width: 1. });
-        let metrics = IslandTabMetrics::for_density(UiDensity::Default);
-        for selector in ["TAB-close_end", "TAB-close_start"] {
-            let tab = cx.debug_bounds(selector).expect("tab is painted");
-            assert_eq!(
-                tab.size.width,
-                metrics.minimum_tab_width - TAB_BORDER_WIDTH,
-                "{selector} keeps the 50 px label minimum less the 1 px tab overlap"
-            );
-            assert_eq!(tab.size.height, metrics.strip_height);
-        }
     }
 }

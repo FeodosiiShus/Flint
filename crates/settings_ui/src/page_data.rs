@@ -4583,42 +4583,12 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
-    fn tool_window_bars_section() -> [SettingsPageItem; 2] {
-        [
-            SettingsPageItem::SectionHeader("Tool Window Bars"),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Show Tool Window Names",
-                description: "Show the panel name under each tool window bar icon.",
-                field: Box::new(SettingField {
-                    json_path: Some("tool_window_bars.show_names"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .tool_window_bars
-                            .as_ref()?
-                            .show_names
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .tool_window_bars
-                            .get_or_insert_default()
-                            .show_names = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-        ]
-    }
-
     fn tool_window_headers_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Tool Window Headers"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Always Show Header Actions",
-                description: "Always show the tool window header actions. Otherwise they appear only while the tool window is hovered or focused.",
+                description: "Always show a tool window's actions beside the tabs of its sidebar. Otherwise they appear only while the mouse is over the sidebar.",
                 field: Box::new(SettingField {
                     json_path: Some("tool_window_headers.always_show_actions"),
                     pick: |settings_content| {
@@ -4836,7 +4806,6 @@ fn window_and_layout_page() -> SettingsPage {
             tab_settings_section(),
             preview_tabs_section(),
             layout_section(),
-            tool_window_bars_section(),
             tool_window_headers_section(),
             window_section(),
             pane_modifiers_section(),

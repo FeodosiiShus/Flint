@@ -394,6 +394,7 @@ struct EntryDetails {
     diagnostic_count: Option<DiagnosticCount>,
     git_status: GitSummary,
     is_private: bool,
+    is_root_header: bool,
     worktree_id: WorktreeId,
     canonical_path: Option<Arc<Path>>,
 }
@@ -737,23 +738,41 @@ struct DraggedProjectEntryView {
 }
 
 const TREE_ICON_SIZE: Pixels = px(16.);
-const TREE_MIN_RENDERER_OFFSET: Pixels = px(18.);
-const TREE_RENDERER_INSET: Pixels = px(3.);
-const TREE_ICON_TEXT_GAP: Pixels = px(2.);
-const TREE_SELECTION_INSET: Pixels = px(12.);
-const TREE_SELECTION_RADIUS: Pixels = px(4.);
+const TREE_CHEVRON_ICON_GAP: Pixels = px(6.);
+const TREE_ICON_TEXT_GAP: Pixels = px(5.);
+/// From the edge of the panel to the chevron of a top level row.
+const TREE_INSET_LEFT: Pixels = px(15.);
+const TREE_HEADER_INSET_LEFT: Pixels = px(16.);
 const TREE_END_SLOT_PADDING: Pixels = px(4.);
 const TREE_STANDARD_SPACING_REDUCTION: Pixels = px(2.);
-const PROJECT_PANEL_CONTENT_INSET: Pixels = px(6.);
-const PROJECT_PANEL_CONTENT_INSET_COMPACT: Pixels = px(4.);
-const PROJECT_PANEL_CONTENT_TOP_INSET: Pixels = px(6.);
-const PROJECT_PANEL_CONTENT_TOP_INSET_COMPACT: Pixels = px(4.);
+const PROJECT_PANEL_CONTENT_TOP_INSET: Pixels = px(2.);
+const PROJECT_PANEL_CONTENT_TOP_INSET_COMPACT: Pixels = px(2.);
 const PROJECT_PANEL_CONTENT_BOTTOM_INSET: Pixels = px(4.);
 const PROJECT_PANEL_CONTENT_BOTTOM_INSET_COMPACT: Pixels = px(2.);
 
+/// What colours a directory's name. An open one leaves it to the rows below it, and a closed
+/// one only says whether something inside is new or changed.
+fn directory_label_status(mut status: GitSummary, is_expanded: bool) -> GitSummary {
+    for tracked in [&mut status.index, &mut status.worktree] {
+        if is_expanded {
+            *tracked = Default::default();
+        } else {
+            tracked.modified += std::mem::take(&mut tracked.deleted);
+        }
+    }
+    if is_expanded {
+        status.untracked = 0;
+    }
+    status
+}
+
+/// 12 px at the default interface font size.
+fn root_header_size() -> LabelSize {
+    LabelSize::Custom(rems(0.8))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ProjectPanelContentMetrics {
-    inset_x: Pixels,
     inset_top: Pixels,
     inset_bottom: Pixels,
 }
@@ -762,12 +781,10 @@ impl ProjectPanelContentMetrics {
     fn for_density(density: UiDensity) -> Self {
         match density {
             UiDensity::Compact => Self {
-                inset_x: PROJECT_PANEL_CONTENT_INSET_COMPACT,
                 inset_top: PROJECT_PANEL_CONTENT_TOP_INSET_COMPACT,
                 inset_bottom: PROJECT_PANEL_CONTENT_BOTTOM_INSET_COMPACT,
             },
             UiDensity::Default | UiDensity::Comfortable => Self {
-                inset_x: PROJECT_PANEL_CONTENT_INSET,
                 inset_top: PROJECT_PANEL_CONTENT_TOP_INSET,
                 inset_bottom: PROJECT_PANEL_CONTENT_BOTTOM_INSET,
             },
@@ -778,8 +795,6 @@ impl ProjectPanelContentMetrics {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TreeRowMetrics {
     row_height: Pixels,
-    inset_left: Pixels,
-    inset_vertical: Pixels,
 }
 
 impl TreeRowMetrics {
@@ -787,13 +802,9 @@ impl TreeRowMetrics {
         match density {
             UiDensity::Compact => Self {
                 row_height: px(22.),
-                inset_left: px(8.),
-                inset_vertical: px(2.),
             },
             UiDensity::Default | UiDensity::Comfortable => Self {
                 row_height: px(24.),
-                inset_left: px(12.),
-                inset_vertical: px(4.),
             },
         }
     }
@@ -805,39 +816,16 @@ impl TreeRowMetrics {
         }
     }
 
-    fn control_left(self, indent_step: Pixels, depth: usize) -> Pixels {
-        self.inset_left + indent_step * depth
-    }
-
-    fn control_to_renderer(indent_step: Pixels) -> Pixels {
-        indent_step.max(TREE_MIN_RENDERER_OFFSET)
-    }
-
-    fn control_to_content_gap(indent_step: Pixels) -> Pixels {
-        Self::control_to_renderer(indent_step) - TREE_ICON_SIZE + TREE_RENDERER_INSET
-    }
-
-    fn selection_left(
-        self,
-        indent_step: Pixels,
-        depth: usize,
-        reserves_chevron_slot: bool,
-    ) -> Pixels {
-        let first_glyph = self.control_left(indent_step, depth)
-            + if reserves_chevron_slot {
-                Self::control_to_renderer(indent_step)
-            } else {
-                Pixels::ZERO
-            };
-        first_glyph.min(TREE_SELECTION_INSET)
+    fn control_left(self, indent_step: Pixels, level: usize) -> Pixels {
+        TREE_INSET_LEFT + indent_step * level
     }
 
     fn guide_left(self) -> Pixels {
-        self.inset_left + TREE_ICON_SIZE / 2.
+        TREE_INSET_LEFT + TREE_ICON_SIZE / 2.
     }
 
     fn end_slot_padding(self) -> Pixels {
-        (TREE_SELECTION_INSET - self.inset_left).max(Pixels::ZERO) + TREE_END_SLOT_PADDING
+        ui::SIDEBAR_INSET + TREE_END_SLOT_PADDING
     }
 }
 
@@ -850,24 +838,7 @@ struct ItemColors {
     hover: Hsla,
     drag_over: Hsla,
     marked: Hsla,
-    marked_inactive: Hsla,
     focused: Hsla,
-}
-
-const INACTIVE_SELECTION_FALLBACK_OPACITY: f32 = 0.5;
-
-fn inactive_selection_color(
-    element_background: Hsla,
-    panel_background: Hsla,
-    selection: Hsla,
-) -> Hsla {
-    if element_background.is_transparent() || element_background == panel_background {
-        selection
-            .grayscale()
-            .opacity(INACTIVE_SELECTION_FALLBACK_OPACITY)
-    } else {
-        element_background
-    }
 }
 
 /// The key-value namespace of "Mark Directory As > Excluded", keyed by worktree root. Like the
@@ -919,20 +890,17 @@ fn show_error_toast(workspace: &WeakEntity<Workspace>, message: String, cx: &mut
 
 fn get_item_color(has_background_image: bool, cx: &App) -> ItemColors {
     let colors = cx.theme().colors();
+    let fills = ui::window_fills(cx);
 
     ItemColors {
         default: if has_background_image {
             gpui::transparent_black()
         } else {
-            colors.panel_background
+            // The panel lies on the window's frame.
+            colors.background
         },
-        hover: colors.element_hover,
-        marked: colors.element_selected,
-        marked_inactive: inactive_selection_color(
-            colors.element_background,
-            colors.panel_background,
-            colors.element_selected,
-        ),
+        hover: fills.hover,
+        marked: fills.open,
         focused: colors.panel_focused_border,
         drag_over: colors.drop_target_background,
     }
@@ -949,7 +917,6 @@ fn selection_pill_colors(
     item_colors: &ItemColors,
     is_marked: bool,
     is_drag_target: bool,
-    panel_contains_focus: bool,
     focused_border: Option<Hsla>,
 ) -> SelectionPillColors {
     if is_drag_target {
@@ -969,14 +936,9 @@ fn selection_pill_colors(
         };
     }
 
-    let selection = if panel_contains_focus {
-        item_colors.marked
-    } else {
-        item_colors.marked_inactive
-    };
     SelectionPillColors {
-        background: selection,
-        hover_background: selection,
+        background: item_colors.marked,
+        hover_background: item_colors.marked,
         border,
     }
 }
@@ -6326,6 +6288,7 @@ impl ProjectPanel {
         let sticky_index = details.sticky.as_ref().map(|this| this.sticky_index);
         let settings = ProjectPanelSettings::get_global(cx);
         let metrics = TreeRowMetrics::for_density(tree_density(cx));
+        let is_root_header = details.is_root_header;
         let indent_step = px(settings.indent_size);
         let row_height = metrics.entry_height(settings.entry_spacing);
         let icon_size = IconSize::Custom(rems(
@@ -6368,10 +6331,13 @@ impl ProjectPanel {
         let path_style = self.project.read(cx).path_style(cx);
         let path = details.path.clone();
 
-        let depth = details.depth;
         let worktree_id = details.worktree_id;
-        let content_left = metrics.control_left(indent_step, depth);
-        let pill_left = metrics.selection_left(indent_step, depth, reserves_chevron_slot);
+        let depth = self.tree_level(worktree_id, details.depth, cx);
+        let content_left = if is_root_header {
+            TREE_HEADER_INSET_LEFT
+        } else {
+            metrics.control_left(indent_step, depth)
+        };
         let (marked_above, marked_below) = if is_marked && !is_sticky {
             self.marked_neighbours(entry_id, worktree_id)
         } else {
@@ -6434,7 +6400,6 @@ impl ProjectPanel {
             &item_colors,
             is_marked,
             is_drag_target,
-            panel_contains_focus,
             show_cursor_ring.then_some(focused_border_color),
         );
         let knockout_behind_pill = |pill_color: Hsla| {
@@ -6830,16 +6795,31 @@ impl ProjectPanel {
                     cx.stop_propagation();
                 }),
             )
-            .when(is_sticky, |this| this.child(ui::island_cover_layer()))
+            .when(is_sticky, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(cx.theme().colors().background)
+                        // The frame is a glass surface, which would drop this fill and let
+                        // the rows below show through.
+                        .keep_glass_fill()
+                        .child(ui::frame_image_layer(gpui::Corners::default())),
+                )
+            })
             .child(
                 div()
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .left(pill_left)
-                    .right(TREE_SELECTION_INSET)
-                    .when(!marked_above, |this| this.rounded_t(TREE_SELECTION_RADIUS))
-                    .when(!marked_below, |this| this.rounded_b(TREE_SELECTION_RADIUS))
+                    .left(ui::SIDEBAR_INSET)
+                    .right(ui::SIDEBAR_INSET)
+                    .when(!marked_above, |this| {
+                        this.rounded_t(ui::SELECTED_ROW_RADIUS)
+                    })
+                    .when(!marked_below, |this| {
+                        this.rounded_b(ui::SELECTED_ROW_RADIUS)
+                    })
                     .border_1()
                     .border_color(selection_pill.border)
                     .bg(selection_pill.background)
@@ -6850,7 +6830,7 @@ impl ProjectPanel {
             .child(
                 ListItem::new(id)
                     .height(relative(1.))
-                    .horizontal_padding(content_left, metrics.inset_left)
+                    .horizontal_padding(content_left, ui::SIDEBAR_INSET)
                     .selectable(false)
                     .when(
                         canonical_path.is_some()
@@ -6918,6 +6898,12 @@ impl ProjectPanel {
                         },
                     )
                     .map(|this| {
+                        // The header of a root is its name alone.
+                        let (icon, chevron) = if is_root_header {
+                            (None, None)
+                        } else {
+                            (icon, chevron)
+                        };
                         let decoration_color =
                             entry_diagnostic_aware_icon_decoration_and_color(diagnostic_severity)
                                 .map(|(_, color)| color);
@@ -6963,7 +6949,7 @@ impl ProjectPanel {
                                     .flex_none()
                                     .child(Icon::new(icon_name).color(color).size(IconSize::Small)),
                             )
-                        } else if chevron.is_some() {
+                        } else if chevron.is_some() || is_root_header {
                             // The chevron already fills this slot; a spacer would double its width.
                             None
                         } else {
@@ -6977,23 +6963,23 @@ impl ProjectPanel {
                                 }
                                 _ => Icon::from_path(chevron)
                                     .size(icon_size)
-                                    .color(icon_color)
+                                    .color(Color::Placeholder)
                                     .into_any_element(),
                             };
                             div().size(TREE_ICON_SIZE).flex_none().child(element)
                         });
 
-                        let control_gap = TreeRowMetrics::control_to_content_gap(indent_step);
                         let mut row_slots: SmallVec<[AnyElement; 2]> = SmallVec::new();
                         let label_gap = match (chevron, icon_slot) {
                             (Some(chevron), Some(icon_slot)) => {
                                 row_slots.push(chevron.into_any_element());
-                                row_slots.push(icon_slot.ml(control_gap).into_any_element());
+                                row_slots
+                                    .push(icon_slot.ml(TREE_CHEVRON_ICON_GAP).into_any_element());
                                 TREE_ICON_TEXT_GAP
                             }
                             (Some(chevron), None) => {
                                 row_slots.push(chevron.into_any_element());
-                                control_gap
+                                TREE_ICON_TEXT_GAP
                             }
                             (None, Some(icon_slot)) if reserves_chevron_slot => {
                                 row_slots.push(
@@ -7003,21 +6989,15 @@ impl ProjectPanel {
                                         .flex_none()
                                         .into_any_element(),
                                 );
-                                row_slots.push(icon_slot.ml(control_gap).into_any_element());
+                                row_slots
+                                    .push(icon_slot.ml(TREE_CHEVRON_ICON_GAP).into_any_element());
                                 TREE_ICON_TEXT_GAP
-                            }
-                            (None, Some(icon_slot))
-                                if settings.folder_indicator.shows_chevron() =>
-                            {
-                                row_slots.push(icon_slot.into_any_element());
-                                control_gap
                             }
                             (None, Some(icon_slot)) => {
-                                row_slots
-                                    .push(icon_slot.ml(TREE_RENDERER_INSET).into_any_element());
+                                row_slots.push(icon_slot.into_any_element());
                                 TREE_ICON_TEXT_GAP
                             }
-                            (None, None) => TREE_RENDERER_INSET,
+                            (None, None) => Pixels::ZERO,
                         };
 
                         let label = (if show_editor {
@@ -7026,10 +7006,10 @@ impl ProjectPanel {
                                 .min_w_0()
                                 .child(self.filename_editor.clone())
                         } else {
-                            h_flex().min_w_0().map(|this| {
+                            h_flex().min_w_0().overflow_hidden().map(|this| {
                                 match self.state.ancestors.get(&entry_id) {
                                     Some(folded_ancestors) => {
-                                        this.children(self.render_folder_elements(
+                                        this.flex_1().children(self.render_folder_elements(
                                             folded_ancestors,
                                             entry_id,
                                             file_name,
@@ -7051,14 +7031,23 @@ impl ProjectPanel {
                                             .single_line()
                                             .truncate()
                                             .color(filename_text_color)
+                                            .when(is_root_header, |this| {
+                                                this.size(root_header_size())
+                                            })
                                             .when(
-                                                settings.bold_folder_labels && kind.is_dir(),
+                                                settings.bold_folder_labels
+                                                    && kind.is_dir()
+                                                    && !is_root_header,
                                                 |this| this.weight(FontWeight::SEMIBOLD),
                                             )
                                             .into_any_element(),
                                     ),
                                 }
                             })
+                        })
+                        // The header's smaller text sits a pixel higher than a name in a row.
+                        .when(is_root_header && !show_editor, |this| {
+                            this.relative().top(px(-1.))
                         })
                         .debug_selector(move || {
                             format!("project_panel_entry_label_{}", entry_id.to_usize())
@@ -7092,7 +7081,9 @@ impl ProjectPanel {
                             );
                         },
                     ))
-                    .overflow_x(),
+                    .when(settings.scrollbar.horizontal_scroll, |this| {
+                        this.overflow_x()
+                    }),
             )
             .when_some(validation_color_and_message, |this, (color, message)| {
                 this.relative().child(deferred(
@@ -7149,6 +7140,16 @@ impl ProjectPanel {
                             "project_panel_path_component_{}_{index}",
                             entry_id.to_usize()
                         )))
+                        // The last name of a folded path gives way first and keeps room for its
+                        // ellipsis; the names before it follow.
+                        .map(|mut this| {
+                            if index == components_len - 1 {
+                                this.style().flex_shrink = Some(1000.);
+                                this.min_w(px(14.))
+                            } else {
+                                this.min_w_0()
+                            }
+                        })
                         .when(index == 0, |this| this.ml_neg_0p5())
                         .px_0p5()
                         .rounded_xs()
@@ -7233,6 +7234,7 @@ impl ProjectPanel {
                         .child(
                             Label::new(component)
                                 .single_line()
+                                .truncate()
                                 .color(filename_text_color)
                                 .when(bold_folder_labels && !is_file, |this| {
                                     this.weight(FontWeight::SEMIBOLD)
@@ -7282,6 +7284,7 @@ impl ProjectPanel {
             .get(components_len - 1 - delimiter_target_index)
             .cloned();
         div()
+            .px(px(2.))
             .when(!is_sticky, |div| {
                 div.when(drag_and_drop_enabled, |div| {
                     div.on_drop(cx.listener(
@@ -7321,6 +7324,28 @@ impl ProjectPanel {
                     .single_line()
                     .color(filename_text_color),
             )
+    }
+
+    /// The rows below the header of a root start at its left edge, not one level in.
+    fn tree_level(&self, worktree_id: WorktreeId, depth: usize, cx: &App) -> usize {
+        if self.has_root_header(worktree_id, cx) {
+            depth.saturating_sub(1)
+        } else {
+            depth
+        }
+    }
+
+    fn has_root_header(&self, worktree_id: WorktreeId, cx: &App) -> bool {
+        self.project
+            .read(cx)
+            .worktree_for_id(worktree_id, cx)
+            .is_some_and(|worktree| {
+                let worktree = worktree.read(cx);
+                let root_is_dir = worktree.root_entry().is_some_and(|root| root.is_dir());
+                let root_is_hidden = ProjectPanelSettings::get_global(cx).hide_root
+                    && self.project.read(cx).visible_worktrees(cx).count() == 1;
+                root_is_dir && !root_is_hidden
+            })
     }
 
     fn details_for_entry(
@@ -7440,8 +7465,18 @@ impl ProjectPanel {
         let reserves_chevron_slot =
             chevron.is_none() && folder_indicator.shows_chevron() && folder_indicator.shows_icon();
 
-        let filename_text_color =
-            entry_git_aware_label_color(git_status, entry.is_ignored, is_marked);
+        let is_root_header = entry.is_dir() && entry.path.file_name().is_none();
+        let filename_text_color = if is_root_header {
+            Color::Placeholder
+        } else {
+            let git_status = if entry.is_dir() {
+                directory_label_status(git_status, is_expanded)
+            } else {
+                git_status
+            };
+            // Every name in the tree has the text colour, not only a selected one.
+            entry_git_aware_label_color(git_status, entry.is_ignored, true)
+        };
 
         let is_cut = self
             .clipboard
@@ -7454,6 +7489,7 @@ impl ProjectPanel {
             icon,
             path: entry.path.clone(),
             depth,
+            is_root_header,
             kind: entry.kind,
             is_ignored: entry.is_ignored,
             is_expanded,
@@ -7586,7 +7622,11 @@ impl ProjectPanel {
 
             // Calculate the actual depth of the entry, taking into account that directories can be auto-folded.
             let (depth, _) = Self::calculate_depth_and_difference(entry, visible_worktree_entries);
-            (start..end, depth)
+            // A root's header has no guide of its own.
+            if depth == 0 && self.has_root_header(worktree.id(), cx) {
+                return None;
+            }
+            (start..end, self.tree_level(worktree.id(), depth, cx))
         };
 
         let candidates = indent_guides
@@ -7974,6 +8014,7 @@ impl Render for ProjectPanel {
                                         |this, range, window, cx| {
                                             let mut items =
                                                 SmallVec::with_capacity(range.end - range.start);
+                                            let first_index = range.start;
                                             this.iter_visible_entries(
                                                 range,
                                                 window,
@@ -7986,6 +8027,14 @@ impl Render for ProjectPanel {
                                                     items.push(depth);
                                                 },
                                             );
+                                            for (offset, depth) in items.iter_mut().enumerate() {
+                                                if let Some((worktree_id, _)) =
+                                                    this.entry_at_index(first_index + offset)
+                                                {
+                                                    *depth =
+                                                        this.tree_level(worktree_id, *depth, cx);
+                                                }
+                                            }
                                             items
                                         },
                                     )
@@ -8117,18 +8166,31 @@ impl Render for ProjectPanel {
                                         )
                                         .with_render_fn(
                                             cx.entity(),
-                                            move |_, params, _, _| {
+                                            move |this, params, _, cx| {
+                                                let header_levels = usize::from(
+                                                    this.state.visible_entries.first().is_some_and(
+                                                        |visible| {
+                                                            this.has_root_header(
+                                                                visible.worktree_id,
+                                                                cx,
+                                                            )
+                                                        },
+                                                    ),
+                                                );
                                                 let indent_size = params.indent_size;
                                                 let item_height = params.item_height;
 
                                                 params
                                                     .indent_guides
                                                     .into_iter()
+                                                    .filter(|layout| {
+                                                        layout.offset.x >= header_levels
+                                                    })
                                                     .map(|layout| {
+                                                        let level = layout.offset.x - header_levels;
                                                         let bounds = Bounds::new(
                                                             point(
-                                                                layout.offset.x * indent_size
-                                                                    + guide_left,
+                                                                level * indent_size + guide_left,
                                                                 layout.offset.y * item_height,
                                                             ),
                                                             size(
@@ -8324,19 +8386,8 @@ impl Render for ProjectPanel {
                                 }),
                         )
                         .size_full()
-                        .px(content_metrics.inset_x)
                         .pt(content_metrics.inset_top)
                         .pb(content_metrics.inset_bottom),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "project_panel_header_hairline".into())
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(1.))
-                        .bg(cx.theme().colors().border_variant),
                 )
                 .custom_scrollbars(
                     {
@@ -8346,7 +8397,7 @@ impl Render for ProjectPanel {
                         if horizontal_scroll {
                             scrollbars = scrollbars.with_track_along(
                                 ScrollAxes::Horizontal,
-                                cx.theme().colors().panel_background,
+                                cx.theme().colors().background,
                             );
                         }
                         scrollbars.notify_content()
@@ -8678,29 +8729,13 @@ mod panel_chrome_tests {
 
     #[test]
     fn project_panel_content_has_breathing_room_around_the_tree() {
-        let compact = ProjectPanelContentMetrics::for_density(UiDensity::Compact);
-        assert_eq!(
-            compact,
-            ProjectPanelContentMetrics {
-                inset_x: px(4.),
-                inset_top: px(4.),
-                inset_bottom: px(2.),
-            }
-        );
-        let comfortable = ProjectPanelContentMetrics::for_density(UiDensity::Comfortable);
-        let default = ProjectPanelContentMetrics::for_density(UiDensity::Default);
-        assert_eq!(
-            comfortable,
-            ProjectPanelContentMetrics {
-                inset_x: px(6.),
-                inset_top: px(6.),
-                inset_bottom: px(4.),
-            }
-        );
-        assert_eq!(default, comfortable);
-        for metrics in [compact, comfortable] {
-            assert!(metrics.inset_x >= px(4.) && metrics.inset_x <= px(8.));
-            assert!(metrics.inset_top >= px(4.) && metrics.inset_top <= px(8.));
+        for density in [
+            UiDensity::Compact,
+            UiDensity::Default,
+            UiDensity::Comfortable,
+        ] {
+            let metrics = ProjectPanelContentMetrics::for_density(density);
+            assert!(metrics.inset_top > px(0.) && metrics.inset_top <= px(8.));
             assert!(metrics.inset_bottom > px(0.));
         }
     }
@@ -8713,18 +8748,13 @@ mod panel_chrome_tests {
             UiDensity::Comfortable,
         ] {
             let metrics = TreeRowMetrics::for_density(density);
-            let content = ProjectPanelContentMetrics::for_density(density);
             assert!(
-                metrics.inset_left >= px(8.),
-                "a row keeps its right inset at {density:?}"
+                metrics.end_slot_padding() >= ui::SIDEBAR_INSET + px(4.),
+                "an end slot stays inside the selection fill at {density:?}"
             );
             assert!(
-                metrics.end_slot_padding() >= px(4.),
-                "an end slot keeps padding away from the divider at {density:?}"
-            );
-            assert!(
-                metrics.inset_left + content.inset_x >= px(12.),
-                "rows and the content inset keep the text off the divider at {density:?}"
+                metrics.control_left(px(16.), 0) >= ui::SIDEBAR_INSET,
+                "a row starts inside the selection fill at {density:?}"
             );
         }
     }

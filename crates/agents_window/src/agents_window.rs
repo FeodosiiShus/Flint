@@ -7405,28 +7405,18 @@ fn folder_and_branch(project: &Path, branch: Option<&SharedString>) -> String {
     parts.join(" · ")
 }
 
-pub(crate) fn field(cx: &App) -> Div {
-    design::raised_card(GLASS_RADIUS_MEDIUM, cx)
-        .border_color(gpui::transparent_black())
-        .h_flex()
-        .flex_none()
-        .h_7()
-        .px_2()
-        .gap_1p5()
-}
-
 pub(crate) fn floating_card(cx: &App) -> Div {
     let fill = cx
         .theme()
         .colors()
         .editor_background
         .alpha(1.)
-        .blend(design::raised_fill(cx));
+        .blend(ui::raised_fill(cx));
     composer_card(cx).bg(fill)
 }
 
 pub(crate) fn composer_card(cx: &App) -> Div {
-    design::raised_card(design::CARD_RADIUS, cx)
+    ui::raised_card(design::CARD_RADIUS, cx)
         .border_color(design::composer_border(cx))
         .v_flex()
         .w_full()

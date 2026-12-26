@@ -41,6 +41,9 @@ use workspace::{
 
 use anyhow::{Result, anyhow};
 
+const TERMINAL_LEFT_INSET: Pixels = gpui::px(9.);
+const TERMINAL_TOP_INSET: Pixels = gpui::px(5.);
+
 const TERMINAL_PANEL_KEY: &str = "TerminalPanel";
 
 actions!(
@@ -1266,6 +1269,10 @@ impl Render for TerminalPanel {
                     .track_focus(&self.focus_handle)
                     .size_full()
                     .relative()
+                    // The text of the terminal starts under the tabs of its side.
+                    .when(!self.active_pane.read(cx).is_zoomed(), |this| {
+                        this.pl(TERMINAL_LEFT_INSET).pt(TERMINAL_TOP_INSET)
+                    })
                     .child(self.center.render(
                         workspace.zoomed_item(),
                         None,
@@ -1564,6 +1571,30 @@ impl Panel for TerminalPanel {
 
     fn activation_priority(&self) -> u32 {
         4
+    }
+
+    fn extend_row_menu(&self, menu: ContextMenu, _: &Window, cx: &App) -> ContextMenu {
+        let pane = self.active_pane.read(cx);
+        let zoom_label = if pane.is_zoomed() {
+            "Zoom Out"
+        } else {
+            "Zoom In"
+        };
+        menu.context(pane.focus_target(cx))
+            .action(
+                "New Terminal",
+                workspace::NewTerminal::default().boxed_clone(),
+            )
+            .action("Open External Terminal", OpenExternalTerminal.boxed_clone())
+            // A single terminal has no tab to offer this.
+            .action("Rename Terminal", crate::RenameTerminal.boxed_clone())
+            .separator()
+            .action("Split Right", SplitRight::default().boxed_clone())
+            .action("Split Left", SplitLeft::default().boxed_clone())
+            .action("Split Up", SplitUp::default().boxed_clone())
+            .action("Split Down", SplitDown::default().boxed_clone())
+            .separator()
+            .action(zoom_label, ToggleZoom.boxed_clone())
     }
 
     fn hide_button_setting(&self, _: &App) -> Option<workspace::HideButtonSetting> {

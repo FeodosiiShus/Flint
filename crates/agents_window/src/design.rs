@@ -17,19 +17,9 @@ pub(crate) const ROUND_BUTTON_SIDE: Pixels = px(28.);
 pub(crate) const EFFORT_PULL: Pixels = px(-4.);
 pub(crate) const HARNESS_ICON_GAP: Pixels = px(8.);
 
-const DARK_RAISED_LIGHT: f32 = 0.06;
-const LIGHT_RAISED_SHADE: f32 = 0.04;
 const DARK_LINK_LIGHTENING: f32 = 0.25;
 const DARK_COMPOSER_BORDER: f32 = 0.12;
 const LIGHT_COMPOSER_BORDER: f32 = 0.12;
-
-pub(crate) fn raised_fill(cx: &App) -> Hsla {
-    if cx.theme().appearance().is_light() {
-        gpui::black().opacity(LIGHT_RAISED_SHADE)
-    } else {
-        gpui::white().opacity(DARK_RAISED_LIGHT)
-    }
-}
 
 /// Links and "Review". On a dark theme lighter than its accent, which is too dim on these surfaces.
 pub(crate) fn link_color(cx: &App) -> Hsla {
@@ -50,18 +40,9 @@ pub(crate) fn composer_border(cx: &App) -> Hsla {
     }
 }
 
-pub(crate) fn raised_card(corner_radius: Pixels, cx: &App) -> Div {
-    div()
-        .relative()
-        .rounded(corner_radius)
-        .border_1()
-        .border_color(cx.theme().colors().border_variant)
-        .bg(raised_fill(cx))
-}
-
 /// A question that waits for an answer: warm, so that it stands out from what only reports.
 pub(crate) fn question_card(cx: &App) -> Div {
-    raised_card(CARD_RADIUS, cx)
+    ui::raised_card(CARD_RADIUS, cx)
         .border_color(question_border())
         .bg(amber().opacity(0.06))
 }

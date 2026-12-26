@@ -1252,6 +1252,18 @@ mod tests {
 
         init_test(cx, |_| {});
 
+        // Above the editor the breadcrumbs keep the whole outline entry, keyword included.
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .editor
+                        .toolbar
+                        .get_or_insert_default()
+                        .breadcrumbs_placement = Some(settings::BreadcrumbsPlacement::Top);
+                });
+            });
+        });
         let mut cx = EditorLspTestContext::new_rust(lsp::ServerCapabilities::default(), cx).await;
 
         // Set the initial theme with a red keyword color and sync it to the
@@ -1441,7 +1453,7 @@ mod tests {
         cx.update_editor(|editor, _window, cx| {
             assert_eq!(
                 breadcrumb_texts(editor, cx),
-                vec![path!("dir/file.rs").to_string(), "fn main".to_string()],
+                vec![path!("dir/file.rs").to_string(), "main".to_string()],
                 "With tree-sitter symbols, breadcrumbs should show the file name and the symbol"
             );
         });
@@ -1488,7 +1500,7 @@ mod tests {
         cx.update_editor(|editor, _window, cx| {
             assert_eq!(
                 breadcrumb_texts(editor, cx),
-                vec![path!("dir/file.rs").to_string(), "fn main".to_string()],
+                vec![path!("dir/file.rs").to_string(), "main".to_string()],
                 "After disabling LSP symbols, tree-sitter breadcrumbs should return"
             );
         });

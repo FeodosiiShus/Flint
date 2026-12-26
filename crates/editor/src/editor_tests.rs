@@ -1301,7 +1301,7 @@ async fn test_breadcrumb_segments_show_file_path_only_when_enabled(cx: &mut Test
     cx.update_editor(|editor, _window, cx| {
         assert_eq!(
             breadcrumb_segment_texts(editor, cx),
-            Some(vec!["fn main".to_string()]),
+            Some(vec!["main".to_string()]),
             "Without the file path setting, breadcrumbs show only the code structure"
         );
     });
@@ -1317,10 +1317,7 @@ async fn test_breadcrumb_segments_show_file_path_only_when_enabled(cx: &mut Test
     cx.update_editor(|editor, _window, cx| {
         assert_eq!(
             breadcrumb_segment_texts(editor, cx),
-            Some(vec![
-                path!("dir/file.rs").to_string(),
-                "fn main".to_string()
-            ]),
+            Some(vec![path!("dir/file.rs").to_string(), "main".to_string()]),
             "With the file path setting, the path leads the code structure"
         );
     });

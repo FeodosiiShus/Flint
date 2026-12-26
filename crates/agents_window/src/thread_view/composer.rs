@@ -1103,7 +1103,7 @@ impl ComposerArea {
         let send_fill = if can_send && has_text {
             cx.theme().colors().text_accent
         } else {
-            design::raised_fill(cx)
+            ui::raised_fill(cx)
         };
         let send_icon_color = if can_send && has_text {
             Color::Custom(gpui::white())

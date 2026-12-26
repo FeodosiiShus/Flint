@@ -154,9 +154,10 @@
     // Values are clamped to the [0.0, 1.0] range.
     "inactive_opacity": 1.0,
   },
-  // Layout mode of the bottom dock. Defaults to "full"
+  // Layout mode of the bottom dock. Defaults to "contained"
   //   choices: contained, full, left_aligned, right_aligned
-  "bottom_dock_layout": "full",
+  "bottom_dock_layout": "contained",
+  // The window has no icon bars any more, so these change nothing.
   "tool_window_bars": {
     "show_names": false,
   },
@@ -692,15 +693,15 @@
     // This setting can take four values:
     //
     // 1. Show the scrollbar if there's important information or
-    //    follow the system's configured behavior (default):
+    //    follow the system's configured behavior:
     //   "auto"
-    // 2. Match the system's configured behavior:
+    // 2. Match the system's configured behavior (default):
     //    "system"
     // 3. Always show the scrollbar:
     //    "always"
     // 4. Never show the scrollbar:
     //    "never"
-    "show": "auto",
+    "show": "system",
     // Whether to show cursor positions in the scrollbar.
     "cursors": true,
     // Whether to show git diff indicators in the scrollbar.
@@ -755,7 +756,7 @@
   },
   "indent_guides": {
     // Whether to show indent guides in the editor.
-    "enabled": true,
+    "enabled": false,
     // The width of the indent guides in pixels, between 1 and 10.
     "line_width": 1,
     // The width of the active indent guide in pixels, between 1 and 10.
@@ -859,14 +860,14 @@
     },
   },
   "project_panel": {
-    // Whether to show the project panel button in the tool window bar
+    // Whether to show the project panel tab among the tool windows
     "button": true,
     // Whether to hide the gitignore entries in the project panel.
     "hide_gitignore": false,
     // Delay in milliseconds before tooltips appear for project panel titles.
     "title_tooltip_delay": "default",
     // Default width of the project panel.
-    "default_width": 300,
+    "default_width": 260,
     // Where to dock the project panel. Can be 'left' or 'right'.
     "dock": "left",
     // Spacing between worktree entries in the project panel. Can be 'comfortable' or 'standard'.
@@ -885,7 +886,7 @@
     // Whether to show the git status in the project panel.
     "git_status": true,
     // Amount of indentation for nested items.
-    "indent_size": 19,
+    "indent_size": 16,
     // Whether to reveal it in the project panel automatically,
     // when a corresponding project entry becomes active.
     // Gitignored entries are never auto revealed.
@@ -915,7 +916,7 @@
       "show": null,
       // Whether to allow horizontal scrolling in the project panel.
       // When false, the view is locked to the leftmost position and long file names are clipped.
-      "horizontal_scroll": true,
+      "horizontal_scroll": false,
     },
     // Which files containing diagnostic errors/warnings to mark in the project panel.
     // This setting can take the following three values:
@@ -990,22 +991,22 @@
     "button": true,
     "dock": "bottom",
     "default_width": 360,
-    "default_height": 320,
+    "default_height": 304,
   },
   "project_diagnostics_panel": {
     "button": true,
     "dock": "bottom",
     "default_width": 360,
-    "default_height": 320,
+    "default_height": 304,
   },
   "language_services_panel": {
     "button": true,
     "dock": "bottom",
     "default_width": 360,
-    "default_height": 320,
+    "default_height": 304,
   },
   "git_panel": {
-    // Whether to show the git panel button in the tool window bar.
+    // Whether to show the git panel tab among the tool windows.
     "button": true,
     // Where to dock the git panel. Can be 'left', 'right' or 'bottom'.
     //
@@ -1013,7 +1014,7 @@
     "dock": "bottom",
     // Default width of the git panel.
     "default_width": 360,
-    "default_height": 320,
+    "default_height": 304,
     // Style of the git status indicator in the panel.
     //
     // Choices: label_color, icon
@@ -1585,7 +1586,7 @@
     // Default width when the terminal is docked to the left or right.
     "default_width": 640,
     // Default height when the terminal is docked to the bottom.
-    "default_height": 320,
+    "default_height": 304,
     // What working directory to use when launching the terminal.
     // May take 5 values:
     // 1. Use the current file's directory, falling back to the project
@@ -1658,7 +1659,7 @@
     // instead, and hyperlinks can still be opened with shift-cmd-click
     // (shift-ctrl-click).
     "open_links_in_mouse_mode": true,
-    // Whether to show the terminal button in the tool window bar
+    // Whether to show the terminal tab among the tool windows
     "button": true,
     "default_app": "built_in",
     // Any key-value pairs added to this list will be added to the terminal's
@@ -1810,8 +1811,8 @@
     // Timeout for hover and Cmd-click path hyperlink discovery in milliseconds. Specifying a
     // timeout of `0` will disable path hyperlinking in terminal.
     "path_hyperlink_timeout_ms": 1,
-    // Whether to show a badge on the terminal panel icon with the count of open terminals.
-    "show_count_badge": true,
+    // Whether to show the number of open terminals beside the Terminal tab.
+    "show_count_badge": false,
     // Whether to invoke the OS-specific alert sound when the terminal bell (BEL character) is printed.
     "bell": "off",
   },
