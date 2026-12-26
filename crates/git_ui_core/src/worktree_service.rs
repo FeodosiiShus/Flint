@@ -1,10 +1,11 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2904 lines")
+    expect(file_too_long, reason = "at most 2865 lines")
 )]
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::sync::Arc;
 
 use anyhow::{Context as _, anyhow};
@@ -799,7 +800,6 @@ pub async fn await_and_rollback_on_failure(
         PathBuf,
         futures::channel::oneshot::Receiver<anyhow::Result<()>>,
     )>,
-    fs: Arc<dyn Fs>,
     cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<Vec<PathBuf>> {
     let mut created_paths: Vec<PathBuf> = Vec::new();
@@ -829,10 +829,9 @@ pub async fn await_and_rollback_on_failure(
         return Ok(created_paths);
     };
 
-    // Rollback all attempted worktrees. A forced removal deletes the folder before git runs, so
-    // a failed `git worktree add` is undone only when git registered the worktree anyway (as when
-    // a hook fails after the checkout): a folder git refused, for already having files, belongs
-    // to the user.
+    // Rollback all attempted worktrees. A failed `git worktree add` is undone only when git
+    // registered the worktree anyway (as when a hook fails after the checkout): a folder git
+    // refused, for already having files, belongs to the user.
     let mut rollback_futures = Vec::new();
     for (rollback_repo, rollback_path) in &repos_and_paths {
         if !created_paths.contains(rollback_path) {
@@ -857,62 +856,26 @@ pub async fn await_and_rollback_on_failure(
                 continue;
             }
         }
-        let receiver = cx
-            .update(|_, cx| {
-                rollback_repo.update(cx, |repo, _cx| {
-                    repo.remove_worktree(rollback_path.clone(), true)
-                })
+        let receiver = cx.update(|_, cx| {
+            rollback_repo.update(cx, |repo, _cx| {
+                repo.remove_worktree(rollback_path.clone(), true)
             })
-            .ok();
-
+        });
         rollback_futures.push((rollback_path.clone(), receiver));
     }
 
+    // git removes the folder itself. One that it refuses to remove stays.
     let mut rollback_failures: Vec<String> = Vec::new();
-    for (path, receiver_opt) in rollback_futures {
-        let mut git_remove_failed = false;
-
-        if let Some(receiver) = receiver_opt {
-            match receiver.await {
-                Ok(Ok(())) => {}
-                Ok(Err(rollback_err)) => {
-                    log::error!(
-                        "git worktree remove failed for {}: {rollback_err}",
-                        path.display()
-                    );
-                    git_remove_failed = true;
-                }
-                Err(canceled) => {
-                    log::error!(
-                        "git worktree remove failed for {}: {canceled}",
-                        path.display()
-                    );
-                    git_remove_failed = true;
-                }
-            }
-        } else {
-            log::error!(
-                "failed to dispatch git worktree remove for {}",
-                path.display()
-            );
-            git_remove_failed = true;
-        }
-
-        if git_remove_failed {
-            if let Err(fs_err) = fs
-                .remove_dir(
-                    &path,
-                    fs::RemoveOptions {
-                        recursive: true,
-                        ignore_if_not_exists: true,
-                    },
-                )
+    for (path, receiver) in rollback_futures {
+        let removal = async {
+            receiver?
                 .await
-            {
-                let msg = format!("{}: failed to remove directory: {fs_err}", path.display());
-                log::error!("{}", msg);
-                rollback_failures.push(msg);
-            }
+                .context("git worktree remove was canceled")?
+        };
+        if let Err(error) = removal.await {
+            let message = format!("{}: {error:#}", path.display());
+            log::error!("Failed to remove the worktree {message}");
+            rollback_failures.push(message);
         }
     }
     let mut error_message = format!("Failed to create worktree: {err}");
@@ -1387,9 +1350,7 @@ async fn do_create_worktree(
         )
     })??;
 
-    let fs = cx.update(|_, cx| <dyn Fs>::global(cx))?;
-
-    let created_paths = match await_and_rollback_on_failure(creation_infos, fs, cx).await {
+    let created_paths = match await_and_rollback_on_failure(creation_infos, cx).await {
         Ok(created_paths) => created_paths,
         Err(error) => {
             for (repository, branch) in new_branches {
@@ -1501,8 +1462,7 @@ async fn do_create_requested_worktree(
         })
     })?;
     let creation =
-        await_and_rollback_on_failure(vec![(repository.clone(), path.clone(), receiver)], fs, cx)
-            .await;
+        await_and_rollback_on_failure(vec![(repository.clone(), path.clone(), receiver)], cx).await;
     let created_paths = match creation {
         Ok(created_paths) => created_paths,
         Err(error) => {
