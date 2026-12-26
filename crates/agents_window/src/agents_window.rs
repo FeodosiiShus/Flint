@@ -5308,6 +5308,7 @@ impl AgentsWindow {
                 }
             }),
         ];
+        let head_watch = self.watch_head(id, new_session.directory.clone(), cx);
         let project: Arc<Path> = new_session.project.into();
         let worktree = new_session
             .is_linked_worktree
@@ -5330,7 +5331,7 @@ impl AgentsWindow {
                 opened_session: None,
                 checkout_read: None,
                 checkout_read_is_queued: false,
-                _head_watch: self.watch_head(id, new_session.directory.clone(), cx),
+                _head_watch: head_watch,
                 git_work: Task::ready(()),
                 followed_turn: None,
                 _subscriptions: subscriptions,
