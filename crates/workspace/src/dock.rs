@@ -343,6 +343,8 @@ pub struct Dock {
     panel_entries: Vec<PanelEntry>,
     workspace: WeakEntity<Workspace>,
     presence: SurfacePresence,
+    /// Shown while the active panel is one the user switched to, so that it fades in.
+    content_fade: SurfacePresence,
     active_panel_index: Option<usize>,
     focus_handle: FocusHandle,
     focus_follows_mouse: FocusFollowsMouse,
@@ -538,6 +540,7 @@ impl Dock {
                 panel_entries: Default::default(),
                 active_panel_index: None,
                 presence: SurfacePresence::new(),
+                content_fade: SurfacePresence::new(),
                 focus_handle: focus_handle.clone(),
                 focus_follows_mouse: WorkspaceSettings::get_global(cx).focus_follows_mouse,
                 _subscriptions: [focus_subscription, zoom_subscription],
@@ -686,6 +689,7 @@ impl Dock {
             return;
         }
         self.restoration.discard_pending();
+        self.content_fade.hide_at_once();
         if open {
             self.presence.show();
         } else if self.zoom_layer_open {
@@ -705,6 +709,7 @@ impl Dock {
         if open == self.is_open() {
             return;
         }
+        self.content_fade.hide_at_once();
         if open {
             self.presence.show_at_once();
         } else {
@@ -1095,6 +1100,18 @@ impl Dock {
     pub fn activate_panel(&mut self, panel_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if Some(panel_ix) != self.active_panel_index {
             self.restoration.discard_pending();
+            self.content_fade.hide_at_once();
+            // A panel of panes holds terminals, which every frame of a fade would draw again.
+            // With no panel shown before, the dock is only just opening and moves as a whole.
+            let fades = self.is_open()
+                && self.active_panel_index.is_some()
+                && self
+                    .panel_entries
+                    .get(panel_ix)
+                    .is_some_and(|entry| entry.panel.pane(cx).is_none());
+            if fades {
+                self.content_fade.show();
+            }
         }
         self.activate_panel_internal(panel_ix, window, cx);
     }
@@ -1629,12 +1646,23 @@ impl Render for Dock {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .child(
-                    entry
+                .map(|this| {
+                    let panel = entry
                         .panel
                         .to_any()
-                        .cached(StyleRefinement::default().v_flex().size_full()),
-                );
+                        .cached(StyleRefinement::default().v_flex().size_full());
+                    if self.content_fade.is_shown() {
+                        this.child(self.content_fade.present(
+                            "tool-window-content",
+                            SurfaceMotion::CONTENT,
+                            true,
+                            panel,
+                            cx,
+                        ))
+                    } else {
+                        this.child(panel)
+                    }
+                });
             let search_field = (position == DockPosition::Left
                 && SettingsStore::global(cx)
                     .merged_settings()
