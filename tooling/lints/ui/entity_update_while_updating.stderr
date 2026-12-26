@@ -1,0 +1,29 @@
+error: this entity is already being updated here, so accessing it panics
+  --> $DIR/entity_update_while_updating.rs:18:9
+   |
+LL |         cx.entity().read(cx).value;
+   |         ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `-D entity-update-while-updating` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(entity_update_while_updating)]`
+
+error: this entity is already being updated here, so accessing it panics
+  --> $DIR/entity_update_while_updating.rs:23:9
+   |
+LL |         this.update(cx, |this, _| this.value += 1);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this entity is already being updated here, so accessing it panics
+  --> $DIR/entity_update_while_updating.rs:29:22
+   |
+LL |         this.value = counter.read(cx).value;
+   |                      ^^^^^^^^^^^^^^^^
+
+error: this entity is already being updated here, so accessing it panics
+  --> $DIR/entity_update_while_updating.rs:40:13
+   |
+LL |             self.counter.update(cx, |this, _| this.value += 1);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 4 previous errors
+

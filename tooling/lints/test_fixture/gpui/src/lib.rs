@@ -34,6 +34,20 @@ impl<T> AppContext for Context<'_, T> {
 
 impl<T> Context<'_, T> {
     pub fn notify(&mut self) {}
+
+    pub fn entity(&self) -> Entity<T> {
+        unimplemented!()
+    }
+
+    pub fn defer(&mut self, _f: impl FnOnce(&mut App) + 'static) {}
+}
+
+impl<T> std::ops::Deref for Context<'_, T> {
+    type Target = App;
+
+    fn deref(&self) -> &App {
+        unimplemented!()
+    }
 }
 
 // --- Window ---
@@ -64,6 +78,12 @@ impl<T> Entity<T> {
     }
 
     pub fn downgrade(&self) -> WeakEntity<T> {
+        unimplemented!()
+    }
+}
+
+impl<T> Clone for Entity<T> {
+    fn clone(&self) -> Self {
         unimplemented!()
     }
 }
