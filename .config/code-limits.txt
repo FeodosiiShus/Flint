@@ -10,9 +10,9 @@ crates/agents_window/src/flicker_tests.rs lines 1864
 crates/agents_window/src/inspector.rs lines 2305
 crates/agents_window/src/inspector/tests.rs lines 2582
 crates/agents_window/src/saved_sessions_tests.rs lines 5802
-crates/agents_window/src/sidebar.rs lines 1853
+crates/agents_window/src/sidebar.rs lines 1858
 crates/agents_window/src/sidebar.rs AgentsSidebar::render_project_header lines 185
-crates/agents_window/src/sidebar/tests.rs lines 1714
+crates/agents_window/src/sidebar/tests.rs lines 1734
 crates/agents_window/src/tests.rs lines 8370
 crates/agents_window/src/tests.rs window::checkouts_resolve_to_the_folder_the_session_runs_in lines 157
 crates/agents_window/src/thread.rs lines 6319
@@ -74,7 +74,7 @@ crates/agents_window/src/thread_view/composer.rs ComposerArea::footer_parts line
 crates/agents_window/src/thread_view/composer_tests.rs lines 3467
 crates/agents_window/src/thread_view/composer_tests.rs kiro_tool_actions_render_command_read_write_and_edit_cards lines 161
 crates/agents_window/src/thread_view/composer_tests.rs omp_tool_actions_and_subagent_views_show_details_and_rates lines 191
-crates/agents_window/src/thread_view/composer_tests/controls_tests.rs lines 6349
+crates/agents_window/src/thread_view/composer_tests/controls_tests.rs lines 6361
 crates/agents_window/src/thread_view/composer_tests/deep_ui.rs unwrap 1
 crates/agents_window/src/thread_view/composer_tests/view_tests.rs lines 2273
 crates/agents_window/src/thread_view/elicitation_card.rs lines 1362
@@ -730,7 +730,7 @@ crates/http_client/src/http_client.rs unwrap 4
 crates/install_cli/src/install_cli_binary.rs unwrap 1
 crates/json_schema_store/src/json_schema_store.rs unwrap 7
 crates/json_schema_store/src/json_schema_store.rs resolve_dynamic_schema lines 166
-crates/keymap_editor/src/keymap_editor.rs lines 4512
+crates/keymap_editor/src/keymap_editor.rs lines 4566
 crates/keymap_editor/src/keymap_editor.rs unwrap 4
 crates/keymap_editor/src/keymap_editor.rs KeymapEditor::render lines 420
 crates/keymap_editor/src/ui_components/keystroke_input.rs lines 1616
@@ -1098,16 +1098,16 @@ crates/scheduler/src/executor.rs unwrap 1
 crates/scheduler/src/executor.rs discarded 2
 crates/scheduler/src/scheduler.rs discarded 2
 crates/scheduler/src/test_scheduler.rs unwrap 3
-crates/search/src/buffer_search.rs lines 4796
+crates/search/src/buffer_search.rs lines 4925
 crates/search/src/buffer_search.rs unwrap 2
 crates/search/src/buffer_search.rs discarded 2
-crates/search/src/buffer_search.rs BufferSearchBar::render lines 408
+crates/search/src/buffer_search.rs BufferSearchBar::render lines 421
 crates/search/src/buffer_search.rs BufferSearchBar::update_matches complexity 43
 crates/search/src/buffer_search.rs tests::test_search_select_all_matches lines 212
 crates/search/src/buffer_search.rs tests::test_search_simple lines 289
 crates/search/src/buffer_search/registrar.rs unwrap 2
-crates/search/src/project_search.rs lines 10139
-crates/search/src/project_search.rs ProjectSearchBar::render lines 398
+crates/search/src/project_search.rs lines 10194
+crates/search/src/project_search.rs ProjectSearchBar::render lines 406
 crates/search/src/project_search.rs ProjectSearchView::new lines 220
 crates/search/src/project_search.rs tests::test_deploy_project_search_focus lines 235
 crates/search/src/project_search.rs tests::test_deploy_search_applies_and_resets_options lines 167
