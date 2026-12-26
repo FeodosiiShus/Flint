@@ -230,13 +230,17 @@ async fn discard(
     };
 
     let removed = async {
-        run_pathspec_command(
-            git,
-            &["restore", "--source=HEAD", "--staged", "--worktree"],
-            &in_head,
-            env,
-        )
-        .await?;
+        // `git restore` runs the `post-checkout` hook, which is for the checkout that follows: a
+        // failing hook must not stop it from happening.
+        let restore_head = [
+            "-c",
+            "core.hooksPath=/dev/null",
+            "restore",
+            "--source=HEAD",
+            "--staged",
+            "--worktree",
+        ];
+        run_pathspec_command(git, &restore_head, &in_head, env).await?;
         run_pathspec_command(git, &["rm", "--force", "--quiet"], &only_in_index, env).await
     }
     .await;
