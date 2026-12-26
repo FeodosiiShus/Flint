@@ -808,6 +808,10 @@ mod tests {
             replayed("[@hosts](file:///etc/hosts) too", ""),
             typed("@/etc/hosts too")
         );
+        assert_eq!(
+            replayed("list @src/ [@src](file:///code/app/src)", ""),
+            typed("list @src/ ")
+        );
     }
 
     #[test]

@@ -199,6 +199,11 @@ pub async fn prompt_blocks(
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| mention.path.clone());
         if metadata.is_dir {
+            // Claude Code names a link after what follows its last `/`, and a replayed session
+            // is read by that name.
+            let Ok(uri) = url::Url::from_file_path(path.components().collect::<PathBuf>()) else {
+                continue;
+            };
             blocks.push(ContentBlock::ResourceLink(
                 schema::ResourceLink::new(name, uri.to_string()).title(mention.path),
             ));
@@ -1256,7 +1261,7 @@ mod tests {
                 panic!("expected a resource link, got {:?}", blocks[1]);
             };
             assert_eq!(link.name, "src");
-            assert_eq!(link.uri, "file:///code/app/src/");
+            assert_eq!(link.uri, "file:///code/app/src");
             assert_eq!(link.size, None);
         }
     }
