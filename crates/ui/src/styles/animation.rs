@@ -24,7 +24,7 @@ pub fn surfaces_move(cx: &App) -> bool {
         && !cx.reduce_motion()
 }
 
-/// How long the background of a button or a tab takes to follow the selection.
+/// How long the background of a toggle button takes to follow the selection.
 pub const CONTROL_TRANSITION: Duration = Duration::from_millis(80);
 
 /// Fades the background of a control as it changes, while surfaces move.

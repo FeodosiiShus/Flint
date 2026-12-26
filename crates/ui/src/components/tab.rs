@@ -364,7 +364,7 @@ impl RenderOnce for Tab {
             .children(self.children)
             .child(end_slot);
 
-        crate::transition_control(self.div, cx)
+        self.div
             .h(Tab::container_height(cx))
             .flex_none()
             .bg(tab_bg)
