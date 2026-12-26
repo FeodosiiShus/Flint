@@ -11,7 +11,7 @@
 //! Most of the interesting work happens at the local layer, as bulk of the complexity is with managing the lifecycle of language servers. The actual implementation of the LSP protocol is handled by [`lsp`] crate.
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 18176 lines")
+    expect(file_too_long, reason = "at most 18183 lines")
 )]
 pub mod code_lens;
 mod document_colors;
