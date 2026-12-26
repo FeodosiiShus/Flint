@@ -6,10 +6,6 @@ on:
   schedule:
     - cron: "41 2 * * 6"
   workflow_dispatch:
-  # Only to show that a change to this workflow works.
-  pull_request:
-    paths:
-      - .github/workflows/random-seeds.yml
 
 permissions:
   contents: read

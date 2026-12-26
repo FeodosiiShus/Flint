@@ -57,7 +57,7 @@ It stops at the first failed job and prints the reason. The last lines name the 
 
 `script/ci-watch status` shows the newest checks and macOS build of the current branch without waiting, and whether they belong to its latest commit. Add `--ref <branch>` for another branch.
 
-Some tests make random changes to a text or a folder and compare the result with a simpler way to get it. On pull requests they always use the same seeds. "Random seeds" tries 200 new ones for each of them every week. A failure there is a bug on `main`: the log has the line `failing seed: <number>`, and `SEED=<number>` in front of the command below repeats it.
+Some tests make random changes to a text or a folder and compare the result with a simpler way to get it. On pull requests they always use the same seeds. "Random seeds" tries 200 new ones for each of them every week. A failure there is a bug on `main`. The log names the seed, and `SEED=<number>` in front of the command below repeats it.
 
 To debug a test by hand:
 
