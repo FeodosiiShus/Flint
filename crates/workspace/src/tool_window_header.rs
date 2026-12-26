@@ -136,39 +136,68 @@ pub(crate) fn render_tool_window_header(
             ))
     });
 
-    let header = h_flex()
+    let row_height = if beside_the_editor {
+        SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_TOP_PADDING + SIDEBAR_ROW_BOTTOM_PADDING
+    } else {
+        ui::TAB_ROW_HEIGHT
+    };
+    // Behind the tabs, so that a right click on a tab, which has a menu of its own, doesn't
+    // reach it.
+    let menu_area = right_click_menu(("tool-window-header-menu", panel_id))
+        .menu({
+            let panel = panel.clone();
+            let dock_entity = dock_entity.clone();
+            move |window, cx| row_menu(panel.clone(), dock_entity.clone(), window, cx)
+        })
+        .trigger(move |_is_menu_open, _window, _cx| div().w_full().h(row_height));
+
+    h_flex()
         .debug_selector(move || format!("tool_window_header_{position_key}"))
+        .relative()
+        // The menu's element has no size of its own, so its place is given to it here.
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .child(menu_area),
+        )
         .flex_none()
         .w_full()
         .pl(ROW_LEFT_INSET - TAB_OUTLINE_ROOM)
         .pr(ROW_RIGHT_INSET)
-        .map(|this| {
-            if beside_the_editor {
-                this.h(SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_TOP_PADDING + SIDEBAR_ROW_BOTTOM_PADDING)
-                    .pt(SIDEBAR_ROW_TOP_PADDING)
-                    .pb(SIDEBAR_ROW_BOTTOM_PADDING)
-            } else {
-                this.h(ui::TAB_ROW_HEIGHT)
-            }
+        .h(row_height)
+        .when(beside_the_editor, |this| {
+            this.pt(SIDEBAR_ROW_TOP_PADDING)
+                .pb(SIDEBAR_ROW_BOTTOM_PADDING)
         })
         .child(
             h_flex()
-                .id(("tool-window-tabs", position as usize))
+                .relative()
                 .flex_initial()
                 .min_w_0()
                 .h_full()
-                .px(TAB_OUTLINE_ROOM)
-                .gap(ui::SIDE_TAB_GAP)
-                .overflow_x_scroll()
-                .track_scroll(&scroll_handle)
-                .children(tabs),
+                .child(
+                    h_flex()
+                        .id(("tool-window-tabs", position as usize))
+                        .flex_initial()
+                        .min_w_0()
+                        .h_full()
+                        .px(TAB_OUTLINE_ROOM)
+                        .gap(ui::SIDE_TAB_GAP)
+                        .overflow_x_scroll()
+                        .track_scroll(&scroll_handle)
+                        .children(tabs),
+                )
+                .child(more_tool_windows_button(
+                    dock_entity.clone(),
+                    position_key,
+                    has_hidden,
+                    scroll_handle,
+                    cx,
+                )),
         )
-        .child(more_tool_windows_button(
-            dock_entity.clone(),
-            position_key,
-            has_hidden,
-            scroll_handle,
-        ))
         .map(|this| match header_content {
             Some(content) => this
                 .child(
@@ -192,11 +221,7 @@ pub(crate) fn render_tool_window_header(
                 ),
             None => this.child(div().flex_1()),
         })
-        .children(actions);
-
-    right_click_menu(("tool-window-header-menu", panel_id))
-        .menu(move |window, cx| row_menu(panel.clone(), dock_entity.clone(), window, cx))
-        .trigger(move |_is_menu_open, _window, _cx| header)
+        .children(actions)
         .into_any_element()
 }
 

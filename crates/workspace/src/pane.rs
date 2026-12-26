@@ -3089,8 +3089,9 @@ impl Pane {
         });
         // A tab that isn't open keeps no room for its cross, which lies over its right edge
         // under the mouse. An unsaved tab keeps the room of its dot, and the cross takes it.
+        // The tabs of a tool window have room for no cross at all, also the open one.
         let close_button_floats = matches!(show_close_button, ShowCloseButton::Hover)
-            && !is_active
+            && (!is_active || self.shows_tab_bar_in_tool_window_header())
             && (indicator_color.is_none() || is_pinned);
         let close_scale = ui::chrome_icon_scale(ui::ChromeRegion::TabBar, cx);
         let close_box_size = TAB_END_BUTTON_SIZE * close_scale.unwrap_or(1.);
@@ -3171,6 +3172,10 @@ impl Pane {
             icon = unpin_button;
         } else {
             pin_at_end = unpin_button;
+        }
+        // The tabs of a tool window's own items are names only, like the tabs of its side.
+        if self.shows_tab_bar_in_tool_window_header() {
+            icon = None;
         }
         let has_icon = icon.is_some();
         let icon = icon.or_else(|| {
