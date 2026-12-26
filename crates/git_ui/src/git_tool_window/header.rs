@@ -18,20 +18,19 @@ use super::{
     ShowListOfTabs, TabMenuState,
 };
 
-const TAB_HORIZONTAL_INSET: Pixels = px(12.);
+const TAB_HORIZONTAL_INSET: Pixels = px(11.);
 const CLOSE_ICON_SIZE: Pixels = px(16.);
 const CLOSE_ICON_TEXT_GAP: Pixels = px(8.);
 const CLOSE_ICON_RIGHT_INSET: Pixels = px(7.);
 const CLOSE_ICON_BOTTOM_SHIFT: Pixels = px(2.);
 const CLOSE_ICONS_GAP: Pixels = px(3.);
 const MAX_TAB_WIDTH: Pixels = px(400.);
-const PILL_HORIZONTAL_OFFSET: Pixels = px(4.);
+const PILL_HORIZONTAL_OFFSET: Pixels = px(1.);
 const PILL_FULL_HEIGHT: f32 = 28.;
 const PILL_MIN_VERTICAL_OFFSET: f32 = 8.;
 const TOOLBAR_BUTTON_SIZE: Pixels = px(22.);
 const CLOSE_TAB_TOOLTIP: &str = "Close tab";
 const OPEN_LOG_TAB_TEXT: &str = "Open New Git Log Tab";
-const OPEN_LOG_TAB_DESCRIPTION: &str = "Open new tab with Git Log";
 const SHOW_HIDDEN_TABS_TEXT: &str = "Show Hidden Tabs";
 const SHOW_HIDDEN_TABS_DESCRIPTION: &str =
     "Show dropdown with the list of tabs that don't fit on the screen in a single-row tab layout";
@@ -40,17 +39,16 @@ const WIDTH_CHANGE_TOLERANCE: f32 = 0.5;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct TabDecoration {
     pub fill: Option<Hsla>,
-    pub border: Option<Hsla>,
     pub hover_fill: Option<Hsla>,
 }
 
-/// The git tool window's content tabs share the island tab pill of the editor and terminal tabs.
-pub(crate) fn tab_decoration(selected: bool, active: bool, cx: &App) -> TabDecoration {
-    let (pill, fills) = island_tab_colors(selected, active, None, cx);
+/// The git tool window's content tabs look like the tabs of projects and files: a light fill on
+/// the open one, no outline.
+pub(crate) fn tab_decoration(selected: bool, cx: &App) -> TabDecoration {
+    let fills = ui::window_fills(cx);
     TabDecoration {
-        fill: fills.pill,
-        border: selected.then_some(pill.border),
-        hover_fill: fills.hover,
+        fill: selected.then_some(fills.open),
+        hover_fill: (!selected).then_some(fills.hover),
     }
 }
 
@@ -297,7 +295,7 @@ impl GitToolWindowHeader {
         snapshot: &HeaderSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let decoration = tab_decoration(tab.selected, snapshot.active, cx);
+        let decoration = tab_decoration(tab.selected, cx);
         let (pill_top, pill_height) = pill_vertical_geometry(snapshot.header_height);
         let group_name = SharedString::from(format!("git-tool-window-tab-{index}"));
         let key = tab.key.clone();
@@ -308,12 +306,9 @@ impl GitToolWindowHeader {
             .right(PILL_HORIZONTAL_OFFSET)
             .top(pill_top)
             .h(pill_height)
-            .rounded(island_tab_metrics(cx).pill_radius);
+            .rounded(ui::PILL_TAB_RADIUS);
         if let Some(fill) = decoration.fill {
             pill = pill.bg(fill);
-        }
-        if let Some(border) = decoration.border {
-            pill = pill.border_1().border_color(border);
         }
         if let Some(hover_fill) = decoration.hover_fill {
             pill = pill.group_hover(group_name.clone(), move |style| style.bg(hover_fill));
@@ -415,58 +410,6 @@ impl GitToolWindowHeader {
             .into_any_element()
     }
 
-    fn render_dropdown(&self, snapshot: &HeaderSnapshot) -> AnyElement {
-        let tool_window = self.tool_window.clone();
-        let focus_handle = snapshot.focus_handle.clone();
-        h_flex()
-            .flex_none()
-            .size(TOOLBAR_BUTTON_SIZE)
-            .justify_center()
-            .child(
-                PopoverMenu::new("git-tool-window-tab-actions")
-                    .anchor(Anchor::TopLeft)
-                    .menu(move |window, cx| {
-                        let state = tool_window.upgrade()?.read(cx).dropdown_state(cx);
-                        let console_tool_window = tool_window.clone();
-                        let focus_handle = focus_handle.clone();
-                        Some(ContextMenu::build(window, cx, move |menu, _, _| {
-                            menu.context(focus_handle)
-                                .when_some(state.show_history, |menu, (label, enabled)| {
-                                    menu.action_disabled_when(
-                                        !enabled,
-                                        label,
-                                        Box::new(git::FileHistory),
-                                    )
-                                })
-                                .when(state.show_console_tab, move |menu| {
-                                    menu.entry("Show VCS Console Tab", None, move |window, cx| {
-                                        console_tool_window
-                                            .update(cx, |tool_window, cx| {
-                                                tool_window.show_console_tab(window, cx)
-                                            })
-                                            .log_err();
-                                    })
-                                })
-                                .when(state.show_worktrees, |menu| {
-                                    menu.action(
-                                        "Worktrees\u{2026}",
-                                        Box::new(zed_actions::git::Worktree),
-                                    )
-                                })
-                        }))
-                    })
-                    .trigger(
-                        IconButton::new(
-                            "git-tool-window-tab-actions-button",
-                            IconName::ChevronDownLarge,
-                        )
-                        .shape(IconButtonShape::Square)
-                        .icon_size(IconSize::Medium),
-                    ),
-            )
-            .into_any_element()
-    }
-
     fn render_hidden_tabs_button(&self, hidden: Vec<(ContentTabKey, SharedString)>) -> AnyElement {
         let tool_window = self.tool_window.clone();
         div()
@@ -499,7 +442,7 @@ impl GitToolWindowHeader {
                         .trigger_with_tooltip(
                             IconButton::new(
                                 "git-tool-window-hidden-tabs-button",
-                                IconName::ChevronDownLarge,
+                                IconName::Ellipsis,
                             )
                             .shape(IconButtonShape::Square)
                             .icon_size(IconSize::Medium),
@@ -540,18 +483,15 @@ impl Render for GitToolWindowHeader {
             })
             .collect();
         let selected_index = snapshot.tabs.iter().position(|tab| tab.selected);
-        let toolbar_buttons =
-            usize::from(snapshot.can_open_log_tab) + usize::from(snapshot.dropdown_visible);
-        let toolbar_width = TOOLBAR_BUTTON_SIZE * toolbar_buttons as f32;
         let measured_width = self.measured_width.get();
         let mut layout: TabStripLayout =
-            layout_tab_strip(&widths, selected_index, measured_width, toolbar_width);
+            layout_tab_strip(&widths, selected_index, measured_width, px(0.));
         if layout.has_dropped_tabs {
             layout = layout_tab_strip(
                 &widths,
                 selected_index,
                 measured_width.map(|width| width - TOOLBAR_BUTTON_SIZE),
-                toolbar_width,
+                px(0.),
             );
         }
         let hidden_tabs: Vec<(ContentTabKey, SharedString)> = layout
@@ -581,34 +521,6 @@ impl Render for GitToolWindowHeader {
         let measured = self.measured_width.clone();
         let tab_list_anchor = self.tab_list_anchor.clone();
         let header = cx.weak_entity();
-        let open_log_tab = snapshot.can_open_log_tab.then(|| {
-            h_flex()
-                .flex_none()
-                .size(TOOLBAR_BUTTON_SIZE)
-                .justify_center()
-                .child(
-                    IconButton::new("git-tool-window-open-log-tab", IconName::GeneralAdd)
-                        .shape(IconButtonShape::Square)
-                        .icon_size(IconSize::Medium)
-                        .tooltip(move |_, cx| {
-                            Tooltip::with_meta(
-                                OPEN_LOG_TAB_TEXT,
-                                None,
-                                OPEN_LOG_TAB_DESCRIPTION,
-                                cx,
-                            )
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.update_tool_window(cx, |tool_window, cx| {
-                                tool_window.open_another_log_tab(window, cx)
-                            });
-                        })),
-                )
-        });
-        let dropdown = snapshot
-            .dropdown_visible
-            .then(|| self.render_dropdown(&snapshot));
         let hidden_tabs_button = (layout.has_dropped_tabs && !hidden_tabs.is_empty())
             .then(|| self.render_hidden_tabs_button(hidden_tabs));
 
@@ -638,12 +550,49 @@ impl Render for GitToolWindowHeader {
                 .size_full(),
             )
             .children(tab_elements)
-            .children(open_log_tab)
-            .children(dropdown)
             .children(hidden_tabs_button)
             .children(self.context_menu.as_ref().map(|(menu, position, _)| {
                 deferred(anchored().position(*position).child(menu.clone())).with_priority(1)
             }))
             .into_any_element()
     }
+}
+
+/// What the buttons beside the tabs did, for the menu of the row.
+pub(crate) fn add_row_menu_entries(
+    menu: ContextMenu,
+    tool_window: &Entity<GitToolWindow>,
+    cx: &App,
+) -> ContextMenu {
+    let window_state = tool_window.read(cx);
+    let state = window_state.dropdown_state(cx);
+    let has_repositories = window_state.has_repositories(cx);
+    let focus_handle = window_state.focus_handle(cx);
+    let log_tool_window = tool_window.downgrade();
+    let console_tool_window = tool_window.downgrade();
+    menu.context(focus_handle)
+        .when(has_repositories, |menu| {
+            menu.entry(OPEN_LOG_TAB_TEXT, None, move |window, cx| {
+                log_tool_window
+                    .update(cx, |tool_window, cx| {
+                        tool_window.open_another_log_tab(window, cx)
+                    })
+                    .log_err();
+            })
+        })
+        .when_some(state.show_history, |menu, (label, enabled)| {
+            menu.action_disabled_when(!enabled, label, Box::new(git::FileHistory))
+        })
+        .when(state.show_console_tab, move |menu| {
+            menu.entry("Show VCS Console Tab", None, move |window, cx| {
+                console_tool_window
+                    .update(cx, |tool_window, cx| {
+                        tool_window.show_console_tab(window, cx)
+                    })
+                    .log_err();
+            })
+        })
+        .when(state.show_worktrees, |menu| {
+            menu.action("Worktrees\u{2026}", Box::new(zed_actions::git::Worktree))
+        })
 }

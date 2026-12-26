@@ -2869,6 +2869,10 @@ impl Panel for GitPanel {
     fn header_content(&self, _window: &Window, cx: &App) -> Option<AnyView> {
         Some(self.tool_window.read(cx).header_tabs())
     }
+
+    fn extend_row_menu(&self, menu: ContextMenu, _: &Window, cx: &App) -> ContextMenu {
+        crate::git_tool_window::add_row_menu_entries(menu, &self.tool_window, cx)
+    }
 }
 
 pub(crate) fn git_commit_editor_style(font_size: gpui::Pixels, cx: &App) -> EditorStyle {

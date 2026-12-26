@@ -20245,10 +20245,11 @@ mod tests {
         });
         workspace.read_with(cx, |workspace, cx| {
             let dock = workspace.bottom_dock().read(cx);
-            assert!(dock.is_open());
+            assert!(!dock.is_open(), "a project opens with its bottom side closed");
             assert_eq!(
                 dock.active_panel().map(|panel| panel.panel_id()),
                 Some(second_panel.entity_id()),
+                "the tool window saved as open is the one the button brings back",
             );
         });
 
@@ -20302,13 +20303,16 @@ mod tests {
             });
         });
         workspace.read_with(cx, |workspace, cx| {
-            assert!(workspace.bottom_dock().read(cx).is_open());
+            assert!(!workspace.bottom_dock().read(cx).is_open());
         });
 
         workspace.update_in(cx, |workspace, window, cx| {
             workspace
                 .bottom_dock()
-                .update(cx, |dock, cx| dock.set_open(false, window, cx));
+                .update(cx, |dock, cx| {
+                    dock.set_open(true, window, cx);
+                    dock.set_open(false, window, cx);
+                });
         });
 
         workspace.update_in(cx, |workspace, window, cx| {
@@ -20469,10 +20473,11 @@ mod tests {
         });
         workspace.read_with(cx, |workspace, cx| {
             let dock = workspace.bottom_dock().read(cx);
-            assert!(dock.is_open());
+            assert!(!dock.is_open(), "a project opens with its bottom side closed");
             assert_eq!(
                 dock.active_panel().map(|panel| panel.panel_id()),
                 Some(second_panel.entity_id()),
+                "the tool window saved as open is the one the button brings back",
             );
             assert!(!first_panel.read(cx).zoomed);
             assert!(second_panel.read(cx).zoomed);

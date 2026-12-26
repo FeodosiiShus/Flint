@@ -25,6 +25,7 @@ use self::content_tabs::{
     CONSOLE_TAB_NAME, CONSOLE_TAB_ORDER_WEIGHT, ContentTabKey, ContentTabs,
     order_weight_for_tab_name,
 };
+pub(crate) use self::header::add_row_menu_entries;
 use self::header::{GitToolWindowHeader, TabListEntry, TabMenuCommand};
 use self::persistence::{PersistedLogTab, PersistedTabs};
 use crate::git_log::log_tab::{GitLogTab, GitLogTabEvent, forget_log_tab_state};
@@ -62,8 +63,6 @@ pub(crate) struct HeaderSnapshot {
     pub active: bool,
     pub focus_handle: FocusHandle,
     pub header_height: Pixels,
-    pub can_open_log_tab: bool,
-    pub dropdown_visible: bool,
 }
 
 pub(crate) struct TabMenuState {
@@ -510,11 +509,7 @@ impl GitToolWindow {
             active: self.focus_handle.contains_focused(window, cx)
                 || Focusable::focus_handle(self, cx).is_focused(window),
             focus_handle: self.focus_handle.clone(),
-            header_height: ui::panel_header_height(cx),
-            can_open_log_tab: self.has_repositories(cx),
-            dropdown_visible: dropdown.show_history.is_some()
-                || dropdown.show_console_tab
-                || dropdown.show_worktrees,
+            header_height: ui::TAB_ROW_HEIGHT,
         }
     }
 

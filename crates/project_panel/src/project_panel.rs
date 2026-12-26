@@ -8338,16 +8338,6 @@ impl Render for ProjectPanel {
                         .pt(content_metrics.inset_top)
                         .pb(content_metrics.inset_bottom),
                 )
-                .child(
-                    div()
-                        .debug_selector(|| "project_panel_header_hairline".into())
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(1.))
-                        .bg(cx.theme().colors().border_variant),
-                )
                 .custom_scrollbars(
                     {
                         let mut scrollbars =

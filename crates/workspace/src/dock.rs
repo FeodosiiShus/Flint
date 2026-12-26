@@ -145,6 +145,11 @@ pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
     fn header_content(&self, _window: &Window, _cx: &App) -> Option<AnyView> {
         None
     }
+    /// Adds what the tool window itself offers to the right-click menu of its side's row of
+    /// tabs, after the entries of [`Panel::header_actions`].
+    fn extend_row_menu(&self, menu: ContextMenu, _window: &Window, _cx: &App) -> ContextMenu {
+        menu
+    }
 }
 
 pub trait PanelHandle: Send + Sync {
@@ -179,6 +184,7 @@ pub trait PanelHandle: Send + Sync {
     fn hide_button_setting(&self, cx: &App) -> Option<HideButtonSetting>;
     fn header_actions(&self, window: &Window, cx: &App) -> Vec<PanelHeaderAction>;
     fn header_content(&self, window: &Window, cx: &App) -> Option<AnyView>;
+    fn extend_row_menu(&self, menu: ContextMenu, window: &Window, cx: &App) -> ContextMenu;
     fn move_to_next_position(&self, window: &mut Window, cx: &mut App) {
         let current_position = self.position(window, cx);
         let next_position = [
@@ -318,6 +324,10 @@ where
 
     fn header_content(&self, window: &Window, cx: &App) -> Option<AnyView> {
         self.read(cx).header_content(window, cx)
+    }
+
+    fn extend_row_menu(&self, menu: ContextMenu, window: &Window, cx: &App) -> ContextMenu {
+        self.read(cx).extend_row_menu(menu, window, cx)
     }
 }
 
@@ -980,17 +990,25 @@ impl Dock {
         let Some(serialized) = self.restoration.pending().cloned() else {
             return;
         };
+        // The closed bottom side still has to learn which tool window its button brings back.
         let waiting_for_active_panel = serialized
             .active_panel
             .as_deref()
-            .filter(|_| serialized.visible)
+            .filter(|_| serialized.visible || self.position == DockPosition::Bottom)
             .is_some_and(|name| self.panel_index_for_persistent_name(name, cx).is_none());
         if waiting_for_active_panel {
-            self.restore_open(serialized.visible, window, cx);
+            if self.position != DockPosition::Bottom {
+                self.restore_open(serialized.visible, window, cx);
+            }
         } else {
             self.apply_serialized_state(&serialized, window, cx);
             self.restoration.discard_pending();
         }
+    }
+
+    /// A project opens with its bottom side closed.
+    fn restores_open(&self, serialized: &DockData) -> bool {
+        serialized.visible && self.position != DockPosition::Bottom
     }
 
     fn apply_serialized_state(
@@ -999,20 +1017,30 @@ impl Dock {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(active_panel) = serialized
+        let open = self.restores_open(serialized);
+        let active_panel = serialized
             .active_panel
             .as_deref()
-            .filter(|_| serialized.visible)
-            && let Some(idx) = self.panel_index_for_persistent_name(active_panel, cx)
+            .and_then(|name| self.panel_index_for_persistent_name(name, cx));
+        if open && let Some(index) = active_panel {
+            self.activate_panel_internal(index, window, cx);
+        }
+        // Not activated: a terminal that is told it is shown starts a shell.
+        if self.position == DockPosition::Bottom
+            && !self.is_open()
+            && self.active_panel_index.is_none()
         {
-            self.activate_panel_internal(idx, window, cx);
+            self.active_panel_index = active_panel;
         }
         if serialized.zoom
             && let Some(panel) = self.active_panel()
         {
             panel.set_zoomed(true, window, cx)
         }
-        self.restore_open(serialized.visible, window, cx);
+        // A side that something else opened while the workspace loaded stays open.
+        if self.position != DockPosition::Bottom {
+            self.restore_open(open, window, cx);
+        }
     }
 
     pub(crate) fn finish_restoration(&mut self) {

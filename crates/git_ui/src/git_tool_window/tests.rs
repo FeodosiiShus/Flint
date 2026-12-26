@@ -311,34 +311,26 @@ fn tab_strip_drops_non_selected_tabs_from_the_edges_and_squeezes_the_last_one() 
 
 #[test]
 fn tab_metrics_follow_content_label() {
-    assert_eq!(tab_width(px(40.), false), px(64.));
-    assert_eq!(tab_width(px(40.), true), px(83.));
+    assert_eq!(tab_width(px(40.), false), px(62.));
+    assert_eq!(tab_width(px(40.), true), px(81.));
     assert_eq!(tab_width(px(1000.), false), px(400.));
     assert_eq!(pill_vertical_geometry(px(40.)), (px(6.), px(28.)));
     assert_eq!(pill_vertical_geometry(px(32.)), (px(4.), px(24.)));
 }
 
 #[gpui::test]
-fn header_tabs_paint_their_states_with_the_glass_colours(cx: &mut TestAppContext) {
+fn header_tabs_fill_the_open_one_without_an_outline(cx: &mut TestAppContext) {
     init_test(cx);
     cx.update(|cx| {
-        let glass = ui::ToolbarWidgetColors::on_frame(cx);
-        let focused_border =
-            ui::island_tab_pill_colors(true, ui::ActiveTheme::theme(cx).colors()).border;
+        let fills = ui::window_fills(cx);
 
-        let focused = tab_decoration(true, true, cx);
-        assert!(focused.fill.is_some());
-        assert_eq!(focused.border, Some(focused_border));
-        assert_eq!(focused.hover_fill, None);
+        let open = tab_decoration(true, cx);
+        assert_eq!(open.fill, Some(fills.open));
+        assert_eq!(open.hover_fill, None);
 
-        let unfocused = tab_decoration(true, false, cx);
-        assert_eq!(unfocused.fill, Some(glass.hover));
-        assert_eq!(unfocused.border, Some(glass.hairline));
-
-        let unselected = tab_decoration(false, true, cx);
-        assert_eq!(unselected.fill, None);
-        assert_eq!(unselected.border, None);
-        assert_eq!(unselected.hover_fill, Some(glass.hover));
+        let other = tab_decoration(false, cx);
+        assert_eq!(other.fill, None);
+        assert_eq!(other.hover_fill, Some(fills.hover));
     });
 }
 

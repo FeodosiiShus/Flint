@@ -60,6 +60,9 @@ fn row_menu(
             {
                 menu = menu.action(tooltip, action);
             }
+        }
+        menu = panel.extend_row_menu(menu, window, cx);
+        if !menu.is_empty() {
             menu = menu.separator();
         }
         let hide_dock = dock.clone();
