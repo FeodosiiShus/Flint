@@ -89,7 +89,7 @@ exec bash script/check-static
 | `let _ =` on a result or another value that has to be used  | None                             | Clippy, `let_underscore_must_use`       |
 | Modules named `mod.rs`                                      | None                             | Clippy, `mod_module_files`              |
 
-Code that is older than these rules has an `#[expect]` for what it breaks. The linter doesn't see new cases of the same rule in the code that the attribute covers. For `unwrap` that is the whole crate, if `expect(clippy::unwrap_used)` is at its root. The linter reports the attribute once it isn't needed any more; then remove it. The one for a long file names the most lines it may have, and the file can't grow beyond that.
+Code that is older than these rules has an `#[expect]` for what it breaks. The linter doesn't see new cases of the same rule in the code that the attribute covers. The linter reports the attribute once it isn't needed any more; then remove it. The one for a long file names the most lines it may have, and the file can't grow beyond that.
 
 Crates that keep a rule everywhere forbid breaking it at the top of their main file, so no attribute can switch it off there. In the other crates a new `#[expect]` still works. It isn't allowed, and a reviewer has to look for it.
 

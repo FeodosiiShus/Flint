@@ -44,7 +44,7 @@ Clippy and our lints in `tooling/lints` allow at most 1000 lines in a file (1500
 
 - The linters run by themselves on the crates you changed: Clippy when you end your turn, and before a push also the check for long files. When they can't run, a note says so and CI does it.
 - Never add `#[allow]` or `#[expect]` for these rules, and never raise a limit or the number in a `reason`. Move one topic into a module of its own, or a step of the function into a function named after what it does. Replace `unwrap` with `?` or a handled case, or say with `.expect("why")` why it can't fail.
-- Older code has an `expect` for what it breaks. It also hides the same mistake in code you add there, so put new code into a function or file of its own. In a crate with `expect(clippy::unwrap_used)` at its root no linter reports a new `unwrap`: don't write one. When the linter says that an `expect` is unfulfilled or not needed, remove it.
+- Older code has an `expect` for what it breaks. It also hides the same mistake in code you add there, so put new code into a function or file of its own. When the linter says that an `expect` is unfulfilled or not needed, remove it.
 - A crate without old problems has a `forbid` for these rules at its root. Keep it. In a new crate copy it from another one, and set `lints.workspace = true`.
 
 # Rust and GPUI traps
