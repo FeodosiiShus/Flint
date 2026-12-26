@@ -141,7 +141,9 @@ impl EditorWindow {
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
-                None,
+                // Without an environment the project asks a login shell for one by running this
+                // binary with `--printenv`, which would start all the scenarios again.
+                Some(std::env::vars().collect()),
                 LocalProjectFlags::default(),
                 cx,
             )
