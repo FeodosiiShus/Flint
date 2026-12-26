@@ -5772,17 +5772,18 @@ impl AgentsWindow {
                         let git_binary = git_binary.clone();
                         let folder = folder.clone();
                         async move {
-                            Checkout::read(fs.as_ref(), &folder, git_binary.as_deref()).await
+                            Checkout::read_all(fs.as_ref(), &folder, git_binary.as_deref()).await
                         }
                     })
                     .await;
                 match checkout {
-                    Ok(Some(checkout)) => {
+                    Ok(checkouts) => {
                         thread
-                            .update(cx, |thread, _| thread.remember_subagent_checkout(checkout))
+                            .update(cx, |thread, _| {
+                                thread.remember_subagent_checkouts(checkouts)
+                            })
                             .ok();
                     }
-                    Ok(None) => {}
                     Err(error) => log::warn!(
                         "looking for changes in {} before a subagent's work: {error:#}",
                         folder.display()

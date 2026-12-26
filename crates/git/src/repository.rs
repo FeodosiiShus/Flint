@@ -3150,6 +3150,9 @@ pub trait GitRepository: Send + Sync {
     fn merge_message(&self) -> BoxFuture<'_, Option<String>>;
 
     fn status(&self, path_prefixes: &[RepoPath]) -> Task<Result<GitStatus>>;
+    /// The folders of the repositories that are neither tracked nor ignored, which
+    /// [`Self::status`] leaves out.
+    fn untracked_repositories(&self, path_prefixes: &[RepoPath]) -> Task<Result<Vec<RepoPath>>>;
     fn diff_tree(&self, request: DiffTreeType) -> BoxFuture<'_, Result<TreeDiff>>;
 
     fn stash_entries(&self) -> BoxFuture<'static, Result<GitStash>>;
@@ -4443,6 +4446,34 @@ impl GitRepository for RealGitRepository {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 anyhow::bail!("git status failed: {stderr}");
             }
+        })
+    }
+
+    fn untracked_repositories(&self, path_prefixes: &[RepoPath]) -> Task<Result<Vec<RepoPath>>> {
+        let git = self.git_binary_in_worktree();
+        let mut args = ["ls-files", "--others", "--exclude-standard", "-z", "--"]
+            .map(OsString::from)
+            .to_vec();
+        args.extend(git_pathspecs(path_prefixes));
+        self.executor.spawn(async move {
+            let git = git?;
+            let output = git
+                .build_command(&args)
+                .env(LITERAL_PATHSPECS_ENV, "1")
+                .output()
+                .await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "git ls-files failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            // Git lists a repository as a folder, and every other untracked file by itself.
+            Ok(String::from_utf8_lossy(&output.stdout)
+                .split('\0')
+                .filter_map(|entry| entry.strip_suffix('/'))
+                .filter_map(|path| RelPath::from_unix_str(path).log_err())
+                .map(RepoPath::from_rel_path)
+                .collect())
         })
     }
 
@@ -7725,14 +7756,18 @@ fn git_status_args(path_prefixes: &[RepoPath]) -> Vec<OsString> {
         OsString::from("-z"),
         OsString::from("--"),
     ];
-    args.extend(path_prefixes.iter().map(|path_prefix| {
+    args.extend(git_pathspecs(path_prefixes));
+    args
+}
+
+fn git_pathspecs(path_prefixes: &[RepoPath]) -> impl Iterator<Item = OsString> + '_ {
+    path_prefixes.iter().map(|path_prefix| {
         if path_prefix.is_empty() {
             Path::new(".").into()
         } else {
             path_prefix.as_std_path().into()
         }
-    }));
-    args
+    })
 }
 
 /// Lists untracked files that should be included in a checkpoint, skipping

@@ -695,3 +695,65 @@ async fn a_subagent_in_a_repository_below_a_plain_folder_changes_files(cx: &mut 
     checkout.run_subagent_command(Harness::ClaudeCode, "make");
     checkout.assert_changes(id, &[("/code/worktree/a.rs", Some("one\n"), "one\ntwo\n")]);
 }
+
+#[gpui::test]
+async fn files_in_a_nested_repository_are_in_the_changes_until_committed_there(
+    cx: &mut TestAppContext,
+) {
+    let nested = Path::new(FOLDER).join("nested");
+    let mut checkout = Checkout::new(&[("a.rs", "one\n")], cx).await;
+    checkout
+        .fs
+        .insert_tree(&nested, json!({".git": {}, "b.rs": "one\n"}))
+        .await;
+    let dot_git = nested.join(".git");
+    let committed = [("b.rs", "one\n".to_string())];
+    checkout
+        .fs
+        .set_head_and_index_for_repo(&dot_git, &committed);
+    checkout.fs.set_head_for_repo(&dot_git, &committed, "first");
+    let id = checkout.start(Harness::ClaudeCode);
+    checkout.write("nested/b.rs", "one\ntwo\n").await;
+    checkout.run_command("make");
+    checkout.assert_changes(id, &[("nested/b.rs", Some("one\n"), "one\ntwo\n")]);
+
+    let committed = [("b.rs", "one\ntwo\n".to_string())];
+    checkout
+        .fs
+        .set_head_and_index_for_repo(&dot_git, &committed);
+    checkout
+        .fs
+        .set_head_for_repo(&dot_git, &committed, "second");
+    checkout.run_command("git -C nested commit -am second");
+    checkout.assert_changes(id, &[]);
+}
+
+#[gpui::test]
+async fn files_a_background_command_writes_after_the_turn_are_in_the_changes(
+    cx: &mut TestAppContext,
+) {
+    let mut checkout = Checkout::new(&[("a.rs", "one\n")], cx).await;
+    let id = checkout.start(Harness::ClaudeCode);
+    let agent = checkout.agent();
+    agent.update(
+        "s",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "generate", "title": "generate",
+            "kind": "execute", "status": "in_progress",
+            "rawInput": {"command": "generate", "run_in_background": true}}),
+    );
+    agent.update(
+        "s",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "generate",
+            "status": "completed"}),
+    );
+    end_turn(&agent);
+    checkout.assert_changes(id, &[]);
+
+    checkout.write("gen.rs", "made\n").await;
+    checkout.agent().update(
+        "s",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "generate",
+            "_meta": {"terminal_exit": {"terminal_id": "generate", "exit_code": 0}}}),
+    );
+    checkout.assert_changes(id, &[("gen.rs", None, "made\n")]);
+}

@@ -147,16 +147,69 @@ pub async fn repo_paths<'a>(
         .collect())
 }
 
-/// The files in the folder that are not as in the last commit, except for ignored ones.
-pub async fn changed_paths(found: &FolderRepository) -> Result<Vec<RepoPath>> {
+pub struct ChangedPaths {
+    /// The files that are not as in the last commit, except for ignored ones.
+    pub files: Vec<RepoPath>,
+    /// The folders of repositories inside, which tell of their files themselves: submodules that
+    /// are not as committed, and repositories that this one does not track.
+    pub repositories: Vec<PathBuf>,
+}
+
+/// What changed in the folder.
+pub async fn changed_paths(fs: &dyn Fs, found: &FolderRepository) -> Result<ChangedPaths> {
     let folder = RelPath::new(&found.relative_folder, PathStyle::local())?;
-    let folder = RepoPath::from_rel_path(&folder);
-    let status = found.repository.status(&[folder]).await?;
-    Ok(status
-        .entries
-        .iter()
-        .map(|(path, _)| path.clone())
-        .collect())
+    let folder = [RepoPath::from_rel_path(&folder)];
+    let status = found.repository.status(&folder).await?;
+    let mut repositories = found.repository.untracked_repositories(&folder).await?;
+    let mut files = Vec::new();
+    for (path, _) in status.entries.iter() {
+        let absolute = found.work_directory.join(path.as_std_path());
+        let is_folder = fs
+            .metadata(&absolute)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|metadata| metadata.is_dir && !metadata.is_symlink);
+        if is_folder && fs.metadata(&absolute.join(".git")).await?.is_some() {
+            repositories.push(path.clone());
+        } else {
+            files.push(path.clone());
+        }
+    }
+    repositories.sort();
+    repositories.dedup();
+    files.retain(|file| {
+        !repositories
+            .iter()
+            .any(|repository| file.starts_with(repository))
+    });
+    let common_directory = found.repository.main_repository_path();
+    let mut folders = Vec::new();
+    for path in repositories {
+        let folder = found.work_directory.join(path.as_std_path());
+        // Where another session works, unless a subagent of this one does, which is read apart.
+        if !is_linked_worktree(fs, &folder, &common_directory).await {
+            folders.push(folder);
+        }
+    }
+    Ok(ChangedPaths {
+        files,
+        repositories: folders,
+    })
+}
+
+async fn is_linked_worktree(fs: &dyn Fs, folder: &Path, common_directory: &Path) -> bool {
+    // Only a `.git` file leads elsewhere; a repository has a folder of that name.
+    let Ok(dot_git) = fs.load(&folder.join(".git")).await else {
+        return false;
+    };
+    let Some(git_directory) = dot_git.trim().strip_prefix("gitdir:") else {
+        return false;
+    };
+    let git_directory = resolve_symlinks(fs, &folder.join(git_directory.trim())).await;
+    let worktrees = resolve_symlinks(fs, &common_directory.join("worktrees")).await;
+    // The submodules of a worktree have their folders further down.
+    git_directory.parent() == Some(worktrees.as_path())
 }
 
 /// What the last commit has of a file.
