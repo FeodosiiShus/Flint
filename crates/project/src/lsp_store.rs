@@ -4101,7 +4101,11 @@ impl LocalLspStore {
                             ignore_if_not_exists: options.ignore_if_not_exists.unwrap_or(false),
                         })
                         .unwrap_or_default();
-                    if abs_path.ends_with("/") {
+                    let is_folder = fs
+                        .metadata(&abs_path)
+                        .await?
+                        .is_some_and(|metadata| metadata.is_dir && !metadata.is_symlink);
+                    if is_folder {
                         fs.remove_dir(&abs_path, options).await?;
                     } else {
                         fs.remove_file(&abs_path, options).await?;
