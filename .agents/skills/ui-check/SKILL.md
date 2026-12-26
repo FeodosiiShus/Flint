@@ -34,7 +34,7 @@ Look at the pictures too. Decide each step by what the last one showed.
 
 - `start --binary FILE` skips the build. `start --start-page yes` opens no project, `start PATH` another one. `start --settings '{"theme": "One Light"}'` changes settings, `start --scale 1.5` gives pictures the size of those in `crates/*/design`.
 - `click` waits until the element holds still. It takes `--button right`, `--count 2` and `--held Meta`.
-- Shortcuts are those of the Mac app, with Cmd as `Meta`: `key p --held Meta,Shift`.
+- Shortcuts are those of the Mac app, with Cmd as `Meta`: `key a --held Meta,Shift`. Flint shows Cmd as `Super` here.
 - All other commands are those of xa11y. `script/ui-check guide` explains them and the selectors.
 - If Flint ends, the next command says why. What it printed is in `target/ui-check/output.log`; after `stop` its log is beside it as `Flint.log`.
 

@@ -184,12 +184,22 @@ def make_project(project):
     (project / "todo.txt").write_text("Buy an umbrella\n")
 
 
+def mac_shortcuts():
+    """The shortcuts that Flint only loads by itself on a Mac, as a keymap of the user."""
+    sections = []
+    for name in ("macos/jetbrains.json", "specific-overrides-macos.json"):
+        text = (ROOT / "assets" / "keymaps" / name).read_text()
+        sections.append(text[text.index("[") + 1 : text.rindex("]")].rstrip().rstrip(","))
+    return f"[{','.join(sections)}\n]\n"
+
+
 def make_home(folder, settings):
     home, programs = folder / "home", folder / "programs"
     configuration = folder / "data" / "config"
     for path in (home, programs, configuration):
         path.mkdir(parents=True)
     (configuration / "settings.json").write_text(json.dumps({**SETTINGS, **settings}, indent=2))
+    (configuration / "keymap.json").write_text(mac_shortcuts())
     (home / ".gitconfig").write_text("[user]\n\tname = Demo\n\temail = demo@example.com\n")
     # Flint asks the login shell for the environment, and that one starts from /etc/profile.
     (home / ".profile").write_text(f'export PATH="{programs}:{SYSTEM_PATH}"\n')
