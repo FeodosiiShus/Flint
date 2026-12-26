@@ -214,6 +214,7 @@ impl WgpuAtlasTextures {
             format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -409,6 +410,7 @@ mod tests {
             });
             let adapter = instance
                 .request_adapter(&wgpu::RequestAdapterOptions {
+                    apply_limit_buckets: false,
                     power_preference: wgpu::PowerPreference::LowPower,
                     compatible_surface: None,
                     force_fallback_adapter: false,
@@ -417,6 +419,7 @@ mod tests {
                 .map_err(|error| anyhow::anyhow!("failed to request adapter: {error}"))?;
             let (device, queue) = adapter
                 .request_device(&wgpu::DeviceDescriptor {
+                    default_queue: wgpu::QueueDescriptor::default(),
                     label: Some("wgpu_atlas_test_device"),
                     required_features: wgpu::Features::empty(),
                     required_limits: wgpu::Limits::downlevel_defaults()
