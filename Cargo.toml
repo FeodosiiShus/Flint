@@ -364,10 +364,10 @@ async-recursion = "1.0.0"
 async-tar = { git = "https://github.com/zed-industries/async-tar", rev = "bd3ad6f89df9a9da7a8535958756d6bf465936a0" }
 async-task = "4.7"
 async-trait = "0.1"
-async-tungstenite = "0.33"
+async-tungstenite = "0.35"
 async_zip = { version = "0.0.18", features = ["deflate", "deflate64"] }
 backtrace = "0.3"
-base64 = "0.22"
+base64 = "0.23"
 betlang = "0.1.1"
 bitflags = "2.6.0"
 block2 = "0.6"
@@ -478,7 +478,7 @@ linkify = "0.10.0"
 log = { version = "0.4.16", features = ["kv_unstable_serde", "serde"] }
 lru = "0.19"
 lsp-types = { git = "https://github.com/zed-industries/lsp-types", rev = "f1783e63a7f4eb4397bf51d4148b4895a1f7ab16" }
-mach2 = "0.6"
+mach2 = "0.8"
 markup5ever_rcdom = "0.40"
 memchr = "2.8"
 metal = "0.33"
