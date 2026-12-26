@@ -260,6 +260,27 @@ async fn there_are_no_icon_bars_and_every_side_has_tabs(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn the_key_of_the_search_field_stands_together(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
+    cx.update(|_, cx| {
+        cx.bind_keys([gpui::KeyBinding::new(
+            "shift shift",
+            zed_actions::search_everywhere::Toggle { tab: None },
+            None,
+        )]);
+    });
+    open(&setup, DockPosition::Left, cx);
+
+    let binding = bounds(cx, "KEY_BINDING-shift shift");
+    let glyph = cx.update(|window, _| ui::IconSize::Small.rems().to_pixels(window.rem_size()));
+    assert_eq!(
+        binding.size.width,
+        glyph * 2.,
+        "no room between the two keys"
+    );
+}
+
+#[gpui::test]
 async fn the_sidebar_has_the_sizes_of_the_design(cx: &mut TestAppContext) {
     let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
     open(&setup, DockPosition::Left, cx);

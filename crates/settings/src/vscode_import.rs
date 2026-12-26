@@ -777,6 +777,7 @@ impl VsCodeSettings {
             sticky_scroll: None,
             auto_open: None,
             diagnostic_badges: None,
+            folder_diagnostics: None,
             git_status_indicator: None,
         };
 

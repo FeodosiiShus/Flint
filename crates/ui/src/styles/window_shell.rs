@@ -17,6 +17,8 @@ pub const SIDEBAR_BUTTON_RADIUS: Pixels = GLASS_RADIUS_MEDIUM;
 pub const SELECTED_ROW_RADIUS: Pixels = GLASS_RADIUS_SMALL;
 /// The row of the file tabs and the row of the tabs of the bottom side.
 pub const TAB_ROW_HEIGHT: Pixels = px(40.);
+/// Between a pane's row of tabs and what its tab shows.
+pub const TAB_ROW_GAP: Pixels = px(2.);
 /// The tab of a project or of a file, drawn by [`crate::PillTab`].
 pub const PILL_TAB_HEIGHT: Pixels = px(28.);
 pub const PILL_TAB_RADIUS: Pixels = GLASS_RADIUS_MEDIUM;
@@ -29,6 +31,7 @@ pub const SIDE_TAB_GAP: Pixels = px(14.);
 pub const OPEN_FILL_OPACITY: f32 = 0.09;
 pub const HOVER_FILL_OPACITY: f32 = 0.06;
 
+const STRONG_TEXT_LIGHT: f32 = 0.6;
 const DARK_RAISED_LIGHT: f32 = 0.06;
 const LIGHT_RAISED_SHADE: f32 = 0.04;
 
@@ -39,6 +42,15 @@ pub fn light_fill(opacity: f32, cx: &App) -> Hsla {
     } else {
         gpui::white().opacity(opacity)
     }
+}
+
+/// The text of what is open, where the design sets it apart from other text. Themes name no
+/// colour above `text`, so it is that colour taken towards white, in light themes towards black.
+pub fn strong_text(cx: &App) -> Hsla {
+    cx.theme()
+        .colors()
+        .text
+        .blend(light_fill(STRONG_TEXT_LIGHT, cx))
 }
 
 /// The colours of controls and rows on the frame or in an island, with light fills of these

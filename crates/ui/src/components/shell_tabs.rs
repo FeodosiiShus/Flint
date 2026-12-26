@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 use crate::prelude::*;
 use crate::{
     GLASS_RADIUS_XSMALL, IconButton, IconButtonShape, PILL_TAB_HEIGHT, PILL_TAB_PADDING,
-    PILL_TAB_RADIUS, window_fills,
+    PILL_TAB_RADIUS, strong_text, window_fills,
 };
 
 const SIDE_TAB_HEIGHT: Pixels = px(24.);
@@ -77,11 +77,7 @@ impl Toggleable for SideTab {
 impl RenderOnce for SideTab {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus_color = cx.theme().colors().border_focused;
-        let color = if self.selected {
-            Color::Default
-        } else {
-            Color::Placeholder
-        };
+        let color = side_tab_label_color(self.selected, cx);
         let count = (self.count > 0).then(|| {
             Label::new(self.count.to_string())
                 .size(LabelSize::Small)
@@ -106,6 +102,14 @@ impl RenderOnce for SideTab {
             .aria_selected(self.selected)
             .child(Label::new(self.label).color(color))
             .children(count)
+    }
+}
+
+fn side_tab_label_color(selected: bool, cx: &App) -> Color {
+    if selected {
+        Color::Custom(strong_text(cx))
+    } else {
+        Color::Placeholder
     }
 }
 
@@ -478,6 +482,24 @@ mod tests {
         // Each outline reaches 4 px beyond its text on both sides.
         assert_eq!(second.left() - first.right(), px(14. - 8.));
         assert_eq!(fills_of(cx, "SIDE_TAB-0"), 0);
+    }
+
+    #[gpui::test]
+    fn the_open_side_tab_has_a_stronger_colour_than_the_text(cx: &mut TestAppContext) {
+        let (_, cx) = open_probe(cx);
+
+        cx.update(|_, cx| {
+            let text = cx.theme().colors().text;
+            let Color::Custom(open) = side_tab_label_color(true, cx) else {
+                panic!("themes name no colour stronger than the text");
+            };
+            if cx.theme().appearance().is_light() {
+                assert!(open.l < text.l);
+            } else {
+                assert!(open.l > text.l);
+            }
+            assert_eq!(side_tab_label_color(false, cx), Color::Placeholder);
+        });
     }
 
     #[gpui::test]
