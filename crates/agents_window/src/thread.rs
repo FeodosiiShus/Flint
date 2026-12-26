@@ -50,6 +50,7 @@ pub(crate) mod message_answer;
 pub mod message_queue;
 pub mod omp;
 mod printed_text;
+mod retry;
 pub mod sessions;
 mod streaming_text;
 mod text_search;
@@ -3942,6 +3943,7 @@ impl AgentThread {
     }
 
     fn apply_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
+        self.end_retry(&update);
         match update {
             SessionUpdate::AgentMessageChunk(chunk) => {
                 if self.turn.as_ref().is_some_and(|turn| turn.silent) {
@@ -4178,6 +4180,7 @@ impl AgentThread {
             }
             SessionUpdate::SessionInfoUpdate(update) => {
                 self.apply_kiro_session_info(update.meta.as_ref(), cx);
+                self.note_codex_retry(update.meta.as_ref(), cx);
                 if let agent_client_protocol_schema::MaybeUndefined::Value(title) = update.title
                     && !title.trim().is_empty()
                 {
@@ -4305,6 +4308,7 @@ impl AgentThread {
                     );
                 }
             }
+            "_claude/sdkMessage" => self.note_claude_retry(params),
             _ => log::debug!("skipping the agent's {method} notification"),
         }
     }

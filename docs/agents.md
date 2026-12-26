@@ -157,6 +157,8 @@ In a Git repository, the changed files include those that commands change, such 
 
 In the conversation, the commands, reads, searches and thoughts between two answers are one line, such as "Read 1 file, ran 2 commands". Click it to see each step, and a step to see the whole command and its output. While the agent works, the line names the step that runs now. Changed files have a line of their own, a step that failed is counted in red, and a question is always in sight. A command that Flint can't put into words is shown as it is. A step that you stopped or didn't allow says Stopped or Denied. Pictures that a step returned, such as screenshots, are there too. A click on the name of the file opens it at the line that the agent worked on. The line under the message field names the folder and the branch that is checked out there now.
 
+When the connection drops or the model's servers are overloaded, Claude Code and Codex send the request again by themselves. Meanwhile the end of the conversation says that the agent retries and why, until the answer goes on.
+
 Work that goes on in the background is shown in its step and above the message field, with a Stop button where the agent lets Flint stop it; a message you send meanwhile gets a new answer at once, and in omp the conversation says when that answer waits for the background work. Pictures you sent stay with their messages when you open the conversation again.
 
 A path in an answer, such as `src/main.rs:12`, is a link if the file exists: click it to open the file at that line.

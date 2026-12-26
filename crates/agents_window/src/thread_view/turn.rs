@@ -144,12 +144,17 @@ impl Timeline {
         let ThreadStatus::Working { since } = thread.status else {
             return None;
         };
-        if !thread.is_waiting_for_background() {
+        let retry = thread.retry_line();
+        if retry.is_none() && !thread.is_waiting_for_background() {
             return None;
         }
-        let label = match thread.background_work_label() {
-            Some(name) => format!("Waiting for a background command: {name}"),
-            None => "Waiting for a background command".to_string(),
+        let is_retrying = retry.is_some();
+        let label = match retry {
+            Some(retry) => retry.to_string(),
+            None => match thread.background_work_label() {
+                Some(name) => format!("Waiting for a background command: {name}"),
+                None => "Waiting for a background command".to_string(),
+            },
         };
         Some(
             h_flex()
@@ -163,6 +168,7 @@ impl Timeline {
                         .agent_text(AgentText::Message, cx)
                         .text_color(cx.theme().colors().text_muted)
                         .min_w_0()
+                        .when(is_retrying, |this| this.truncate())
                         .child(label),
                 )
                 .child(self.pulses.clock(since, Color::Placeholder, cx).flex_1())

@@ -272,6 +272,8 @@ pub(super) struct RunningTurn {
     held_cancel: Option<Task<()>>,
     /// A command Flint sends for its own sake, whose reply is not the agent's answer.
     pub(super) silent: bool,
+    /// Why the agent sends its request again, until it goes on.
+    pub(super) retry: Option<SharedString>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,6 +329,7 @@ impl RunningTurn {
             unprompted: None,
             has_started: false,
             held_cancel: None,
+            retry: None,
             silent: false,
         }
     }
