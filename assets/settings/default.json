@@ -988,19 +988,19 @@
     "button": true,
     "dock": "bottom",
     "default_width": 360,
-    "default_height": 320,
+    "default_height": 304,
   },
   "project_diagnostics_panel": {
     "button": true,
     "dock": "bottom",
     "default_width": 360,
-    "default_height": 320,
+    "default_height": 304,
   },
   "language_services_panel": {
     "button": true,
     "dock": "bottom",
     "default_width": 360,
-    "default_height": 320,
+    "default_height": 304,
   },
   "git_panel": {
     // Whether to show the git panel tab among the tool windows.
@@ -1011,7 +1011,7 @@
     "dock": "bottom",
     // Default width of the git panel.
     "default_width": 360,
-    "default_height": 320,
+    "default_height": 304,
     // Style of the git status indicator in the panel.
     //
     // Choices: label_color, icon
@@ -1583,7 +1583,7 @@
     // Default width when the terminal is docked to the left or right.
     "default_width": 640,
     // Default height when the terminal is docked to the bottom.
-    "default_height": 320,
+    "default_height": 304,
     // What working directory to use when launching the terminal.
     // May take 5 values:
     // 1. Use the current file's directory, falling back to the project
