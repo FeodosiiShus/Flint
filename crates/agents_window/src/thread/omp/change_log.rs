@@ -296,6 +296,7 @@ impl AgentThread {
         self.followed_changes.is_behind = false;
         self.followed_changes.is_reading = true;
         self.followed_changes._reader = Some(cx.spawn(async move |this, cx| {
+            let mut was_working = false;
             loop {
                 let (read_log, changes) = cx
                     .background_spawn(async move {
@@ -314,12 +315,20 @@ impl AgentThread {
                     return;
                 }
                 cx.background_executor().timer(READ_INTERVAL).await;
-                let is_behind = this.update(cx, |this, _| {
-                    std::mem::take(&mut this.followed_changes.is_behind)
-                });
-                if !matches!(is_behind, Ok(true)) {
+                let Ok((is_behind, is_working)) = this.update(cx, |this, _| {
+                    (
+                        std::mem::take(&mut this.followed_changes.is_behind),
+                        this.has_unfinished_subagents(),
+                    )
+                }) else {
+                    break;
+                };
+                // Nothing tells of what a subagent in the background writes, so the log is read
+                // as long as one works, and once after the last has finished.
+                if !(is_behind || is_working || was_working) {
                     break;
                 }
+                was_working = is_working;
             }
             this.update(cx, |this, _| {
                 this.followed_changes.log = Some(log);
