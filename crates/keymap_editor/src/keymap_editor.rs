@@ -3978,13 +3978,15 @@ mod tests {
         ui::assert_outline_fades_in(cx, focused);
 
         cx.update(|window, cx| window.blur(cx));
-        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         ui::assert_stands_still(cx);
         field.update(cx, |field, cx| field.set_error(Some("Taken"), cx));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
-        cx.executor().advance_clock(std::time::Duration::from_millis(400));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
