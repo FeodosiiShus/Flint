@@ -3,8 +3,10 @@
 
 use std::path::PathBuf;
 
+use fs::Fs as _;
 use git::repository::UpstreamTracking;
 use git::repository::UpstreamTrackingStatus;
+use ui::ActiveTheme as _;
 use workspace::{AppState, OpenOptions, open_paths};
 
 use super::*;
@@ -311,7 +313,7 @@ fn write_to_terminal(project: &mut Project) {
             .expect("the terminal panel is loaded");
         let item = panel
             .read(cx)
-            .active_pane()
+            .pane()
             .and_then(|pane| pane.read(cx).active_item())
             .expect("the panel opened a terminal");
         let view = item
