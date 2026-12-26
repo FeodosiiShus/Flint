@@ -1732,3 +1732,29 @@ fn only_the_rows_that_moved_are_not_kept() {
     assert_eq!(kept("", "ab"), "");
     assert_eq!(kept("ab", ""), "");
 }
+
+#[gpui::test]
+async fn hovering_the_sidebar_fades_without_drawing_the_transcript(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "one");
+    window.finish_turn(0);
+    keep_caret_still(&mut window);
+    // Scrollbars fade on the real clock, whatever the pointer does.
+    window.cx.update(|_, cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.editor.scrollbar.get_or_insert_default().show =
+                    Some(settings::ShowScrollbar::Never);
+            })
+        })
+    });
+    window.draw();
+    let position = window.expect_bounds("toggle-agents-history").center();
+    let view = window.view.clone();
+    ui::assert_hover_fades_in(&mut window.cx, position, |cx| {
+        view.read_with(cx, |this, cx| {
+            let session = this.active_session().expect("a session is shown");
+            session.view.read(cx).timeline.read(cx).renders
+        })
+    });
+}
