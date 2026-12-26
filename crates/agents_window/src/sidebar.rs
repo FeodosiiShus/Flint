@@ -37,7 +37,7 @@ use crate::{
 /// How long a row that joined the list may still fade in when it is drawn.
 const JOINED_ROW_LIFETIME: Duration = Duration::from_millis(300);
 const LIST_OVERDRAW: Pixels = px(400.);
-const PROJECT_HEADER_HEIGHT: Rems = rems(1.75);
+const PROJECT_HEADER_HEIGHT: Pixels = px(38.);
 
 /// The checkout of a session that works in a linked worktree.
 #[derive(Clone, Debug, PartialEq)]
@@ -148,7 +148,6 @@ struct ProjectHeader {
     waiting_session_count: usize,
     has_failed_sessions: bool,
     has_notifications: bool,
-    is_active: bool,
 }
 
 struct SessionEntry {
@@ -188,7 +187,6 @@ pub(crate) struct AgentsSidebar {
     focus_handle: FocusHandle,
     filter_editor: Entity<Editor>,
     list_state: ListState,
-    project_header_height: Pixels,
     snapshot: SidebarSnapshot,
     entries: Vec<ListEntry>,
     selection: Option<EntryId>,
@@ -226,7 +224,7 @@ impl AgentsSidebar {
             .detach();
         let filter_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Search sessions…", window, cx);
+            editor.set_placeholder_text("Search sessions", window, cx);
             editor
         });
         cx.subscribe(&filter_editor, |this, _, event: &EditorEvent, cx| {
@@ -243,7 +241,6 @@ impl AgentsSidebar {
             focus_handle,
             filter_editor,
             list_state: ListState::new(0, ListAlignment::Top, LIST_OVERDRAW),
-            project_header_height: PROJECT_HEADER_HEIGHT.to_pixels(window.rem_size()),
             snapshot: SidebarSnapshot::default(),
             entries: Vec::new(),
             selection: None,
@@ -495,9 +492,6 @@ impl AgentsSidebar {
                 has_notifications: sessions
                     .clone()
                     .any(|session| session.activity == Some(ActivityIndicatorKind::Completed)),
-                is_active: sessions
-                    .clone()
-                    .any(|session| self.snapshot.active_session == Some(session.id)),
                 project,
             }));
             entries.append(&mut rows);
@@ -574,7 +568,7 @@ impl AgentsSidebar {
             self.list_state.scroll_to(row_before);
             if is_measured(row_before.item_ix) {
                 self.list_state.scroll_to(revealed);
-                self.list_state.scroll_by(-self.project_header_height);
+                self.list_state.scroll_by(-PROJECT_HEADER_HEIGHT);
             }
         }
     }
@@ -987,21 +981,16 @@ impl AgentsSidebar {
         let id = SharedString::from(format!("{prefix}agent-project-{path}"));
         let new_session_id = SharedString::from(format!("{prefix}agent-project-new-{path}"));
         let waiting_id = SharedString::from(format!("{prefix}agent-project-waiting-{path}"));
-        let label_color = if header.is_active {
-            Color::Default
-        } else {
-            Color::Muted
-        };
         let label = if header.highlight_positions.is_empty() {
             Label::new(header.label.clone())
                 .size(LabelSize::Small)
-                .color(label_color)
+                .color(Color::Placeholder)
                 .truncate()
                 .into_any_element()
         } else {
             HighlightedLabel::new(header.label.clone(), header.highlight_positions.clone())
                 .size(LabelSize::Small)
-                .color(label_color)
+                .color(Color::Placeholder)
                 .truncate()
                 .into_any_element()
         };
@@ -1071,9 +1060,9 @@ impl AgentsSidebar {
             .group(id.clone())
             .h_full()
             .w_full()
-            .pl_2()
-            .pr_1()
-            .gap_1()
+            .pl(px(8.))
+            .pr(px(4.))
+            .gap(px(4.))
             .rounded(GLASS_RADIUS_SMALL)
             .border_1()
             .border_color(if has_keyboard_cursor {
@@ -1153,9 +1142,11 @@ impl AgentsSidebar {
         div()
             .flex_none()
             .w_full()
-            .h(self.project_header_height)
-            .px_2()
-            .pt_1()
+            .h(PROJECT_HEADER_HEIGHT)
+            .px(px(8.))
+            .pt(px(16.))
+            .pb(px(6.))
+            .line_height(px(16.))
             .block_mouse_except_scroll()
             .child(row)
             .into_any_element()
@@ -1193,7 +1184,7 @@ impl AgentsSidebar {
             .and_then(|(next_index, _)| {
                 let bounds = self.list_state.bounds_for_item(next_index)?;
                 let top = bounds.top() - self.list_state.viewport_bounds().top();
-                (top < self.project_header_height).then_some(top - self.project_header_height)
+                (top < PROJECT_HEADER_HEIGHT).then_some(top - PROJECT_HEADER_HEIGHT)
             })
             .unwrap_or(px(0.));
 
@@ -1204,7 +1195,8 @@ impl AgentsSidebar {
                 .top(top_offset)
                 .left_0()
                 .w_full()
-                .child(ui::island_cover_layer())
+                .bg(cx.theme().colors().background)
+                .child(ui::frame_image_layer(gpui::Corners::default()))
                 .child(self.render_project_header(header, true, has_keyboard_cursor, cx))
                 .into_any_element(),
         )
@@ -1226,6 +1218,7 @@ impl AgentsSidebar {
             summary,
             session.worktree_highlight_positions.clone(),
         )
+        .one_line(true)
         .fills(row_fills(cx))
         .when_some(summary.activity, |this, activity| {
             this.status_slot(render_activity(id, activity))
@@ -1263,7 +1256,7 @@ impl AgentsSidebar {
         }));
 
         let sidebar = cx.weak_entity();
-        let row = div().px_2().pb_px().child(
+        let row = div().px(px(8.)).pb(px(2.)).child(
             right_click_menu(SharedString::from(format!("agent-session-row-menu-{id}")))
                 .trigger(move |_, _, _| {
                     div()
@@ -1358,12 +1351,20 @@ impl AgentsSidebar {
 
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shows_history = self.history.is_some();
-        h_flex().flex_none().px_2().pb_2().pt_1().child(
+        h_flex().flex_none().pl(px(5.)).pr_2().pb_2().pt_1().child(
             div()
                 .debug_selector(|| "toggle-agents-history".into())
                 .child(
-                    IconButton::new("toggle-agents-history", IconName::Clock)
-                        .icon_size(IconSize::Small)
+                    Button::new("toggle-agents-history", "History")
+                        .style(ButtonStyle::Subtle)
+                        .size(ButtonSize::Medium)
+                        .label_size(LabelSize::Default)
+                        .color(Color::Muted)
+                        .start_icon(
+                            Icon::new(IconName::Clock)
+                                .size(IconSize::Medium)
+                                .color(Color::Muted),
+                        )
                         .toggle_state(shows_history)
                         .aria_label("History")
                         .tooltip(Tooltip::for_action_title(
@@ -1483,11 +1484,6 @@ impl Render for AgentsSidebar {
         #[cfg(test)]
         {
             self.render_count += 1;
-        }
-        let project_header_height = PROJECT_HEADER_HEIGHT.to_pixels(window.rem_size());
-        if self.project_header_height != project_header_height {
-            self.project_header_height = project_header_height;
-            self.list_state.remeasure();
         }
         let list = match &self.history {
             Some((history, _)) => history.clone().into_any_element(),
@@ -1650,6 +1646,7 @@ pub(crate) fn search_field(
 ) -> Div {
     let is_focused = editor.focus_handle(cx).is_focused(window);
     crate::field(cx)
+        .h(px(30.))
         .mx_2()
         .mb_1()
         .when(is_focused, |this| {
@@ -1674,16 +1671,23 @@ pub(crate) fn search_field(
 /// The fills of the sidebar's rows. The active session is marked in the colour of a control in
 /// use rather than of a selection, since the keyboard is in the session and not in the list.
 pub(crate) fn row_fills(cx: &App) -> ToolbarWidgetColors {
-    if cx.theme().appearance().is_light() {
-        // A light island is as bright as the frame's white glass, which would not show on it.
-        ToolbarWidgetColors::current(cx)
-    } else if ui::bar_is_glass(cx) {
-        ToolbarWidgetColors {
-            open: ui::flat_card_fill(cx),
-            ..ToolbarWidgetColors::on_frame(cx)
+    let on_frame = ToolbarWidgetColors::on_frame(cx);
+    if !ui::bar_is_glass(cx) {
+        return ToolbarWidgetColors::current(cx);
+    }
+    let is_light = cx.theme().appearance().is_light();
+    let fill = |opacity: f32| {
+        if is_light {
+            gpui::black().opacity(opacity)
+        } else {
+            gpui::white().opacity(opacity)
         }
-    } else {
-        ToolbarWidgetColors::on_frame(cx)
+    };
+    let (hover, open) = if is_light { (0.04, 0.08) } else { (0.05, 0.09) };
+    ToolbarWidgetColors {
+        hover: fill(hover),
+        open: fill(open),
+        ..on_frame
     }
 }
 
@@ -1783,3 +1787,6 @@ impl Render for DraggedAgentsSidebar {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod look_tests;

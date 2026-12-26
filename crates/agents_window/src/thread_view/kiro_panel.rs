@@ -2,11 +2,11 @@
 //! `/prompts`, `/knowledge` and `/rewind`, as one panel over the composer,
 //! and the consent scope of its permission prompts.
 
-use gpui::{AnyElement, App, Context, Focusable as _, SharedString, Window};
+use gpui::{AnyElement, App, Context, Focusable as _, SharedString, WeakEntity, Window};
 use serde_json::json;
 use ui::{
-    CloseButton, CloseButtonSize, Indicator, ProgressBar, Switch, SwitchLabelPosition, ToggleState,
-    Tooltip, prelude::*,
+    CloseButton, CloseButtonSize, ContextMenu, Indicator, ProgressBar, Switch, SwitchLabelPosition,
+    ToggleState, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -21,6 +21,19 @@ use crate::{
 
 /// How much of a user message a rewind row shows.
 const REWIND_PREVIEW_CHARS: usize = 120;
+
+pub(super) fn add_kiro_menu_entries(
+    mut menu: ContextMenu,
+    view: &WeakEntity<ComposerArea>,
+) -> ContextMenu {
+    for tab in KiroTab::ALL {
+        let view = view.clone();
+        menu = menu.entry(tab.label(), None, move |_, cx| {
+            view.update(cx, |this, cx| this.open_kiro_tab(tab, cx)).ok();
+        });
+    }
+    menu
+}
 
 impl ComposerArea {
     /// Commands that open something the view owns: `/chat` lists the past
@@ -84,16 +97,6 @@ impl ComposerArea {
         cx.notify();
     }
 
-    fn toggle_kiro_panel(&mut self, cx: &mut Context<Self>) {
-        match self.kiro_tab {
-            Some(_) => {
-                self.kiro_tab = None;
-                cx.notify();
-            }
-            None => self.open_kiro_tab(KiroTab::Context, cx),
-        }
-    }
-
     /// Puts `text` in the composer for the user to finish, such as the path
     /// of `/context add`.
     pub(super) fn prefill_composer(
@@ -112,26 +115,6 @@ impl ComposerArea {
         });
         window.focus(&self.composer.focus_handle(cx), cx);
         cx.notify();
-    }
-
-    pub(super) fn render_kiro_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let thread = self.thread.read(cx);
-        thread.kiro()?;
-        let open = self.kiro_tab.is_some();
-        Some(
-            named(
-                "kiro-panel-toggle",
-                IconButton::new("kiro-panel-toggle", IconName::Settings)
-                    .icon_size(IconSize::Small)
-                    .icon_color(if open { Color::Accent } else { Color::Muted })
-                    .toggle_state(open)
-                    .tooltip(Tooltip::text(
-                        "Context, MCP servers, tools, hooks, steering, knowledge and rewind",
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_kiro_panel(cx))),
-            )
-            .into_any_element(),
-        )
     }
 
     /// What else Kiro does with the conversation: compaction.

@@ -12,10 +12,12 @@ use ui::{ContextMenu, GLASS_RADIUS_SMALL, Tooltip, prelude::*, right_click_menu}
 use workspace::AppState;
 
 use super::{
-    attachments::{PastedImage, attached_images_strip, images_still_marked},
+    attachments::{
+        PastedImage, attached_images_strip, hide_image_markers, images_still_marked, shown_text,
+    },
     child_session_view::{ListedSubagent, SubagentState, listed_subagents},
     composer::{ComposerArea, ComposerDraft, ComposerEvent},
-    format::{KnownCounts, files_changed_label, line_counts, relative_path, total_counts_if_known},
+    format::{KnownCounts, line_counts, relative_path, total_counts_if_known},
     named,
 };
 use crate::{
@@ -55,6 +57,7 @@ impl ActivitySection {
 #[derive(Debug, Clone, PartialEq)]
 struct QueuedRow {
     text: SharedString,
+    pictures: usize,
     /// When the agent gets it.
     note: &'static str,
     /// Set while the message is still here to be changed.
@@ -74,17 +77,10 @@ struct SectionHeader {
 
 impl ComposerArea {
     pub(super) fn render_activity_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let queued = self.queued_rows(cx);
-        let sections = [
-            self.render_background(cx),
-            self.render_plan(cx),
-            self.render_subagents(cx),
-            self.render_edits(cx),
-            self.render_queue(&queued, cx),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
+        let sections = [self.render_plan(cx), self.render_subagents(cx)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
         if sections.is_empty() {
             return None;
         }
@@ -173,11 +169,7 @@ impl ComposerArea {
                     .child(Label::new(title).size(LabelSize::Small).truncate()),
             )
             .child(detail)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if section == ActivitySection::Queue {
-                    // Out of sight, the box would keep the keyboard and hold the message back.
-                    this.save_queued_edit(window, cx);
-                }
+            .on_click(cx.listener(move |this, _, _, cx| {
                 let toggled = if this.makes_room_for_question(section, cx) {
                     &mut this.sections_opened_beside_question
                 } else {
@@ -201,8 +193,8 @@ impl ComposerArea {
             return None;
         }
         let title = match count {
-            1 => "1 command runs in the background".to_string(),
-            count => format!("{count} commands run in the background"),
+            1 => "1 in background".to_string(),
+            count => format!("{count} in background"),
         };
         let name = thread.background_work_label();
         let stop = thread.can_stop_background_work().then(|| {
@@ -219,37 +211,25 @@ impl ComposerArea {
             )
         });
         Some(
-            v_flex()
+            h_flex()
+                .id("thread-background")
                 .debug_selector(|| "thread-background".into())
-                .w_full()
                 .min_w_0()
+                .items_center()
+                .gap(px(6.))
+                .when_some(name, |this, name| this.tooltip(Tooltip::text(name)))
                 .child(
-                    h_flex()
-                        .w_full()
+                    div()
+                        .debug_selector(|| "thread-background-label".into())
                         .min_w_0()
-                        .px_2()
-                        .py_1p5()
-                        .gap_2()
                         .child(
-                            Icon::new(IconName::ToolTerminal)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(|| "thread-background-label".into())
-                                .min_w_0()
-                                .child(Label::new(title).size(LabelSize::Small).truncate()),
-                        )
-                        .children(name.map(|name| {
-                            Label::new(name)
+                            Label::new(title)
                                 .size(LabelSize::Small)
                                 .color(Color::Muted)
-                                .truncate()
-                        }))
-                        .child(div().flex_1())
-                        .children(stop),
+                                .truncate(),
+                        ),
                 )
+                .children(stop)
                 .into_any_element(),
         )
     }
@@ -487,15 +467,102 @@ impl ComposerArea {
             )
     }
 
+    pub(super) fn render_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let status = self.render_status(cx);
+        let background = self.render_background(cx);
+        let edits = self.render_edits(cx);
+        if status.is_none() && background.is_none() && edits.is_none() {
+            return None;
+        }
+        let has_changes = !self.thread.read(cx).changed_diffs().is_empty();
+        Some(
+            h_flex()
+                .debug_selector(|| "thread-strip".into())
+                .w_full()
+                .min_w_0()
+                .h(px(36.))
+                .items_center()
+                .gap(px(14.))
+                .pl(px(15.))
+                .pr(px(8.))
+                .border_b_1()
+                .border_color(cx.theme().colors().border_variant)
+                .children(status)
+                .children(background)
+                .children(edits)
+                .when(has_changes, |this| {
+                    this.child(div().flex_1()).child(self.render_review(cx))
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn render_status(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let text = self.status_text(cx);
+        if text == "Ready" {
+            return None;
+        }
+        let thread = self.thread.read(cx);
+        let selector = if thread.is_stopping() {
+            "footer-stopping"
+        } else {
+            "footer-status"
+        };
+        let color = self.status_color(cx);
+        let shows_spinner =
+            matches!(thread.status, ThreadStatus::Working { .. }) && !thread.is_stopping();
+        Some(
+            h_flex()
+                .debug_selector(move || selector.into())
+                .items_center()
+                .gap(px(6.))
+                .when(shows_spinner, |this| {
+                    this.child(self.pulses.spinner(IconSize::Small, Color::Muted, cx))
+                })
+                .child(Label::new(text).size(LabelSize::Small).color(color))
+                .into_any_element(),
+        )
+    }
+
     fn render_edits(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let thread = self.thread.read(cx);
         let changed = thread.changed_diffs();
         if changed.is_empty() {
             return None;
         }
-        let is_open = self.is_section_open(ActivitySection::Edits, cx);
         let counts = total_counts_if_known(changed);
-        let review = named(
+        let header = h_flex()
+            .id("thread-edits-header")
+            .debug_selector(|| "thread-edits-header".into())
+            .min_w_0()
+            .items_center()
+            .gap(px(6.))
+            .cursor_pointer()
+            .child(
+                Label::new(edit_files_label(changed.len()))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .when_some(counts, |this, (added, removed)| {
+                this.child(line_counts(added, removed))
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                if !this.toggled_sections.remove(&ActivitySection::Edits) {
+                    this.toggled_sections.insert(ActivitySection::Edits);
+                }
+                cx.notify();
+            }));
+        Some(
+            div()
+                .debug_selector(|| "thread-edits".into())
+                .min_w_0()
+                .child(header)
+                .into_any_element(),
+        )
+    }
+
+    fn render_review(&self, cx: &Context<Self>) -> AnyElement {
+        named(
             "review-changes",
             Button::new("review-changes", "Review")
                 .size(ButtonSize::Compact)
@@ -509,27 +576,21 @@ impl ComposerArea {
                     cx.stop_propagation();
                     cx.emit(ComposerEvent::ShowChanges(None));
                 })),
-        );
-        let header = SectionHeader {
-            section: ActivitySection::Edits,
-            selector: "thread-edits-header",
-            icon: IconName::FileDiff,
-            title: files_changed_label(changed.len()).into(),
-            detail: h_flex()
-                .flex_1()
-                .gap_2()
-                .when_some(counts, |detail, (added, removed)| {
-                    detail.child(line_counts(added, removed))
-                })
-                .child(div().flex_1())
-                .child(review)
-                .into_any_element(),
-            is_open,
-        };
+        )
+        .into_any_element()
+    }
+
+    pub(super) fn render_edit_files(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let thread = self.thread.read(cx);
+        let changed = thread.changed_diffs();
+        if changed.is_empty() || !self.is_section_open(ActivitySection::Edits, cx) {
+            return None;
+        }
         let hover = cx.theme().colors().ghost_element_hover;
         let composer_area = cx.weak_entity();
-        let rows = is_open.then(|| {
+        Some(
             self.section_rows(ActivitySection::Edits, "thread-edits-files")
+                .pt(px(6.))
                 .children(changed.iter().enumerate().map(|(index, diff)| {
                     let path = diff.file.path.clone();
                     let menu_path = path.clone();
@@ -571,14 +632,6 @@ impl ComposerArea {
                                 .flatten()
                         })
                 }))
-        });
-        Some(
-            v_flex()
-                .debug_selector(|| "thread-edits".into())
-                .w_full()
-                .min_w_0()
-                .child(self.render_section_header(header, cx))
-                .children(rows)
                 .into_any_element(),
         )
     }
@@ -637,7 +690,8 @@ impl ComposerArea {
             .into_iter()
             .flat_map(|kiro| &kiro.queued_steering)
             .map(|(_, text)| QueuedRow {
-                text: text.clone(),
+                text: shown_text(text, 0),
+                pictures: 0,
                 note: "Joins this turn",
                 id: None,
                 is_edited: false,
@@ -648,62 +702,53 @@ impl ComposerArea {
         } else {
             "Sent when this turn ends"
         };
-        let waiting = queue.iter().map(|queued| QueuedRow {
-            text: queued.message.text.clone(),
-            note,
-            id: Some(queued.id),
-            is_edited: queue.edited() == Some(queued.id),
+        let waiting = queue.iter().map(|queued| {
+            let pictures = queued.message.images.len();
+            QueuedRow {
+                text: shown_text(&queued.message.text, pictures),
+                pictures,
+                note,
+                id: Some(queued.id),
+                is_edited: queue.edited() == Some(queued.id),
+            }
         });
         joining.chain(waiting).collect()
     }
 
-    fn render_queue(&self, queued: &[QueuedRow], cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_queue(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let queued = self.queued_rows(cx);
         if queued.is_empty() {
             return None;
         }
-        let is_open = self.is_section_open(ActivitySection::Queue, cx);
-        let title = match queued.len() {
-            1 => "1 Queued Message".to_string(),
-            count => format!("{count} Queued Messages"),
-        };
-        let header = SectionHeader {
-            section: ActivitySection::Queue,
-            selector: "thread-queue-header",
-            icon: IconName::QueueMessage,
-            title: title.into(),
-            detail: gpui::Empty.into_any_element(),
-            is_open,
-        };
         Some(
             v_flex()
                 .debug_selector(|| "thread-queue".into())
                 .w_full()
                 .min_w_0()
-                .child(self.render_section_header(header, cx))
-                .when(is_open, |this| {
-                    this.child(
-                        self.section_rows(ActivitySection::Queue, "thread-queue-messages")
-                            .children(queued.iter().enumerate().map(|(index, row)| {
-                                match (row.is_edited, &self.queued_edit) {
-                                    (true, Some((editor, _))) => {
-                                        let images = &self.queued_edit_images;
-                                        render_queued_edit(index, editor, images, cx)
-                                            .into_any_element()
-                                    }
-                                    _ => {
-                                        let waits = |row: &QueuedRow| row.id.is_some();
-                                        let has_earlier = index
-                                            .checked_sub(1)
-                                            .and_then(|index| queued.get(index))
-                                            .is_some_and(waits);
-                                        let has_later = queued.get(index + 1).is_some_and(waits);
-                                        render_queued_row(index, row, has_earlier, has_later, cx)
-                                            .into_any_element()
-                                    }
+                .border_b_1()
+                .border_color(cx.theme().colors().border_variant)
+                .child(
+                    self.section_rows(ActivitySection::Queue, "thread-queue-messages")
+                        .pt(px(6.))
+                        .children(queued.iter().enumerate().map(|(index, row)| {
+                            match (row.is_edited, &self.queued_edit) {
+                                (true, Some((editor, _))) => {
+                                    let images = &self.queued_edit_images;
+                                    render_queued_edit(index, editor, images, cx).into_any_element()
                                 }
-                            })),
-                    )
-                })
+                                _ => {
+                                    let waits = |row: &QueuedRow| row.id.is_some();
+                                    let has_earlier = index
+                                        .checked_sub(1)
+                                        .and_then(|index| queued.get(index))
+                                        .is_some_and(waits);
+                                    let has_later = queued.get(index + 1).is_some_and(waits);
+                                    render_queued_row(index, row, has_earlier, has_later, cx)
+                                        .into_any_element()
+                                }
+                            }
+                        })),
+                )
                 .into_any_element(),
         )
     }
@@ -734,13 +779,14 @@ impl ComposerArea {
         else {
             return;
         };
-        let draft = ComposerDraft::from(message);
+        let ComposerDraft { text, images } = ComposerDraft::from(message);
         let editor = cx.new(|cx| {
             let mut editor = Editor::auto_height(1, 6, window, cx);
-            editor.set_text(draft.text, window, cx);
+            editor.set_text(text, window, cx);
             editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
             editor
         });
+        hide_image_markers(&editor, &images, window, cx);
         window.focus(&editor.focus_handle(cx), cx);
         // The composer's height is only measured again for changes this view tells of.
         let subscription = cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| {
@@ -749,7 +795,7 @@ impl ComposerArea {
             }
         });
         self.queued_edit = Some((editor, subscription));
-        self.queued_edit_images = draft.images;
+        self.queued_edit_images = images;
         cx.notify();
     }
 
@@ -794,6 +840,14 @@ impl ComposerArea {
             .update(cx, |thread, cx| thread.finish_queued_edit(changed, cx));
         window.focus(&self.composer.focus_handle(cx), cx);
         cx.notify();
+    }
+}
+
+fn edit_files_label(count: usize) -> String {
+    if count == 1 {
+        "1 file".to_string()
+    } else {
+        format!("{count} files")
     }
 }
 
@@ -992,10 +1046,18 @@ fn render_queued_row(
                 .min_w(QUEUED_TEXT_MIN_WIDTH)
                 .debug_selector(move || format!("thread-queue-text-{index}"))
                 .child(
-                    Label::new(row.text.clone())
-                        .size(LabelSize::Small)
-                        .single_line()
-                        .truncate(),
+                    Label::new(if row.text.is_empty() && row.pictures > 0 {
+                        match row.pictures {
+                            1 => "1 picture".to_string(),
+                            count => format!("{count} pictures"),
+                        }
+                        .into()
+                    } else {
+                        row.text.clone()
+                    })
+                    .size(LabelSize::Small)
+                    .single_line()
+                    .truncate(),
                 ),
         )
         .child(

@@ -21,14 +21,13 @@ use util::ResultExt as _;
 
 use super::{
     AgentThread, OptionCategory, SessionChange, SessionCost, ThreadEntry, ThreadEvent,
-    ThreadOption, ThreadStatus, ToolCallStatus, TranscriptState, UNTITLED,
+    ThreadOption, ThreadStatus, TitleSource, ToolCallStatus, TranscriptState, UNTITLED,
     claude::{self, ReplayedText, WorkSign},
     elicitation::{Elicitation, ElicitationResponse},
     keywords, live_token_rate,
     message_queue::{MessageQueue, UserMessage},
     omp::{OmpChooser, parse_command},
     text_of,
-    transcript::{MIN_GENERATING, MessageSpeed, Transcript},
 };
 use crate::{acp, harness::Harness};
 
@@ -77,7 +76,6 @@ pub(super) fn estimated_argument_tokens(argument: &Value) -> f64 {
 }
 
 struct ModelResponse {
-    id: u64,
     began: Instant,
     ended: Instant,
     tokens: f64,
@@ -110,7 +108,6 @@ pub(super) struct Generation {
     tools: HashMap<SharedString, StepTool>,
     /// When the agent took the last steering message of the step.
     steered: Option<Instant>,
-    first_response: Option<u64>,
     tokens: f64,
     time: Duration,
     live_rate: Option<f64>,
@@ -130,15 +127,9 @@ impl Generation {
         self.live_rate
     }
 
-    pub(super) fn add_output(
-        &mut self,
-        tokens: f64,
-        now: Instant,
-        transcript: &mut Transcript,
-    ) -> u64 {
+    pub(super) fn add_output(&mut self, tokens: f64, now: Instant) {
         let began = *self.began.get_or_insert(now);
         let response = self.response.get_or_insert_with(|| ModelResponse {
-            id: transcript.next_response_id(),
             began,
             ended: now,
             tokens: 0.,
@@ -146,11 +137,9 @@ impl Generation {
         });
         response.ended = now;
         response.tokens += tokens;
-        self.first_response.get_or_insert(response.id);
         if let Some(rate) = live_token_rate(response.generating(), response.tokens) {
             self.live_rate = Some(rate);
         }
-        response.id
     }
 
     pub(super) fn note_steered(&mut self, now: Instant) {
@@ -159,51 +148,38 @@ impl Generation {
         }
     }
 
-    pub(super) fn add_thought(
-        &mut self,
-        tokens: f64,
-        now: Instant,
-        transcript: &mut Transcript,
-    ) -> u64 {
-        self.leave_running_tools(now, transcript);
-        self.add_output(tokens, now, transcript)
+    pub(super) fn add_thought(&mut self, tokens: f64, now: Instant) {
+        self.leave_running_tools(now);
+        self.add_output(tokens, now);
     }
 
     /// What is written while a tool of the step still runs, such as an answer beside a command
     /// that goes on, belongs to a new response: the tool's time is not writing time.
-    fn leave_running_tools(&mut self, now: Instant, transcript: &mut Transcript) {
+    fn leave_running_tools(&mut self, now: Instant) {
         if !self.tools.values().any(StepTool::holds_step) {
             return;
         }
-        self.close_response(transcript);
+        self.close_response();
         self.began = Some(self.steered.take().unwrap_or(now));
         for tool in self.tools.values_mut() {
             tool.is_set_aside |= tool.is_open;
         }
     }
 
-    pub(super) fn add_message(
-        &mut self,
-        tokens: f64,
-        entry: usize,
-        starts_message: bool,
-        now: Instant,
-        transcript: &mut Transcript,
-    ) {
-        self.leave_running_tools(now, transcript);
+    pub(super) fn add_message(&mut self, tokens: f64, starts_message: bool, now: Instant) {
+        self.leave_running_tools(now);
         if starts_message
             && self
                 .response
                 .as_ref()
                 .is_some_and(|response| response.has_message)
         {
-            self.end_step(now, transcript);
+            self.end_step(now);
         }
-        let id = self.add_output(tokens, now, transcript);
+        self.add_output(tokens, now);
         if let Some(response) = &mut self.response {
             response.has_message = true;
         }
-        transcript.measure_message(entry, id);
     }
 
     pub(super) fn note_tool(
@@ -213,7 +189,6 @@ impl Generation {
         status: Option<ToolCallStatus>,
         is_new_call: bool,
         now: Instant,
-        transcript: &mut Transcript,
     ) {
         let known = self
             .tools
@@ -241,53 +216,27 @@ impl Generation {
             }
         }
         if known.is_none() || was_open && added > 0. {
-            self.add_output(added, now, transcript);
-            self.publish(transcript);
+            self.add_output(added, now);
         }
         if has_ended && !is_set_aside && !self.tools.values().any(StepTool::holds_step) {
-            self.end_step(now, transcript);
+            self.end_step(now);
         }
     }
 
-    fn publish(&self, transcript: &mut Transcript) {
-        if let Some(response) = &self.response
-            && response.generating() >= MIN_GENERATING
-        {
-            transcript.set_response_speed(
-                response.id,
-                MessageSpeed {
-                    tokens: response.tokens,
-                    generating: response.generating(),
-                    is_exact: false,
-                },
-            );
-        }
-    }
-
-    fn close_response(&mut self, transcript: &mut Transcript) {
-        self.publish(transcript);
+    fn close_response(&mut self) {
         if let Some(response) = self.response.take() {
             self.tokens += response.tokens;
             self.time += response.generating();
         }
     }
 
-    fn end_step(&mut self, now: Instant, transcript: &mut Transcript) {
-        self.close_response(transcript);
+    fn end_step(&mut self, now: Instant) {
+        self.close_response();
         self.began = Some(self.steered.take().unwrap_or(now));
     }
 
-    pub(super) fn finish(
-        mut self,
-        exact_output_tokens: Option<u64>,
-        transcript: &mut Transcript,
-    ) -> Generated {
-        self.close_response(transcript);
-        if let (Some(exact), Some(first_response)) = (exact_output_tokens, self.first_response)
-            && self.tokens > 0.
-        {
-            transcript.make_speeds_exact(first_response, exact as f64 / self.tokens);
-        }
+    pub(super) fn finish(mut self) -> Generated {
+        self.close_response();
         Generated {
             time: self.time,
             tokens: self.tokens,
@@ -444,7 +393,7 @@ pub(super) enum LoadingEnd {
 pub(super) struct PreviousSession {
     pub id: Option<schema::SessionId>,
     pub title: SharedString,
-    pub has_agent_title: bool,
+    pub title_source: TitleSource,
     pub cost: Option<SessionCost>,
     pub credits: Option<f64>,
     pub options: Vec<ThreadOption>,
@@ -517,11 +466,8 @@ impl AgentThread {
         if let Some(turn) = self.turn.as_mut() {
             let was_waiting = turn.waiting_since.is_some();
             turn.set_waiting(waiting, Instant::now());
-            if waiting && !was_waiting {
-                turn.generation.publish(&mut self.entries);
-            } else if was_waiting && !waiting {
-                turn.generation
-                    .end_step(cx.background_executor().now(), &mut self.entries);
+            if was_waiting && !waiting {
+                turn.generation.end_step(cx.background_executor().now());
             }
         }
         let status = self.derived_status();
@@ -649,7 +595,7 @@ impl AgentThread {
     }
 
     fn name_after_first_message(&mut self, cx: &mut Context<Self>) {
-        if self.has_agent_title || self.title != UNTITLED {
+        if self.has_agent_title() || self.title != UNTITLED {
             return;
         }
         let first_message = self.entries.iter().find_map(|entry| match entry {
@@ -669,7 +615,7 @@ impl AgentThread {
 
     pub(super) fn show_user_message(&mut self, message: &UserMessage, cx: &mut Context<Self>) {
         self.push_user_message(message);
-        if !self.has_agent_title && self.title == UNTITLED {
+        if !self.has_agent_title() && self.title == UNTITLED {
             self.title = crate::harness::session_title(Some(message.text.as_ref()));
             cx.emit(ThreadEvent::TitleChanged);
         }
@@ -773,17 +719,13 @@ impl AgentThread {
     pub(super) fn measure_generation(
         &mut self,
         cx: &Context<Self>,
-        measure: impl FnOnce(&mut Generation, Instant, &mut Transcript),
+        measure: impl FnOnce(&mut Generation, Instant),
     ) {
         if self.loading.is_some() {
             return;
         }
         if let Some(turn) = &mut self.turn {
-            measure(
-                &mut turn.generation,
-                cx.background_executor().now(),
-                &mut self.entries,
-            );
+            measure(&mut turn.generation, cx.background_executor().now());
         }
     }
 
@@ -793,16 +735,9 @@ impl AgentThread {
         starts_message: bool,
         cx: &Context<Self>,
     ) {
-        let Some(entry) = self
-            .entries
-            .iter()
-            .rposition(|entry| matches!(entry, ThreadEntry::Assistant { .. }))
-        else {
-            return;
-        };
         let tokens = estimated_tokens(text);
-        self.measure_generation(cx, |generation, now, transcript| {
-            generation.add_message(tokens, entry, starts_message, now, transcript);
+        self.measure_generation(cx, |generation, now| {
+            generation.add_message(tokens, starts_message, now);
         });
     }
 
@@ -817,14 +752,13 @@ impl AgentThread {
             .raw_input
             .as_ref()
             .map_or(0., estimated_argument_tokens);
-        self.measure_generation(cx, |generation, now, transcript| {
+        self.measure_generation(cx, |generation, now| {
             generation.note_tool(
                 &update.tool_call_id.0,
                 input_tokens,
                 update.fields.status,
                 is_new_call,
                 now,
-                transcript,
             );
         });
     }
@@ -875,7 +809,7 @@ impl AgentThread {
         };
         self.flush_streamed_text(cx);
         self.end_thoughts();
-        std::mem::take(&mut turn.generation).finish(None, &mut self.entries);
+        std::mem::take(&mut turn.generation).finish();
         if turn.is_stopping() {
             let children = self.children.cancel_running(cx.background_executor().now());
             self.note_child_updates(children);
@@ -1383,7 +1317,7 @@ impl AgentThread {
             self.cut_off_at
         };
         if let Some(turn) = self.turn.take() {
-            turn.generation.finish(None, &mut self.entries);
+            turn.generation.finish();
         }
         self.show_held_kiro_text(cx);
         self.sent_messages.clear();
@@ -1565,7 +1499,7 @@ impl AgentThread {
     fn return_to(&mut self, previous: PreviousSession, cx: &mut Context<Self>) {
         self.session_id = previous.id;
         self.title = previous.title;
-        self.has_agent_title = previous.has_agent_title;
+        self.title_source = previous.title_source;
         self.options = previous.options;
         self.picked_model = previous.picked_model;
         self.cut_off_at = previous.cut_off_at;

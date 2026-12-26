@@ -612,9 +612,7 @@ async fn escape_keeps_the_draft_and_returns_the_focus(cx: &mut TestAppContext) {
     let cli = HubCli::new(Some(listing()));
     let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
     cx.simulate_input("draft");
-    click("omp-menu", cx);
-    draw_next_frames(cx);
-    click("MENU_ITEM-Models…", cx);
+    crate::thread_view::composer_tests::press_composer_menu(cx, "Models…");
     draw_next_frames(cx);
     assert!(is_open(&view, cx));
     cx.simulate_input("op");

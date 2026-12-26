@@ -446,6 +446,8 @@ async fn opened_entries_stay_open_when_the_entries_before_them_change(cx: &mut T
             edit_tool("edit-b", "/code/app/b.rs", 3),
         ],
     );
+    click_at(cx, "thread-steps-1");
+    draw(cx);
     click_at(cx, "thread-tool-2");
     draw(cx);
     assert!(has_bounds(cx, "thread-tool-body-2"));
@@ -496,6 +498,8 @@ async fn only_open_tools_have_bodies_and_only_shown_diff_lines_are_drawn(cx: &mu
     draw(cx);
     assert_eq!(open_bodies(&view, cx), 0);
 
+    click_at(cx, "thread-steps-0");
+    draw(cx);
     click_at(cx, "thread-tool-9");
     draw(cx);
     assert_eq!(open_bodies(&view, cx), 1);
@@ -1136,7 +1140,7 @@ async fn a_file_link_in_a_thought_opens_the_editor_at_its_line(cx: &mut TestAppC
     toggle_entry(&view, 0, cx);
     draw(cx);
     let body = assert_bounds(cx, "thread-thought-body-0");
-    let on_the_link = gpui::point(body.left() + px(24.), body.center().y);
+    let on_the_link = gpui::point(body.left() + px(30.), body.center().y);
     cx.simulate_mouse_move(on_the_link, None::<MouseButton>, Modifiers::none());
     cx.simulate_click(on_the_link, Modifiers::none());
     cx.run_until_parked();
@@ -1490,6 +1494,8 @@ async fn a_step_the_user_stopped_says_so(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(step_detail(&view, "build", cx), None, "it runs");
     draw(cx);
+    click_at(cx, "thread-tool-header-1");
+    draw(cx);
     assert!(!has_bounds(cx, "thread-tool-detail-1"));
 
     cx.simulate_keystrokes("escape");
@@ -1599,6 +1605,8 @@ async fn a_stopped_edit_says_so_beside_its_line_counts(cx: &mut TestAppContext) 
     }
     let done = edit_tool("done", "/code/app/b.rs", 2);
     push_entries(&view, cx, vec![stopped, done]);
+    draw(cx);
+    click_at(cx, "thread-steps-0");
     draw(cx);
     let word = assert_bounds(cx, "thread-tool-detail-0");
     assert!(assert_bounds(cx, "thread-tool-header-0").contains(&word.center()));

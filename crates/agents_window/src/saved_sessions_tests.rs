@@ -1627,7 +1627,7 @@ async fn an_agent_signed_in_from_the_terminal_can_do_all_it_does(cx: &mut TestAp
 
 /// Opens the past conversations of the active session and picks the first one.
 fn resume_first_past_session(window: &mut TestWindow) {
-    window.click("thread-history");
+    crate::thread_view::composer_tests::press_composer_menu(&mut window.cx, "Past conversations");
     for _ in 0..2 {
         window.cx.update(|window, cx| {
             window.draw(cx).clear(cx);

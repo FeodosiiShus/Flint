@@ -981,7 +981,7 @@ impl AgentThread {
     /// Names a session `/spawn --name` started.
     pub fn name_spawned_session(&mut self, title: SharedString, cx: &mut Context<Self>) {
         self.title = title;
-        self.has_agent_title = true;
+        self.mark_agent_title();
         cx.emit(ThreadEvent::TitleChanged);
         cx.notify();
     }

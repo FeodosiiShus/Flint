@@ -294,7 +294,7 @@ impl AgentThread {
         let Some(session_id) = self.session_id.clone() else {
             return;
         };
-        let title = self.has_agent_title.then(|| self.title.clone());
+        let title = self.has_agent_title().then(|| self.title.clone());
         self.load_session(
             super::super::sessions::PastSession {
                 id: session_id.0.to_string().into(),

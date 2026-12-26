@@ -299,7 +299,7 @@ fn an_answer_that_streams_moves_nothing_back_and_forth() {
             }
         });
         assert_no_empty_rows(&recording, "a long answer");
-        for name in ["thread-composer", "session-footer", "thread-generating"] {
+        for name in ["thread-composer", "session-footer"] {
             let places = recording
                 .0
                 .iter()
@@ -310,6 +310,12 @@ fn an_answer_that_streams_moves_nothing_back_and_forth() {
             assert!(
                 places.is_sorted() || name == "thread-composer",
                 "{name} went back up: {places:?}"
+            );
+        }
+        for (index, frame) in recording.0.iter().enumerate() {
+            assert!(
+                frame.place("thread-generating").is_none(),
+                "no Working row while streaming in frame {index}"
             );
         }
         let recording = record(&mut window.cx, LONG_QUIET, |_| {
@@ -493,6 +499,8 @@ fn a_background_command_shows_in_its_row_and_above_the_message_field() {
                     "type": "bash"}}}}),
         );
         settle(&mut window);
+        click(&mut window.cx, "thread-tool-header-1");
+        settle(&mut window);
         let frame = Frame::take(&mut window.cx);
         assert!(
             frame
@@ -502,9 +510,7 @@ fn a_background_command_shows_in_its_row_and_above_the_message_field() {
             frame.text_in("thread-tool-header-1")
         );
         assert!(
-            frame
-                .text_in("thread-background")
-                .contains("1commandrunsinthebackground"),
+            frame.text_in("thread-background").contains("1inbackground"),
             "{}",
             frame.text_in("thread-background")
         );
@@ -550,6 +556,8 @@ fn background_work_without_a_way_to_stop_shows_no_stop_button() {
         );
         end_turn(&window.launcher.agent());
         settle(&mut window);
+        click(&mut window.cx, "thread-tool-header-1");
+        settle(&mut window);
         let frame = Frame::take(&mut window.cx);
         assert!(
             frame
@@ -559,9 +567,7 @@ fn background_work_without_a_way_to_stop_shows_no_stop_button() {
             frame.text_in("thread-tool-header-1")
         );
         assert!(
-            frame
-                .text_in("thread-background")
-                .contains("1commandrunsinthebackground"),
+            frame.text_in("thread-background").contains("1inbackground"),
             "{}",
             frame.text_in("thread-background")
         );

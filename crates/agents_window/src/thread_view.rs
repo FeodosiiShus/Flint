@@ -42,6 +42,7 @@ mod prompt_history;
 mod pulse;
 mod row_menu;
 mod session_controls;
+mod steps;
 mod suggestions;
 mod timeline;
 mod tool_body;
@@ -113,7 +114,6 @@ actions!(
 /// How far a line key scrolls.
 const SCROLLED_LINES: f32 = 3.;
 
-const TIMELINE_WIDTH: f32 = 1240.;
 const JUMP_TO_LATEST_HEIGHT: f32 = 30.;
 const JUMP_TO_LATEST_GAP: Pixels = px(8.);
 const MIN_CONVERSATION_WIDTH: Pixels = px(360.);
@@ -1159,6 +1159,8 @@ impl Element for Conversation {
         placed.timeline.paint(window, cx);
         self.pulses.paint(self.view.entity_id(), window, cx);
         placed.composer_area.paint(window, cx);
+        let composer_pulses = self.composer_area.read(cx).pulses.clone();
+        composer_pulses.paint(self.view.entity_id(), window, cx);
         if let Some(jump_to_latest) = &mut placed.jump_to_latest {
             jump_to_latest.paint(window, cx);
         }
@@ -1180,4 +1182,4 @@ pub(crate) fn needs_ticks(thread: &AgentThread) -> bool {
 }
 
 #[cfg(test)]
-mod composer_tests;
+pub(crate) mod composer_tests;
