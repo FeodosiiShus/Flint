@@ -5,9 +5,10 @@ use crate::{MultiWorkspace, Workspace};
 use fs::FakeFs;
 use gpui::{
     Context, EventEmitter, FocusHandle, Focusable, Modifiers, MouseDownEvent, MouseUpEvent, Pixels,
-    Render, TestAppContext, VisualTestContext, actions, point, size,
+    Render, TestAppContext, UpdateGlobal as _, VisualTestContext, actions, point, size,
 };
 use project::Project;
+use settings::SettingsStore;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -288,6 +289,23 @@ async fn the_sidebar_has_the_sizes_of_the_design(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_configured_panel_height_is_the_height_of_the_rows(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.panel.get_or_insert_default().height = Some(52);
+            });
+        });
+    });
+    open(&setup, DockPosition::Left, cx);
+    open(&setup, DockPosition::Bottom, cx);
+
+    assert_eq!(bounds(cx, "tool_window_header_left").size.height, px(52.));
+    assert_eq!(bounds(cx, "tool_window_header_bottom").size.height, px(52.));
+}
+
+#[gpui::test]
 async fn the_tabs_stand_in_the_order_of_the_design(cx: &mut TestAppContext) {
     let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
     open(&setup, DockPosition::Left, cx);
@@ -486,6 +504,27 @@ async fn the_more_button_shows_while_the_tabs_do_not_fit(cx: &mut TestAppContext
     open(&setup, DockPosition::Left, cx);
 
     bounds(cx, "tool_window_more_left");
+}
+
+#[gpui::test]
+async fn the_options_button_opens_the_menu_of_the_shown_window(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
+    open(&setup, DockPosition::Left, cx);
+    let content = bounds(cx, "tool_window_content_left").center();
+    cx.simulate_mouse_move(content, None, Modifiers::none());
+
+    click(cx, "tool_window_options_left");
+    bounds(cx, "MENU_ITEM-Run Header Action");
+    bounds(cx, "MENU_ITEM-Dock Right");
+    click(cx, "MENU_ITEM-Hide");
+
+    assert_eq!(shown_panel(&setup, DockPosition::Left, cx), None);
+    open(&setup, DockPosition::Bottom, cx);
+    assert_eq!(
+        cx.debug_bounds("tool_window_options_bottom"),
+        None,
+        "the row of the bottom side has no buttons"
+    );
 }
 
 #[gpui::test]

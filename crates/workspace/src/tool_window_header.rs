@@ -2,7 +2,9 @@ use crate::dock::{Dock, DockPosition, PanelHandle, PanelHeaderAction, add_panel_
 use crate::tool_window_bar::{more_tool_windows_button, tool_window_tabs};
 use gpui::{Action as _, ElementId, Entity};
 use std::sync::Arc;
-use ui::{ChromeRegion, ContextMenu, IconButtonShape, Tooltip, prelude::*, right_click_menu};
+use ui::{
+    ChromeRegion, ContextMenu, IconButtonShape, PopoverMenu, Tooltip, prelude::*, right_click_menu,
+};
 
 pub(crate) const TOOL_WINDOW_GROUP: &str = "tool-window";
 const PANEL_NAME_SUFFIX: &str = " Panel";
@@ -99,12 +101,28 @@ pub(crate) fn render_tool_window_header(
 
     let actions = beside_the_editor.then(|| {
         let (icon_size, button_side) = header_action_metrics(window, cx);
+        let header_actions = panel.header_actions(window, cx);
+        // A window without actions of its own keeps `⋯` in sight, as the only sign of its menu.
+        let on_hover = !always_show_actions && !header_actions.is_empty();
+        let options = PopoverMenu::new(("tool-window-options", panel_id))
+            .menu({
+                let panel = panel.clone();
+                let dock_entity = dock_entity.clone();
+                move |window, cx| Some(row_menu(panel.clone(), dock_entity.clone(), window, cx))
+            })
+            .trigger_with_tooltip(
+                IconButton::new(("tool-window-options-button", panel_id), IconName::Ellipsis)
+                    .shape(IconButtonShape::Square)
+                    .icon_size(icon_size)
+                    .icon_color(Color::Muted)
+                    .box_size(button_side)
+                    .aria_label("Tool Window Options"),
+                Tooltip::text("Options"),
+            );
         h_flex()
             .flex_none()
-            .when(!always_show_actions, |this| {
-                this.visible_on_hover(TOOL_WINDOW_GROUP)
-            })
-            .children(panel.header_actions(window, cx).into_iter().map(
+            .when(on_hover, |this| this.visible_on_hover(TOOL_WINDOW_GROUP))
+            .children(header_actions.into_iter().map(
                 |PanelHeaderAction {
                      id,
                      icon,
@@ -134,8 +152,20 @@ pub(crate) fn render_tool_window_header(
                         .child(button)
                 },
             ))
+            .child(
+                div()
+                    .debug_selector(move || format!("tool_window_options_{position_key}"))
+                    .child(options),
+            )
     });
 
+    // A height the user set for tool window headers is the height of this row.
+    let configured_height = ui::chrome_height(ChromeRegion::Panel, cx);
+    let row_height = configured_height.unwrap_or(if beside_the_editor {
+        SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_TOP_PADDING + SIDEBAR_ROW_BOTTOM_PADDING
+    } else {
+        ui::TAB_ROW_HEIGHT
+    });
     // Behind the tabs, so that a right click on a tab, which has a menu of its own, doesn't
     // reach it.
     let menu_area = right_click_menu(("tool-window-header-menu", panel_id))
@@ -144,24 +174,28 @@ pub(crate) fn render_tool_window_header(
             let dock_entity = dock_entity.clone();
             move |window, cx| row_menu(panel.clone(), dock_entity.clone(), window, cx)
         })
-        .trigger(|_is_menu_open, _window, _cx| div().absolute().inset_0());
+        .trigger(move |_is_menu_open, _window, _cx| div().w_full().h(row_height));
 
     h_flex()
         .debug_selector(move || format!("tool_window_header_{position_key}"))
         .relative()
-        .child(menu_area)
+        // The menu's element has no size of its own, so its place is given to it here.
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .child(menu_area),
+        )
         .flex_none()
         .w_full()
         .pl(ROW_LEFT_INSET - TAB_OUTLINE_ROOM)
         .pr(ROW_RIGHT_INSET)
-        .map(|this| {
-            if beside_the_editor {
-                this.h(SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_TOP_PADDING + SIDEBAR_ROW_BOTTOM_PADDING)
-                    .pt(SIDEBAR_ROW_TOP_PADDING)
-                    .pb(SIDEBAR_ROW_BOTTOM_PADDING)
-            } else {
-                this.h(ui::TAB_ROW_HEIGHT)
-            }
+        .h(row_height)
+        .when(beside_the_editor && configured_height.is_none(), |this| {
+            this.pt(SIDEBAR_ROW_TOP_PADDING)
+                .pb(SIDEBAR_ROW_BOTTOM_PADDING)
         })
         .child(
             h_flex()

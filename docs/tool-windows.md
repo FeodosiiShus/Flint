@@ -60,9 +60,19 @@ Each side of the window shows one tool window at a time, and the tool windows of
 | [Git](git.md#the-git-tool-window)            | `⌘9`   |
 | Services (Language Services)                 | `⌃⌘L`  |
 
-Right-click a tab to move its window to another side or to hide its tab; the Changes window always stays on the left. A side on the right gets the same tabs. Right-click the empty part of the row to hide the side, and for what the window itself offers, such as a new terminal, splitting it or full size. `⋯` after the tabs appears when a tab is hidden or the tabs don't fit.
+Right-click a tab to move its window to another side or to hide its tab; the Changes window always stays on the left. At the right of the sidebar, `⋯` opens the menu of the shown window. Beside the Project tool window it shows with the other buttons, while the mouse is over the sidebar. A side on the right gets the same tabs. Right-click the empty part of the row to hide the side, and for what the window itself offers, such as a new terminal, splitting it or full size. `⋯` after the tabs appears when a tab is hidden or the tabs don't fit.
 
 The tabs of a window itself, such as several terminals, File and Project, or Log and Console, follow the tool windows after a thin line. The buttons of the Project tool window show while the mouse is over the sidebar.
+
+The bottom side opens under the editor, 304 px high until you drag its edge. To let it run across the whole window, set:
+
+```json
+{
+  "bottom_dock_layout": "full"
+}
+```
+
+The other layouts are `contained` (the default), `left_aligned` and `right_aligned`. The sidebar is 260 px wide, which `project_panel.default_width` changes. The number of open terminals beside the `Terminal` tab is off; `"terminal": { "show_count_badge": true }` shows it.
 
 ### Terminal
 
@@ -72,7 +82,7 @@ If the folder of a terminal was deleted, for example a removed worktree, a resto
 
 `⌘`-click opens a link; a plain click never does. To copy a link's address, right-click it and choose Copy Link. In a program that uses the mouse itself, hold `⇧` while you right-click.
 
-"Open External Terminal" in the `+` menu and in the command palette opens the project's folder in a window of [Ghostty](https://ghostty.org), or of the macOS Terminal app if Ghostty isn't in an Applications folder.
+"Open External Terminal" in the right-click menu of the row of tabs and in the command palette opens the project's folder in a window of [Ghostty](https://ghostty.org), or of the macOS Terminal app if Ghostty isn't in an Applications folder.
 
 To make `⌘T`, `⌥F12` and Open in Terminal always open Ghostty, choose it in Settings → Terminal → Default Terminal, or:
 

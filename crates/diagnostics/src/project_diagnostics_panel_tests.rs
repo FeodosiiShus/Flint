@@ -308,7 +308,7 @@ async fn test_project_diagnostics_panel_default_size_is_the_height_at_the_bottom
     };
     assert_eq!(
         default_size(cx),
-        px(320.),
+        px(304.),
         "the bottom dock uses project_diagnostics_panel.default_height"
     );
     for position in [DockPosition::Left, DockPosition::Right] {

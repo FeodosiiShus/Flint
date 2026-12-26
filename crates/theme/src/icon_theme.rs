@@ -180,7 +180,7 @@ const FILE_SUFFIXES_BY_ICON_KEY: &[(&str, &[&str])] = &[
     ),
     ("ipynb", &["ipynb"]),
     ("java", &["java"]),
-    ("javascript", &["cjs", "cjsx", "js", "jsx", "mjs", "mjsx"]),
+    ("javascript", &["cjs", "js", "mjs", "prettierrc.js"]),
     ("json", &["json", "jsonc"]),
     ("julia", &["jl"]),
     ("kdl", &["kdl"]),
@@ -200,6 +200,7 @@ const FILE_SUFFIXES_BY_ICON_KEY: &[(&str, &[&str])] = &[
         "prettier",
         &[
             "prettier.config.cjs",
+            "prettier.config.js",
             "prettier.config.mjs",
             "prettierignore",
             "prettierrc",
@@ -216,6 +217,7 @@ const FILE_SUFFIXES_BY_ICON_KEY: &[(&str, &[&str])] = &[
     ("puppet", &["pp"]),
     ("python", &["py"]),
     ("r", &["r", "R"]),
+    ("react", &["cjsx", "jsx", "mjsx"]),
     ("roc", &["roc"]),
     ("ruby", &["rb"]),
     ("rust", &["rs"]),
@@ -281,7 +283,7 @@ const FILE_SUFFIXES_BY_ICON_KEY: &[(&str, &[&str])] = &[
     ("terraform", &["tf", "tfvars"]),
     ("text", &["txt"]),
     ("toml", &["toml"]),
-    ("typescript", &["cts", "ctsx", "mts", "mtsx", "ts", "tsx"]),
+    ("typescript", &["ctsx", "cts", "mts", "mtsx", "ts", "tsx"]),
     ("v", &["v", "vsh", "vv"]),
     (
         "vcs",

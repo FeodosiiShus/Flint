@@ -283,12 +283,6 @@ pub fn open_design_conversation(
     let prompt = "See what else in the repo we can prepare and update\n\
         https://github.com/example/project/pull/40";
     let sessions = [
-        (
-            Harness::KiroCli,
-            "/another project",
-            "General coding assistance",
-            "help",
-        ),
         (Harness::Omp, "/project", "Pull latest main", "pull"),
         (Harness::Omp, "/project", "Fix agents window issues", "fix"),
         (Harness::Omp, "/project", "Review repo updates", prompt),
@@ -297,6 +291,12 @@ pub fn open_design_conversation(
             "/project",
             "Agents window redesign",
             "redesign",
+        ),
+        (
+            Harness::KiroCli,
+            "/another project",
+            "General coding assistance",
+            "help",
         ),
     ];
     let mut review = None;

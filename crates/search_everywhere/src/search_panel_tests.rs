@@ -149,7 +149,7 @@ async fn test_panel_default_size_is_the_height_at_the_bottom_and_the_width_at_th
     };
     assert_eq!(
         default_size(cx),
-        px(320.),
+        px(304.),
         "the bottom dock uses search_panel.default_height"
     );
     for position in [DockPosition::Left, DockPosition::Right] {
