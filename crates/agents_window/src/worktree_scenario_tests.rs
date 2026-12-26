@@ -2153,3 +2153,42 @@ async fn the_folder_of_a_worktree_deleted_outside_flint_can_be_used_again(
     assert_eq!(checkout.directory, gone);
     assert!(local_branch_exists(&fixture.app, "earlier"));
 }
+
+#[gpui::test]
+async fn the_start_page_forgets_a_worktree_once_it_is_deleted(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, id, worktree) = start_in_new_worktree(&fixture.app, "fix the build", cx).await;
+    test.wait("the new worktree is listed", |this, _| {
+        this.checkouts.worktrees.len() == 2
+    })
+    .await;
+
+    test.confirm_delete_in_history(id).await;
+    test.wait_for_prompt().await;
+    test.cx.simulate_prompt_answer("Delete Worktree");
+    test.cx.run_until_parked();
+    test.wait_until("the worktree is deleted", |_| !worktree.exists())
+        .await;
+
+    test.wait("the deleted worktree is not offered", |this, _| {
+        this.checkouts.worktrees.len() == 1
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn coming_back_to_the_window_lists_worktrees_made_meanwhile(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+    test.cx.update(|window, _| window.activate_window());
+    test.cx.run_until_parked();
+    test.cx.deactivate_window();
+    fixture.linked_worktree("outside");
+
+    test.cx.update(|window, _| window.activate_window());
+
+    test.wait("the worktree is listed", |this, _| {
+        this.checkouts.worktrees.len() == 2
+    })
+    .await;
+}
