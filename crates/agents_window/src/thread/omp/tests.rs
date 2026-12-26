@@ -758,8 +758,8 @@ async fn a_setting_omp_refuses_is_shown_and_read_again(cx: &mut TestAppContext) 
         .filter(|call| call.get(1).map(String::as_str) == Some("get"))
         .count();
     assert_eq!(
-        gets, 7,
-        "all three settings were read twice, and the changed one before it was written"
+        gets, 9,
+        "all four settings were read twice, and the changed one before it was written"
     );
 }
 
