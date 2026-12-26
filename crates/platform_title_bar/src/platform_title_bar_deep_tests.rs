@@ -6,7 +6,7 @@ use gpui::{
 };
 use settings::{SettingsStore, UiDensity};
 use ui::{
-    IslandMetrics, PlatformStyle,
+    PlatformStyle,
     utils::{platform_title_bar_height, title_bar_widget_height},
 };
 
@@ -220,25 +220,18 @@ async fn controls_stay_whole_and_centred_at_every_title_bar_height(cx: &mut Test
             let control = cx
                 .debug_bounds(CONTROL_PROBE_DEBUG_SELECTOR)
                 .expect("the control is rendered");
-            let (control_height, half_gap) = cx.update(|_, cx| {
-                (
-                    title_bar_widget_height(cx),
-                    IslandMetrics::current(cx).half_gap(),
-                )
-            });
+            let control_height = cx.update(|_, cx| title_bar_widget_height(cx));
             assert_eq!(control.size.height, control_height, "{description}");
             assert!(
                 control.top() >= bar.top() && control.bottom() <= bar.bottom(),
                 "the control is cut off at {description}: {control:?} in {bar:?}"
             );
-            if bar.size.height >= control_height + half_gap {
-                let above = control.top() - bar.top();
-                let below = bar.bottom() + half_gap - control.bottom();
-                assert!(
-                    (above - below).abs() <= px(1.),
-                    "the control is centred between the window top and the islands at {description}: {above:?} above, {below:?} below"
-                );
-            }
+            let above = control.top() - bar.top();
+            let below = bar.bottom() - control.bottom();
+            assert!(
+                (above - below).abs() <= px(1.),
+                "the control is centred in the title row at {description}: {above:?} above, {below:?} below"
+            );
             let traffic_light_y = probe
                 .read_with(cx, |probe, cx| probe.title_bar.read(cx).traffic_light_y)
                 .expect("the traffic lights are placed");
