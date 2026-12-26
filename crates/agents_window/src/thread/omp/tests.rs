@@ -1527,6 +1527,7 @@ fn agent_models_read_roles_through_and_fall_back() {
         agent_models: roles(&[("fixer", "@smol"), ("writer", "otherco/other-pro")]),
         disabled_agents: Vec::new(),
         agents: Vec::new(),
+        caps_effort_at_parent: false,
     };
     assert_eq!(
         config

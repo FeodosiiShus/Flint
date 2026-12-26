@@ -51,6 +51,16 @@ const MAX_MATCHES: usize = 1000;
 const SAME_AS_MAIN: &str = "Same as the main model";
 /// Without a `:level` each of omp's agents thinks as its own file says.
 const AGENTS_OWN_EFFORT: &str = "Agent's default";
+/// omp's efforts, weakest first.
+const EFFORT_RANKS: [&str; 7] = [
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "persistent",
+];
 
 actions!(
     agents_window,
@@ -437,6 +447,36 @@ impl ModelHub {
         });
     }
 
+    /// What omp will do to `level` in this thread, when it is not to use it.
+    fn effort_cap(&self, level: Option<&str>, cx: &App) -> Option<String> {
+        let thread = self.thread.read(cx);
+        if !thread.omp.config.as_ref()?.caps_effort_at_parent {
+            return None;
+        }
+        // A model that can't reason reads as `off` and caps nothing.
+        let main = &thread.option(OptionCategory::Model)?.current;
+        let reasons = self.catalog.as_ref().is_some_and(|catalog| {
+            catalog
+                .iter()
+                .any(|model| model.selector == *main && !model.efforts.is_empty())
+        });
+        if !reasons {
+            return None;
+        }
+        let ceiling = thread.option(OptionCategory::Thinking)?.current.as_ref();
+        if ceiling == "off" {
+            return (level != Some("off"))
+                .then(|| "This thread's effort is off, so subagents run with it off.".into());
+        }
+        let level = level.filter(|level| *level != "off")?;
+        let rank = |level: &str| EFFORT_RANKS.iter().position(|known| *known == level);
+        match rank(level).zip(rank(ceiling)) {
+            Some((level, limit)) if level <= limit => None,
+            Some(_) => Some(format!("omp caps this at the thread's effort, {ceiling}.")),
+            None => Some("omp caps this at the thread's effort.".into()),
+        }
+    }
+
     fn render_effort(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.tab != HubTab::Subagents {
             return None;
@@ -479,6 +519,7 @@ impl ModelHub {
         if efforts.is_empty() && level.is_none() {
             return None;
         }
+        let cap = self.effort_cap(level.as_deref(), cx);
         let label = level
             .as_deref()
             .map_or(AGENTS_OWN_EFFORT, effort_name)
@@ -532,10 +573,20 @@ impl ModelHub {
                     .label_size(LabelSize::Small),
                 Tooltip::for_action_title("Reasoning effort of subagents", &ModelHubEffort),
             );
-        Some(
-            row.child(div().debug_selector(move || selector).child(menu))
-                .into_any_element(),
-        )
+        let row = row
+            .child(div().debug_selector(move || selector).child(menu))
+            .children(cap.map(|cap| {
+                div()
+                    .min_w_0()
+                    .debug_selector(|| "model-hub-effort-capped".into())
+                    .child(
+                        Label::new(cap)
+                            .size(LabelSize::Small)
+                            .color(Color::Warning)
+                            .truncate(),
+                    )
+            }));
+        Some(row.into_any_element())
     }
 
     fn confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {

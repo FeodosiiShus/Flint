@@ -994,6 +994,7 @@ const EXTENSIONS_METHOD: &str = "_omp/extensions";
 const EXTENSIONS_TOGGLE_METHOD: &str = "_omp/extensions/toggle";
 const AGENT_MODELS_KEY: &str = "task.agentModelOverrides";
 const DISABLED_AGENTS_KEY: &str = "task.disabledAgents";
+const CAP_EFFORT_KEY: &str = "task.capEffortAtParent";
 
 /// A model as omp's settings write it: `provider/id`, with an optional
 /// `:level` for the thinking it runs at.
@@ -1040,6 +1041,8 @@ pub struct OmpConfig {
     pub agent_models: Map<String, Value>,
     pub disabled_agents: Vec<String>,
     pub agents: Vec<TaskAgent>,
+    /// Whether omp keeps a subagent from thinking harder than its session.
+    pub caps_effort_at_parent: bool,
 }
 
 impl OmpConfig {
@@ -1505,6 +1508,14 @@ async fn load_config(cli: Arc<dyn OmpCli>, project: PathBuf) -> Result<OmpConfig
     let roles = config_value(&get(MODEL_ROLES_KEY).await?)?;
     let agent_models = config_value(&get(AGENT_MODELS_KEY).await?)?;
     let disabled_agents = config_value(&get(DISABLED_AGENTS_KEY).await?)?;
+    // An omp before 19.8.5 doesn't know the setting, and caps nothing.
+    let caps_effort_at_parent = match get(CAP_EFFORT_KEY).await {
+        Ok(output) => config_value(&output)?.as_bool().unwrap_or(false),
+        Err(error) => {
+            log::info!("omp has no {CAP_EFFORT_KEY}: {error:#}");
+            false
+        }
+    };
     let bundled = bundled_agents_directory();
     // The bundled agents live inside omp's binary; unpacking them is the
     // only way to read them from outside.
@@ -1546,6 +1557,7 @@ async fn load_config(cli: Arc<dyn OmpCli>, project: PathBuf) -> Result<OmpConfig
         }
     }
     Ok(OmpConfig {
+        caps_effort_at_parent,
         roles: roles.as_object().cloned().unwrap_or_default(),
         agent_models: agent_models.as_object().cloned().unwrap_or_default(),
         disabled_agents: disabled_agents

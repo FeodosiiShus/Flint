@@ -133,6 +133,8 @@ struct HubCli {
     roles: Mutex<Value>,
     fails_to_read: Mutex<bool>,
     fails_to_write: Mutex<bool>,
+    /// `task.capEffortAtParent`, which only newer omp has.
+    caps_at_parent: Mutex<bool>,
     written: Mutex<Vec<(String, Value)>>,
 }
 
@@ -143,6 +145,7 @@ impl HubCli {
             roles: Mutex::new(json!({"default": SONNET, "task": format!("{SONNET}:low")})),
             fails_to_read: Mutex::default(),
             fails_to_write: Mutex::default(),
+            caps_at_parent: Mutex::default(),
             written: Mutex::default(),
         })
     }
@@ -175,6 +178,7 @@ impl OmpCli for HubCli {
                 let value = match *key {
                     "modelRoles" => self.roles.lock().clone(),
                     "task.agentModelOverrides" => json!({}),
+                    "task.capEffortAtParent" => json!(*self.caps_at_parent.lock()),
                     _ => json!([]),
                 };
                 Ok(json!({ "value": value }).to_string())
@@ -925,4 +929,44 @@ fn omps_model_list_is_read_with_unknown_and_missing_keys() {
     assert_eq!(models[2].input_price, None);
     assert!(parse_models("{}").is_err());
     assert!(parse_models("not json").is_err());
+}
+
+#[gpui::test]
+async fn an_effort_above_the_threads_says_that_omp_caps_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    *cli.roles.lock() = json!({"default": SONNET, "task": format!("{OPUS}:low")});
+    *cli.caps_at_parent.lock() = true;
+    let (_view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    open_subagents(cx);
+    assert!(
+        !is_drawn("model-hub-effort-capped", cx),
+        "below the thread's"
+    );
+    choose_effort("model-hub-effort-low", "MENU_ITEM-max", cx);
+    assert!(is_drawn("model-hub-effort-capped", cx));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    *cli.caps_at_parent.lock() = false;
+    open_subagents(cx);
+    assert!(is_drawn("model-hub-effort-max", cx));
+    assert!(!is_drawn("model-hub-effort-capped", cx), "the cap is off");
+}
+
+#[gpui::test]
+async fn model_roles_name_the_main_model_that_subagents_follow(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    *cli.roles.lock() = json!({"default": SONNET, "task": "@default:high"});
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    view.update(cx, |view, cx| {
+        view.composer_area
+            .update(cx, |area, cx| area.open_omp_tab(OmpTab::Roles, cx))
+    });
+    cx.run_until_parked();
+
+    assert!(is_drawn("omp-role-task-follows-main", cx));
 }
