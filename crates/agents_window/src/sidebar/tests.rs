@@ -309,6 +309,26 @@ impl TestWindow {
 }
 
 #[gpui::test]
+async fn the_focus_ring_of_a_search_field_fades_in_and_typing_does_not_wait(
+    cx: &mut TestAppContext,
+) {
+    use theme::ActiveTheme as _;
+
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "one");
+    window
+        .cx
+        .update(|_, cx| ui::enable_surface_motion(true, cx));
+
+    window.press("cmd-shift-h");
+    let focused = window.cx.update(|_, cx| cx.theme().colors().border_focused);
+    ui::assert_outline_fades_in(&mut window.cx, focused);
+    window.type_text("one");
+    window.draw();
+    ui::assert_stands_still(&mut window.cx);
+}
+
+#[gpui::test]
 async fn a_click_on_a_row_opens_its_session(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     let first = window.add("/code/app", "first");

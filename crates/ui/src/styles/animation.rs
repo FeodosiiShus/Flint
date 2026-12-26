@@ -215,13 +215,20 @@ impl SurfaceMotion {
     /// Notification balloons, toasts and background task pills slide in from the window edge they
     /// stack against.
     pub const BALLOON: Self = Self {
-        enter: Duration::from_millis(160),
+        enter: Duration::from_millis(130),
         exit: Duration::from_millis(100),
         offset: point(px(16.), px(0.)),
     };
 
     pub const TOOLTIP: Self = Self {
         enter: Duration::from_millis(80),
+        exit: Duration::ZERO,
+        offset: point(px(0.), px(0.)),
+    };
+
+    /// Other content in a panel that stays where it is, such as the next tool window of a dock.
+    pub const CONTENT: Self = Self {
+        enter: Duration::from_millis(100),
         exit: Duration::ZERO,
         offset: point(px(0.), px(0.)),
     };
@@ -242,12 +249,27 @@ impl SurfaceMotion {
         offset: point(px(0.), px(0.)),
     };
 
+    /// The focused outline of a text field, see [`field_focus_ring`].
+    pub const FIELD_FOCUS: Self = Self {
+        enter: Duration::from_millis(90),
+        exit: Duration::ZERO,
+        offset: point(px(0.), px(0.)),
+    };
+
+    /// The search and replace rows, which drop a little into place. They close at once, and the
+    /// room they take is theirs from the first frame on.
+    pub const SEARCH_ROW: Self = Self {
+        enter: Duration::from_millis(100),
+        exit: Duration::ZERO,
+        offset: point(px(0.), px(-4.)),
+    };
+
     /// Tool windows, sidebars and inspectors, which come in from the edge they sit at.
     pub const fn side_panel(edge: PanelEdge) -> Self {
         const TRAVEL: Pixels = px(12.);
         const BACK: Pixels = px(-12.);
         Self {
-            enter: Duration::from_millis(160),
+            enter: Duration::from_millis(130),
             exit: Duration::from_millis(100),
             offset: match edge {
                 PanelEdge::Left => point(BACK, px(0.)),
@@ -393,6 +415,18 @@ impl SurfacePresence {
         }
     }
 
+    /// Like [`Self::sync`], for a surface that closes at once: it never asks for a frame.
+    pub fn follow(&mut self, shown: bool) {
+        let was_synced = std::mem::replace(&mut self.synced, true);
+        if !shown {
+            self.hide_at_once();
+        } else if was_synced {
+            self.show();
+        } else {
+            self.show_at_once();
+        }
+    }
+
     /// Takes the surface away without motion, such as when what it draws is gone.
     pub fn hide_at_once(&mut self) {
         self.shown = false;
@@ -484,6 +518,76 @@ impl SurfacePresence {
         ))
         .into_any_element()
     }
+}
+
+/// The outline of a focused text field: `resting` with the focused color fading in over it. The
+/// field must be `relative`, give its own border no color and draw this only while it has the
+/// focus. GPUI paints a border over the element's children, so the field's own would hide it.
+pub fn field_focus_ring(
+    id: impl Into<ElementId>,
+    corner_radius: Pixels,
+    resting: gpui::Hsla,
+    cx: &App,
+) -> Div {
+    let outline = |color| {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .rounded(corner_radius)
+            .border_1()
+            .border_color(color)
+    };
+    let focused = outline(cx.theme().colors().border_focused);
+    // Siblings, since the resting outline's border would hide a child of its own.
+    div()
+        .absolute()
+        .top(px(-1.))
+        .right(px(-1.))
+        .bottom(px(-1.))
+        .left(px(-1.))
+        .child(outline(resting))
+        .child(SurfaceMotion::FIELD_FOCUS.present(id, focused, cx))
+}
+
+/// Asserts that the 1 px outlines in `color` of what just appeared fade in, and that no frame is
+/// asked for once they stand.
+#[cfg(any(test, feature = "test-support"))]
+pub fn assert_outline_fades_in(cx: &mut gpui::VisualTestContext, color: gpui::Hsla) {
+    fn alpha(cx: &mut gpui::VisualTestContext, color: gpui::Hsla) -> f32 {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let quads = window.painted_quads();
+            quads
+                .iter()
+                .enumerate()
+                .filter(|(index, quad)| {
+                    let border = quad.border_color;
+                    let covered = quads.iter().skip(index + 1).any(|above| {
+                        above.bounds == quad.bounds
+                            && above.border_widths.top.0 > 0.
+                            && above.border_color.a > 0.
+                    });
+                    !covered
+                        && quad.border_widths.top.0 > 0.
+                        && (border.h, border.s, border.l) == (color.h, color.s, color.l)
+                })
+                .map(|(_, quad)| quad.border_color.a)
+                .sum()
+        })
+    }
+
+    let entering = alpha(cx, color);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    let settled = alpha(cx, color);
+    assert!(
+        settled - entering > color.a * 0.5,
+        "it does not pop in: {entering} then {settled}"
+    );
+    assert_stands_still(cx);
 }
 
 #[cfg(test)]
