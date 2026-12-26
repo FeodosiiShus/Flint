@@ -2228,6 +2228,13 @@ async fn a_long_notice_wraps_inside_its_row(cx: &mut TestAppContext) {
     assert!(long.size.height > short.size.height * 1.5, "{long:?}");
 }
 
+/// A click on a web link asks first.
+fn open_from_menu(cx: &mut VisualTestContext) {
+    draw(cx);
+    assert_eq!(cx.opened_url(), None);
+    click_at(cx, "MENU_ITEM-Open in Browser");
+}
+
 #[gpui::test]
 async fn a_plan_in_a_tool_card_is_read_as_markdown(cx: &mut TestAppContext) {
     let app_state = init(cx);
@@ -2245,6 +2252,7 @@ async fn a_plan_in_a_tool_card_is_read_as_markdown(cx: &mut TestAppContext) {
     push_entries(&view, cx, vec![ThreadEntry::Tool(plan)]);
     click_at(cx, "thread-tool-header-0");
     click_first_line(cx, "thread-plan-0");
+    open_from_menu(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/plan"));
     assert!(!has_bounds(cx, "thread-output"));
 }
@@ -2274,6 +2282,7 @@ async fn a_refused_plan_stays_in_its_card(cx: &mut TestAppContext) {
         click_at(cx, "thread-tool-header-0");
     }
     click_first_line(cx, "thread-plan-0");
+    open_from_menu(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/plan"));
 }
 
@@ -2305,6 +2314,7 @@ async fn an_opened_subagent_shows_its_task_once_and_its_reply(cx: &mut TestAppCo
     assert!(!has_bounds(cx, "thread-tool-0"), "the view took its place");
     assert_bounds(cx, "thread-child-task-Reader");
     click_first_line(cx, "thread-child-report-text-Reader");
+    open_from_menu(cx);
     assert_eq!(
         cx.opened_url().as_deref(),
         Some("https://example.com/report")
@@ -2339,6 +2349,7 @@ async fn a_child_sessions_messages_and_thoughts_are_markdown(cx: &mut TestAppCon
     draw(cx);
     assert_bounds(cx, "thread-child-said-child-1-Thought(0)");
     click_first_line(cx, "thread-child-said-child-1-Message(1)");
+    open_from_menu(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/spec"));
 }
 
@@ -3170,6 +3181,7 @@ async fn a_child_sessions_reply_is_markdown(cx: &mut TestAppContext) {
     cx.run_until_parked();
     click_at(cx, "thread-child-0-child-1");
     click_first_line(cx, "thread-child-report-text-child-1");
+    open_from_menu(cx);
     assert_eq!(
         cx.opened_url().as_deref(),
         Some("https://example.com/hello")
@@ -3256,6 +3268,7 @@ async fn a_child_sessions_task_is_markdown(cx: &mut TestAppContext) {
     cx.run_until_parked();
     click_at(cx, "thread-child-0-child-1");
     click_first_line(cx, "thread-child-task-text-child-1");
+    open_from_menu(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/task"));
 }
 
