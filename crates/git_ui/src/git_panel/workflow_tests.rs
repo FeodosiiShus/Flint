@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2188 lines")
+    expect(file_too_long, reason = "at most 2158 lines")
 )]
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -23,6 +23,9 @@ use crate::branch_operations::operation_tests::trust_all_worktrees;
 use crate::commit_view::{ApplyCurrentStash, CommitView, DropCurrentStash};
 use crate::project_diff::DeployBranchDiff;
 use crate::stash_picker::{DropStashItem, ShowStashItem, StashList};
+
+mod changes_panel;
+mod clone;
 
 const TICK: Duration = Duration::from_millis(20);
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -2152,60 +2155,4 @@ async fn the_commit_view_of_the_first_commit_lists_its_files(cx: &mut TestAppCon
     let mut harness = Harness::open(cx, directory).await;
 
     view_commit(&mut harness, sha, &["a.txt", "dir/b.txt"]).await;
-}
-
-#[gpui::test]
-async fn cloning_a_url_with_a_trailing_slash_opens_the_cloned_folder(cx: &mut TestAppContext) {
-    let (directory, root) = new_repository(cx);
-    commit_file(&root, "a.txt", "one\n", "one");
-    let remote = publish(&root);
-    let destination = directory.path().join("destination");
-    std::fs::create_dir_all(&destination).expect("the destination is created");
-    let url = format!("{}/", remote.to_str().expect("the path is valid"));
-    let mut harness = Harness::open(cx, directory).await;
-
-    harness.run(git::Clone);
-    harness.cx.simulate_input(&url);
-    harness.cx.dispatch_action(menu::Confirm);
-    harness.cx.run_until_parked();
-    let chosen = destination.clone();
-    harness
-        .cx
-        .simulate_path_prompt_response(move |_| Some(vec![chosen]));
-    harness.answer_prompt("Add repo to project").await;
-
-    let cloned = destination.join("remote");
-    harness
-        .wait_for("the cloned worktree", |harness| {
-            harness.project.read_with(&harness.cx, |project, cx| {
-                project
-                    .visible_worktrees(cx)
-                    .any(|worktree| worktree.read(cx).abs_path().as_ref() == cloned)
-            })
-        })
-        .await;
-    assert_eq!(read(&cloned, "a.txt"), "one\n");
-}
-
-#[gpui::test]
-async fn the_changes_panel_counts_the_lines_of_new_files(cx: &mut TestAppContext) {
-    let (directory, root) = new_repository(cx);
-    commit_file(&root, "file.txt", "one\n", "first");
-    write(&root, "new.txt", "one line\n");
-    write(&root, "folder/unterminated.txt", "first\nsecond");
-    write(&root, "empty.txt", "");
-    write(&root, "binary.bin", "\0\n\n");
-    let mut harness = Harness::open(cx, directory).await;
-    harness.wait_for_changes(4).await;
-
-    let changes = harness
-        .workspace
-        .update_in(&mut harness.cx, |workspace, window, cx| {
-            crate::changes_panel::ChangesPanel::new(workspace, window, cx)
-        });
-    harness.cx.run_until_parked();
-
-    changes.read_with(&harness.cx, |changes, _| {
-        assert_eq!(changes.line_totals(), (3, 0));
-    });
 }
