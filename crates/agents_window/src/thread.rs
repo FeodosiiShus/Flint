@@ -1562,7 +1562,6 @@ pub(in crate::thread) struct TranscriptState {
     context_percent: Option<f64>,
     last_turn: Option<TurnStats>,
     last_turn_failed: bool,
-    last_turn_stopped: bool,
     thoughts_may_be_open: bool,
     streaming_text: Option<StreamingText>,
     assistant_message_id: Option<String>,
@@ -1705,6 +1704,7 @@ pub struct AgentThread {
     pub cost: Option<SessionCost>,
     pub last_turn: Option<TurnStats>,
     last_turn_failed: bool,
+    last_turn_stopped: bool,
     /// omp's subscription reports for every account it can use; the footer
     /// picks the ones of the model's provider.
     pub quota_reports: Option<Value>,
