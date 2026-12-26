@@ -1,0 +1,14 @@
+name: Queue trial turn
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  work:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: sleep 20
