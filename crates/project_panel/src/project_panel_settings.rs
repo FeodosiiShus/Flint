@@ -36,6 +36,7 @@ pub struct ProjectPanelSettings {
     pub sort_mode: ProjectPanelSortMode,
     pub sort_order: ProjectPanelSortOrder,
     pub diagnostic_badges: bool,
+    pub folder_diagnostics: bool,
     pub git_status_indicator: bool,
 }
 
@@ -53,7 +54,7 @@ pub struct ScrollbarSettings {
     /// Whether to allow horizontal scrolling in the project panel.
     /// When false, the view is locked to the leftmost position and long file names are clipped.
     ///
-    /// Default: true
+    /// Default: false
     pub horizontal_scroll: bool,
 }
 
@@ -144,6 +145,7 @@ impl Settings for ProjectPanelSettings {
             sort_mode: project_panel.sort_mode.unwrap(),
             sort_order: project_panel.sort_order.unwrap(),
             diagnostic_badges: project_panel.diagnostic_badges.unwrap(),
+            folder_diagnostics: project_panel.folder_diagnostics.unwrap(),
             git_status_indicator: project_panel.git_status_indicator.unwrap(),
         }
     }

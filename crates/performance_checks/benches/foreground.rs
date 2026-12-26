@@ -1,7 +1,7 @@
 use gungraun::{
     Callgrind, EventKind, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main,
 };
-use performance_checks::{ClosedEditor, OpenAgents, OpenEditor};
+use performance_checks::{ClosedEditor, EditorWindow, OpenAgents, OpenEditor};
 
 const ALLOWED_GROWTH_PERCENT: f64 = 10.0;
 const TYPED_TEXT: &str = "let total = ";
@@ -96,6 +96,36 @@ fn switch_sessions(mut agents: OpenAgents) -> OpenAgents {
     agents
 }
 
+fn window_with_tree() -> EditorWindow {
+    let mut window = EditorWindow::open_to_measure();
+    window.prepare(zed_actions::project_panel::ToggleFocus);
+    window
+}
+
+fn window_with_two_sides() -> EditorWindow {
+    let mut window = window_with_tree();
+    window.prepare(zed_actions::search_panel::ToggleFocus);
+    window
+}
+
+// Only two, because the window with its project takes minutes to set up under Valgrind.
+#[library_benchmark]
+#[bench::tree(args = (), setup = window_with_tree)]
+fn scroll_sidebar(mut window: EditorWindow) -> EditorWindow {
+    window.scroll_sidebar(SCROLLED_FRAMES);
+    window
+}
+
+#[library_benchmark]
+#[bench::left_and_bottom(args = (), setup = window_with_two_sides)]
+fn toggle_sides(mut window: EditorWindow) -> EditorWindow {
+    window.repeat(&[&workspace::ToggleLeftDock, &workspace::ToggleLeftDock], 3);
+    window.repeat(&[&workspace::ToggleAllDocks, &workspace::ToggleAllDocks], 3);
+    window
+}
+
+library_benchmark_group!(name = window, benchmarks = [scroll_sidebar, toggle_sides]);
+
 library_benchmark_group!(
     name = file,
     benchmarks = [open_file, type_in_file, scroll_file]
@@ -120,9 +150,11 @@ library_benchmark_group!(
 main!(
     config = LibraryBenchmarkConfig::default()
         .pass_through_env("HOME")
+        // The editor finds git through it, and gungraun starts with an empty environment.
+        .env("PATH", "/usr/bin:/bin")
         .tool(
             Callgrind::with_args(["--cache-sim=no"])
                 .soft_limits([(EventKind::Ir, ALLOWED_GROWTH_PERCENT)])
         ),
-    library_benchmark_groups = [file, diff, agents]
+    library_benchmark_groups = [file, diff, agents, window]
 );

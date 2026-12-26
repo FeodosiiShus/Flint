@@ -65,6 +65,7 @@ pub(crate) fn start_omp(
                 directory: PathBuf::from("/code/app"),
                 model: None,
                 effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             None,
@@ -758,8 +759,8 @@ async fn a_setting_omp_refuses_is_shown_and_read_again(cx: &mut TestAppContext) 
         .filter(|call| call.get(1).map(String::as_str) == Some("get"))
         .count();
     assert_eq!(
-        gets, 7,
-        "all three settings were read twice, and the changed one before it was written"
+        gets, 9,
+        "all four settings were read twice, and the changed one before it was written"
     );
 }
 
@@ -1433,6 +1434,7 @@ async fn other_harnesses_leave_omps_commands_to_their_agent(cx: &mut TestAppCont
                 directory: PathBuf::from("/code/app"),
                 model: None,
                 effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             None,
@@ -1527,6 +1529,7 @@ fn agent_models_read_roles_through_and_fall_back() {
         agent_models: roles(&[("fixer", "@smol"), ("writer", "otherco/other-pro")]),
         disabled_agents: Vec::new(),
         agents: Vec::new(),
+        caps_effort_at_parent: false,
     };
     assert_eq!(
         config
@@ -8836,6 +8839,10 @@ async fn stopping_omp_background_work_sends_jobs_kill_all(cx: &mut TestAppContex
     thread.read_with(cx, |thread, _| {
         assert_eq!(thread.status, ThreadStatus::Idle);
         assert!(!thread.has_background_work());
+        assert!(
+            thread.last_turn_stopped(),
+            "no notification says it finished"
+        );
         let tool = thread.tool("toolu_A").expect("the command");
         assert_eq!(tool.status, ToolCallStatus::Failed);
         assert_eq!(tool.failure, Some(ToolFailure::Cancelled));
@@ -9528,6 +9535,7 @@ async fn omp_matrix_startup_model_is_applied_for_omp(cx: &mut TestAppContext) {
                 directory: PathBuf::from("/code/app"),
                 model: Some("opencode-go/fake-small".into()),
                 effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             None,
@@ -10073,6 +10081,7 @@ fn restore_omp(launcher: Arc<FakeLauncher>, cx: &mut TestAppContext) -> Entity<A
                 directory: PathBuf::from("/code/app"),
                 model: None,
                 effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             crate::thread::sessions::PastSession {

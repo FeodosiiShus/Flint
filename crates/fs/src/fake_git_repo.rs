@@ -97,6 +97,8 @@ pub struct FakeGitRepositoryState {
     pub tags: Vec<Tag>,
     pub upstreams: HashMap<String, Upstream>,
     pub recent_branches: Vec<String>,
+    /// Line counts to report instead of the fake's own, which count whole files.
+    pub diff_stat_overrides: HashMap<RepoPath, git::status::DiffStat>,
     pub ref_histories: HashMap<String, Vec<CommitSummary>>,
     pub merge_conflicts: HashMap<String, Vec<(RepoPath, FakeConflictStages)>>,
     pub rebase_conflicts: HashMap<String, Vec<(RepoPath, FakeConflictStages)>>,
@@ -151,6 +153,7 @@ impl FakeGitRepositoryState {
             tags: Vec::new(),
             upstreams: Default::default(),
             recent_branches: Vec::new(),
+            diff_stat_overrides: HashMap::default(),
             ref_histories: Default::default(),
             merge_conflicts: Default::default(),
             rebase_conflicts: Default::default(),
@@ -1992,6 +1995,25 @@ impl GitRepository for FakeGitRepository {
     fn merge_message(&self) -> BoxFuture<'_, Option<String>> {
         let merge_message = self.with_state_async(false, |state| Ok(state.merge_message.clone()));
         async move { merge_message.await.ok().flatten() }.boxed()
+    }
+
+    fn untracked_repositories(&self, path_prefixes: &[RepoPath]) -> Task<Result<Vec<RepoPath>>> {
+        let Some(workdir_path) = self.dot_git_path.parent() else {
+            return Task::ready(Ok(Vec::new()));
+        };
+        let repositories = self
+            .fs
+            .directories(true)
+            .iter()
+            .filter(|path| path.file_name() == Some(std::ffi::OsStr::new(".git")))
+            .filter_map(|path| path.parent()?.strip_prefix(workdir_path).ok())
+            .filter_map(|path| RelPath::new(path, PathStyle::local()).ok())
+            .map(|path| RepoPath::from_rel_path(&path))
+            .filter(|path| {
+                !path.is_empty() && path_prefixes.iter().any(|prefix| path.starts_with(prefix))
+            })
+            .collect();
+        Task::ready(Ok(repositories))
     }
 
     fn status(&self, path_prefixes: &[RepoPath]) -> Task<Result<GitStatus>> {
@@ -4147,6 +4169,11 @@ impl GitRepository for FakeGitRepository {
                         ));
                     }
                     _ => {}
+                }
+            }
+            for (path, stat) in &mut entries {
+                if let Some(replacement) = state.diff_stat_overrides.get(path) {
+                    *stat = *replacement;
                 }
             }
             entries.sort_by(|(a, _), (b, _)| a.cmp(b));

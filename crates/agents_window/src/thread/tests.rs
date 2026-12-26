@@ -107,6 +107,7 @@ fn start_harness(
                 directory: PathBuf::from("/code/app"),
                 model: model.map(SharedString::from),
                 effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             prompt.map(ToOwned::to_owned),
@@ -1028,6 +1029,7 @@ async fn omp_reports_cost_turn_usage_and_subscription(cx: &mut TestAppContext) {
                 directory: PathBuf::from("/code/app"),
                 model: None,
                 effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             PastSession {
@@ -2274,46 +2276,75 @@ async fn edits_that_overlap_become_one_hunk(cx: &mut TestAppContext) {
     });
 }
 
+/// `changes` of a file of 60 lines, each as where it starts and how many lines it removes and adds.
+fn check_excerpts(
+    changes: Vec<(usize, usize, usize)>,
+) -> Result<(), proptest::test_runner::TestCaseError> {
+    let first = (0..60)
+        .map(|number| format!("line {number}"))
+        .collect::<Vec<_>>();
+    let mut lines = first.clone();
+    let mut edits = Vec::new();
+    for (index, (start, removed, added)) in changes.into_iter().enumerate() {
+        let start = start.min(lines.len());
+        let end = (start + removed).min(lines.len());
+        let shown = |lines: &[String], end: usize| {
+            lines[start.saturating_sub(3)..(end + 3).min(lines.len())].join("\n")
+        };
+        let old_text = shown(&lines, end);
+        lines.splice(
+            start..end,
+            (0..added).map(|line| format!("edit {index} line {line}")),
+        );
+        let new_text = shown(&lines, start + added);
+        if old_text != new_text {
+            edits.push(ComputedDiff::new(file_diff(Some(&old_text), &new_text)));
+        }
+    }
+    let combined = combined_excerpts(&edits.iter().collect::<Vec<_>>(), None);
+    let counts = combined
+        .iter()
+        .map(|(edit, file)| match file {
+            Some(file) => file.line_counts(),
+            None => edits[*edit].file.line_counts(),
+        })
+        .fold((0, 0), |total, counts| {
+            (total.0 + counts.0, total.1 + counts.1)
+        });
+    let whole = file_diff(Some(&first.join("\n")), &lines.join("\n"));
+    proptest::prop_assert_eq!(counts, whole.line_counts());
+    let shown = combined.iter().flat_map(|(edit, file)| match file {
+        Some(file) => file.new_text.lines(),
+        None => edits[*edit].file.new_text.lines(),
+    });
+    for line in shown {
+        proptest::prop_assert!(
+            lines.iter().any(|present| present == line),
+            "{} is gone",
+            line
+        );
+    }
+    Ok(())
+}
+
 proptest::proptest! {
     #[test]
     fn excerpts_add_up_to_the_difference_of_the_whole_file(
         changes in proptest::collection::vec((0usize..60, 0usize..4, 0usize..4), 1..12),
     ) {
-        let first = (0..60).map(|number| format!("line {number}")).collect::<Vec<_>>();
-        let mut lines = first.clone();
-        let mut edits = Vec::new();
-        for (index, (start, removed, added)) in changes.into_iter().enumerate() {
-            let start = start.min(lines.len());
-            let end = (start + removed).min(lines.len());
-            let shown = |lines: &[String], end: usize| {
-                lines[start.saturating_sub(3)..(end + 3).min(lines.len())].join("\n")
-            };
-            let old_text = shown(&lines, end);
-            lines.splice(start..end, (0..added).map(|line| format!("edit {index} line {line}")));
-            let new_text = shown(&lines, start + added);
-            if old_text != new_text {
-                edits.push(ComputedDiff::new(file_diff(Some(&old_text), &new_text)));
-            }
-        }
-        let combined = combined_excerpts(&edits.iter().collect::<Vec<_>>(), None);
-        let counts = combined
-            .iter()
-            .map(|(edit, file)| match file {
-                Some(file) => file.line_counts(),
-                None => edits[*edit].file.line_counts(),
-            })
-            .fold((0, 0), |total, counts| (total.0 + counts.0, total.1 + counts.1));
-        let whole = file_diff(Some(&first.join("\n")), &lines.join("\n"));
-        proptest::prop_assert_eq!(counts, whole.line_counts());
-        let shown = combined
-            .iter()
-            .flat_map(|(edit, file)| match file {
-                Some(file) => file.new_text.lines(),
-                None => edits[*edit].file.new_text.lines(),
-            });
-        for line in shown {
-            proptest::prop_assert!(lines.iter().any(|present| present == line), "{} is gone", line);
-        }
+        check_excerpts(changes)?;
+    }
+}
+
+#[test]
+fn an_excerpt_does_not_keep_context_that_a_later_edit_removed() {
+    for changes in [
+        vec![(53, 1, 2), (58, 3, 0), (0, 1, 0), (53, 2, 0)],
+        vec![(5, 0, 1), (0, 2, 0), (0, 1, 0)],
+        vec![(5, 0, 1), (0, 2, 0), (2, 3, 0)],
+        vec![(53, 1, 0), (56, 3, 0), (54, 0, 1), (52, 2, 0)],
+    ] {
+        check_excerpts(changes).expect("the excerpts add up");
     }
 }
 
@@ -2831,6 +2862,43 @@ async fn omp_progress_shows_in_the_transcript(cx: &mut TestAppContext) {
         );
         assert_eq!(thread.context_percent, None);
     });
+}
+
+#[gpui::test]
+async fn omp_retries_show_in_the_line_that_says_it_works(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start_harness(Harness::Omp, &launcher, Some("fix it"), None, cx);
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    let notify = |method: &str, params: Value| {
+        agent.send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    };
+    for attempt in 1..=2 {
+        notify(
+            "_omp/retry/start",
+            json!({"sessionId": "session-1", "attempt": attempt, "maxAttempts": 5,
+                "errorMessage": "overloaded"}),
+        );
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.retry_line().as_deref(),
+            Some("Retrying (2/5) after: overloaded")
+        );
+        assert!(
+            !summary(thread).iter().any(|line| line.contains("Retrying")),
+            "{:?}",
+            summary(thread)
+        );
+    });
+
+    notify(
+        "_omp/retry/end",
+        json!({"sessionId": "session-1", "success": true}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| assert_eq!(thread.retry_line(), None));
 }
 
 #[gpui::test]

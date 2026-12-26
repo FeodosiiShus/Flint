@@ -2,10 +2,14 @@
 //! where to go from there.
 
 use gpui::{AnyElement, ClipboardItem, Context};
+use theme::ActiveTheme as _;
 use ui::{Tooltip, prelude::*};
 
 use super::{format::turn_summary, named, timeline::Timeline};
-use crate::thread::{AgentThread, ThreadEntry, ThreadStatus, TurnStats};
+use crate::{
+    text_style::{AgentText, StyledAgentText as _},
+    thread::{AgentThread, ThreadEntry, ThreadStatus, TurnStats},
+};
 
 /// The row of the message that began the turn the entry before `end` belongs to.
 pub(super) fn prompt_before(entries: &[ThreadEntry], end: usize) -> Option<usize> {
@@ -99,7 +103,6 @@ impl Timeline {
                 .debug_selector(move || format!("turn-footer-{end}"))
                 .w_full()
                 .min_w_0()
-                .py_1()
                 .gap_2()
                 .children(stats.map(|stats| {
                     div().min_w_0().child(
@@ -136,32 +139,38 @@ impl Timeline {
         self.render_turn_footer(thread.shown_entries().len(), None, cx)
     }
 
-    /// That the agent still works on the turn, and for how long already.
     pub(super) fn render_generating(&self, cx: &App) -> Option<AnyElement> {
         let thread = self.thread.read(cx);
         let ThreadStatus::Working { since } = thread.status else {
             return None;
         };
-        // A thought that is being written counts its own time.
-        if let Some(ThreadEntry::Thought { duration: None, .. }) = thread.shown_entries().last() {
+        let retry = thread.retry_line();
+        if retry.is_none() && !thread.is_waiting_for_background() {
             return None;
         }
-        let label = if thread.is_waiting_for_background() {
-            match thread.background_work_label() {
+        let is_retrying = retry.is_some();
+        let label = match retry {
+            Some(retry) => retry.to_string(),
+            None => match thread.background_work_label() {
                 Some(name) => format!("Waiting for a background command: {name}"),
                 None => "Waiting for a background command".to_string(),
-            }
-        } else {
-            "Working…".to_string()
+            },
         };
         Some(
             h_flex()
                 .debug_selector(|| "thread-generating".into())
                 .w_full()
-                .py_2()
+                .min_w_0()
                 .gap_2()
                 .child(self.pulses.spinner(IconSize::Small, Color::Muted, cx))
-                .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
+                .child(
+                    div()
+                        .agent_text(AgentText::Message, cx)
+                        .text_color(cx.theme().colors().text_muted)
+                        .min_w_0()
+                        .when(is_retrying, |this| this.truncate())
+                        .child(label),
+                )
                 .child(self.pulses.clock(since, Color::Placeholder, cx).flex_1())
                 .into_any_element(),
         )

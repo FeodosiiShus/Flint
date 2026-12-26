@@ -2,6 +2,7 @@ use super::{
     format::{format_rate, subagent_stats, total_counts},
     kiro_tools::{KiroToolKind, KiroToolView, kiro_fallback_label, kiro_tool_view},
     model_picker::ModelPickerDelegate,
+    session_controls::history_entry_label,
     suggestions::{MENTION_SEARCH_DELAY, Suggestion, SuggestionKind},
     *,
 };
@@ -29,6 +30,9 @@ use std::time::{Duration, Instant};
 
 mod controls_tests;
 mod deep_ui;
+mod steps_tests;
+mod strip_tests;
+mod subagent_tests;
 mod view_tests;
 
 fn init(cx: &mut TestAppContext) -> Arc<AppState> {
@@ -134,6 +138,7 @@ fn open<'a>(
                     directory: PathBuf::from("/code/app"),
                     model: None,
                     effort: None,
+                    mode: None,
                     client_version: "0.0.0".into(),
                 },
                 None,
@@ -177,6 +182,7 @@ fn suggested(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<Strin
     view.read_with(cx, |view, cx| {
         view.composer_area
             .read(cx)
+            .completion
             .suggestions
             .as_ref()
             .map(|suggestions| {
@@ -198,6 +204,7 @@ fn selected(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Option<usi
     view.read_with(cx, |view, cx| {
         view.composer_area
             .read(cx)
+            .completion
             .suggestions
             .as_ref()
             .map(|suggestions| suggestions.selected)
@@ -338,7 +345,11 @@ async fn files_are_found_after_an_at_sign_off_the_main_thread(cx: &mut TestAppCo
     cx.simulate_input("explain @ma");
     view.read_with(cx, |view, cx| {
         let composer_area = view.composer_area.read(cx);
-        let suggestions = composer_area.suggestions.as_ref().expect("a file list");
+        let suggestions = composer_area
+            .completion
+            .suggestions
+            .as_ref()
+            .expect("a file list");
         assert_eq!(suggestions.kind, SuggestionKind::Files);
         assert!(
             suggestions.searching && suggestions.items.is_empty(),
@@ -354,10 +365,11 @@ async fn files_are_found_after_an_at_sign_off_the_main_thread(cx: &mut TestAppCo
         assert_eq!(
             view.composer_area
                 .read(cx)
+                .completion
                 .mention_index
                 .as_ref()
                 .map(|index| index.len()),
-            Some(3)
+            Some(4)
         );
     });
     cx.executor().advance_clock(MENTION_SEARCH_DELAY);
@@ -383,7 +395,11 @@ async fn files_are_found_after_an_at_sign_off_the_main_thread(cx: &mut TestAppCo
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
         let composer_area = view.composer_area.read(cx);
-        let suggestions = composer_area.suggestions.as_ref().expect("a file list");
+        let suggestions = composer_area
+            .completion
+            .suggestions
+            .as_ref()
+            .expect("a file list");
         assert_eq!(suggestions.query, "li");
         assert!(!suggestions.searching);
     });
@@ -610,8 +626,8 @@ async fn a_long_session_draws_only_the_rows_on_screen(cx: &mut TestAppContext) {
     for index in 0..200 {
         agent.update(
             "session-1",
-            json!({"sessionUpdate": "tool_call", "toolCallId": format!("read-{index}"),
-                "title": format!("Read file {index}"), "kind": "read", "status": "completed"}),
+            json!({"sessionUpdate": "agent_message_chunk", "messageId": format!("m-{index}"),
+                "content": {"type": "text", "text": format!("Message {index}")}}),
         );
     }
     cx.run_until_parked();
@@ -651,8 +667,8 @@ async fn a_long_session_draws_only_the_rows_on_screen(cx: &mut TestAppContext) {
     for index in 200..220 {
         agent.update(
             "session-1",
-            json!({"sessionUpdate": "tool_call", "toolCallId": format!("read-{index}"),
-                "title": format!("Read file {index}"), "kind": "read", "status": "completed"}),
+            json!({"sessionUpdate": "agent_message_chunk", "messageId": format!("m-{index}"),
+                "content": {"type": "text", "text": format!("Message {index}")}}),
         );
         cx.run_until_parked();
     }
@@ -763,8 +779,8 @@ async fn pasted_images_go_with_the_message(cx: &mut TestAppContext) {
         composer_text(&view, cx),
         "Why is this red? [Image #1] [Image #2] "
     );
-    // The second marker is deleted, and its image with it.
-    cx.simulate_keystrokes(&["backspace"; 11].join(" "));
+    // The second marker is deleted as a whole, and its image with it.
+    cx.simulate_keystrokes("backspace");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
 
@@ -1154,14 +1170,12 @@ async fn omp_offers_history_and_resumes_past_sessions(cx: &mut TestAppContext) {
     }));
     let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
     view.read_with(cx, |view, cx| {
-        assert!(
-            view.composer_area
-                .read(cx)
-                .render_history_button(cx)
-                .is_some(),
-            "omp offers the history button with a session"
-        );
         let thread = view.thread.read(cx);
+        assert_eq!(
+            history_entry_label(thread).as_deref(),
+            Some("Past conversations"),
+            "omp offers its past conversations in the plus menu"
+        );
         for command in ["resume", "diff"] {
             assert!(
                 thread.commands.iter().any(|each| each.name == command),
@@ -1289,6 +1303,33 @@ fn click_at(cx: &mut VisualTestContext, selector: &str) {
     cx.run_until_parked();
 }
 
+pub(crate) fn open_composer_menu(cx: &mut VisualTestContext) {
+    view_tests::open_popover(cx, "composer-menu");
+}
+
+pub(crate) fn press_composer_menu(cx: &mut VisualTestContext, label: &str) {
+    open_composer_menu(cx);
+    let entry = format!("MENU_ITEM-{label}");
+    draw(cx);
+    if !has_bounds(cx, &entry) {
+        open_more_commands(cx);
+    }
+    click_at(cx, &entry);
+}
+
+pub(super) fn open_more_commands(cx: &mut VisualTestContext) {
+    draw(cx);
+    let trigger = if has_bounds(cx, "MENU_ITEM-More omp commands") {
+        "MENU_ITEM-More omp commands"
+    } else {
+        "MENU_ITEM-More Kiro commands"
+    };
+    click_at(cx, trigger);
+    // The submenu is placed by the frame after the one that opens it.
+    draw(cx);
+    draw(cx);
+}
+
 fn scroll_wheel(
     cx: &mut VisualTestContext,
     position: gpui::Point<gpui::Pixels>,
@@ -1389,14 +1430,20 @@ async fn wide_layout_fills_the_window_for_timeline_plan_and_composer(cx: &mut Te
     let timeline = assert_bounds(cx, "thread-timeline");
     assert!(timeline.size.width.as_f32() > 950.);
     let row_content = assert_bounds(cx, "timeline-row-content-0");
-    assert!(row_content.size.width.as_f32() > 950.);
+    assert_eq!(row_content.size.width, crate::design::COLUMN_WIDTH);
+    let left_gap = row_content.left() - timeline.left();
+    let right_gap = timeline.right() - row_content.right();
+    assert!(
+        left_gap >= right_gap - px(1.) && left_gap <= right_gap + px(1.),
+        "the column is centred: {row_content:?} in {timeline:?}"
+    );
     let column = assert_bounds(cx, "thread-composer-column");
-    assert!(column.size.width.as_f32() > 950.);
+    assert_eq!(column.size.width, crate::design::COLUMN_WIDTH);
     assert!(column.right() <= timeline.right());
     let plan = assert_bounds(cx, "thread-plan");
-    assert!(plan.size.width.as_f32() > 950.);
+    assert_eq!(plan.size.width, crate::design::COLUMN_WIDTH - px(2.));
     let composer = assert_bounds(cx, "thread-composer");
-    assert!(composer.size.width.as_f32() > 950.);
+    assert_eq!(composer.size.width, crate::design::COLUMN_WIDTH);
     assert!(composer.right() <= timeline.right());
     assert_bounds(cx, "thread-plan-header");
     assert_bounds(cx, "thread-plan-item-0");
@@ -1455,7 +1502,7 @@ async fn narrow_layout_keeps_content_and_diffs_inside_the_viewport(cx: &mut Test
 }
 
 #[gpui::test]
-async fn thoughts_expand_by_default_stream_and_collapse_independently(cx: &mut TestAppContext) {
+async fn thoughts_open_on_click_stream_and_collapse_independently(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
@@ -1469,9 +1516,15 @@ async fn thoughts_expand_by_default_stream_and_collapse_independently(cx: &mut T
     draw(cx);
 
     assert!(view.read_with(cx, |view, cx| {
-        view.timeline.read(cx).is_entry_expanded(0, cx)
+        !view.timeline.read(cx).is_entry_expanded(0, cx)
     }));
     assert_bounds(cx, "thread-thought-0");
+    assert!(!has_bounds(cx, "thread-thought-body-0"));
+    click_at(cx, "thread-thought-0");
+    draw(cx);
+    assert!(view.read_with(cx, |view, cx| {
+        view.timeline.read(cx).is_entry_expanded(0, cx)
+    }));
     let initial_height = assert_bounds(cx, "thread-thought-body-0").size.height;
 
     agent.update(
@@ -1532,6 +1585,10 @@ async fn thoughts_expand_by_default_stream_and_collapse_independently(cx: &mut T
         ));
     });
     assert_bounds(cx, "thread-thought-body-0");
+    assert!(!has_bounds(cx, "thread-thought-body-2"));
+
+    click_at(cx, "thread-thought-2");
+    draw(cx);
     assert_bounds(cx, "thread-thought-body-2");
 
     click_at(cx, "thread-thought-0");
@@ -1560,6 +1617,8 @@ async fn a_finished_thought_shows_its_start_beside_its_label(cx: &mut TestAppCon
     );
     draw(cx);
 
+    click_at(cx, "thread-steps-0");
+    draw(cx);
     assert_bounds(cx, "thread-thought-preview-0");
     assert_bounds(cx, "thread-thought-1");
     assert!(!has_bounds(cx, "thread-thought-preview-1"));
@@ -1619,7 +1678,7 @@ async fn plan_card_tracks_unfinished_running_and_completed_lists(cx: &mut TestAp
     );
     draw(cx);
     let card = assert_bounds(cx, "thread-plan");
-    assert!(card.size.width.as_f32() > 900.);
+    assert_eq!(card.size.width, crate::design::COLUMN_WIDTH - px(2.));
     assert_bounds(cx, "thread-plan-header");
     assert_bounds(cx, "thread-plan-item-0");
     assert_bounds(cx, "thread-plan-item-1");
@@ -1831,6 +1890,8 @@ async fn omp_tool_actions_and_subagent_views_show_details_and_rates(cx: &mut Tes
     assert_bounds(cx, "thread-subagent-row-Scanner");
     assert_bounds(cx, "thread-subagent-row-Reader");
 
+    click_at(cx, "thread-steps-1");
+    draw(cx);
     click_at(cx, "thread-tool-3");
     draw(cx);
     assert_bounds(cx, "thread-tool-body-3");
@@ -1948,9 +2009,16 @@ async fn footer_shows_the_limits_the_agent_tells(cx: &mut TestAppContext) {
         "params": {"authStatus": {"kind": "account", "label": "Claude Max",
             "account": {"plan": "max"}}}}));
     send(cx);
-    assert_bounds(cx, "footer-plan");
+    assert!(!has_bounds(cx, "footer-plan"));
     assert_bounds(cx, "footer-quota");
     assert!(!has_bounds(cx, "footer-usage-stale"));
+    let details = view.read_with(cx, |view, cx| view.composer_area.read(cx).usage_details(cx));
+    assert!(
+        details
+            .first()
+            .is_some_and(|(label, value)| !label.is_empty() && value.is_empty()),
+        "the plan is the first line of the details: {details:?}"
+    );
 
     cx.executor().advance_clock(Duration::from_secs(600));
     cx.run_until_parked();
@@ -2103,14 +2171,7 @@ async fn limits_move_nothing_else_in_the_footer_when_they_arrive(cx: &mut TestAp
             cx.notify();
         });
     });
-    const OTHERS: [&str; 6] = [
-        "session-footer",
-        "footer-harness",
-        "footer-branch",
-        "footer-cost",
-        "footer-turn-rate",
-        "footer-status",
-    ];
+    const OTHERS: [&str; 3] = ["session-footer", "footer-folder", "footer-branch"];
     for width in [1400., 700., 560., 480., 400.] {
         cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(800.)));
         view.update(cx, |view, cx| {
@@ -2142,10 +2203,37 @@ async fn limits_move_nothing_else_in_the_footer_when_they_arrive(cx: &mut TestAp
         let after = OTHERS.map(|selector| bounds_for(cx, selector));
         assert_eq!(before, after, "at a width of {width}");
         if width > 1000. {
-            assert_bounds(cx, "footer-plan");
+            assert!(!has_bounds(cx, "footer-plan"));
             assert_bounds(cx, "footer-quota");
+            let details =
+                view.read_with(cx, |view, cx| view.composer_area.read(cx).usage_details(cx));
+            assert!(
+                details
+                    .first()
+                    .is_some_and(|(label, value)| !label.is_empty() && value.is_empty()),
+                "the plan is the first line of the details at {width}: {details:?}"
+            );
         }
     }
+}
+
+#[gpui::test]
+async fn usage_without_limits_still_has_something_to_point_at(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.cost = Some(crate::thread::SessionCost {
+                amount: 0.21,
+                currency: "USD".into(),
+            });
+            cx.notify();
+        });
+    });
+    draw(cx);
+    let details = assert_bounds(cx, "footer-usage-details");
+    assert!(details.size.width > gpui::px(0.));
 }
 
 fn agent_that_keeps_working() -> Arc<FakeLauncher> {
@@ -2173,9 +2261,7 @@ fn answer_the_prompt(launcher: &FakeLauncher, response: Value, cx: &mut VisualTe
 }
 
 #[gpui::test]
-async fn a_message_gets_its_speed_line_and_the_footer_agrees_with_the_turn(
-    cx: &mut TestAppContext,
-) {
+async fn the_footer_agrees_with_the_turn_and_answers_show_no_speed_line(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent_that_keeps_working();
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
@@ -2190,8 +2276,17 @@ async fn a_message_gets_its_speed_line_and_the_footer_agrees_with_the_turn(
     );
     cx.run_until_parked();
     draw(cx);
-    assert_bounds(cx, "footer-live-rate");
-    assert!(!has_bounds(cx, "message-speed-1"));
+    view.read_with(cx, |view, cx| {
+        let thread = view.thread.read(cx);
+        let rate = thread.live_tokens_per_second().expect("a live rate");
+        let details = view.composer_area.read(cx).usage_details(cx);
+        assert!(
+            details.iter().any(|(label, value)| {
+                label == "Speed" && value.as_ref() == format!("~{}", format_rate(rate))
+            }),
+            "the live speed is in the details: {details:?}"
+        );
+    });
 
     answer_the_prompt(
         &launcher,
@@ -2200,21 +2295,20 @@ async fn a_message_gets_its_speed_line_and_the_footer_agrees_with_the_turn(
         cx,
     );
     draw(cx);
-    assert_bounds(cx, "message-speed-1");
-    assert_bounds(cx, "footer-turn-rate");
+    assert!(!has_bounds(cx, "message-speed-1"));
     view.read_with(cx, |view, cx| {
         let thread = view.thread.read(cx);
-        assert_eq!(
-            thread
-                .message_speed(1)
-                .and_then(super::format::message_speed_label)
-                .as_deref(),
-            Some("20.0 tok/s · 2.0s")
-        );
         let turn = thread.last_turn.as_ref().expect("the turn's numbers");
         assert_eq!(
             super::format::turn_rate_label(turn).as_deref(),
             Some("20.0 tok/s")
+        );
+        let details = view.composer_area.read(cx).usage_details(cx);
+        assert!(
+            details
+                .iter()
+                .any(|(label, value)| label == "Speed" && value.as_ref() == "20.0 tok/s"),
+            "the turn's speed is in the details: {details:?}"
         );
         assert!(super::format::turn_summary(turn).contains("20.0 tok/s"));
     });
@@ -2238,8 +2332,20 @@ async fn footer_shows_live_rate_while_working_and_exact_rate_when_idle(cx: &mut 
     });
     cx.run_until_parked();
     draw(cx);
-    assert_bounds(cx, "footer-turn-rate");
+    view.read_with(cx, |view, cx| {
+        let thread = view.thread.read(cx);
+        let turn = thread.last_turn.as_ref().expect("the turn's numbers");
+        let rate = super::format::turn_rate_label(turn).expect("the turn's rate");
+        let details = view.composer_area.read(cx).usage_details(cx);
+        assert!(
+            details
+                .iter()
+                .any(|(label, value)| label == "Speed" && value.as_ref() == rate),
+            "the idle speed is in the details: {details:?}"
+        );
+    });
     assert!(!has_bounds(cx, "footer-live-rate"));
+    assert!(!has_bounds(cx, "footer-turn-rate"));
 
     view.update(cx, |view, cx| {
         view.thread
@@ -2256,12 +2362,31 @@ async fn footer_shows_live_rate_while_working_and_exact_rate_when_idle(cx: &mut 
     draw(cx);
     let live = view.read_with(cx, |view, cx| view.thread.read(cx).live_tokens_per_second());
     assert_eq!(live, Some(50.));
-    assert_bounds(cx, "footer-live-rate");
+    view.read_with(cx, |view, cx| {
+        let details = view.composer_area.read(cx).usage_details(cx);
+        assert!(
+            details
+                .iter()
+                .any(|(label, value)| label == "Speed" && value.as_ref() == "~50.0 tok/s"),
+            "the live speed is in the details: {details:?}"
+        );
+    });
     assert!(!has_bounds(cx, "footer-turn-rate"));
 
     answer_the_prompt(&launcher, json!({"stopReason": "end_turn"}), cx);
     draw(cx);
-    assert_bounds(cx, "footer-turn-rate");
+    view.read_with(cx, |view, cx| {
+        let thread = view.thread.read(cx);
+        let turn = thread.last_turn.as_ref().expect("the turn's numbers");
+        let rate = super::format::turn_rate_label(turn).expect("the turn's rate");
+        let details = view.composer_area.read(cx).usage_details(cx);
+        assert!(
+            details
+                .iter()
+                .any(|(label, value)| label == "Speed" && value.as_ref() == rate),
+            "the turn's speed is in the details: {details:?}"
+        );
+    });
     assert!(!has_bounds(cx, "footer-live-rate"));
 }
 
@@ -2402,15 +2527,25 @@ async fn kiro_tool_actions_render_command_read_write_and_edit_cards(cx: &mut Tes
         ],
     );
     draw(cx);
-    for index in 0..6 {
-        assert_bounds(cx, &format!("thread-tool-{index}"));
+    for row in [0, 2, 4] {
+        assert_bounds(cx, &format!("thread-steps-{row}"));
     }
 
+    click_at(cx, "thread-steps-4");
+    draw(cx);
+    for index in 4..6 {
+        assert_bounds(cx, &format!("thread-tool-{index}"));
+    }
     click_at(cx, "thread-tool-4");
     draw(cx);
     assert_bounds(cx, "thread-tool-body-4");
     assert_bounds(cx, "kiro-command-body");
 
+    click_at(cx, "thread-steps-2");
+    draw(cx);
+    for index in 2..4 {
+        assert_bounds(cx, &format!("thread-tool-{index}"));
+    }
     click_at(cx, "thread-tool-3");
     draw(cx);
     assert_bounds(cx, "thread-tool-body-3");
@@ -2421,6 +2556,11 @@ async fn kiro_tool_actions_render_command_read_write_and_edit_cards(cx: &mut Tes
     assert_bounds(cx, "thread-tool-body-2");
     assert_bounds(cx, "kiro-write-body");
 
+    click_at(cx, "thread-steps-0");
+    draw(cx);
+    for index in 0..2 {
+        assert_bounds(cx, &format!("thread-tool-{index}"));
+    }
     click_at(cx, "thread-tool-1");
     draw(cx);
     assert_bounds(cx, "thread-tool-body-1");
@@ -3314,11 +3454,14 @@ async fn narrow_composer_and_footer_labels_stay_inside_the_viewport(cx: &mut Tes
     let picker = assert_bounds(cx, "thread-model-picker");
     let send = assert_bounds(cx, "ICON-ArrowUp");
     let footer = assert_bounds(cx, "session-footer");
-    let rate = assert_bounds(cx, "footer-turn-rate");
     assert!(composer.right() <= timeline.right() + px(2.));
     assert!(footer.right() <= timeline.right() + px(2.));
     assert!(picker.right() <= send.left() + px(1.));
     assert!(send.right() <= composer.right() + px(1.));
-    assert!(rate.right() <= footer.right() + px(1.));
-    assert!(rate.size.width.as_f32() > 30.);
+    let details = view.read_with(cx, |view, cx| view.composer_area.read(cx).usage_details(cx));
+    let (_, speed) = details
+        .iter()
+        .find(|(label, _)| label.as_ref() == "Speed")
+        .expect("the speed is in the details");
+    assert!(speed.ends_with(" tok/s"), "{speed}");
 }

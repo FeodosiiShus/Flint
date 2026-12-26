@@ -8323,31 +8323,43 @@ name = "performance_checks"
 version = "0.1.0"
 dependencies = [
  "agents_window",
+ "anyhow",
  "assets",
  "bench_metrics",
+ "breadcrumbs",
  "buffer_diff",
  "client",
  "db",
+ "diagnostics",
  "editor",
  "fs",
+ "git_ui",
  "gpui",
  "gpui_platform",
  "grammars",
  "gungraun",
  "http_client",
+ "image",
  "language",
+ "menu",
  "multi_buffer",
  "node_runtime",
  "paths",
+ "project",
+ "project_panel",
  "release_channel",
+ "search_everywhere",
  "semver",
  "session",
  "settings",
  "tempfile",
  "theme",
  "theme_settings",
+ "title_bar",
  "tree-sitter-rust",
+ "util",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]
@@ -15029,7 +15041,7 @@ dependencies = [
 
 [[package]]
 name = "zed"
-version = "1.35.0"
+version = "1.38.0"
 dependencies = [
  "agents_window",
  "anyhow",
@@ -15076,6 +15088,7 @@ dependencies = [
  "libc",
  "line_ending_selector",
  "log",
+ "lsp",
  "lsp_locations",
  "markdown",
  "markdown_preview",

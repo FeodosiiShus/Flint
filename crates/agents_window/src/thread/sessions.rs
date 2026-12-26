@@ -4,9 +4,10 @@
 //! the same connection, and a missing login is `authenticate`.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -23,17 +24,20 @@ use util::ResultExt as _;
 
 use super::{
     AgentThread, OptionCategory, OptionSource, SessionChange, SlashCommand, ThreadEntry,
-    ThreadEvent, ThreadOption, ThreadStatus, UNTITLED, UserMessage, YOLO,
+    ThreadEvent, ThreadOption, ThreadStatus, TitleSource, UNTITLED, UserMessage, YOLO,
     activity::{Loading, LoadingEnd, PreviousSession},
     asking_value,
     kiro::commands::APPROVE_FOR_ME,
     legacy_models,
     message_queue::MessageQueue,
-    offers_yolo, thread_options,
+    offers_yolo, retry, thread_options, working_folder,
 };
 use crate::{
     acp::{self, AcpConnection, RpcError},
     harness::Harness,
+    session_titles,
+    thread_view::attachments::without_all_markers,
+    usage::CommandRunner,
 };
 
 /// How many pages of `session/list` the picker reads at most.
@@ -46,6 +50,7 @@ const INVALID_PARAMS: i64 = -32602;
 const KIRO_RENAME_METHOD: &str = "_kiro/session/rename";
 /// How long setting a session's options may hold up its first prompt.
 const SET_UP_TIME: Duration = Duration::from_secs(20);
+const MODE_NOT_SET: &str = "The access mode could not be set, so the message was not sent.";
 
 /// A session the agent opened, with the options it runs.
 pub(super) struct OpenedSession {
@@ -135,6 +140,8 @@ fn request_session(
 }
 
 fn request_new_session(
+    harness: Harness,
+    shell_folder_file: Option<&Path>,
     connection: &Rc<AcpConnection>,
     directory: &Path,
     meta: Option<schema::Meta>,
@@ -143,7 +150,12 @@ fn request_new_session(
     let response = request_session(
         connection,
         AGENT_METHOD_NAMES.session_new,
-        serde_json::to_value(schema::NewSessionRequest::new(directory).meta(meta)),
+        serde_json::to_value(schema::NewSessionRequest::new(directory).meta(meta)).map(|params| {
+            working_folder::ask_for_shell_folder(
+                retry::ask_for_retries(harness, params),
+                shell_folder_file,
+            )
+        }),
         presets,
     );
     async move {
@@ -163,6 +175,8 @@ fn request_new_session(
 /// `session/load`, which replays the session, or else `session/resume`. An agent that offers
 /// neither, as Kiro without a login, gets the first.
 fn request_stored_session(
+    harness: Harness,
+    shell_folder_file: Option<&Path>,
     connection: &Rc<AcpConnection>,
     features: &AgentFeatures,
     session: &PastSession,
@@ -186,6 +200,12 @@ fn request_stored_session(
             )),
         )
     };
+    let params = params.map(|params| {
+        working_folder::ask_for_shell_folder(
+            retry::ask_for_retries(harness, params),
+            shell_folder_file,
+        )
+    });
     let response = request_session(connection, method, params, presets);
     async move {
         let (raw, granted_presets) = response.await?;
@@ -578,6 +598,8 @@ impl AgentThread {
         };
         let session_id = schema::SessionId::new(session.id.to_string());
         let request = request_stored_session(
+            self.harness,
+            self.shell_folder_file(),
             connection,
             &self.features,
             &session,
@@ -596,7 +618,11 @@ impl AgentThread {
             Loading::Switch(previous)
         };
         self.session_id = Some(session_id);
-        self.has_agent_title = session.title.is_some();
+        self.title_source = if session.title.is_some() {
+            TitleSource::Agent
+        } else {
+            TitleSource::FirstMessage
+        };
         self.title = session.title.unwrap_or_else(|| UNTITLED.into());
         cx.emit(ThreadEvent::TitleChanged);
         self.open_session(
@@ -627,15 +653,15 @@ impl AgentThread {
             return false;
         };
         if let Some(turn) = self.turn.take() {
-            turn.generation.finish(None, &mut self.entries);
+            turn.generation.finish();
         }
         self.sent_messages.clear();
         self.flush_streamed_text(cx);
         self.end_thoughts();
         self.restore_effort(cx);
-        let has_agent_title = self.has_agent_title;
+        let title_source = self.title_source;
         self.load_session(session, false, SessionChange::Switched, cx);
-        self.has_agent_title = has_agent_title;
+        self.title_source = title_source;
         self.lost_prompt = Some(message);
         true
     }
@@ -685,6 +711,8 @@ impl AgentThread {
         };
         // Kiro starts the new session with the agent, model and effort the old one ran.
         let request = request_new_session(
+            self.harness,
+            self.shell_folder_file(),
             connection,
             &self.directory,
             self.kiro_new_session_meta(),
@@ -694,7 +722,7 @@ impl AgentThread {
         let previous = Box::new(self.leave_session(false, SessionChange::Switched));
         self.session_is_new = true;
         self.title = UNTITLED.into();
-        self.has_agent_title = false;
+        self.title_source = TitleSource::FirstMessage;
         cx.emit(ThreadEvent::TitleChanged);
         self.open_session(
             Loading::Switch(previous),
@@ -710,6 +738,8 @@ impl AgentThread {
     fn leave_session(&mut self, keeps_queue: bool, change: SessionChange) -> PreviousSession {
         self.lost_prompt = None;
         self.sent_model_command = None;
+        self.title_asked = false;
+        self._title = Task::ready(());
         PreviousSession {
             queue: if keeps_queue {
                 MessageQueue::default()
@@ -719,7 +749,7 @@ impl AgentThread {
             opening_prompt: self.opening_prompt.take(),
             change,
             title: self.title.clone(),
-            has_agent_title: self.has_agent_title,
+            title_source: self.title_source,
             cost: self.cost.take(),
             credits: self.credits.take(),
             options: self.options.clone(),
@@ -809,6 +839,8 @@ impl AgentThread {
         let presets = self.permission_presets();
         let Some(session) = self.restored_session.clone() else {
             return Box::pin(request_new_session(
+                self.harness,
+                self.shell_folder_file(),
                 connection,
                 &self.directory,
                 None,
@@ -825,6 +857,8 @@ impl AgentThread {
         self.session_id = Some(schema::SessionId::new(session.id.to_string()));
         cx.notify();
         Box::pin(request_stored_session(
+            self.harness,
+            self.shell_folder_file(),
             connection,
             &self.features,
             &session,
@@ -919,13 +953,23 @@ impl AgentThread {
         let sets_approval = !is_restored && !keeps_approval && (is_first || !kept.is_empty());
         let startup_model = self.startup_model.clone().filter(|_| is_first);
         let startup_effort = self.startup_effort.clone().filter(|_| is_first);
+        let startup_mode = self.startup_mode.clone().filter(|_| is_first);
+        // The first message must not reach an agent that is not in the mode picked for it. omp
+        // was started in the asking one.
+        let holds_for_mode = sets_approval
+            && startup_mode.as_ref().is_some_and(|mode| {
+                self.harness != Harness::Omp || Some(mode.as_ref()) != asking_value(self.harness)
+            });
         let session_id = self.session_id.clone();
         let offers = |option_id: &str| self.options.iter().any(|option| option.id == option_id);
         let options_to_come = self.options_are_to_come();
         let lacks_kept = options_to_come && kept.iter().any(|choice| !offers(&choice.option_id));
         let lacks_approval =
             options_to_come && sets_approval && !offers(super::kiro::AUTOPILOT_OPTION);
-        let holds_for_options = is_first && options_to_come && lacks_kept;
+        let holds_for_options =
+            is_first && options_to_come && (lacks_kept || lacks_approval && holds_for_mode);
+        let holds_for_mode = Rc::new(Cell::new(holds_for_mode));
+        let mode_is_missing = holds_for_mode.clone();
         // Kiro takes a model before it has loaded the list, and says nothing
         // when it turns out not to have it.
         let (early_model, startup_model) = if options_to_come {
@@ -1041,11 +1085,26 @@ impl AgentThread {
                             if !may_choose(this, approval_option.as_ref()) {
                                 return None;
                             }
-                            this.auto_approval_request(cx)
+                            Some(this.startup_mode_request(startup_mode, cx))
                         })?;
+                        // `None`: the user has chosen something else in the meantime.
                         if let Some(change) = change {
-                            change.await;
+                            let is_set = match change {
+                                Some(change) => change.await,
+                                None => true,
+                            };
+                            set_up_this.update(cx, |this, cx| {
+                                if this.session_id != session_id {
+                                    return;
+                                }
+                                if is_set && !this.is_agent_gone() {
+                                    this.startup_mode = None;
+                                } else if mode_is_missing.get() {
+                                    this.fail(MODE_NOT_SET.into(), cx);
+                                }
+                            })?;
                         }
+                        mode_is_missing.set(false);
                     }
                     anyhow::Ok(())
                 }
@@ -1073,7 +1132,11 @@ impl AgentThread {
             let timer = cx.background_executor().timer(SET_UP_TIME);
             let ended = futures::future::select(finished, timer).await;
             if matches!(ended, Either::Right(_)) {
-                this.update(cx, |this, _| {
+                this.update(cx, |this, cx| {
+                    if holds_for_mode.get() {
+                        this.fail(MODE_NOT_SET.into(), cx);
+                        return;
+                    }
                     options_when_released
                         .borrow_mut()
                         .get_or_insert_with(|| this.options.clone());
@@ -1396,6 +1459,106 @@ impl AgentThread {
         self.start_stored(command, cx);
     }
 
+    pub(crate) fn has_agent_title(&self) -> bool {
+        !matches!(self.title_source, TitleSource::FirstMessage)
+    }
+
+    pub(crate) fn mark_agent_title(&mut self) {
+        self.title_source = TitleSource::Agent;
+    }
+
+    pub(crate) fn last_user_message_is_rename(&self) -> bool {
+        self.entries
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                ThreadEntry::User { text } => Some(text.as_ref()),
+                ThreadEntry::Assistant { .. }
+                | ThreadEntry::Thought { .. }
+                | ThreadEntry::Tool(_)
+                | ThreadEntry::Notice { .. }
+                | ThreadEntry::TurnEnd(_)
+                | ThreadEntry::Subagent(_) => None,
+            })
+            .is_some_and(|text| {
+                super::kiro::parse_command(text)
+                    .is_some_and(|(name, _)| matches!(name, "rename" | "title"))
+            })
+    }
+
+    pub(crate) fn title_request_message(&self) -> Option<String> {
+        if !self.session_is_new || self.title_asked {
+            return None;
+        }
+        if matches!(
+            self.title_source,
+            TitleSource::User | TitleSource::Generated
+        ) {
+            return None;
+        }
+        let mut users = self.entries.iter().filter_map(|entry| match entry {
+            ThreadEntry::User { text } => Some(text.as_ref()),
+            ThreadEntry::Assistant { .. }
+            | ThreadEntry::Thought { .. }
+            | ThreadEntry::Tool(_)
+            | ThreadEntry::Notice { .. }
+            | ThreadEntry::TurnEnd(_)
+            | ThreadEntry::Subagent(_) => None,
+        });
+        let text = users.next()?;
+        if users.next().is_some() {
+            return None;
+        }
+        let message = without_all_markers(text);
+        let trimmed = message.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('/')
+            || !trimmed.chars().any(char::is_alphanumeric)
+        {
+            return None;
+        }
+        Some(message)
+    }
+
+    pub(crate) fn generate_title(
+        &mut self,
+        harness: Harness,
+        program: PathBuf,
+        request: String,
+        commands: Arc<dyn CommandRunner>,
+        cx: &mut Context<Self>,
+    ) {
+        self.title_asked = true;
+        let generated = session_titles::generate(harness, program, request, commands);
+        self._title = cx.spawn(async move |this, cx| {
+            let title = match generated.await {
+                Ok(title) => title,
+                Err(error) => {
+                    log::info!("Could not name the session: {error:#}");
+                    return;
+                }
+            };
+            let Ok(renamed) = this.update(cx, |thread, cx| {
+                if matches!(thread.title_source, TitleSource::User)
+                    || thread.last_user_message_is_rename()
+                {
+                    return None;
+                }
+                let renamed = thread.rename_session(title, cx);
+                thread.title_source = TitleSource::Generated;
+                renamed
+            }) else {
+                return;
+            };
+            let Some(renamed) = renamed else {
+                return;
+            };
+            if let Err(error) = renamed.await.context("naming the agent's session") {
+                log::info!("Could not name the session: {error:#}");
+            }
+        });
+    }
+
     /// Calls the session `title`, and tells the agent if it keeps titles. The task ends once the
     /// agent goes by it.
     pub fn rename_session(
@@ -1404,7 +1567,7 @@ impl AgentThread {
         cx: &mut Context<Self>,
     ) -> Option<Task<Result<()>>> {
         self.title = title.clone();
-        self.has_agent_title = true;
+        self.title_source = TitleSource::User;
         cx.emit(ThreadEvent::TitleChanged);
         cx.notify();
         if self.loading.is_some() {
@@ -1644,13 +1807,11 @@ impl AgentThread {
         let user_images = self.entries.take_user_images();
         let user_image_numbers = self.entries.take_user_image_numbers();
         let answer_images = self.entries.take_answer_images();
-        let message_speeds = self.entries.take_message_speeds();
         super::TranscriptState {
             entries: self.entries.take(),
             user_images,
             user_image_numbers,
             answer_images,
-            message_speeds,
             plan: std::mem::take(&mut self.plan),
             permissions: std::mem::take(&mut self.permissions),
             elicitations: std::mem::take(&mut self.elicitations),
@@ -1664,6 +1825,7 @@ impl AgentThread {
             last_turn: self.last_turn.take(),
             last_turn_failed: std::mem::replace(&mut self.last_turn_failed, false),
             changed_file_sources: std::mem::take(&mut self.changed_file_sources),
+            renamed_sources: std::mem::take(&mut self.renamed_sources),
             thoughts_may_be_open: std::mem::replace(&mut self.thoughts_may_be_open, false),
             streaming_text: self.streaming_text.take(),
             assistant_message_id: self.assistant_message_id.take(),
@@ -1679,7 +1841,6 @@ impl AgentThread {
         self.entries
             .replace_user_image_numbers(state.user_image_numbers);
         self.entries.replace_answer_images(state.answer_images);
-        self.entries.replace_message_speeds(state.message_speeds);
         self.plan = state.plan;
         self.permissions = state.permissions;
         self.elicitations = state.elicitations;
@@ -1694,6 +1855,7 @@ impl AgentThread {
         self.last_turn = state.last_turn;
         self.last_turn_failed = state.last_turn_failed;
         self.changed_file_sources = state.changed_file_sources;
+        self.renamed_sources = state.renamed_sources;
         self.thoughts_may_be_open = state.thoughts_may_be_open;
         self.streaming_text = state.streaming_text;
         self.assistant_message_id = state.assistant_message_id;
@@ -2400,5 +2562,132 @@ mod tests {
     fn sess_ext_auth_methods_empty_list() {
         let features = initialize(json!({"protocolVersion": 1, "authMethods": []}));
         assert!(features.auth_methods.is_empty());
+    }
+
+    struct TitleCommands(Result<String, String>);
+
+    #[async_trait::async_trait]
+    impl CommandRunner for TitleCommands {
+        async fn run(&self, _: &str, _: &[&str], _: std::time::Duration) -> Result<String> {
+            self.0.clone().map_err(anyhow::Error::msg)
+        }
+    }
+
+    fn thread_with_message(
+        cx: &mut gpui::TestAppContext,
+        prompt: &str,
+    ) -> (
+        Arc<crate::acp::tests::FakeLauncher>,
+        gpui::Entity<AgentThread>,
+    ) {
+        let launcher = crate::thread::omp::tests::omp_agent(|message, agent| {
+            match message.get("method").and_then(Value::as_str) {
+                Some("session/prompt") => {
+                    agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+                }
+                Some("session/set_title") => {
+                    agent.respond(&message["id"], json!({"title": message["params"]["title"]}));
+                }
+                _ => {}
+            }
+        });
+        let thread = crate::thread::omp::tests::start_omp(&launcher, cx);
+        thread.update(cx, |thread, cx| thread.send(prompt.to_string(), cx));
+        cx.run_until_parked();
+        (launcher, thread)
+    }
+
+    #[gpui::test]
+    async fn a_generated_title_names_the_thread_once_and_survives_the_agents_own(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (launcher, thread) = thread_with_message(cx, "fix the build");
+        thread.read_with(cx, |thread, _| {
+            assert_eq!(thread.title.as_ref(), "fix the build");
+        });
+        let request = thread
+            .read_with(cx, |thread, _| thread.title_request_message())
+            .expect("the first message asks for a title");
+        assert_eq!(request, "fix the build");
+        thread.update(cx, |thread, cx| {
+            thread.generate_title(
+                Harness::Omp,
+                PathBuf::from("omp"),
+                request,
+                Arc::new(TitleCommands(Ok("🚀 Fix the build.\n".into()))),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            assert_eq!(thread.title.as_ref(), "Fix the build");
+            assert_eq!(thread.title_source, TitleSource::Generated);
+            assert!(thread.has_agent_title());
+            assert_eq!(thread.title_request_message(), None);
+        });
+
+        let session = crate::thread::omp::tests::session_id();
+        launcher.agent().update(
+            &session,
+            json!({"sessionUpdate": "session_info_update", "title": "Сборка исправлена"}),
+        );
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            assert_eq!(thread.title.as_ref(), "Fix the build");
+            assert_eq!(thread.title_source, TitleSource::Generated);
+        });
+
+        thread.update(cx, |thread, cx| {
+            thread.send("/rename Build fixed".into(), cx)
+        });
+        cx.run_until_parked();
+        launcher.agent().update(
+            &session,
+            json!({"sessionUpdate": "session_info_update", "title": "Build fixed"}),
+        );
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            assert_eq!(thread.title.as_ref(), "Build fixed");
+        });
+    }
+
+    #[gpui::test]
+    async fn a_title_is_not_asked_for_twice_named_or_commanded(cx: &mut gpui::TestAppContext) {
+        let (_launcher, thread) = thread_with_message(cx, "fix the build");
+        let request = thread
+            .read_with(cx, |thread, _| thread.title_request_message())
+            .expect("the first message asks");
+        thread.update(cx, |thread, cx| {
+            thread.generate_title(
+                Harness::Omp,
+                PathBuf::from("omp"),
+                request,
+                Arc::new(TitleCommands(Err("not installed".into()))),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            assert_eq!(thread.title.as_ref(), "fix the build");
+            assert_eq!(thread.title_request_message(), None);
+        });
+
+        let (_launcher, named) = thread_with_message(cx, "fix the build");
+        named.update(cx, |thread, cx| {
+            thread.rename_session("My build".into(), cx);
+        });
+        named.read_with(cx, |thread, _| {
+            assert_eq!(thread.title_request_message(), None);
+        });
+
+        let (_launcher, commanded) = thread_with_message(cx, "/rename Build");
+        commanded.read_with(cx, |thread, _| {
+            assert_eq!(thread.title_request_message(), None);
+        });
+
+        let (_launcher, pictures) = thread_with_message(cx, "[Image #1] ");
+        pictures.read_with(cx, |thread, _| {
+            assert_eq!(thread.title_request_message(), None);
+        });
     }
 }

@@ -16,6 +16,7 @@ mod spacing;
 mod typography;
 mod ui_standard;
 mod units;
+mod window_shell;
 
 pub use animation::{
     PanelEdge, SurfaceMotion, SurfacePresence, enable_surface_motion, surfaces_move,
@@ -37,3 +38,4 @@ pub use spacing::*;
 pub use typography::*;
 pub use ui_standard::*;
 pub use units::*;
+pub use window_shell::*;

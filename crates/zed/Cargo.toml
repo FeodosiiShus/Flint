@@ -2,7 +2,7 @@
 description = "The fast, collaborative code editor."
 edition.workspace = true
 name = "zed"
-version = "1.35.0"
+version = "1.38.0"
 publish.workspace = true
 license = "GPL-3.0-or-later"
 authors = ["Zed Team <hi@zed.dev>"]
@@ -139,6 +139,7 @@ gpui_platform = { workspace = true, features = ["test-support"] }
 itertools.workspace = true
 notifications.workspace = true
 language = { workspace = true, features = ["test-support"] }
+lsp.workspace = true
 pretty_assertions.workspace = true
 project = { workspace = true, features = ["test-support"] }
 recent_projects = { workspace = true, features = ["test-support"] }

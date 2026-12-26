@@ -2,7 +2,7 @@
 //! approval, Claude Code's AskUserQuestion, and MCP servers' questions and
 //! sign-in pages.
 
-use agent_client_protocol_schema::v1::PermissionOptionKind;
+use agent_client_protocol_schema::v1::{PermissionOptionKind, ToolKind};
 use editor::{Editor, EditorEvent};
 use gpui::{
     Action, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Role, ScrollHandle, Stateful,
@@ -12,16 +12,19 @@ use markdown::{Markdown, MarkdownElement};
 use serde_json::{Map, Value};
 use ui::{
     CloseButton, CloseButtonSize, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL,
-    KeyBinding, TintColor, Tooltip, prelude::*,
+    TintColor, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
 use super::{
     links, named,
-    permission_prompts::{AllowAlways, AllowOnce, RejectOnce},
+    permission_prompts::{
+        AllowAlways, AllowOnce, AnswerWeight, RejectOnce, answer_button, answer_row,
+        question_header, wants_to,
+    },
 };
 use crate::{
-    composer_card,
+    composer_card, design,
     text_style::{AgentText, StyledAgentText as _, markdown_style, text_field},
     thread::{
         AgentThread,
@@ -45,6 +48,7 @@ pub(super) enum ElicitationSubject {
 
 pub(super) struct Approval {
     pub(super) title: SharedString,
+    tool: SharedString,
     pub(super) details: Option<ApprovalDetails>,
     approving: String,
 }
@@ -74,6 +78,7 @@ impl Approval {
     fn new(asked: ToolApproval) -> Self {
         Self {
             title: format!("Allow {}?", asked.tool).into(),
+            tool: asked.tool.clone(),
             details: approval_details(&asked.details),
             approving: asked
                 .approval
@@ -136,6 +141,17 @@ fn argument_text(value: Value) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         value => format!("{value:#}"),
+    }
+}
+
+/// The kind of an omp tool that asks for approval; `None` for one that only its name describes.
+fn approval_kind(tool: &str) -> Option<ToolKind> {
+    match tool {
+        "bash" | "eval" => Some(ToolKind::Execute),
+        "edit" | "write" | "ast_edit" => Some(ToolKind::Edit),
+        "read" => Some(ToolKind::Read),
+        "fetch" | "browser" | "web_search" => Some(ToolKind::Fetch),
+        _ => None,
     }
 }
 
@@ -1068,36 +1084,35 @@ impl ElicitationCard {
             };
             let key = key.to_string();
             let value = option.value.clone();
-            let button = Button::new(("elicitation-pick", index), option.title.clone())
-                .style(if is_primary {
-                    ButtonStyle::Tinted(TintColor::Accent)
-                } else if is_refusing {
-                    ButtonStyle::OutlinedGhost
-                } else {
-                    ButtonStyle::Outlined
-                })
-                .size(ButtonSize::Medium)
-                .truncate(true)
-                .key_binding(
-                    action.map(|action| KeyBinding::for_action(action, cx).size(rems(0.75))),
-                )
-                .when_some(option.description.clone(), |button, description| {
-                    button.tooltip(Tooltip::text(description))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
+            let weight = if is_primary {
+                AnswerWeight::Primary
+            } else if is_refusing {
+                AnswerWeight::Refusing
+            } else {
+                AnswerWeight::Other
+            };
+            let button = answer_button(
+                format!("elicitation-pick-{index}").into(),
+                option.title.clone(),
+                weight,
+                action,
+                option.description.clone(),
+                cx.listener(move |this, _, _, cx| {
                     this.accept_one(&key, Value::String(value.clone()), cx)
-                }));
+                }),
+                cx,
+            );
             let button = named(format!("elicitation-pick-{index}"), button).max_w_full();
             if is_refusing {
                 let is_first_refusal = refusing.is_empty();
-                refusing.push(button.when(is_first_refusal, |button| button.ml_3()));
+                refusing.push(button.when(is_first_refusal, |button| button.ml_1()));
             } else if is_primary {
                 accepting.insert(0, button);
             } else {
                 accepting.push(button);
             }
         }
-        request_actions().children(accepting).children(refusing)
+        answer_row().children(accepting).children(refusing)
     }
 
     fn render_url(&self, url: &SharedString) -> AnyElement {
@@ -1254,7 +1269,7 @@ impl Focusable for ElicitationCard {
 }
 
 fn text_box(editor: Entity<Editor>, cx: &App) -> impl IntoElement {
-    crate::field(cx)
+    ui::field(cx)
         .w_full()
         .child(
             div()
@@ -1278,38 +1293,44 @@ impl Render for ElicitationCard {
                 ),
         )
         .into_any_element();
-        let (icon, tint, title, details, purpose): (_, _, _, _, SharedString) = match &self.subject
-        {
-            ElicitationSubject::Approval(approval) => (
-                IconName::Warning,
-                Color::Warning,
-                div()
-                    .debug_selector(|| "elicitation-title".into())
-                    .w_full()
-                    .min_w_0()
-                    .child(Label::new(approval.title.clone()).weight(FontWeight::MEDIUM))
-                    .into_any_element(),
-                approval
+        let (header, details) = match &self.subject {
+            ElicitationSubject::Approval(approval) => {
+                let asker = match self.asker(cx) {
+                    "A subagent asks" => "A subagent",
+                    asker => asker,
+                };
+                let kind = approval_kind(&approval.tool);
+                let title = match kind {
+                    Some(kind) => wants_to(asker, Some(kind)),
+                    None => approval.title.clone(),
+                };
+                let header = question_header(title, Some(decline))
+                    .debug_selector(|| "elicitation-title".into());
+                let details = approval
                     .details
                     .as_ref()
-                    .map(|details| self.render_details(details, cx)),
-                "Tool approval".into(),
-            ),
-            ElicitationSubject::Question(message) => (
-                IconName::Chat,
-                Color::Accent,
-                self.render_message(message, window, cx),
-                None,
-                match &self.elicitation.kind {
+                    .map(|details| self.render_details(details, cx));
+                (header, details)
+            }
+            ElicitationSubject::Question(message) => {
+                let purpose: SharedString = match &self.elicitation.kind {
                     ElicitationKind::Url { .. } => "Open a page".into(),
                     ElicitationKind::Form(fields) if fields.len() > 1 => {
                         format!("{} questions", fields.len()).into()
                     }
                     ElicitationKind::Form(_) => "Question".into(),
-                },
-            ),
+                };
+                let header = request_header(
+                    IconName::Chat,
+                    Color::Accent,
+                    self.render_message(message, window, cx),
+                    format!("{} · {purpose}", self.asker(cx)).into(),
+                    Some(decline),
+                    cx,
+                );
+                (header, None)
+            }
         };
-        let asked_by = format!("{} · {purpose}", self.asker(cx)).into();
         let is_approval = matches!(self.subject, ElicitationSubject::Approval(_));
         let address = match &self.elicitation.kind {
             ElicitationKind::Url { url, .. } => Some(self.render_url(url)),
@@ -1329,18 +1350,11 @@ impl Render for ElicitationCard {
                 this.move_focus(false, window, cx)
             }))
             .when(is_approval, |card| {
-                card.border_color(cx.theme().status().warning_border)
+                card.border_color(design::question_border())
             })
             .gap_3()
             .p_3()
-            .child(request_header(
-                icon,
-                tint,
-                title,
-                asked_by,
-                Some(decline),
-                cx,
-            ))
+            .child(header)
             .children(details)
             .children(address)
             .child(actions)

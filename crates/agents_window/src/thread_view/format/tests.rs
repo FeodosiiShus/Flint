@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::thread::{FileDiff, MessageSpeed, SubagentStatus};
+use crate::thread::{FileDiff, SubagentStatus};
 
 #[test]
 fn token_counts_read_like_omp() {
@@ -197,19 +197,6 @@ fn a_long_turn_shows_its_time_as_the_clock_did() {
     assert_eq!(
         took(Duration::from_millis(59_940)),
         "59.9s · $0.05 this turn"
-    );
-}
-
-#[test]
-fn an_answer_that_took_minutes_says_so() {
-    let speed = MessageSpeed {
-        tokens: 18_430.,
-        generating: Duration::from_secs(1_843),
-        is_exact: true,
-    };
-    assert_eq!(
-        message_speed_label(speed).as_deref(),
-        Some("10.0 tok/s · 30m 43s")
     );
 }
 
@@ -913,25 +900,6 @@ fn live_rate_label_uses_compact_mega_suffix() {
 }
 
 #[test]
-fn a_message_line_marks_an_estimate() {
-    let speed = |tokens: f64, milliseconds: u64, is_exact: bool| MessageSpeed {
-        tokens,
-        generating: Duration::from_millis(milliseconds),
-        is_exact,
-    };
-    assert_eq!(
-        message_speed_label(speed(130., 3_100, false)).as_deref(),
-        Some("~41.9 tok/s · 3.1s")
-    );
-    assert_eq!(
-        message_speed_label(speed(130., 3_100, true)).as_deref(),
-        Some("41.9 tok/s · 3.1s")
-    );
-    assert_eq!(message_speed_label(speed(130., 249, true)), None);
-    assert_eq!(message_speed_label(speed(7., 3_100, true)), None);
-}
-
-#[test]
 fn a_turn_without_token_counts_shows_the_estimated_rate() {
     let stats = TurnStats {
         duration: Duration::from_secs(32),
@@ -1291,4 +1259,16 @@ fn total_counts_are_those_of_the_diffs_compared_so_far() {
     ));
     assert_eq!(too_large.state, DiffState::TooLarge);
     assert_eq!(total_counts_if_known(&[too_large]), None);
+}
+
+#[test]
+fn change_name_shows_the_path_a_file_was_renamed_from() {
+    let directory = Path::new("/code/app");
+    let path = Path::new("/code/app/src/core.rs");
+    let old_path = Path::new("/code/app/src/big.rs");
+    assert_eq!(
+        change_name(path, Some(old_path), directory),
+        "src/big.rs → src/core.rs"
+    );
+    assert_eq!(change_name(path, None, directory), "src/core.rs");
 }

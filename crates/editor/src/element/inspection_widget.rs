@@ -19,12 +19,16 @@ use crate::{
 
 const STATUS_ICON_CELL_SIZE: Pixels = px(18.);
 const TOOLBAR_BORDER: Pixels = px(2.);
+/// Where the widget stands from the top right corner of the text.
+const WIDGET_TOP_MARGIN: Pixels = px(6.);
+const WIDGET_RIGHT_MARGIN: Pixels = px(11.);
+const WIDGET_GROUP: &str = "inspection-widget";
 const CORNER_RADIUS: Pixels = px(4.);
 const BUTTON_INSET: Pixels = px(2.);
 const NAVIGATION_BUTTON_SIDE_INSET: Pixels = px(1.);
 const STATUS_EDGE_PADDING: Pixels = px(5.);
 const SEVERITY_GROUP_GAP: Pixels = px(6.);
-const ICON_COUNT_GAP: Pixels = px(1.);
+const ICON_COUNT_GAP: Pixels = px(3.);
 const COUNT_FONT_SIZE_REDUCTION: Pixels = px(2.);
 const POPUP_MIN_WIDTH: Pixels = px(296.);
 const POPUP_INSET: Pixels = px(10.);
@@ -45,17 +49,17 @@ enum SeverityGroup {
 }
 
 impl SeverityGroup {
-    fn icon(self, full_highlighting: bool) -> IconName {
+    fn icon(self) -> IconName {
         match self {
-            Self::Errors if full_highlighting => IconName::InspectionsError,
             Self::Errors => IconName::InspectionsErrorEmpty,
-            Self::Warnings | Self::WeakWarnings => IconName::InspectionsWarning,
+            Self::Warnings | Self::WeakWarnings => IconName::Warning,
         }
     }
 
     fn color(self) -> Color {
         match self {
-            Self::Errors => Color::Error,
+            // The soft red of the error counts elsewhere in the window.
+            Self::Errors => Color::VersionControlDeleted,
             Self::Warnings => Color::Warning,
             Self::WeakWarnings => Color::Info,
         }
@@ -119,7 +123,7 @@ fn inspection_widget_model(
     let full_highlighting = level == HighlightLevel::AllProblems;
     let severities = severity_groups(counts)
         .map(|(group, count)| SeverityItem {
-            icon: group.icon(full_highlighting),
+            icon: group.icon(),
             color: group.color(),
             count,
         })
@@ -414,7 +418,7 @@ fn render_status_content(
                     .child(
                         div()
                             .text_size(count_font_size)
-                            .text_color(count_color)
+                            .text_color(severity.color.color(cx))
                             .child(severity.count.to_string()),
                     )
             }))
@@ -466,93 +470,108 @@ fn render_inspection_widget(
         }
     });
 
+    // The arrows show under the mouse. Their room stands before the status from the start, so
+    // that the counts stay at the right edge and nothing moves.
+    let navigation = model.shows_navigation.then(|| {
+        h_flex()
+            .block_mouse_except_scroll()
+            .invisible()
+            .group_hover(WIDGET_GROUP, |style| style.visible())
+            .child(
+                toolbar_button(
+                    "inspection-widget-previous-error",
+                    Edges {
+                        top: BUTTON_INSET,
+                        right: BUTTON_INSET,
+                        bottom: BUTTON_INSET,
+                        left: NAVIGATION_BUTTON_SIDE_INSET,
+                    },
+                    icon_cell(IconName::FindAndShowPrevMatches, Color::Default),
+                    fills,
+                )
+                .tooltip({
+                    let focus_handle = focus_handle.clone();
+                    move |_window, cx| {
+                        Tooltip::for_action_in(
+                            "Previous Highlighted Error",
+                            &GoToPreviousHighlightedError,
+                            &focus_handle,
+                            cx,
+                        )
+                    }
+                })
+                .on_click({
+                    let editor = editor.clone();
+                    move |_event, window, cx| {
+                        window.focus(&editor.focus_handle(cx), cx);
+                        editor.update(cx, |editor, cx| {
+                            editor.go_to_previous_highlighted_error(
+                                &GoToPreviousHighlightedError,
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                }),
+            )
+            .child(
+                toolbar_button(
+                    "inspection-widget-next-error",
+                    Edges {
+                        top: BUTTON_INSET,
+                        right: NAVIGATION_BUTTON_SIDE_INSET,
+                        bottom: BUTTON_INSET,
+                        left: NAVIGATION_BUTTON_SIDE_INSET,
+                    },
+                    icon_cell(IconName::FindAndShowNextMatches, Color::Default),
+                    fills,
+                )
+                .tooltip({
+                    let focus_handle = focus_handle.clone();
+                    move |_window, cx| {
+                        Tooltip::for_action_in(
+                            "Next Highlighted Error",
+                            &GoToNextHighlightedError,
+                            &focus_handle,
+                            cx,
+                        )
+                    }
+                })
+                .on_click({
+                    let editor = editor.clone();
+                    move |_event, window, cx| {
+                        window.focus(&editor.focus_handle(cx), cx);
+                        editor.update(cx, |editor, cx| {
+                            editor.go_to_next_highlighted_error(
+                                &GoToNextHighlightedError,
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                }),
+            )
+    });
+
     h_flex()
         .id("inspection-widget")
+        .group(WIDGET_GROUP)
         .p(TOOLBAR_BORDER)
+        .pt(WIDGET_TOP_MARGIN)
+        .pr(WIDGET_RIGHT_MARGIN)
         .font_ui(cx)
-        .block_mouse_except_scroll()
         .child(
             h_flex()
                 .items_stretch()
                 .rounded(CORNER_RADIUS)
-                .bg(cx.theme().colors().editor_background)
-                .child(status_button)
-                .when(model.shows_navigation, |this| {
-                    this.child(
-                        toolbar_button(
-                            "inspection-widget-previous-error",
-                            Edges {
-                                top: BUTTON_INSET,
-                                right: BUTTON_INSET,
-                                bottom: BUTTON_INSET,
-                                left: NAVIGATION_BUTTON_SIDE_INSET,
-                            },
-                            icon_cell(IconName::FindAndShowPrevMatches, Color::Default),
-                            fills,
-                        )
-                        .tooltip({
-                            let focus_handle = focus_handle.clone();
-                            move |_window, cx| {
-                                Tooltip::for_action_in(
-                                    "Previous Highlighted Error",
-                                    &GoToPreviousHighlightedError,
-                                    &focus_handle,
-                                    cx,
-                                )
-                            }
-                        })
-                        .on_click({
-                            let editor = editor.clone();
-                            move |_event, window, cx| {
-                                window.focus(&editor.focus_handle(cx), cx);
-                                editor.update(cx, |editor, cx| {
-                                    editor.go_to_previous_highlighted_error(
-                                        &GoToPreviousHighlightedError,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }
-                        }),
-                    )
-                    .child(
-                        toolbar_button(
-                            "inspection-widget-next-error",
-                            Edges {
-                                top: BUTTON_INSET,
-                                right: NAVIGATION_BUTTON_SIDE_INSET,
-                                bottom: BUTTON_INSET,
-                                left: NAVIGATION_BUTTON_SIDE_INSET,
-                            },
-                            icon_cell(IconName::FindAndShowNextMatches, Color::Default),
-                            fills,
-                        )
-                        .tooltip({
-                            let focus_handle = focus_handle.clone();
-                            move |_window, cx| {
-                                Tooltip::for_action_in(
-                                    "Next Highlighted Error",
-                                    &GoToNextHighlightedError,
-                                    &focus_handle,
-                                    cx,
-                                )
-                            }
-                        })
-                        .on_click({
-                            let editor = editor.clone();
-                            move |_event, window, cx| {
-                                window.focus(&editor.focus_handle(cx), cx);
-                                editor.update(cx, |editor, cx| {
-                                    editor.go_to_next_highlighted_error(
-                                        &GoToNextHighlightedError,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }
-                        }),
-                    )
-                }),
+                // At rest the counts lie straight on the code; under the mouse they get a
+                // ground, so that a long line behind them doesn't get in the way.
+                .group_hover(WIDGET_GROUP, |style| {
+                    style.bg(cx.theme().colors().editor_background.alpha(1.))
+                })
+                .children(navigation)
+                // Only what is drawn takes the mouse: the room of the hidden arrows is code.
+                .child(div().block_mouse_except_scroll().child(status_button)),
         )
         .into_any_element()
 }
@@ -730,9 +749,13 @@ mod tests {
         assert_eq!(
             model.status,
             StatusContent::Severities(SmallVec::from_vec(vec![
-                severity(IconName::InspectionsError, Color::Error, 2),
-                severity(IconName::InspectionsWarning, Color::Warning, 3),
-                severity(IconName::InspectionsWarning, Color::Info, 4),
+                severity(
+                    IconName::InspectionsErrorEmpty,
+                    Color::VersionControlDeleted,
+                    2
+                ),
+                severity(IconName::Warning, Color::Warning, 3),
+                severity(IconName::Warning, Color::Info, 4),
             ])),
             "errors, warnings and weak warnings are shown in IntelliJ order, each tinted with its severity colour"
         );
@@ -746,7 +769,7 @@ mod tests {
         assert_eq!(
             model.status,
             StatusContent::Severities(SmallVec::from_vec(vec![severity(
-                IconName::InspectionsWarning,
+                IconName::Warning,
                 Color::Warning,
                 1
             )])),
@@ -788,7 +811,7 @@ mod tests {
             with_errors.status,
             StatusContent::Severities(SmallVec::from_vec(vec![severity(
                 IconName::InspectionsErrorEmpty,
-                Color::Error,
+                Color::VersionControlDeleted,
                 1
             )])),
             "below full highlighting errors use the outline icon"
@@ -1027,8 +1050,12 @@ mod tests {
     fn inspection_widget_severity_icons_are_16_px_without_padding(cx: &mut TestAppContext) {
         init_test(cx, |_| {});
         let cx = cx.add_empty_window();
-        let error = severity(IconName::InspectionsError, Color::Error, 1);
-        let warning = severity(IconName::InspectionsWarning, Color::Warning, 1);
+        let error = severity(
+            IconName::InspectionsErrorEmpty,
+            Color::VersionControlDeleted,
+            1,
+        );
+        let warning = severity(IconName::Warning, Color::Warning, 1);
         let mut widths = None;
         cx.draw(
             point(px(0.), px(0.)),
@@ -1061,13 +1088,13 @@ mod tests {
         let count_width = count_only - 2. * f32::from(STATUS_EDGE_PADDING);
 
         assert!(
-            (one_group - count_only - 17.).abs() < 0.5,
-            "a group adds IntelliJ's 16 px icon and a 1 px gap to the count, got {}",
+            (one_group - count_only - 19.).abs() < 0.5,
+            "a group adds a 16 px icon and a 3 px gap to the count, got {}",
             one_group - count_only
         );
         assert!(
-            (two_groups - one_group - count_width - 23.).abs() < 0.5,
-            "a second group adds the 6 px group gap, the 16 px icon and the 1 px gap, got {}",
+            (two_groups - one_group - count_width - 25.).abs() < 0.5,
+            "a second group adds the 6 px group gap, the 16 px icon and the 3 px gap, got {}",
             two_groups - one_group - count_width
         );
     }

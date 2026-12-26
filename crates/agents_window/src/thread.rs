@@ -7,7 +7,7 @@ use std::{
     ops::{Deref, Range},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, Weak},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -50,11 +50,13 @@ pub(crate) mod message_answer;
 pub mod message_queue;
 pub mod omp;
 mod printed_text;
+mod retry;
 pub mod sessions;
 mod streaming_text;
 mod text_search;
 mod transcript;
 pub(crate) mod transcript_tail;
+pub(crate) mod working_folder;
 
 use activity::{
     Generated, Loading, MidTurnMessages, RunningTurn, SentMessage, estimated_argument_tokens,
@@ -71,8 +73,7 @@ use streaming_text::StreamingText;
 use text_search::{
     as_claude_shows, common_end, common_start, finder_of, only_place, only_place_of, shared_lines,
 };
-pub use transcript::MessageSpeed;
-use transcript::{MIN_ESTIMATED_TOKENS, MIN_GENERATING, MeasuredMessage, Transcript};
+use transcript::{MIN_ESTIMATED_TOKENS, MIN_GENERATING, Transcript};
 use transcript_tail::TranscriptTail;
 
 /// A request that sets an option, answered with the agent's options after it.
@@ -90,6 +91,14 @@ pub enum ThreadStatus {
     NeedsApproval,
     Failed(SharedString),
     Closed(SharedString),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TitleSource {
+    FirstMessage,
+    Agent,
+    Generated,
+    User,
 }
 
 impl ThreadStatus {
@@ -127,6 +136,10 @@ pub enum ThreadEntry {
 }
 
 impl ThreadEntry {
+    pub(crate) fn may_have_run_a_command(&self) -> bool {
+        matches!(self, ThreadEntry::Tool(tool) if tool.may_have_run_a_command())
+    }
+
     pub(crate) fn holds_subagents(&self) -> bool {
         match self {
             ThreadEntry::Tool(tool) => !tool.reading(ToolEntry::subagents).is_empty(),
@@ -137,15 +150,6 @@ impl ThreadEntry {
             | ThreadEntry::Notice { .. }
             | ThreadEntry::TurnEnd(_) => false,
         }
-    }
-
-    pub(crate) fn may_have_run_a_command(&self) -> bool {
-        matches!(
-            self,
-            ThreadEntry::Tool(tool)
-                if matches!(tool.kind, ToolKind::Execute | ToolKind::Other)
-                    && matches!(tool.status, ToolCallStatus::Completed | ToolCallStatus::Failed)
-        )
     }
 }
 
@@ -472,6 +476,14 @@ impl ToolEntry {
         if is_empty {
             self.output = None;
         }
+    }
+
+    fn may_have_run_a_command(&self) -> bool {
+        matches!(self.kind, ToolKind::Execute | ToolKind::Other)
+            && matches!(
+                self.status,
+                ToolCallStatus::Completed | ToolCallStatus::Failed
+            )
     }
 
     pub fn subagents(&self) -> Vec<Subagent> {
@@ -888,6 +900,8 @@ pub struct ComputedDiff {
     pub state: DiffState,
     /// The line where the text is, if the agent told it.
     line: Option<u32>,
+    /// The path the file had before it was renamed to the diff's.
+    pub(crate) renamed_from: Option<PathBuf>,
 }
 
 impl ComputedDiff {
@@ -909,6 +923,7 @@ impl ComputedDiff {
             removed,
             state: DiffState::Ready,
             line: None,
+            renamed_from: None,
         }
     }
 
@@ -939,6 +954,7 @@ impl ComputedDiff {
             removed: 0,
             state,
             line: None,
+            renamed_from: None,
         }
     }
 
@@ -952,6 +968,26 @@ impl ComputedDiff {
             self.removed = previous.removed;
         }
         self
+    }
+
+    /// A file that moved to the diff's path. One whose text is the same has no lines to
+    /// compare, however large it is.
+    fn renamed(file: FileDiff, renamed_from: Option<PathBuf>) -> Self {
+        let mut diff = if file.old_text.as_ref() == Some(&file.new_text) {
+            Self {
+                file: Arc::new(file),
+                lines: Arc::from([]),
+                added: 0,
+                removed: 0,
+                state: DiffState::Ready,
+                line: None,
+                renamed_from: None,
+            }
+        } else {
+            Self::deferred(file)
+        };
+        diff.renamed_from = renamed_from;
+        diff
     }
 
     fn joined(edits: &[&Self]) -> Self {
@@ -993,6 +1029,7 @@ impl ComputedDiff {
                 DiffState::Ready
             },
             line: None,
+            renamed_from: None,
         }
     }
 
@@ -1199,6 +1236,10 @@ pub enum ThreadEvent {
     StatusChanged,
     TitleChanged,
     TurnFinished,
+    /// A subagent has finished a command or its work, which may have changed files.
+    SubagentRanCommand,
+    /// [`AgentThread::work_evidence`] is another.
+    WorkingFolderMoved,
     /// Kiro's `/spawn`: `prompt` runs in a new session with the same agent.
     SpawnSession {
         prompt: String,
@@ -1223,6 +1264,8 @@ pub struct StartOptions {
     pub directory: PathBuf,
     pub model: Option<SharedString>,
     pub effort: Option<SharedString>,
+    /// The access mode picked before the session started, instead of the default one.
+    pub mode: Option<SharedString>,
     pub client_version: String,
 }
 
@@ -1313,6 +1356,7 @@ impl std::error::Error for SignInRequired {}
 
 pub(crate) struct AgentOffer {
     pub models: ThreadOption,
+    pub access: Option<ThreadOption>,
     pub effort_model: SharedString,
     pub effort: Option<ThreadOption>,
 }
@@ -1363,6 +1407,7 @@ async fn request_model_option(
     {
         return Ok(Some(AgentOffer {
             models,
+            access: None,
             effort_model: SharedString::default(),
             effort: None,
         }));
@@ -1373,6 +1418,7 @@ async fn request_model_option(
         directory: directory.clone(),
         model: None,
         effort: None,
+        mode: None,
         client_version,
     };
     let mut agent = start_brief_agent(&options, launcher.as_ref(), executor).await?;
@@ -1455,6 +1501,10 @@ async fn agent_offer(
         .iter()
         .find(|option| option.category == OptionCategory::Model)
         .cloned()?;
+    // Kiro's choices are only complete in a session of its own.
+    let access = access_option(harness, &options)
+        .filter(|_| harness != Harness::KiroCli)
+        .cloned();
     let asked = model
         .and_then(|model| {
             models
@@ -1483,6 +1533,7 @@ async fn agent_offer(
         .filter(|_| !effort_model.is_empty());
     Some(AgentOffer {
         models,
+        access,
         effort_model,
         effort,
     })
@@ -1548,13 +1599,13 @@ pub(in crate::thread) struct TranscriptState {
     user_images: HashMap<usize, Vec<Arc<Image>>>,
     user_image_numbers: HashMap<usize, Vec<usize>>,
     answer_images: HashMap<usize, Vec<AgentImage>>,
-    message_speeds: HashMap<usize, MeasuredMessage>,
     plan: Vec<PlanItem>,
     permissions: Vec<PendingPermission>,
     elicitations: Vec<elicitation::Elicitation>,
     children: ChildSessions,
     changed_files: Vec<ComputedDiff>,
     changed_file_sources: Vec<ChangedFileSource>,
+    renamed_sources: Vec<(PathBuf, ChangedFileSource)>,
     recorded_changes: omp::change_log::RecordedChanges,
     command_changes: command_changes::CommandChanges,
     committed_edits: HashMap<PathBuf, CommittedFile>,
@@ -1642,6 +1693,83 @@ impl UncommittedFile {
     }
 }
 
+/// A file some of whose edits are committed, which therefore are not listed.
+pub(crate) struct HiddenFile {
+    committed: UncommittedFile,
+    /// The edits made since, which are listed.
+    later: Vec<Arc<FileDiff>>,
+}
+
+impl HiddenFile {
+    pub(crate) fn path(&self) -> &Path {
+        &self.committed.path
+    }
+
+    /// For a file that is not as in the last commit: what of its hidden edits that commit still
+    /// has, if the disk has more of them, as after `git stash pop` or `git reset --soft`.
+    /// `head` is the commit's text and `disk` the file's, `None` where there is no file.
+    pub(crate) fn uncommitted_again(
+        self,
+        head: Option<&str>,
+        disk: Option<&str>,
+    ) -> Option<UncommittedFile> {
+        let Self {
+            mut committed,
+            later,
+        } = self;
+        if !committed.written.is_empty() {
+            let disk = disk.unwrap_or_default();
+            if head == Some(disk) || !committed.written.contains(&hash_of(disk)) {
+                return None;
+            }
+            let first = committed.edits.first()?;
+            committed.edits = head
+                .filter(|head| committed.written.contains(&hash_of(head)))
+                .map(|head| {
+                    Arc::new(FileDiff {
+                        path: first.path.clone(),
+                        old_text: first.old_text.clone(),
+                        new_text: head.to_string(),
+                    })
+                })
+                .into_iter()
+                .collect();
+            return Some(committed);
+        }
+        let mut edits = committed.edits.clone();
+        edits.extend(later);
+        let last_text = &edits.last()?.new_text;
+        // How many of the edits, from the first one on, are written in the text.
+        let written_in = |text: &str| {
+            if last_text == text {
+                return edits.len();
+            }
+            let file = UncommittedFile {
+                path: committed.path.clone(),
+                edits: edits.clone(),
+                written: Vec::new(),
+                taken_back_after: None,
+            };
+            file.committed_in(text).map_or(0, |file| file.edits.len())
+        };
+        let in_head = head.map_or(0, written_in);
+        if in_head >= committed.edits.len() {
+            return None;
+        }
+        let on_disk = match disk {
+            // Someone has made a new file where the agent's was deleted.
+            Some(disk) if head.is_none() && last_text.is_empty() && !disk.is_empty() => 0,
+            Some(disk) => written_in(disk),
+            None if last_text.is_empty() => edits.len(),
+            None => 0,
+        };
+        (on_disk > in_head).then(|| {
+            committed.edits.truncate(in_head);
+            committed
+        })
+    }
+}
+
 fn hash_of(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
@@ -1704,6 +1832,7 @@ pub struct AgentThread {
     pub cost: Option<SessionCost>,
     pub last_turn: Option<TurnStats>,
     last_turn_failed: bool,
+    last_turn_stopped: bool,
     /// omp's subscription reports for every account it can use; the footer
     /// picks the ones of the model's provider.
     pub quota_reports: Option<Value>,
@@ -1717,7 +1846,9 @@ pub struct AgentThread {
     pub agent_quota_time: Option<chrono::DateTime<chrono::Utc>>,
     /// The plan of the account, as the agent reports it.
     pub agent_plan: Option<SharedString>,
-    has_agent_title: bool,
+    title_source: TitleSource,
+    title_asked: bool,
+    _title: Task<()>,
     /// Whether Flint allows every tool call the agent asks about.
     approves_all_tools: bool,
     quota_unsupported: bool,
@@ -1773,6 +1904,7 @@ pub struct AgentThread {
     client_version: String,
     startup_model: Option<SharedString>,
     startup_effort: Option<SharedString>,
+    startup_mode: Option<SharedString>,
     /// The stored session the thread starts with instead of a new one.
     restored_session: Option<PastSession>,
     options_to_restore: Vec<sessions::ChosenOption>,
@@ -1786,11 +1918,17 @@ pub struct AgentThread {
     changed_files: Vec<ComputedDiff>,
     /// What each of the changed files was worked out from.
     changed_file_sources: Vec<ChangedFileSource>,
+    /// The old paths of renamed files, which are not listed on their own.
+    renamed_sources: Vec<(PathBuf, ChangedFileSource)>,
     /// Whether a tool changed so that the changed files may be others now.
     changed_files_are_stale: bool,
+    subagents_changed: bool,
+    /// How many commands of subagents, and how many subagents, had finished when last told.
+    finished_subagent_work: (usize, usize),
     recorded_changes: omp::change_log::RecordedChanges,
     command_changes: command_changes::CommandChanges,
     committed_edits: HashMap<PathBuf, CommittedFile>,
+    work_trail: working_folder::WorkTrail,
     followed_changes: omp::change_log::FollowedChanges,
     #[cfg(test)]
     changed_file_refreshes: usize,
@@ -1927,6 +2065,7 @@ impl AgentThread {
             directory: session.cwd.clone(),
             model: None,
             effort: None,
+            mode: None,
             client_version,
         };
         let mut this = Self::new(
@@ -1951,16 +2090,28 @@ impl AgentThread {
     ) -> Self {
         let StartOptions {
             harness,
-            command,
+            mut command,
             directory,
             model,
             effort,
+            mode,
             client_version,
         } = options;
+        // omp takes this one when it starts.
+        if harness == Harness::Omp
+            && let Some(mode) = &mode
+            && (mode == YOLO || Some(mode.as_ref()) == asking_value(harness))
+        {
+            omp::set_approval_mode(&mut command, mode == YOLO);
+        }
         let restored_title = restored_session
             .as_ref()
             .and_then(|session| session.title.clone());
-        let has_agent_title = restored_title.is_some();
+        let title_source = if restored_title.is_some() {
+            TitleSource::Agent
+        } else {
+            TitleSource::FirstMessage
+        };
         let has_restored_session = restored_session.is_some();
         let title = restored_title.unwrap_or_else(|| {
             crate::harness::session_title(prompt.as_ref().map(|prompt| prompt.text.as_ref()))
@@ -1978,7 +2129,8 @@ impl AgentThread {
             agent_quota_told_at: None,
             agent_quota_time: None,
             agent_plan: None,
-            has_agent_title,
+            title_source,
+            title_asked: false,
             quota_unsupported: false,
             turn: None,
             loading: Some(if has_restored_session {
@@ -2004,6 +2156,7 @@ impl AgentThread {
             context_percent: None,
             credits: None,
             last_turn_failed: false,
+            last_turn_stopped: false,
             turn_credits: None,
             permissions: Vec::new(),
             elicitations: Vec::new(),
@@ -2025,6 +2178,7 @@ impl AgentThread {
             client_version,
             startup_model: model,
             startup_effort: effort,
+            startup_mode: mode,
             restored_session,
             options_to_restore: Vec::new(),
             session_is_new: !has_restored_session,
@@ -2034,10 +2188,14 @@ impl AgentThread {
             supports_steering: false,
             changed_files: Vec::new(),
             changed_file_sources: Vec::new(),
+            renamed_sources: Vec::new(),
             changed_files_are_stale: false,
+            subagents_changed: false,
+            finished_subagent_work: (0, 0),
             recorded_changes: Default::default(),
             command_changes: Default::default(),
             committed_edits: HashMap::default(),
+            work_trail: working_folder::WorkTrail::new(options.harness),
             followed_changes: Default::default(),
             #[cfg(test)]
             changed_file_refreshes: 0,
@@ -2079,6 +2237,7 @@ impl AgentThread {
             language_registry,
             fs: workspace::AppState::try_global(cx).map(|app_state| app_state.fs.clone()),
             _events: Task::ready(()),
+            _title: Task::ready(()),
             _turn: Task::ready(()),
             _quota_fetch: Task::ready(()),
             _quota_timer: Task::ready(()),
@@ -2426,6 +2585,25 @@ impl AgentThread {
         self.last_turn_failed
     }
 
+    /// Whether the user stopped the last turn that ended.
+    pub fn last_turn_stopped(&self) -> bool {
+        self.last_turn_stopped
+    }
+
+    /// Whether the first message of this run still has to be answered.
+    pub fn awaits_first_answer(&self) -> bool {
+        self.opening_prompt.is_some()
+    }
+
+    /// What the agent asks the user first.
+    pub fn open_question(&self) -> Option<SharedString> {
+        let permission = self
+            .permissions
+            .first()
+            .map(|request| request.title.clone());
+        permission.or_else(|| Some(self.elicitations.first()?.question()))
+    }
+
     /// Shows a message and starts a turn with it.
     fn start_turn(&mut self, message: UserMessage, cx: &mut Context<Self>) {
         self.show_user_message(&message, cx);
@@ -2624,7 +2802,7 @@ impl AgentThread {
         turn.generation.begin(cx.background_executor().now());
         match self.turn.take() {
             Some(previous) => {
-                previous.generation.finish(None, &mut self.entries);
+                previous.generation.finish();
             }
             None => self.assistant_message_id = None,
         }
@@ -2679,13 +2857,6 @@ impl AgentThread {
         }
     }
 
-    pub(crate) fn message_speed(&self, index: usize) -> Option<MessageSpeed> {
-        if self.stored_tail.is_some() {
-            return None;
-        }
-        self.entries.message_speed(index)
-    }
-
     /// The pictures that follow the text of an answer.
     pub(crate) fn answer_images(&self, index: usize) -> &[AgentImage] {
         if self.stored_tail.is_some() {
@@ -2731,6 +2902,7 @@ impl AgentThread {
             &response,
             Ok(response) if response.stop_reason == schema::StopReason::Cancelled
         );
+        self.last_turn_stopped = was_cancelled || turn.is_stopping();
         let ended_early = match &response {
             Ok(response) => response.stop_reason != schema::StopReason::EndTurn,
             Err(_) => true,
@@ -2756,10 +2928,8 @@ impl AgentThread {
             });
         }
         if was_cancelled {
-            let children = self.children.cancel_open_tools();
-            self.note_child_updates(children);
-            let children = self.children.cancel_running(cx.background_executor().now());
-            self.note_child_updates(children);
+            self.cancel_child_tools_of_turn();
+            self.cancel_children_of_turn(cx.background_executor().now());
         }
         // A subagent in the background goes on without the turn, and so does
         // its question.
@@ -2771,15 +2941,7 @@ impl AgentThread {
         // Taken whatever the outcome, so that it cannot silence a later turn's error.
         let kiro_error_shown = self.take_kiro_turn_error();
         let kiro_usage = self.take_kiro_turn_usage();
-        let exact_output_tokens = response
-            .as_ref()
-            .ok()
-            .and_then(|response| response.usage.as_ref())
-            .or(kiro_usage.as_ref())
-            .map(|usage| usage.output_tokens)
-            .filter(|tokens| *tokens > 0);
-        let generated =
-            std::mem::take(&mut turn.generation).finish(exact_output_tokens, &mut self.entries);
+        let generated = std::mem::take(&mut turn.generation).finish();
         let merge_outcome = match &response {
             Ok(response) if response.stop_reason == schema::StopReason::Cancelled => {
                 kiro::commands::TurnOutcome::Cancelled
@@ -3148,6 +3310,13 @@ impl AgentThread {
     }
 
     pub fn set_option(&mut self, option_id: &str, value: SharedString, cx: &mut Context<Self>) {
+        // From here on the user's choice counts, not the one from the start page.
+        if self
+            .access_option()
+            .is_some_and(|option| option.id == option_id)
+        {
+            self.startup_mode = None;
+        }
         if let Some(change) = self.change_option(option_id, value.clone(), None, cx) {
             change.detach();
             self.auto_approve(cx);
@@ -3424,7 +3593,7 @@ impl AgentThread {
                 let option = self.permission_mode_option()?;
                 let value = preferred_mode_choice(
                     option,
-                    &["bypassPermissions", "auto", "acceptEdits"],
+                    default_modes(self.harness),
                     &["default", "manual", "acceptEdits", "auto"],
                 )?;
                 (option.id.clone(), value)
@@ -3433,7 +3602,7 @@ impl AgentThread {
                 let option = self.permission_mode_option()?;
                 let value = preferred_mode_choice(
                     option,
-                    &["agent-full-access", "agent", "workspace-write"],
+                    default_modes(self.harness),
                     &["default", "manual", "read-only", "workspace-write", "agent"],
                 )?;
                 (option.id.clone(), value)
@@ -3472,17 +3641,53 @@ impl AgentThread {
     }
 
     fn permission_mode_option(&self) -> Option<&ThreadOption> {
-        self.options
-            .iter()
-            .find(|option| {
-                option.category == OptionCategory::Mode
-                    && option.source == OptionSource::ConfigOption
-            })
-            .or_else(|| {
-                self.options
-                    .iter()
-                    .find(|option| option.category == OptionCategory::Mode)
-            })
+        permission_mode_option(&self.options)
+    }
+
+    /// The choice of how much the agent may do without asking.
+    pub(crate) fn access_option(&self) -> Option<&ThreadOption> {
+        access_option(self.harness, &self.options)
+    }
+
+    /// The mode picked on the start page that the agent is not known to be in yet. A session
+    /// that takes this one's place has to start in it.
+    pub(crate) fn unapplied_mode(&self) -> Option<SharedString> {
+        self.startup_mode.clone()
+    }
+
+    /// Puts the first session into the mode picked on the start page. Without one, or when the
+    /// agent no longer offers it, into the default mode.
+    fn startup_mode_request(
+        &mut self,
+        mode: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<bool>> {
+        let mode = mode.filter(|mode| mode != YOLO);
+        let picked = mode.as_ref().and_then(|mode| {
+            let option = self.access_option()?;
+            option
+                .choices
+                .iter()
+                .any(|choice| choice.value == *mode)
+                .then(|| (option.id.clone(), mode.clone()))
+        });
+        let Some((option_id, mode)) = picked else {
+            if let Some(mode) = mode {
+                self.push_notice(
+                    format!(
+                        "The agent no longer offers the access mode {mode}, so the session is in \
+                         the default one."
+                    ),
+                    false,
+                );
+            }
+            return self.auto_approval_request(cx);
+        };
+        if asking_value(self.harness).is_some() {
+            self.approves_all_tools = false;
+            self.show_yolo();
+        }
+        self.change_option(&option_id, mode, Some("choosing the access mode"), cx)
     }
 
     pub(crate) fn push_notice(&mut self, text: impl Into<SharedString>, is_error: bool) {
@@ -3537,6 +3742,9 @@ impl AgentThread {
             self.refresh_changed_files(cx);
         }
         self.follow_change_log(cx);
+        if std::mem::take(&mut self.subagents_changed) {
+            self.tell_of_finished_subagent_work(cx);
+        }
         if self.stored_tail.is_some() && self.loading.is_none() && !self.entries.is_empty() {
             self.stored_tail = None;
             self.entries.tell_again();
@@ -3551,6 +3759,25 @@ impl AgentThread {
         }
         if self.queue.take_change() {
             cx.emit(ThreadEvent::QueueChanged);
+        }
+    }
+
+    fn tell_of_finished_subagent_work(&mut self, cx: &mut Context<Self>) {
+        let commands = self
+            .children
+            .iter()
+            .flat_map(|child| child.tools())
+            .filter(|tool| tool.may_have_run_a_command())
+            .count();
+        let subagents = self
+            .children
+            .iter()
+            .filter(|child| !child.is_running())
+            .count();
+        if std::mem::replace(&mut self.finished_subagent_work, (commands, subagents))
+            != (commands, subagents)
+        {
+            cx.emit(ThreadEvent::SubagentRanCommand);
         }
     }
 
@@ -3649,6 +3876,7 @@ impl AgentThread {
     /// Notes that the subagent `id` changed, which shows in its own entry or in
     /// the one of the subagent that started it.
     fn note_child_update(&mut self, id: &str) {
+        self.subagents_changed = true;
         let shown = self
             .children
             .with_ancestors(id)
@@ -3813,6 +4041,7 @@ impl AgentThread {
     }
 
     fn apply_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
+        self.end_retry(&update);
         match update {
             SessionUpdate::AgentMessageChunk(chunk) => {
                 if self.turn.as_ref().is_some_and(|turn| turn.silent) {
@@ -3889,8 +4118,8 @@ impl AgentThread {
                         });
                         self.thoughts_may_be_open = true;
                     }
-                    self.measure_generation(cx, |generation, now, transcript| {
-                        generation.add_thought(tokens, now, transcript);
+                    self.measure_generation(cx, |generation, now| {
+                        generation.add_thought(tokens, now);
                     });
                 }
             }
@@ -3911,6 +4140,8 @@ impl AgentThread {
                         self.tool(&tool_call.tool_call_id.0).is_none(),
                     )
                 });
+                let meta = tool_call.meta.clone();
+                let call_id = tool_call.tool_call_id.clone();
                 if !self.apply_kiro_tool_call(&tool_call, cx) {
                     let id = tool_call.tool_call_id.0.to_string();
                     let entry = tool_from_call(tool_call, self.tool(&id));
@@ -3925,16 +4156,12 @@ impl AgentThread {
                     self.changed_files_are_stale |= changes_files || changed_files;
                     self.followed_changes.fall_behind();
                 }
+                if !is_child_tool {
+                    self.note_working_folder(&call_id.0, meta.as_ref(), cx);
+                }
                 if let Some((id, status, input_tokens, is_new_call)) = measured {
-                    self.measure_generation(cx, |generation, now, transcript| {
-                        generation.note_tool(
-                            &id.0,
-                            input_tokens,
-                            Some(status),
-                            is_new_call,
-                            now,
-                            transcript,
-                        );
+                    self.measure_generation(cx, |generation, now| {
+                        generation.note_tool(&id.0, input_tokens, Some(status), is_new_call, now);
                     });
                 }
             }
@@ -3948,6 +4175,7 @@ impl AgentThread {
                     self.note_kiro_tool(&update.tool_call_id.0, cx);
                 }
                 if !is_child_tool {
+                    self.note_working_folder(&update.tool_call_id.0, update.meta.as_ref(), cx);
                     self.measure_tool_update(&update, is_new_call, cx);
                 }
             }
@@ -3982,6 +4210,7 @@ impl AgentThread {
                 } else {
                     self.note_child_update(&child);
                 }
+                self.close_tools_of_stopped_subagents();
             }
             SessionUpdate::SessionMessage(message) => {
                 let own = self
@@ -4055,13 +4284,20 @@ impl AgentThread {
             }
             SessionUpdate::SessionInfoUpdate(update) => {
                 self.apply_kiro_session_info(update.meta.as_ref(), cx);
+                self.note_codex_retry(update.meta.as_ref(), cx);
                 if let agent_client_protocol_schema::MaybeUndefined::Value(title) = update.title
                     && !title.trim().is_empty()
                 {
-                    self.title = title.into();
-                    self.has_agent_title = true;
-                    cx.emit(ThreadEvent::TitleChanged);
-                    cx.notify();
+                    let keeps_title = matches!(
+                        self.title_source,
+                        TitleSource::Generated | TitleSource::User
+                    ) && !self.last_user_message_is_rename();
+                    if !keeps_title {
+                        self.title = title.into();
+                        self.title_source = TitleSource::Agent;
+                        cx.emit(ThreadEvent::TitleChanged);
+                        cx.notify();
+                    }
                 }
             }
             SessionUpdate::UsageUpdate(update) => {
@@ -4089,6 +4325,13 @@ impl AgentThread {
             }
             _ => {}
         }
+    }
+
+    /// The commands the agent announced itself.
+    pub fn announced_commands(&self) -> impl Iterator<Item = &SlashCommand> {
+        self.agent_commands
+            .iter()
+            .filter(|command| !command.name.starts_with(omp::extension::COMMAND_PREFIX))
     }
 
     fn merge_commands(&mut self) {
@@ -4163,9 +4406,10 @@ impl AgentThread {
                 if let Some(error) = text("errorMessage") {
                     notice.push_str(&format!(" after: {error}"));
                 }
-                self.push_notice(notice, false);
+                self.note_omp_retry(notice);
             }
             "_omp/retry/end" => {
+                self.end_omp_retry();
                 if params.get("success").and_then(Value::as_bool) == Some(false) {
                     self.push_notice(
                         match text("finalError") {
@@ -4176,6 +4420,7 @@ impl AgentThread {
                     );
                 }
             }
+            "_claude/sdkMessage" => self.note_claude_retry(params),
             _ => log::debug!("skipping the agent's {method} notification"),
         }
     }
@@ -4427,8 +4672,12 @@ impl AgentThread {
             _ => {}
         }
         let now = cx.background_executor().now();
+        let is_subagent_update = matches!(update, SessionUpdate::SubagentUpdate(_));
         if self.children.apply(session, update, now) {
             self.note_child_updates(changed);
+            if is_subagent_update {
+                self.close_tools_of_stopped_subagents();
+            }
         }
     }
 
@@ -4469,20 +4718,63 @@ impl AgentThread {
     pub(crate) fn uncommitted_files(&self) -> Vec<UncommittedFile> {
         self.changed_files
             .iter()
+            .map(|diff| diff.path())
             .zip(&self.changed_file_sources)
-            .map(|(diff, source)| UncommittedFile {
-                path: diff.path().to_path_buf(),
-                edits: source.edits.clone(),
-                written: self
-                    .recorded_changes
-                    .files
+            .chain(
+                self.renamed_sources
                     .iter()
-                    .find(|recorded| recorded.diff.path == diff.path())
-                    .map(|recorded| recorded.written.clone())
-                    .unwrap_or_default(),
+                    .map(|(path, source)| (path.as_path(), source)),
+            )
+            .map(|(path, source)| UncommittedFile {
+                path: path.to_path_buf(),
+                edits: source.edits.clone(),
+                written: self.written_by_omp(path),
                 taken_back_after: None,
             })
             .collect()
+    }
+
+    pub(crate) fn hidden_files(&self) -> Vec<HiddenFile> {
+        let listed = self.uncommitted_files();
+        self.committed_edits
+            .iter()
+            .map(|(path, committed)| HiddenFile {
+                committed: UncommittedFile {
+                    path: path.clone(),
+                    edits: committed.edits.clone(),
+                    written: self.written_by_omp(path),
+                    taken_back_after: None,
+                },
+                later: listed
+                    .iter()
+                    .find(|file| &file.path == path)
+                    .map(|file| file.edits.clone())
+                    .unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    fn written_by_omp(&self, path: &Path) -> Vec<u64> {
+        self.recorded_changes
+            .files
+            .iter()
+            .find(|recorded| recorded.diff.path == path)
+            .map(|recorded| recorded.written.clone())
+            .unwrap_or_default()
+    }
+
+    /// Lists again what [`HiddenFile::uncommitted_again`] found to be no longer committed.
+    pub(crate) fn note_uncommitted(&mut self, files: Vec<UncommittedFile>, cx: &mut Context<Self>) {
+        for file in files {
+            if file.edits.is_empty() {
+                self.committed_edits.remove(&file.path);
+            } else if let Some(committed) = self.committed_edits.get_mut(&file.path) {
+                committed.edits = file.edits;
+                committed.taken_back_after = None;
+            }
+        }
+        self.restore_command_changes();
+        self.refresh_changed_files(cx);
     }
 
     pub(crate) fn note_committed(&mut self, files: Vec<UncommittedFile>, cx: &mut Context<Self>) {
@@ -4639,17 +4931,12 @@ impl AgentThread {
             edits.insert(position.map_or(0, |position| position + 1), &change.diff);
             *writes += change.writes;
         }
-        let covered = self
-            .command_changes
-            .covered
+        let covered = command_changes
             .iter()
-            .map(Weak::as_ptr)
-            .chain(
-                command_changes
-                    .iter()
-                    .flat_map(|change| &change.covers)
-                    .map(Arc::as_ptr),
-            )
+            .chain(&self.command_changes.committed)
+            .flat_map(|change| &change.covers)
+            .chain(&self.command_changes.undone)
+            .map(Arc::as_ptr)
             .collect::<HashSet<_>>();
         for (edits, _) in &mut files {
             edits.retain(|edit| !covered.contains(&Arc::as_ptr(&edit.file)));
@@ -4658,6 +4945,8 @@ impl AgentThread {
             .changed_files
             .iter()
             .zip(&self.changed_file_sources)
+            // Its texts are those of two files.
+            .filter(|(diff, _)| diff.renamed_from.is_none())
             .map(|(diff, source)| (diff.path(), (diff, source)))
             .collect::<HashMap<_, _>>();
         let files_of_tools = files
@@ -4760,8 +5049,12 @@ impl AgentThread {
                 Some((diff, source))
             })
             .collect::<Vec<_>>();
-        let (changed_files, sources): (Vec<_>, Vec<_>) =
-            recorded_files.into_iter().chain(files_of_tools).unzip();
+        let mut listed = recorded_files
+            .into_iter()
+            .chain(files_of_tools)
+            .collect::<Vec<_>>();
+        self.renamed_sources = self.join_renames(&mut listed, &mut pending);
+        let (changed_files, sources): (Vec<_>, Vec<_>) = listed.into_iter().unzip();
         let has_new_writes = !self
             .changed_file_writes()
             .eq(sources.iter().map(|source| source.writes));
@@ -4771,6 +5064,117 @@ impl AgentThread {
         }
         self.changed_file_sources = sources;
         self.schedule_diffs(pending, cx);
+    }
+
+    /// Makes one entry of a file that a command renamed, out of the one of its old path and the
+    /// one of its new path, and returns what the old paths were listed for.
+    fn join_renames(
+        &self,
+        listed: &mut Vec<(ComputedDiff, ChangedFileSource)>,
+        pending: &mut Vec<ComputedDiff>,
+    ) -> Vec<(PathBuf, ChangedFileSource)> {
+        let changes = &self.command_changes.files;
+        if changes.iter().all(|change| change.renamed_from.is_none()) {
+            return Vec::new();
+        }
+        // A folder of hundreds of files can be renamed, and this runs for every streamed chunk.
+        let removals = changes
+            .iter()
+            .filter(|change| change.is_removal)
+            .map(|change| ((change.turn, change.diff.path()), change))
+            .collect::<HashMap<_, _>>();
+        let indices = listed
+            .iter()
+            .enumerate()
+            .map(|(index, (diff, _))| (diff.path().to_path_buf(), index))
+            .collect::<HashMap<_, _>>();
+        let previous_renames = self
+            .changed_files
+            .iter()
+            .filter(|diff| diff.renamed_from.is_some())
+            .map(|diff| (diff.path(), diff))
+            .collect::<HashMap<_, _>>();
+        let mut merged = HashSet::new();
+        for change in changes {
+            let Some(old_path) = change.renamed_from.as_deref() else {
+                continue;
+            };
+            let Some(removal) = removals.get(&(change.turn, old_path)) else {
+                continue;
+            };
+            let (Some(&old_index), Some(&new_index)) =
+                (indices.get(old_path), indices.get(change.diff.path()))
+            else {
+                continue;
+            };
+            if merged.contains(&old_index) || merged.contains(&new_index) {
+                continue;
+            }
+            let (Some((old, old_source)), Some((new, new_source))) =
+                (listed.get(old_index), listed.get(new_index))
+            else {
+                continue;
+            };
+            // Neither a file made again at the old path, nor one whose new path holds only parts
+            // of its text, is a rename any more.
+            let is_rename = old_source
+                .edits
+                .last()
+                .is_some_and(|edit| Arc::ptr_eq(edit, &removal.diff.file))
+                && new.file.old_text.is_none()
+                && new_source.excerpts.len() <= 1;
+            if !is_rename {
+                continue;
+            }
+            let renamed_from = match (&old.renamed_from, &old.file.old_text) {
+                (Some(first_path), _) => Some(first_path.clone()),
+                (None, Some(_)) => Some(old_path.to_path_buf()),
+                // The file is new, wherever it is now.
+                (None, None) => None,
+            };
+            if renamed_from.is_some() {
+                let previous = previous_renames.get(change.diff.path()).filter(|previous| {
+                    previous.renamed_from == renamed_from
+                        && previous.file.old_text == old.file.old_text
+                        && previous.file.new_text == new.file.new_text
+                });
+                let diff = match previous {
+                    Some(previous) => ComputedDiff::clone(previous),
+                    None => ComputedDiff::renamed(
+                        FileDiff {
+                            path: new.file.path.clone(),
+                            old_text: old.file.old_text.clone(),
+                            new_text: new.file.new_text.clone(),
+                        },
+                        renamed_from,
+                    ),
+                };
+                if diff.state == DiffState::Pending {
+                    pending.push(diff.clone());
+                }
+                if let Some((new, _)) = listed.get_mut(new_index) {
+                    *new = diff;
+                }
+            }
+            merged.insert(old_index);
+        }
+        let mut renamed_sources = Vec::new();
+        let mut index = 0;
+        listed.retain_mut(|(diff, source)| {
+            let keep = !merged.contains(&index);
+            if !keep {
+                let source = ChangedFileSource {
+                    edits: std::mem::take(&mut source.edits),
+                    writes: source.writes,
+                    waits_for_edits: false,
+                    excerpts: Vec::new(),
+                };
+                renamed_sources.push((diff.path().to_path_buf(), source));
+            }
+            index += 1;
+            keep
+        });
+        renamed_sources
     }
 
     /// Works `files` out in the background, except for those that already are.
@@ -4830,7 +5234,9 @@ impl AgentThread {
             .collect::<HashMap<_, _>>();
         let apply = |diff: &mut ComputedDiff| match computed.get(&Arc::as_ptr(&diff.file)) {
             Some(computed) => {
+                let renamed_from = diff.renamed_from.take();
                 *diff = computed.clone();
+                diff.renamed_from = renamed_from;
                 true
             }
             None => false,
@@ -4877,6 +5283,38 @@ fn filesystem_path(path: PathBuf) -> PathBuf {
         return path;
     };
     file_path
+}
+
+fn permission_mode_option(options: &[ThreadOption]) -> Option<&ThreadOption> {
+    options
+        .iter()
+        .find(|option| {
+            option.category == OptionCategory::Mode && option.source == OptionSource::ConfigOption
+        })
+        .or_else(|| {
+            options
+                .iter()
+                .find(|option| option.category == OptionCategory::Mode)
+        })
+}
+
+fn access_option(harness: Harness, options: &[ThreadOption]) -> Option<&ThreadOption> {
+    match harness {
+        Harness::ClaudeCode | Harness::Codex => permission_mode_option(options),
+        Harness::KiroCli => options
+            .iter()
+            .find(|option| option.id == kiro::AUTOPILOT_OPTION),
+        Harness::Omp => options.iter().find(|option| offers_yolo(option)),
+    }
+}
+
+/// The modes a new session is put into, the first the agent offers.
+pub(crate) fn default_modes(harness: Harness) -> &'static [&'static str] {
+    match harness {
+        Harness::ClaudeCode => &["bypassPermissions", "auto", "acceptEdits"],
+        Harness::Codex => &["agent-full-access", "agent", "workspace-write"],
+        Harness::KiroCli | Harness::Omp => &[YOLO],
+    }
 }
 
 /// The choice Flint adds for an agent that has no mode without questions while it runs: Flint
@@ -4937,7 +5375,7 @@ fn offer_yolo(
 }
 
 /// `replaced` are the modes the choice is made in place of.
-fn preferred_mode_choice(
+pub(crate) fn preferred_mode_choice(
     option: &ThreadOption,
     candidates: &[&str],
     replaced: &[&str],
@@ -5437,10 +5875,10 @@ fn combine_excerpt(
     let old_text = edit.old_text.as_deref().unwrap_or_default();
     // Made once, as that costs more than a search and a file can have hundreds of edits.
     let finder = finder_of(old_text);
-    let mut holders = excerpts.iter_mut().filter(|earlier| {
+    let mut holders = excerpts.iter_mut().enumerate().filter(|(_, earlier)| {
         !old_text.is_empty() && only_place_of(&finder, &earlier.text(as_shown).new_text).is_some()
     });
-    if let (Some(holder), None) = (holders.next(), holders.next()) {
+    if let (Some((held, holder)), None) = (holders.next(), holders.next()) {
         let earlier = holder.text(as_shown);
         let file = FileDiff {
             path: earlier.path.clone(),
@@ -5448,6 +5886,7 @@ fn combine_excerpt(
             new_text: earlier.new_text.replacen(old_text, &edit.new_text, 1),
         };
         *holder = CombinedExcerpt::new(holder.edit, Arc::new(file), true);
+        drop_changed_context(excerpts, edit, as_shown, Some(held));
         return true;
     }
     let mut touched = excerpts
@@ -5469,8 +5908,68 @@ fn combine_excerpt(
         index += 1;
         !is_touched
     });
+    drop_changed_context(excerpts, edit, as_shown, None);
     excerpts.push(CombinedExcerpt::new(added.edit, Arc::new(file), true));
     true
+}
+
+/// Takes the lines that `edit` changes out of the context of the excerpts it was not combined with.
+fn drop_changed_context(
+    excerpts: &mut [CombinedExcerpt],
+    edit: &FileDiff,
+    as_shown: bool,
+    combined: Option<usize>,
+) {
+    for (index, excerpt) in excerpts.iter_mut().enumerate() {
+        if combined != Some(index)
+            && let Some(file) = without_changed_context(excerpt.text(as_shown), edit)
+        {
+            *excerpt = CombinedExcerpt::new(excerpt.edit, Arc::new(file), true);
+        }
+    }
+}
+
+/// `earlier` without the context lines that `edit` removed or rewrote. Excerpts that share only
+/// context stay apart, so one of them would go on showing such lines after the other got the edit.
+fn without_changed_context(earlier: &FileDiff, edit: &FileDiff) -> Option<FileDiff> {
+    let edited = edit.old_text.as_deref()?;
+    let place = only_place(edited, &earlier.new_text)?;
+    let before = edited.split('\n').collect::<Vec<_>>();
+    let after = edit.new_text.split('\n').collect::<Vec<_>>();
+    let same = |(one, other): &(&&str, &&str)| one == other;
+    let start = before.iter().zip(&after).take_while(same).count();
+    let kept_at_end = before.iter().rev().zip(after.iter().rev());
+    let kept_at_end = kept_at_end
+        .take_while(same)
+        .count()
+        .min(before.len().min(after.len()) - start);
+    let end = before.len() - kept_at_end;
+
+    let mut written = earlier.new_text.split('\n').collect::<Vec<_>>();
+    let mut replaced = earlier.old_text.as_deref()?.split('\n').collect::<Vec<_>>();
+    let first = edited.get(..place)?.matches('\n').count();
+    // The lines of `earlier` that the edit changes, none of them if it only inserts between two.
+    let from = start.saturating_sub(first).min(written.len());
+    let to = end.saturating_sub(first).min(written.len());
+    let leading = written.iter().zip(&replaced).take_while(same).count();
+    let trailing = written.iter().rev().zip(replaced.iter().rev());
+    let trailing = trailing.take_while(same).count();
+    // Everything from there to the edge goes, so that what is left stays in one piece.
+    if to <= leading && to > 0 {
+        written.drain(..to);
+        replaced.drain(..to);
+    } else if from >= written.len() - trailing && from < written.len() {
+        let cut = written.len() - from;
+        written.truncate(from);
+        replaced.truncate(replaced.len().checked_sub(cut)?);
+    } else {
+        return None;
+    }
+    Some(FileDiff {
+        path: earlier.path.clone(),
+        old_text: Some(replaced.join("\n")),
+        new_text: written.join("\n"),
+    })
 }
 
 /// Where the text of `earlier` starts in the old text of `edit`, negative if it starts above that.

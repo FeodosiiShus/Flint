@@ -69,6 +69,30 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
 }
 
 fn general_page(cx: &App) -> SettingsPage {
+    fn agents_window_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader("Agents Window"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Notifications",
+                description: "Show a system notification when an agent you are not looking at finishes, fails or waits for an answer.",
+                field: Box::new(SettingField {
+                    json_path: Some("agents_window_notifications"),
+                    pick: |settings_content| {
+                        settings_content
+                            .workspace
+                            .agents_window_notifications
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.workspace.agents_window_notifications = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     fn general_settings_section(_cx: &App) -> Vec<SettingsPageItem> {
         vec![
             SettingsPageItem::SectionHeader("General Settings"),
@@ -336,6 +360,7 @@ fn general_page(cx: &App) -> SettingsPage {
         items: concat_sections!(
             @vec,
             general_settings_section(cx),
+            agents_window_section(),
             security_section(),
             workspace_restoration_section(),
             scoped_settings_section(),
@@ -4558,42 +4583,12 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
-    fn tool_window_bars_section() -> [SettingsPageItem; 2] {
-        [
-            SettingsPageItem::SectionHeader("Tool Window Bars"),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Show Tool Window Names",
-                description: "Show the panel name under each tool window bar icon.",
-                field: Box::new(SettingField {
-                    json_path: Some("tool_window_bars.show_names"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .tool_window_bars
-                            .as_ref()?
-                            .show_names
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .tool_window_bars
-                            .get_or_insert_default()
-                            .show_names = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-        ]
-    }
-
     fn tool_window_headers_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Tool Window Headers"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Always Show Header Actions",
-                description: "Always show the tool window header actions. Otherwise they appear only while the tool window is hovered or focused.",
+                description: "Always show a tool window's actions beside the tabs of its sidebar. Otherwise they appear only while the mouse is over the sidebar.",
                 field: Box::new(SettingField {
                     json_path: Some("tool_window_headers.always_show_actions"),
                     pick: |settings_content| {
@@ -4811,7 +4806,6 @@ fn window_and_layout_page() -> SettingsPage {
             tab_settings_section(),
             preview_tabs_section(),
             layout_section(),
-            tool_window_bars_section(),
             tool_window_headers_section(),
             window_section(),
             pane_modifiers_section(),
@@ -4821,7 +4815,7 @@ fn window_and_layout_page() -> SettingsPage {
 }
 
 fn panels_page() -> SettingsPage {
-    fn project_panel_section() -> [SettingsPageItem; 31] {
+    fn project_panel_section() -> [SettingsPageItem; 32] {
         [
             SettingsPageItem::SectionHeader("Project Panel"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -5279,6 +5273,28 @@ fn panels_page() -> SettingsPage {
                             .project_panel
                             .get_or_insert_default()
                             .diagnostic_badges = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Folder Diagnostics",
+                description: "Mark folders with the errors and warnings of the files in them.",
+                field: Box::new(SettingField {
+                    json_path: Some("project_panel.folder_diagnostics"),
+                    pick: |settings_content| {
+                        settings_content
+                            .project_panel
+                            .as_ref()?
+                            .folder_diagnostics
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .project_panel
+                            .get_or_insert_default()
+                            .folder_diagnostics = value;
                     },
                 }),
                 metadata: None,

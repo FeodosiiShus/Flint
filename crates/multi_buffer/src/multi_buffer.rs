@@ -6182,10 +6182,13 @@ impl MultiBufferSnapshot {
         let start_row = MultiBufferRow(range.start.row);
         let end_row = MultiBufferRow(range.end.row);
 
-        let mut row_indents = self.line_indents(start_row, |buffer| {
-            let settings = LanguageSettings::for_buffer_snapshot(buffer, None, cx);
+        // Rows of buffers without guides are skipped here and not by `line_indents`: filtered
+        // out there, they would never reach `end_row`, and every frame would walk all of a long
+        // multibuffer below the screen.
+        let mut row_indents = self.line_indents(start_row, |_| true);
+        let has_guides = |settings: &LanguageSettings| {
             settings.indent_guides.enabled || ignore_disabled_for_language
-        });
+        };
 
         let mut result = Vec::new();
         let mut indent_stack = SmallVec::<[IndentGuide; 8]>::new();
@@ -6211,6 +6214,9 @@ impl MultiBufferSnapshot {
                     )
                 })
                 .1;
+            if !has_guides(settings) {
+                continue;
+            }
             let tab_size = settings.tab_size.get();
 
             // When encountering empty, continue until found useful line indent
@@ -6219,12 +6225,23 @@ impl MultiBufferSnapshot {
             let mut last_row = first_row;
             if line_indent.is_line_blank() {
                 while !found_indent {
-                    let Some((target_row, new_line_indent, _)) = row_indents.next() else {
+                    let Some((target_row, new_line_indent, target_buffer)) = row_indents.next()
+                    else {
                         break;
                     };
                     const TRAILING_ROW_SEARCH_LIMIT: u32 = 25;
                     if target_row > MultiBufferRow(end_row.0 + TRAILING_ROW_SEARCH_LIMIT) {
                         break;
+                    }
+
+                    if target_buffer.remote_id() != buffer.remote_id()
+                        && !has_guides(&LanguageSettings::for_buffer_snapshot(
+                            target_buffer,
+                            None,
+                            cx,
+                        ))
+                    {
+                        continue;
                     }
 
                     if new_line_indent.is_line_blank() {
