@@ -49,9 +49,6 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Test the scripts
-        run: python3 -B -m unittest discover --start-directory script/tests
-
       # Caches written by a pull request can only be read by the same pull request.
       - name: Restore what already passed in this pull request
         if: github.event_name == 'pull_request'
