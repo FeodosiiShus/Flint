@@ -17,11 +17,11 @@ use anyhow::{Context as _, Result};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use fs::Fs;
 use gpui::{
-    App, ClipboardItem, Context, ElementId, MouseButton, ObjectFit, RenderImage, RenderOnce,
+    App, ClipboardItem, Context, ElementId, MouseButton, ObjectFit, RenderImage, RenderOnce, Size,
     StyledImage as _, Subscription, Task, WeakEntity, Window, img,
 };
 use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeStream};
-use ui::{ContextMenu, prelude::*, right_click_menu};
+use ui::{ContextMenu, Tooltip, prelude::*, right_click_menu};
 use util::{ResultExt as _, size::format_file_size};
 use workspace::AppState;
 
@@ -31,13 +31,17 @@ use super::{
     timeline::{Timeline, TimelineEvent},
 };
 use crate::{
-    design::{BUBBLE_RADIUS, FILE_CARD_WIDTH, THUMBNAIL_HEIGHT, THUMBNAIL_MAX_WIDTH},
+    design::{BLOCK_GAP, BUBBLE_RADIUS},
     inspector, open_in_editor,
+    text_style::{AgentText, StyledAgentText as _},
     thread::{AgentFile, FileKind, FileSource, decode_picture},
 };
 
 /// A larger picture is not read for its thumbnail.
 const MAX_THUMBNAIL_BYTES: u64 = 32 * 1024 * 1024;
+/// The largest first frame that is kept, twice the largest size it is shown in.
+const POSTER_WIDTH: u32 = 1440;
+const POSTER_HEIGHT: u32 = 800;
 const PICTURE_CANNOT_BE_READ: &str = "Can't be read";
 /// Files that are handed over rather than read as source, besides pictures, videos and sound.
 const DOCUMENT_EXTENSIONS: &[&str] = &[
@@ -265,10 +269,13 @@ impl AnswerFiles {
     }
 }
 
+/// A picture and the size it is shown in.
+type Thumbnail = (Arc<RenderImage>, Size<f32>);
+
 #[derive(Default)]
 struct Preview {
     detail: SharedString,
-    thumbnail: Option<Arc<RenderImage>>,
+    thumbnail: Option<Thumbnail>,
     is_missing: bool,
 }
 
@@ -283,21 +290,35 @@ impl Preview {
 
     fn of_size(size: u64) -> Self {
         Self {
-            detail: format_file_size(size, true).into(),
+            detail: spaced_size(size).into(),
             thumbnail: None,
             is_missing: false,
         }
     }
 }
 
-fn picture_thumbnail(bytes: &[u8]) -> Result<Arc<RenderImage>> {
+fn spaced_size(size: u64) -> String {
+    let mut text = format_file_size(size, true);
+    if let Some(unit) = text.find(|character: char| character.is_alphabetic()) {
+        text.insert(unit, ' ');
+    }
+    text
+}
+
+fn picture_thumbnail(bytes: &[u8]) -> Result<Thumbnail> {
     let picture = decode_picture(bytes)?;
-    let size = shown_size(gpui::size(picture.width(), picture.height()));
-    let scale = (f32::from(THUMBNAIL_MAX_WIDTH) / size.width).min(1.);
-    Ok(Arc::new(rendered(
-        picture,
-        gpui::size(size.width * scale, size.height * scale),
-    )))
+    let shown = shown_size(gpui::size(picture.width(), picture.height()));
+    Ok((Arc::new(rendered(picture, shown)), shown))
+}
+
+fn video_thumbnail(path: &Path) -> Result<Thumbnail> {
+    let poster = media_viewer::video_poster(path, POSTER_WIDTH, POSTER_HEIGHT)?;
+    let pixels = poster.size(0);
+    let shown = shown_size(gpui::size(
+        pixels.width.0.unsigned_abs(),
+        pixels.height.0.unsigned_abs(),
+    ));
+    Ok((Arc::new(poster), shown))
 }
 
 /// Takes long, and belongs into the background.
@@ -329,13 +350,7 @@ async fn preview_of(file: AgentFile, fs: Arc<dyn Fs>) -> Preview {
                         }
                     }
                 }
-                FileKind::Video => {
-                    let width = f32::from(THUMBNAIL_MAX_WIDTH) as u32 * 2;
-                    let height = f32::from(THUMBNAIL_HEIGHT) as u32 * 2;
-                    preview.thumbnail = media_viewer::video_poster(path, width, height)
-                        .log_err()
-                        .map(Arc::new);
-                }
+                FileKind::Video => preview.thumbnail = video_thumbnail(path).log_err(),
                 FileKind::Image | FileKind::Audio | FileKind::Other => {}
             }
             preview
@@ -396,7 +411,7 @@ impl CardState {
                 .ok();
             }),
             _release: cx.on_release(|this, cx| {
-                if let Some(thumbnail) = this.preview.thumbnail.take() {
+                if let Some((thumbnail, _)) = this.preview.thumbnail.take() {
                     cx.drop_image(thumbnail, None);
                 }
             }),
@@ -515,6 +530,106 @@ pub(super) fn file_menu(
 
 pub(super) type PressedFile = Rc<dyn Fn(AgentFile, bool, &mut App)>;
 
+/// A picture, or the first frame of a video, with nothing around it.
+fn picture(
+    selector: &str,
+    file: &AgentFile,
+    detail: SharedString,
+    (frame, shown): Thumbnail,
+) -> (Div, Option<SharedString>) {
+    let play = (file.kind() == FileKind::Video).then(|| {
+        let selector = format!("{selector}-play");
+        div()
+            .debug_selector(move || selector)
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .p_1()
+                    .rounded_full()
+                    .bg(gpui::black().opacity(0.55))
+                    .child(Icon::new(IconName::PlayFilled).color(Color::Custom(gpui::white()))),
+            )
+    });
+    let ready = format!("{selector}-thumbnail-ready");
+    let tooltip = format!("{} · {detail}", file.name);
+    let picture = div()
+        .relative()
+        .flex_none()
+        .w(px(shown.width))
+        .max_w_full()
+        .aspect_ratio(shown.width / shown.height)
+        .child(
+            div()
+                .debug_selector(move || ready)
+                .absolute()
+                .inset_0()
+                .child(
+                    img(frame)
+                        .size_full()
+                        .rounded(BUBBLE_RADIUS)
+                        .object_fit(ObjectFit::Contain),
+                ),
+        )
+        .children(play);
+    (picture, Some(tooltip.into()))
+}
+
+/// Every other file, and one that cannot be shown: a line with its name and size.
+fn row(
+    selector: &str,
+    file: &AgentFile,
+    detail: SharedString,
+    is_missing: bool,
+    cx: &App,
+) -> (Div, Option<SharedString>) {
+    let kind = file.kind();
+    let icon = match kind {
+        FileKind::Image => IconName::Image,
+        FileKind::Video => IconName::PlayOutlined,
+        FileKind::Audio | FileKind::Other => IconName::File,
+    };
+    // A video that was read and has no frame is as little to be seen as a missing file.
+    let is_muted = is_missing || (kind == FileKind::Video && !detail.is_empty());
+    let colors = cx.theme().colors();
+    let hover = colors.ghost_element_hover;
+    let name_color = if is_muted {
+        colors.text_muted
+    } else {
+        colors.text
+    };
+    let missing = format!("{selector}-missing");
+    let row = h_flex()
+        .min_w_0()
+        .ml_neg_2()
+        .px_2()
+        .py_0p5()
+        .gap_2()
+        .rounded(BUBBLE_RADIUS)
+        .hover(move |style| style.bg(hover))
+        .child(Icon::new(icon).color(Color::Muted))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .agent_text(AgentText::Body, cx)
+                .text_color(name_color)
+                .child(file.name.clone()),
+        )
+        .child(
+            div()
+                .when(is_missing, |this| this.debug_selector(move || missing))
+                .flex_none()
+                .agent_text(AgentText::Caption, cx)
+                .text_color(colors.text_muted)
+                .child(detail),
+        );
+    (row, None)
+}
+
 #[derive(IntoElement)]
 struct FileCard {
     /// A row of the conversation has a menu of its own, which takes the right click before the
@@ -548,85 +663,19 @@ impl RenderOnce for FileCard {
             preview.thumbnail.clone(),
             preview.is_missing,
         );
-        let colors = cx.theme().colors();
-        let kind = file.kind();
-        let icon = match kind {
-            FileKind::Image => IconName::Image,
-            FileKind::Video => IconName::PlayOutlined,
-            FileKind::Audio | FileKind::Other => IconName::File,
+        let shown = match thumbnail {
+            Some(thumbnail) => picture(&selector, &file, detail, thumbnail),
+            None => row(&selector, &file, detail, is_missing, cx),
         };
-        let play = (kind == FileKind::Video && !is_missing).then(|| {
-            let selector = format!("{selector}-play");
-            div()
-                .debug_selector(move || selector)
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .p_1()
-                        .rounded_full()
-                        .bg(gpui::black().opacity(0.55))
-                        .child(Icon::new(IconName::PlayFilled).color(Color::Custom(gpui::white()))),
-                )
-        });
-        let ready = format!("{selector}-thumbnail-ready");
-        let picture = div()
-            .relative()
-            .flex_none()
-            .h_full()
-            // One width for every kind, so that the names of stacked cards line up.
-            .w(THUMBNAIL_MAX_WIDTH)
-            .flex()
-            .items_center()
-            .justify_center()
-            .overflow_hidden()
-            .bg(colors.element_background)
-            .map(|this| match thumbnail {
-                Some(thumbnail) => this.child(
-                    div()
-                        .debug_selector(move || ready)
-                        .absolute()
-                        .inset_0()
-                        .child(img(thumbnail).size_full().object_fit(ObjectFit::Cover)),
-                ),
-                None => this.child(Icon::new(icon).color(Color::Muted)),
-            })
-            .children(play);
-        let missing = format!("{selector}-missing");
-        let name = file.name.clone();
-        let card = ui::raised_card(BUBBLE_RADIUS, cx)
+        let (shown, tooltip) = shown;
+        let is_row = tooltip.is_none();
+        let card = shown
             .id(key.clone())
             .debug_selector(move || selector)
-            .flex()
-            .flex_none()
-            .w(FILE_CARD_WIDTH)
-            .max_w_full()
-            .h(THUMBNAIL_HEIGHT)
-            .overflow_hidden()
             .cursor_pointer()
-            .child(picture)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .justify_center()
-                    .px_3()
-                    .child(Label::new(name).truncate())
-                    .child(
-                        div()
-                            .when(is_missing, |this| this.debug_selector(move || missing))
-                            .h_5()
-                            .child(
-                                Label::new(detail)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted)
-                                    .truncate(),
-                            ),
-                    ),
-            )
+            .when_some(tooltip, |this, tooltip| {
+                this.tooltip(Tooltip::text(tooltip))
+            })
             .capture_any_mouse_down({
                 let file = file.clone();
                 move |event, _, cx| {
@@ -639,9 +688,15 @@ impl RenderOnce for FileCard {
                 let file = file.clone();
                 move |_, window, cx| open(&file, &timeline, window, cx)
             });
-        right_click_menu(key)
+        let menu = right_click_menu(key)
             .trigger(move |_, _, _| card)
-            .menu(move |window, cx| file_menu(&file, is_missing, window, cx))
+            .menu(move |window, cx| file_menu(&file, is_missing, window, cx));
+        // A row has its line to itself; pictures stand side by side.
+        div()
+            .max_w_full()
+            .min_w_0()
+            .when(is_row, |this| this.w_full().flex().flex_col())
+            .child(menu)
     }
 }
 
@@ -661,11 +716,12 @@ pub(super) fn render_file_cards(
             .ok();
     });
     (!files.is_empty()).then(|| {
-        v_flex()
+        h_flex()
+            .flex_wrap()
             .w_full()
             .min_w_0()
             .items_start()
-            .gap_2()
+            .gap(BLOCK_GAP)
             .children(files.iter().enumerate().map(|(index, file)| FileCard {
                 on_right_press: on_right_press.clone(),
                 selector: format!("{prefix}-file-{index}"),
@@ -726,6 +782,12 @@ impl AgentSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_size_has_a_space_before_its_unit() {
+        assert_eq!(spaced_size(2100), "2.1 KB");
+        assert_eq!(spaced_size(3), "3 B");
+    }
 
     #[test]
     fn backticks_around_words_on_one_line_open_no_block() {

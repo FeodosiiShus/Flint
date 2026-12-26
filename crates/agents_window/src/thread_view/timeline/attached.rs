@@ -1,6 +1,7 @@
 //! The pictures and file cards that come with answers and steps.
 
 use super::*;
+use crate::design::BLOCK_GAP;
 
 impl Timeline {
     pub(super) fn render_answer(
@@ -22,7 +23,7 @@ impl Timeline {
         if text.is_empty() && has_attachments {
             return v_flex()
                 .w_full()
-                .gap_2()
+                .gap(BLOCK_GAP)
                 .children(pictures)
                 .children(cards)
                 .into_any_element();
@@ -49,7 +50,7 @@ impl Timeline {
             .min_w_0()
             .child(message)
             .children(pictures)
-            .children(cards.map(|cards| div().pt_2().child(cards)))
+            .children(cards.map(|cards| div().pt(BLOCK_GAP).child(cards)))
             .into_any_element()
     }
 
@@ -81,7 +82,7 @@ impl Timeline {
         v_flex()
             .w_full()
             .min_w_0()
-            .gap_2()
+            .gap(BLOCK_GAP)
             .child(step)
             .children(cards)
             .into_any_element()

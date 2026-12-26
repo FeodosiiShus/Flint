@@ -189,26 +189,40 @@ async fn files_named_in_an_answer_are_cards_and_source_links_are_not(cx: &mut Te
 }
 
 #[gpui::test]
-async fn a_card_keeps_its_place_while_its_thumbnail_is_made(cx: &mut TestAppContext) {
+async fn pictures_are_bare_in_their_own_size_and_stand_side_by_side(cx: &mut TestAppContext) {
     let app_state = init(cx);
-    write(&app_state, Path::new("/code/app/shot.png"), &png()).await;
+    write(&app_state, Path::new("/code/app/one.png"), &png()).await;
+    write(&app_state, Path::new("/code/app/two.png"), &png()).await;
     let launcher = agent(json!([]), json!([]));
     let (_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
-    launcher
-        .agent()
-        .update("session-1", says(link(Path::new("/code/app/shot.png"))));
-    launcher
-        .agent()
-        .update("session-1", says(link(Path::new("/code/app/gone.mp4"))));
-    cx.run_until_parked();
-    draw(cx);
+    send(&launcher, says(link(Path::new("/code/app/one.png"))), cx);
+    send(&launcher, says(link(Path::new("/code/app/two.png"))), cx);
+
     let first = assert_bounds(cx, "answer-0-file-0");
     let second = assert_bounds(cx, "answer-0-file-1");
-    cx.run_until_parked();
-    draw(cx);
-    assert_eq!(assert_bounds(cx, "answer-0-file-0"), first);
-    assert_eq!(assert_bounds(cx, "answer-0-file-1"), second);
-    assert_eq!(first.size, second.size);
+    assert_eq!(first.size, gpui::size(px(20.), px(10.)));
+    assert_eq!(first.top(), second.top());
+    assert_eq!(second.left(), first.right() + px(16.));
+}
+
+#[gpui::test]
+async fn other_files_and_those_that_cannot_be_shown_are_rows(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    write(&app_state, Path::new("/code/app/build.zip"), b"PK").await;
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    send(&launcher, says(link(Path::new("/code/app/build.zip"))), cx);
+    send(&launcher, says(link(Path::new("/code/app/gone.mp4"))), cx);
+
+    let file = assert_bounds(cx, "answer-0-file-0");
+    let missing = assert_bounds(cx, "answer-0-file-1");
+    assert_bounds(cx, "answer-0-file-1-missing");
+    assert!(file.size.height < px(40.));
+    // The row has the width of the column, so a short name is never cut off.
+    assert!(file.size.width > px(400.));
+    assert_eq!(file.size.height, missing.size.height);
+    assert_eq!(file.left(), missing.left());
+    assert_eq!(missing.top(), file.bottom() + px(16.));
 }
 
 #[gpui::test]

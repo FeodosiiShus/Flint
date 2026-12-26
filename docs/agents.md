@@ -192,11 +192,11 @@ Text in your messages, commands and output can be selected and copied with the m
 
 ### Files from the agent
 
-A file that the agent hands over shows as a card below its answer or step: a picture as a thumbnail, a video as its first frame, anything else with an icon, its name and its size. This covers files the agent's tools send, such as Claude Code's file sending, and pictures, videos, sound, documents and archives that an answer links to or names by path. Links to source files stay plain links.
+A file that the agent hands over shows below its answer or step. A picture shows as it is and a video as its first frame, several of them side by side; point at one for its name and size. Anything else is a line with an icon, its name and its size. This covers files the agent's tools send, such as Claude Code's file sending, and pictures, videos, sound, documents and archives that an answer links to or names by path. Links to source files stay plain links.
 
-Click a picture or a video to open it beside the conversation, where videos play with sound. Other files open in the editor. Right-click a card to open it in the editor, show it in Finder or copy its path. A card says when its file is gone or can't be read. A file on the web is only opened when you click it.
+Click a picture or a video to open it beside the conversation, where videos play with sound. Other files open in the editor. Right-click a file to open it in the editor, show it in Finder or copy its path. Its line says when a file is gone or can't be read. A file on the web is only opened when you click it.
 
-Limits: videos don't play in the conversation itself, and pictures larger than 32 MB have no thumbnail. A path written as plain text has to start with `/`, `~/`, `./` or `../` to become a card.
+Limits: videos don't play in the conversation itself, and pictures larger than 32 MB show as a line. A path written as plain text has to start with `/`, `~/`, `./` or `../` to show as a file.
 
 ### Review the changes
 

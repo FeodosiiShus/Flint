@@ -24,8 +24,13 @@ pub fn video_poster(path: &Path, width: u32, height: u32) -> Result<RenderImage>
         pixels.to_vec(),
     )
     .context("truncated video frame")?;
-    let poster = image::DynamicImage::ImageRgba8(pixels)
-        .thumbnail(width, height)
-        .into_rgba8();
+    // Scaled down only: a small video is shown in its own size.
+    let poster = if pixels.width() > width || pixels.height() > height {
+        image::DynamicImage::ImageRgba8(pixels)
+            .thumbnail(width, height)
+            .into_rgba8()
+    } else {
+        pixels
+    };
     Ok(RenderImage::new(smallvec::smallvec![Frame::new(poster)]))
 }
