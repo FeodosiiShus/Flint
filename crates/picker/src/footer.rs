@@ -178,8 +178,7 @@ impl<D: PickerDelegate> Picker<D> {
             .child(
                 KeyBinding::for_action_in(&TogglePreview, &focus_handle, cx)
                     .size(rems_from_px(12_f32))
-                    .color(Color::Placeholder)
-                    .platform_style(ui::PlatformStyle::Mac),
+                    .color(Color::Placeholder),
             )
     }
 
