@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Says whether .github/workflows/measure-main.yml has to measure the code of a push to main, so
+that pull requests find the numbers of their base branch instead of measuring it themselves."""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def list_artifacts(repository: str) -> str:
+    """One JSON object for each line."""
+    command = ["gh", "api", "--paginate", f"repos/{repository}/actions/artifacts?per_page=100"]
+    command += ["--jq", ".artifacts[]"]
+    return subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True).stdout
+
+
+def has_numbers(code: str) -> bool:
+    try:
+        listing = list_artifacts(os.environ["GITHUB_REPOSITORY"])
+    except subprocess.CalledProcessError as problem:
+        print(f"::warning::Could not list the earlier numbers: {problem}", file=sys.stderr)
+        return False
+    # The environment at the end of the name is only known after the build.
+    return any(
+        artifact["name"].startswith(f"performance-{code}-")
+        and not artifact["expired"]
+        # ci-performance doesn't trust numbers from forks either.
+        and artifact["workflow_run"]["head_repository_id"]
+        == artifact["workflow_run"]["repository_id"]
+        for artifact in map(json.loads, listing.splitlines())
+    )
+
+
+def is_needed(code: str, base_code: str, is_forced: bool) -> bool:
+    if not code:
+        print("There is no code to measure.")
+    elif is_forced:
+        return True
+    elif code == base_code:
+        print("This push doesn't change the measured code; the push before it measures it.")
+    elif has_numbers(code):
+        print("The numbers of this code exist already.")
+    else:
+        return True
+    return False
+
+
+def main(arguments: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="script/ci-measure-main")
+    parser.add_argument("--code", required=True)
+    parser.add_argument("--base-code", required=True)
+    parser.add_argument("--force", action="store_true")
+    options = parser.parse_args(arguments)
+    line = f"needed={json.dumps(is_needed(options.code, options.base_code, options.force))}"
+    print(line)
+    if path := os.environ.get("GITHUB_OUTPUT"):
+        with Path(path).open("a", encoding="utf-8") as file:
+            file.write(f"{line}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
