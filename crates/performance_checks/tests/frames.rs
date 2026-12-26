@@ -157,6 +157,14 @@ fn editor_window() -> Vec<(&'static str, Shown, Shown)> {
         ),
     ));
     window.prepare(workspace::ToggleBottomDock);
+    // As with the file tabs, what git says is loaded when its tab is first shown.
+    window.repeat(
+        &[
+            &zed_actions::git_panel::ToggleFocus,
+            &search_panel::ToggleFocus,
+        ],
+        1,
+    );
     scenarios.push((
         "switching the tabs of the bottom side",
         expected(12, 3),
