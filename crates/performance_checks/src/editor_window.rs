@@ -173,6 +173,7 @@ impl EditorWindow {
         };
         this.add_panels();
         this.open_tabs();
+        this.wait_for_changes();
         this.wait_until_quiet(QUIET_CHECKS);
         this
     }
@@ -209,6 +210,22 @@ impl EditorWindow {
         let mut this = Self::open();
         this.is_looking = false;
         this
+    }
+
+    /// Waits until git has said which files were changed, which takes long on a slow machine.
+    fn wait_for_changes(&mut self) {
+        for _ in 0..MAXIMUM_CHECKS_UNTIL_QUIET {
+            self.app.settle();
+            let changed_files = self.workspace.read_with(&self.app, |workspace, cx| {
+                let repository = workspace.project().read(cx).active_repository(cx);
+                repository.map_or(0, |repository| repository.read(cx).cached_status().count())
+            });
+            if changed_files == CHANGED_FILES {
+                return;
+            }
+            thread::sleep(IDLE_PAUSE);
+        }
+        panic!("git doesn't report the changed files");
     }
 
     fn add_panels(&mut self) {

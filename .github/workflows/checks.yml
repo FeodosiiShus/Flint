@@ -241,6 +241,13 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test frames
 
+      - name: Temporary look at the runner
+        if: ${{ !cancelled() }}
+        run: |
+          df -h / /tmp
+          free -h
+          ps -eo pid,ppid,rss,pcpu,etime,args --sort=-pcpu | head -15
+
       - name: Install gungraun-runner and Valgrind
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: gungraun/setup-gungraun@c4b0ee72531e780f10f46002e9fbca5d2e31558b
