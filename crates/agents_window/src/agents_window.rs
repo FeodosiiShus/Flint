@@ -30,7 +30,7 @@ use chrono::{DateTime, Utc};
 use db::kvp::KeyValueStore;
 use editor::{Editor, EditorEvent};
 use fs::Fs;
-use futures::{StreamExt as _, channel::oneshot};
+use futures::channel::oneshot;
 use git_ui_core::worktree_dialog::{
     NewWorktreeForm, NewWorktreeFormEvent, NewWorktreePrefill, NewWorktreeRequest,
     WorktreeFormRepository, recent_repositories,
@@ -5364,6 +5364,7 @@ impl AgentsWindow {
             let Some(found) = found.log_err().flatten() else {
                 return;
             };
+            use futures::StreamExt as _;
             let (mut events, _watcher) =
                 fs.watch(&found.repository.path(), HEAD_WATCH_LATENCY).await;
             while let Some(events) = events.next().await {
