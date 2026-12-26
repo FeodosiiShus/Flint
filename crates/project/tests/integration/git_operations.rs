@@ -3436,6 +3436,39 @@ fn numeric_stats(entries: &BTreeMap<String, Option<DiffStat>>) -> BTreeMap<Strin
         .collect()
 }
 
+/// Flint counts every line of an untracked file as added, as Git does against an empty file.
+fn add_untracked_stats(directory: &Path, stats: &mut BTreeMap<String, DiffStat>) {
+    let listing = git_output(
+        directory,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    );
+    assert!(listing.status.success(), "git ls-files failed");
+    let paths = String::from_utf8(listing.stdout).expect("paths are utf-8");
+    // A nested repository is listed as a folder.
+    for path in paths
+        .split_terminator('\0')
+        .filter(|path| !path.ends_with('/'))
+    {
+        let comparison = git_output(
+            directory,
+            &["diff", "--no-index", "--numstat", "--", "/dev/null", path],
+        );
+        let comparison = String::from_utf8(comparison.stdout).expect("numstat is utf-8");
+        let added = comparison.split('\t').next().unwrap_or_default();
+        if added == "-" {
+            continue;
+        }
+        let added = if added.is_empty() {
+            0
+        } else {
+            added.parse().expect("added field is a number")
+        };
+        stats
+            .entry(path.to_string())
+            .or_insert(DiffStat { added, deleted: 0 });
+    }
+}
+
 fn status_code_from_byte(byte: u8) -> StatusCode {
     match byte {
         b' ' | b'.' => StatusCode::Unmodified,
@@ -3677,7 +3710,7 @@ async fn compare_repository_against_git(
     );
 
     let head = head_reference(work_dir);
-    let expected_head_to_worktree = numeric_stats(&git_numstat(
+    let mut expected_head_to_worktree = numeric_stats(&git_numstat(
         work_dir,
         &["diff", "--numstat", "--no-renames", "-z", &head],
     ));
@@ -3685,10 +3718,13 @@ async fn compare_repository_against_git(
         work_dir,
         &["diff", "--numstat", "--no-renames", "--cached", "-z", &head],
     ));
-    let expected_index_to_worktree = numeric_stats(&git_numstat(
+    let mut expected_index_to_worktree = numeric_stats(&git_numstat(
         work_dir,
         &["diff", "--numstat", "--no-renames", "-z"],
     ));
+
+    add_untracked_stats(work_dir, &mut expected_head_to_worktree);
+    add_untracked_stats(work_dir, &mut expected_index_to_worktree);
 
     let (flint_head_to_worktree, flint_head_to_index, flint_index_to_worktree) = repository
         .read_with(cx, |repository, _| {
