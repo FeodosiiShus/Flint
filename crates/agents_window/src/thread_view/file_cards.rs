@@ -6,7 +6,7 @@ use crate::AgentSession;
 use gpui::WindowVisibility;
 use std::time::Instant;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash as _, Hasher as _},
     path::{Path, PathBuf},
     rc::Rc,
@@ -17,8 +17,8 @@ use anyhow::{Context as _, Result};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use fs::Fs;
 use gpui::{
-    App, ClipboardItem, Context, ElementId, MouseButton, ObjectFit, RenderImage, RenderOnce, Size,
-    StyledImage as _, Subscription, Task, WeakEntity, Window, img,
+    App, ClipboardItem, Context, ElementId, Global, MouseButton, ObjectFit, RenderImage,
+    RenderOnce, Size, StyledImage as _, Subscription, Task, WeakEntity, Window, img,
 };
 use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeStream};
 use ui::{ContextMenu, Tooltip, prelude::*, right_click_menu};
@@ -272,6 +272,13 @@ impl AnswerFiles {
 /// A picture and the size it is shown in.
 type Thumbnail = (Arc<RenderImage>, Size<f32>);
 
+/// The sizes pictures and first frames are shown in, so that one drawn again has its place at
+/// once.
+#[derive(Default)]
+struct ShownSizes(HashMap<FileSource, Size<f32>>);
+
+impl Global for ShownSizes {}
+
 #[derive(Default)]
 struct Preview {
     detail: SharedString,
@@ -394,6 +401,7 @@ struct CardState {
 
 impl CardState {
     fn new(file: AgentFile, is_typing: bool, cx: &mut Context<Self>) -> Self {
+        let source = file.source.clone();
         let preview = AppState::try_global(cx)
             .filter(|_| !is_typing)
             .map(|app_state| cx.background_spawn(preview_of(file, app_state.fs.clone())));
@@ -405,6 +413,11 @@ impl CardState {
                 };
                 let preview = preview.await;
                 this.update(cx, |this, cx| {
+                    let sizes = &mut cx.default_global::<ShownSizes>().0;
+                    match &preview.thumbnail {
+                        Some((_, shown)) => sizes.insert(source, *shown),
+                        None => sizes.remove(&source),
+                    };
                     this.preview = preview;
                     cx.notify();
                 })
@@ -535,7 +548,8 @@ fn picture(
     selector: &str,
     file: &AgentFile,
     detail: SharedString,
-    (frame, shown): Thumbnail,
+    frame: Option<Arc<RenderImage>>,
+    shown: Size<f32>,
 ) -> (Div, Option<SharedString>) {
     let play = (file.kind() == FileKind::Video).then(|| {
         let selector = format!("{selector}-play");
@@ -555,14 +569,18 @@ fn picture(
             )
     });
     let ready = format!("{selector}-thumbnail-ready");
-    let tooltip = format!("{} · {detail}", file.name);
+    let tooltip = if detail.is_empty() {
+        file.name.to_string()
+    } else {
+        format!("{} · {detail}", file.name)
+    };
     let picture = div()
         .relative()
         .flex_none()
         .w(px(shown.width))
         .max_w_full()
         .aspect_ratio(shown.width / shown.height)
-        .child(
+        .children(frame.map(|frame| {
             div()
                 .debug_selector(move || ready)
                 .absolute()
@@ -572,8 +590,8 @@ fn picture(
                         .size_full()
                         .rounded(BUBBLE_RADIUS)
                         .object_fit(ObjectFit::Contain),
-                ),
-        )
+                )
+        }))
         .children(play);
     (picture, Some(tooltip.into()))
 }
@@ -664,8 +682,15 @@ impl RenderOnce for FileCard {
             preview.is_missing,
         );
         let shown = match thumbnail {
-            Some(thumbnail) => picture(&selector, &file, detail, thumbnail),
-            None => row(&selector, &file, detail, is_missing, cx),
+            Some((frame, shown)) => picture(&selector, &file, detail, Some(frame), shown),
+            None => match cx
+                .try_global::<ShownSizes>()
+                .and_then(|sizes| sizes.0.get(&file.source).copied())
+                .filter(|_| detail.is_empty())
+            {
+                Some(shown) => picture(&selector, &file, detail, None, shown),
+                None => row(&selector, &file, detail, is_missing, cx),
+            },
         };
         let (shown, tooltip) = shown;
         let is_row = tooltip.is_none();

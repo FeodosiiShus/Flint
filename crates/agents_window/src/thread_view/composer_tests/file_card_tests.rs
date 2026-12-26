@@ -403,3 +403,77 @@ async fn a_sent_file_is_hashed_once_however_often_it_is_drawn(cx: &mut TestAppCo
     }
     assert_eq!(crate::thread::HASHED_FILES.get() - before, 1);
 }
+
+fn tall_png() -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(100, 300, image::Rgba([0, 0, 255, 255]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("a png can be written");
+    bytes.into_inner()
+}
+
+fn long_text() -> Value {
+    says(json!({"type": "text", "text": "A paragraph to scroll past.\n\n".repeat(80)}))
+}
+
+#[gpui::test]
+async fn a_picture_shown_before_has_its_size_at_once(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    write(&app_state, Path::new("/code/app/tall.png"), &tall_png()).await;
+    let launcher = working_agent();
+    let (_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let tall = link(Path::new("/code/app/tall.png"));
+    send(
+        &launcher,
+        finished_tool(
+            "first",
+            json!({"content": [{"type": "content", "content": tall}]}),
+        ),
+        cx,
+    );
+    let loaded = assert_bounds(cx, "tool-first-file-0").size;
+    assert_eq!(loaded, gpui::size(px(100.), px(300.)));
+
+    // The answer that is being typed reads nothing from the disk.
+    send(&launcher, says(tall), cx);
+    assert_eq!(assert_bounds(cx, "answer-2-file-0").size, loaded);
+}
+
+#[gpui::test]
+async fn a_picture_that_loads_leaves_the_end_in_sight(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    write(&app_state, Path::new("/code/app/tall.png"), &tall_png()).await;
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    send(&launcher, long_text(), cx);
+    send(&launcher, says(link(Path::new("/code/app/tall.png"))), cx);
+    draw(cx);
+
+    let picture = assert_bounds(cx, "answer-0-file-0");
+    assert_eq!(picture.size.height, px(300.));
+    let viewport = cx.update(|window, _| window.viewport_size());
+    assert!(picture.bottom() < viewport.height);
+    view.read_with(cx, |view, cx| {
+        assert!(view.timeline.read(cx).list.is_following_tail());
+    });
+}
+
+#[gpui::test]
+async fn a_picture_that_loads_below_leaves_what_is_read_in_place(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    write(&app_state, Path::new("/code/app/tall.png"), &tall_png()).await;
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    send(&launcher, long_text(), cx);
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let middle = gpui::point(viewport.width / 2., viewport.height / 3.);
+    scroll_wheel(cx, middle, 0., 600.);
+    draw(cx);
+    let read = scroll_top(&view, cx);
+
+    send(&launcher, says(link(Path::new("/code/app/tall.png"))), cx);
+    assert_eq!(scroll_top(&view, cx), read);
+}
