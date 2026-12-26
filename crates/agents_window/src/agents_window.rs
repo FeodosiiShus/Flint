@@ -63,10 +63,9 @@ use gpui::{
 use picker::Picker;
 use theme::ActiveTheme as _;
 use ui::{
-    ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize, ContextMenu,
-    ContextMenuEntry, GLASS_RADIUS_MEDIUM, Indicator, IslandMetrics, PanelEdge, PopoverMenu,
-    PopoverMenuHandle, SurfaceMotion, SurfacePresence, ToolbarWidgetColors, Tooltip, prelude::*,
-    utils::TRAFFIC_LIGHT_PADDING,
+    ActivityIndicatorKind, AgentThreadStatus, ContextMenu, ContextMenuEntry, Indicator,
+    IslandMetrics, PanelEdge, PopoverMenu, PopoverMenuHandle, SurfaceMotion, SurfacePresence,
+    Tooltip, prelude::*, utils::TRAFFIC_LIGHT_PADDING,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -162,7 +161,6 @@ const SIDEBAR_WIDTH_SAVE_DELAY: Duration = Duration::from_millis(300);
 /// How long the user stops typing or moving around before what they left is saved.
 const STATE_SAVE_DELAY: Duration = Duration::from_millis(300);
 const START_PAGE_BOTTOM_SPACE: Pixels = px(74.);
-const SESSION_TITLE_MAX_WIDTH: Pixels = px(560.);
 /// How long the user rests on a session they step to before its agent starts.
 const STEP_LOAD_DELAY: Duration = Duration::from_millis(300);
 /// How long the user rests on a previewed session before its panel reads the disk again.
@@ -5446,12 +5444,12 @@ impl AgentsWindow {
                     this.schedule_state_save(cx);
                 }
             }),
-            cx.observe(&view, {
-                let mut review_open = view.read(cx).review_open;
-                move |_, view, cx| {
-                    let previous = review_open;
-                    review_open = view.read(cx).review_open;
-                    if review_open != previous {
+            cx.observe_in(&view, window, {
+                let mut shown = title_row::open_panels(view.read(cx), window, cx);
+                move |_, view, window, cx| {
+                    let previous = shown;
+                    shown = title_row::open_panels(view.read(cx), window, cx);
+                    if shown != previous {
                         cx.notify();
                     }
                 }
@@ -6345,7 +6343,7 @@ impl AgentsWindow {
         let wants_attention = self.sidebar_hidden && self.hidden_sidebar_wants_attention;
         div().debug_selector(move || name.into()).flex_none().child(
             IconButton::new(name, icon)
-                .icon_size(IconSize::Small)
+                .icon_color(Color::Muted)
                 .when(wants_attention, |this| {
                     this.indicator(Indicator::dot().color(Color::Accent))
                 })
@@ -6362,7 +6360,7 @@ impl AgentsWindow {
             .flex_none()
             .child(
                 IconButton::new("new-agent-session", IconName::Plus)
-                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
                     .tooltip(Tooltip::for_action_title("New Session", &NewSession))
                     .on_click(
                         cx.listener(|this, _, window, cx| {
@@ -6370,166 +6368,6 @@ impl AgentsWindow {
                         }),
                     ),
             )
-    }
-
-    fn render_title_row(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self.render_session_title(cx);
-        let actions = self.render_session_actions(cx);
-        let sidebar_width = (!self.sidebar_hidden).then(|| self.fitted_sidebar_width(window, cx));
-        h_flex()
-            .debug_selector(|| "agents-title-row".into())
-            .relative()
-            .flex_none()
-            .w_full()
-            .h(platform_title_bar::title_bar_extent(window, cx))
-            .pr_2()
-            .opacity(ui::frame_content_opacity(window.is_window_active()))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .h_full()
-                    .items_center()
-                    .pl(window_controls_inset(window))
-                    .gap_1()
-                    .when_some(sidebar_width, |this, width| this.w(width))
-                    .child(self.render_toggle_sidebar_button(cx))
-                    .child(Self::render_new_session_button(cx)),
-            )
-            .children(title.map(|title| div().flex_initial().min_w_0().pl(px(14.)).child(title)))
-            .child(div().flex_1().min_w_0())
-            .child(h_flex().flex_none().gap_1().children(actions))
-    }
-
-    fn render_session_title(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (icon, title, project, branch) = match self.active_session() {
-            Some(session) => {
-                let (folder, branch) = session.shown_checkout();
-                (session.harness.icon(), session.title(cx), folder, branch)
-            }
-            None => {
-                let stored = self.store.read(cx).entry(self.active_session?)?;
-                (
-                    stored.harness.icon(),
-                    stored.display_title(),
-                    stored.project.as_ref(),
-                    stored.branch.clone(),
-                )
-            }
-        };
-        let full_title = title.clone();
-        let location = SharedString::from(folder_and_branch(project, branch.as_ref()));
-        let title_fills = ToolbarWidgetColors::on_frame(cx);
-        Some(
-            h_flex()
-                .id("agents-session-title")
-                .debug_selector(|| "agents-session-header".into())
-                .flex_initial()
-                .min_w_0()
-                .max_w(SESSION_TITLE_MAX_WIDTH)
-                .h(ui::utils::title_bar_widget_height(cx))
-                .px(px(8.))
-                .gap(px(8.))
-                .rounded(GLASS_RADIUS_MEDIUM)
-                .cursor_pointer()
-                .hover(|style| style.bg(title_fills.hover))
-                .when(self.session_switcher.is_some(), |this| {
-                    this.bg(title_fills.open)
-                })
-                .child(
-                    div()
-                        .flex_none()
-                        .child(Icon::new(icon).size(IconSize::Medium).color(Color::Muted)),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .child(Label::new(title).size(LabelSize::Default).truncate()),
-                )
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .tooltip(move |_, cx| {
-                    Tooltip::with_meta(full_title.clone(), None, location.clone(), cx)
-                })
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(ToggleSessionSwitcher::default()), cx)
-                })
-                .into_any_element(),
-        )
-    }
-
-    fn render_session_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.active_session?;
-        // While a session is read, the buttons look as they did, but do nothing: what is on screen
-        // is another session.
-        let session = self.content_session();
-        let view = self
-            .active_session()
-            .map(|session| session.view.downgrade());
-        let changed_files =
-            session.map_or(0, |session| session.thread.read(cx).changed_file_count());
-        let review_open = session.is_some_and(|session| session.view.read(cx).review_open);
-        let review_label = if changed_files == 0 {
-            String::new()
-        } else {
-            changed_files.to_string()
-        };
-        Some(
-            h_flex()
-                .flex_none()
-                .gap_1()
-                .child(
-                    div().debug_selector(|| "toggle-review".into()).child(
-                        Button::new("toggle-review", review_label)
-                            .style(ButtonStyle::Subtle)
-                            .label_size(LabelSize::Default)
-                            .corner_radius(GLASS_RADIUS_MEDIUM)
-                            .toggle_state(review_open)
-                            .start_icon(Icon::new(IconName::FileDiff).size(IconSize::Small))
-                            .tooltip(Tooltip::for_action_title("Review Changes", &ToggleReview))
-                            .on_click({
-                                let view = view.clone();
-                                move |_, window, cx| {
-                                    let Some(view) = &view else { return };
-                                    view.update(cx, |view, cx| {
-                                        view.toggle_review(&ToggleReview, window, cx)
-                                    })
-                                    .ok();
-                                }
-                            }),
-                    ),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "browse-session-files".into())
-                        .child(
-                            IconButton::new("browse-session-files", IconName::FolderOpen)
-                                .icon_size(IconSize::Small)
-                                .tooltip(Tooltip::text("Browse Files"))
-                                .on_click(move |_, window, cx| {
-                                    let Some(view) = &view else { return };
-                                    view.update(cx, |view, cx| view.browse_files(window, cx))
-                                        .ok();
-                                }),
-                        ),
-                )
-                .child(
-                    div().debug_selector(|| "open-session-folder".into()).child(
-                        IconButton::new("open-session-folder", IconName::ArrowUpRight)
-                            .icon_size(IconSize::Small)
-                            .tooltip(Tooltip::for_action_title(
-                                "Open in Editor",
-                                &OpenSessionFolder,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_session_folder(&OpenSessionFolder, window, cx)
-                            })),
-                    ),
-                )
-                .child(Self::render_close_session_button(cx))
-                .into_any_element(),
-        )
     }
 
     fn render_harness_button(&self, harness: Harness, cx: &mut Context<Self>) -> AnyElement {
@@ -7130,19 +6968,6 @@ impl AgentsWindow {
                                 })),
                         )
                     }),
-            )
-    }
-
-    fn render_close_session_button(cx: &mut Context<Self>) -> impl IntoElement {
-        CloseButton::new("close-session", CloseButtonSize::Header)
-            .icon_color(Color::Default)
-            .aria_label("Stop and close session")
-            .tooltip(Tooltip::for_action_title(
-                "Stop and Close Session",
-                &CloseSession,
-            ))
-            .on_click(
-                cx.listener(|this, _, window, cx| this.close_session(&CloseSession, window, cx)),
             )
     }
 }

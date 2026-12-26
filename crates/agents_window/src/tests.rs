@@ -4273,7 +4273,7 @@ pub(crate) mod window {
             "toggle-review",
             "browse-session-files",
             "open-session-folder",
-            "CLOSE_BUTTON-close-session",
+            "close-session",
         ] {
             let button = cx.debug_bounds(selector).expect(selector);
             assert!(
@@ -5389,7 +5389,7 @@ pub(crate) mod window {
             "open folder button should be present"
         );
         assert!(
-            cx.debug_bounds("CLOSE_BUTTON-close-session").is_some(),
+            cx.debug_bounds("close-session").is_some(),
             "close session button should be present"
         );
 
@@ -5442,7 +5442,7 @@ pub(crate) mod window {
         }
 
         let close = cx
-            .debug_bounds("CLOSE_BUTTON-close-session")
+            .debug_bounds("close-session")
             .expect("close session button bounds");
         cx.simulate_click(close.center(), gpui::Modifiers::none());
         cx.run_until_parked();
@@ -7960,7 +7960,7 @@ pub(crate) mod shell {
         window.cx.simulate_prompt_answer("Cancel");
         window.cx.run_until_parked();
         assert_eq!(window.active(), Some(second), "Cancel keeps the session");
-        window.click("CLOSE_BUTTON-close-session");
+        window.click("close-session");
         window.cx.simulate_prompt_answer("Stop Agent");
         window.cx.run_until_parked();
         assert_eq!(window.active(), Some(first));
@@ -8088,7 +8088,7 @@ pub(crate) mod shell {
                 "toggle-review",
                 "browse-session-files",
                 "open-session-folder",
-                "CLOSE_BUTTON-close-session",
+                "close-session",
             ] {
                 let action = window.expect_bounds(selector);
                 assert!(
@@ -8121,7 +8121,7 @@ pub(crate) mod shell {
             "toggle-review",
             "browse-session-files",
             "open-session-folder",
-            "CLOSE_BUTTON-close-session",
+            "close-session",
         ] {
             let bounds = window.expect_bounds(selector);
             assert!(
