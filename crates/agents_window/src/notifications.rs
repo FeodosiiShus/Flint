@@ -18,6 +18,8 @@ struct Tracked {
     /// The agent owes the user an answer, so that its failure is news. Not so for one that
     /// only loads a stored session.
     is_busy: bool,
+    /// A turn ran when the thread was last seen.
+    is_working: bool,
     is_waiting: bool,
     is_posted: bool,
 }
@@ -35,6 +37,7 @@ impl SessionNotifications {
     pub(crate) fn track(&mut self, id: ThreadId, thread: &AgentThread) {
         let tracked = self.0.entry(id).or_default();
         tracked.is_busy = thread.awaits_first_answer();
+        tracked.is_working = false;
         tracked.is_waiting = false;
     }
 
@@ -59,17 +62,16 @@ impl SessionNotifications {
         }
     }
 
-    /// Follows the thread and returns what there is to tell about `event`.
-    fn news(
-        &mut self,
-        id: ThreadId,
-        event: &ThreadEvent,
-        thread: &AgentThread,
-        cx: &App,
-    ) -> Option<String> {
+    /// Follows the thread and returns what there is to tell about its new status.
+    fn news(&mut self, id: ThreadId, thread: &AgentThread, cx: &App) -> Option<String> {
         let tracked = self.0.get_mut(&id)?;
         let was_busy = tracked.is_busy;
+        let was_working = tracked.is_working;
         let was_waiting = tracked.is_waiting;
+        tracked.is_working = matches!(
+            thread.status,
+            ThreadStatus::Working { .. } | ThreadStatus::NeedsApproval
+        );
         tracked.is_waiting = thread.status == ThreadStatus::NeedsApproval;
         match &thread.status {
             ThreadStatus::Starting => {}
@@ -105,9 +107,9 @@ impl SessionNotifications {
                     None => "Failed".to_string(),
                 }
             }),
-            ThreadStatus::Idle => {
-                matches!(event, ThreadEvent::TurnFinished).then(|| "Finished".to_string())
-            }
+            // Not on `TurnFinished`: a session that starts again for its approvals is gone
+            // before that arrives.
+            ThreadStatus::Idle => was_working.then(|| "Finished".to_string()),
             ThreadStatus::Failed(reason) | ThreadStatus::Closed(reason) => {
                 (was_busy && !thread.was_stopped()).then(|| format!("Failed: {}", short(reason)))
             }
@@ -127,19 +129,13 @@ impl AgentsWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(
-            event,
-            ThreadEvent::StatusChanged | ThreadEvent::TurnFinished
-        ) {
+        if !matches!(event, ThreadEvent::StatusChanged) {
             return;
         }
         let Some(session) = self.sessions.iter().find(|session| session.id == id) else {
             return;
         };
-        let Some(body) = self
-            .notifications
-            .news(id, event, session.thread.read(cx), cx)
-        else {
+        let Some(body) = self.notifications.news(id, session.thread.read(cx), cx) else {
             return;
         };
         if self.is_looked_at(id, window)
