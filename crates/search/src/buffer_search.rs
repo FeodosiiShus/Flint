@@ -1932,6 +1932,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     use project::Project;
     use settings::{SearchSettingsContent, SettingsStore};
+    use std::time::Duration;
     use unindent::Unindent as _;
     use util_macros::perf;
     #[cfg(target_os = "macos")]
@@ -2065,6 +2066,83 @@ mod tests {
         let cx = VisualTestContext::from_window(*window, cx).into_mut();
 
         (editor.unwrap(), search_bar, cx)
+    }
+
+    fn outline_color(cx: &mut VisualTestContext) -> Hsla {
+        cx.update(|_, cx| {
+            ui::enable_surface_motion(true, cx);
+            cx.theme().colors().border
+        })
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    #[gpui::test]
+    async fn the_search_bar_fades_in_takes_text_at_once_and_closes_at_once(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, search_bar, cx) = init_test(cx);
+        let outline = outline_color(cx);
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.dismiss(&Dismiss, window, cx)
+        });
+        cx.run_until_parked();
+
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.deploy(&Deploy::find(), None, window, cx);
+        });
+        draw(cx);
+        cx.simulate_input("us");
+        search_bar.update(cx, |search_bar, cx| assert_eq!(search_bar.query(cx), "us"));
+        ui::assert_outline_fades_in(cx, outline);
+
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.dismiss(&Dismiss, window, cx)
+        });
+        draw(cx);
+        ui::assert_stands_still(cx);
+    }
+
+    #[gpui::test]
+    async fn the_replace_row_fades_in_each_time_it_is_opened(cx: &mut TestAppContext) {
+        let (_, search_bar, cx) = init_test(cx);
+        let outline = outline_color(cx);
+        draw(cx);
+        for _ in 0..2 {
+            search_bar.update_in(cx, |search_bar, window, cx| {
+                search_bar.toggle_replace(&ToggleReplace, window, cx)
+            });
+            ui::assert_outline_fades_in(cx, outline);
+            search_bar.update_in(cx, |search_bar, window, cx| {
+                search_bar.toggle_replace(&ToggleReplace, window, cx)
+            });
+            draw(cx);
+            ui::assert_stands_still(cx);
+        }
+    }
+
+    #[gpui::test]
+    async fn a_pattern_error_fades_in(cx: &mut TestAppContext) {
+        let (editor, search_bar, cx) = init_test(cx);
+        outline_color(cx);
+        cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        draw(cx);
+        ui::assert_stands_still(cx);
+
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            drop(search_bar.search("(", Some(SearchOptions::REGEX), true, window, cx));
+        });
+        draw(cx);
+        assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
+        cx.executor().advance_clock(Duration::from_millis(400));
+        draw(cx);
+        ui::assert_stands_still(cx);
     }
 
     #[perf]
