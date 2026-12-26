@@ -4,7 +4,7 @@ use crate::{
 };
 
 use gpui::{
-    Animation, AnimationExt, ClickEvent, Hsla, MouseButton, SharedString,
+    Animation, AnimationExt, ClickEvent, ElementId, Hsla, MouseButton, SharedString,
     WindowBackgroundAppearance, pulsating_between,
 };
 use itertools::Itertools as _;
@@ -26,6 +26,8 @@ pub enum WorktreeKind {
     Linked,
 }
 
+const ONE_LINE_ROW_HEIGHT: Pixels = px(32.);
+
 #[derive(Clone, Default)]
 pub struct ThreadItemWorktreeInfo {
     pub worktree_name: Option<SharedString>,
@@ -38,6 +40,76 @@ pub struct ThreadItemWorktreeInfo {
 struct ThreadTooltipState {
     title: SharedString,
     status: AgentThreadStatus,
+    details: Vec<SharedString>,
+    added: Option<usize>,
+    removed: Option<usize>,
+}
+
+fn render_tooltip_details(
+    state: &ThreadTooltipState,
+    diff_stat_id: ElementId,
+) -> Option<AnyElement> {
+    let has_diff = state.added.is_some() || state.removed.is_some();
+    if state.details.is_empty() && !has_diff {
+        return None;
+    }
+    Some(
+        h_flex()
+            .debug_selector(|| "thread-item-tooltip-meta".into())
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .children(state.details.iter().enumerate().map(|(index, detail)| {
+                div()
+                    .debug_selector(move || format!("thread-item-tooltip-detail-{index}"))
+                    .child(
+                        Label::new(detail.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element()
+            }))
+            .when(has_diff, |this| {
+                this.child(
+                    div()
+                        .debug_selector(|| "thread-item-tooltip-diff".into())
+                        .child(DiffStat::new(
+                            diff_stat_id,
+                            state.added.unwrap_or(0),
+                            state.removed.unwrap_or(0),
+                        )),
+                )
+            })
+            .into_any_element(),
+    )
+}
+
+fn render_tooltip_status(status: AgentThreadStatus) -> Option<AnyElement> {
+    match status {
+        AgentThreadStatus::Error => Some(
+            h_flex()
+                .gap_1()
+                .child(
+                    Icon::new(IconName::Close)
+                        .size(IconSize::Small)
+                        .color(Color::Error),
+                )
+                .child(Label::new("Thread has an Error"))
+                .into_any_element(),
+        ),
+        AgentThreadStatus::WaitingForConfirmation => Some(
+            h_flex()
+                .gap_1()
+                .child(
+                    Icon::new(IconName::Warning)
+                        .size(IconSize::Small)
+                        .color(Color::Warning),
+                )
+                .child(Label::new("Waiting for Confirmation"))
+                .into_any_element(),
+        ),
+        AgentThreadStatus::Completed | AgentThreadStatus::Running => None,
+    }
 }
 
 #[derive(IntoElement, RegisterComponent)]
@@ -61,6 +133,7 @@ pub struct ThreadItem {
     focused: bool,
     hovered: bool,
     rounded: bool,
+    one_line: bool,
     is_truncated: bool,
     added: Option<usize>,
     removed: Option<usize>,
@@ -98,6 +171,7 @@ impl ThreadItem {
             focused: false,
             hovered: false,
             rounded: false,
+            one_line: false,
             is_truncated: true,
             added: None,
             removed: None,
@@ -237,6 +311,11 @@ impl ThreadItem {
         self
     }
 
+    pub fn one_line(mut self, one_line: bool) -> Self {
+        self.one_line = one_line;
+        self
+    }
+
     pub fn is_truncated(mut self, is_truncated: bool) -> Self {
         self.is_truncated = is_truncated;
         self
@@ -274,6 +353,9 @@ impl ThreadItem {
 
 impl RenderOnce for ThreadItem {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.one_line {
+            return self.render_one_line(window, cx);
+        }
         let title = self.title;
         let has_title_slot = self.title_slot.is_some();
         let status = self.status;
@@ -282,11 +364,15 @@ impl RenderOnce for ThreadItem {
             window.use_keyed_state(self.id.clone(), cx, |_, _| ThreadTooltipState {
                 title: title.clone(),
                 status,
+                details: Vec::new(),
+                added: None,
+                removed: None,
             });
         tooltip_state.update(cx, |state, _| {
             state.title = title.clone();
             state.status = status;
         });
+        let tooltip_diff_stat_id = self.id.clone();
 
         let color = cx.theme().colors();
         let raw_bg = self.base_bg.unwrap_or(color.surface_background);
@@ -666,40 +752,242 @@ impl RenderOnce for ThreadItem {
                 )
             })
             .when(!has_title_slot, |this| {
+                let tooltip_diff_stat_id = tooltip_diff_stat_id.clone();
                 this.tooltip(Tooltip::element(move |_, cx| {
                     let state = tooltip_state.read(cx);
-                    let status = match state.status {
-                        AgentThreadStatus::Error => Some(
-                            h_flex()
-                                .gap_1()
-                                .child(
-                                    Icon::new(IconName::Close)
-                                        .size(IconSize::Small)
-                                        .color(Color::Error),
-                                )
-                                .child(Label::new("Thread has an Error")),
-                        ),
-                        AgentThreadStatus::WaitingForConfirmation => Some(
-                            h_flex()
-                                .gap_1()
-                                .child(
-                                    Icon::new(IconName::Warning)
-                                        .size(IconSize::Small)
-                                        .color(Color::Warning),
-                                )
-                                .child(Label::new("Waiting for Confirmation")),
-                        ),
-                        AgentThreadStatus::Completed | AgentThreadStatus::Running => None,
-                    };
+                    let status = render_tooltip_status(state.status);
+                    let details = render_tooltip_details(state, tooltip_diff_stat_id.clone());
                     v_flex()
                         .debug_selector(|| "thread-item-tooltip".into())
                         .gap_1()
                         .children(status)
                         .child(Label::new(state.title.clone()))
+                        .children(details)
                         .into_any_element()
                 }))
             })
             .when_some(self.on_click, |this, on_click| this.on_click(on_click))
+            .into_any_element()
+    }
+}
+
+impl ThreadItem {
+    fn render_one_line(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let title = self.title;
+        let has_title_slot = self.title_slot.is_some();
+        let status = self.status;
+        let timestamp = self.timestamp;
+        let has_timestamp = !timestamp.is_empty();
+        let linked_worktrees = self
+            .worktrees
+            .into_iter()
+            .filter(|worktree| worktree.kind == WorktreeKind::Linked)
+            .filter(|worktree| worktree.worktree_name.is_some() || worktree.branch_name.is_some())
+            .collect::<Vec<_>>();
+        let has_worktree = !linked_worktrees.is_empty();
+        let details: Vec<SharedString> = linked_worktrees
+            .iter()
+            .filter_map(
+                |worktree| match (&worktree.worktree_name, &worktree.branch_name) {
+                    (Some(name), Some(branch)) => Some(format!("{name} / {branch}").into()),
+                    (Some(name), None) => Some(name.clone()),
+                    (None, Some(branch)) => Some(branch.clone()),
+                    (None, None) => None,
+                },
+            )
+            .collect::<Vec<_>>();
+        let added = self.added;
+        let removed = self.removed;
+        let tooltip_state =
+            window.use_keyed_state(self.id.clone(), cx, |_, _| ThreadTooltipState {
+                title: title.clone(),
+                status,
+                details: Vec::new(),
+                added: None,
+                removed: None,
+            });
+        tooltip_state.update(cx, |state, _| {
+            state.title = title.clone();
+            state.status = status;
+            state.details = details;
+            state.added = added;
+            state.removed = removed;
+        });
+        let tooltip_diff_stat_id = self.id.clone();
+
+        let worktree_suffix = if self.highlight_positions.is_empty() {
+            linked_worktrees.iter().find_map(|worktree| {
+                let name = worktree.worktree_name.clone()?;
+                (!worktree.highlight_positions.is_empty())
+                    .then(|| (name, worktree.highlight_positions.clone()))
+            })
+        } else {
+            None
+        };
+
+        let colors = cx.theme().colors();
+        let (hover_fill, active_fill, selected_fill) = match self.fills {
+            Some(fills) => (fills.hover, fills.open, fills.open),
+            None => (
+                colors.ghost_element_hover,
+                colors.ghost_element_active,
+                colors.ghost_element_selected,
+            ),
+        };
+        let hover_fill = if self.selected {
+            selected_fill
+        } else {
+            hover_fill
+        };
+
+        let icon_color = self.icon_color.unwrap_or(Color::Muted);
+        let agent_icon = if let Some(icon_char) = self.icon_char {
+            Label::new(icon_char)
+                .size(LabelSize::Default)
+                .color(icon_color)
+                .into_any_element()
+        } else if let Some(custom_svg) = self.custom_icon_from_external_svg {
+            Icon::from_external_svg(custom_svg)
+                .color(icon_color)
+                .size(IconSize::Medium)
+                .into_any_element()
+        } else {
+            Icon::new(self.icon)
+                .color(icon_color)
+                .size(IconSize::Medium)
+                .into_any_element()
+        };
+        let icon = div()
+            .flex_none()
+            .size(px(16.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(!self.icon_visible, |this| this.invisible())
+            .child(agent_icon);
+
+        let highlight_positions = self.highlight_positions;
+        let title_label = if let Some(title_slot) = self.title_slot {
+            title_slot
+        } else if self.title_generating {
+            Label::new(title.clone())
+                .color(Color::Muted)
+                .truncate()
+                .with_animation(
+                    "generating-title",
+                    Animation::new(Duration::from_secs(2))
+                        .repeat_synced()
+                        .with_max_fps(crate::SPINNER_MAX_FPS)
+                        .with_easing(pulsating_between(0.4, 0.8)),
+                    |label, delta| label.alpha(delta),
+                )
+                .into_any_element()
+        } else if highlight_positions.is_empty() {
+            Label::new(title.clone())
+                .when_some(self.title_label_color, |label, color| label.color(color))
+                .truncate()
+                .into_any_element()
+        } else {
+            HighlightedLabel::new(title.clone(), highlight_positions)
+                .when_some(self.title_label_color, |label, color| label.color(color))
+                .truncate()
+                .into_any_element()
+        };
+
+        let mut title_area = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(8.))
+            .items_center()
+            .child(div().flex_1().min_w_0().child(title_label));
+        if let Some((name, positions)) = worktree_suffix {
+            title_area = title_area.child(
+                div().flex_none().max_w(px(140.)).child(
+                    HighlightedLabel::new(name, positions)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .truncate(),
+                ),
+            );
+        }
+
+        let trailing_action = if self.hovered {
+            self.action_slot.map(|slot| {
+                h_flex()
+                    .child(slot)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .into_any_element()
+            })
+        } else {
+            None
+        };
+        let trailing = trailing_action.or(self.status_slot).or_else(|| {
+            has_timestamp.then(|| {
+                div()
+                    .debug_selector(|| "thread-item-time".into())
+                    .child(
+                        Label::new(timestamp)
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder),
+                    )
+                    .into_any_element()
+            })
+        });
+        let trailing = h_flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .when(has_worktree, |this| {
+                this.child(
+                    Icon::new(IconName::GitWorktree)
+                        .size(IconSize::Small)
+                        .color(Color::Muted),
+                )
+            })
+            .children(trailing);
+
+        let border_color = if self.focused {
+            colors.panel_focused_border
+        } else {
+            gpui::transparent_black()
+        };
+        h_flex()
+            .id(self.id)
+            .cursor_pointer()
+            .group("thread-item")
+            .relative()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .w_full()
+            .h(ONE_LINE_ROW_HEIGHT)
+            .px(px(8.))
+            .gap(px(8.))
+            .rounded(GLASS_RADIUS_MEDIUM)
+            .border_1()
+            .border_color(border_color)
+            .when(self.selected, |style| style.bg(selected_fill))
+            .hover(|style| style.bg(hover_fill))
+            .active(|style| style.bg(active_fill))
+            .on_hover(self.on_hover)
+            .child(icon)
+            .child(title_area)
+            .child(trailing)
+            .when(!has_title_slot, |this| {
+                this.tooltip(Tooltip::element(move |_, cx| {
+                    let state = tooltip_state.read(cx);
+                    let status = render_tooltip_status(state.status);
+                    let details = render_tooltip_details(state, tooltip_diff_stat_id.clone());
+                    v_flex()
+                        .debug_selector(|| "thread-item-tooltip".into())
+                        .gap_1()
+                        .children(status)
+                        .child(Label::new(state.title.clone()))
+                        .children(details)
+                        .into_any_element()
+                }))
+            })
+            .when_some(self.on_click, |this, on_click| this.on_click(on_click))
+            .into_any_element()
     }
 }
 

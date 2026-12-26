@@ -42,9 +42,11 @@ For omp, Flint offers the models of Anthropic, OpenAI and OpenCode Go. OpenAI (C
 
 Kiro CLI loads its models from its service, so its list can take some seconds, also in a session that has just started. If the models don't come, or Kiro doesn't offer the one you chose, the session says so. `kiro-cli chat --list-models` in a terminal shows what Kiro itself gets.
 
-The sidebar lists your sessions, grouped by folder. They are still there after a restart: click one and the end of its conversation shows at once, while its agent loads the rest. A message you send meanwhile goes out when the agent is ready. Double-click a session or press `F2` to rename it.
+The sidebar lists your sessions, grouped by folder. They are still there after a restart: click one and the end of its conversation shows at once, while its agent loads the rest. A message you send meanwhile goes out when the agent is ready.
 
-The mark of a session shows that its agent works, waits for your answer or failed. A check mark means that it finished while you were elsewhere. A folded folder shows the mark that needs you most.
+A few seconds after the first message, the session gets a short English name that says what it is about. For omp, Claude Code and Codex, Flint asks for it with one small request to a fast model of the same agent, which counts towards your limits. Kiro CLI names its sessions itself. Double-click a session or press `F2` to give it a name of your own, which stays.
+
+At the right of a session you see how long ago you used it, or a mark: its agent works, waits for your answer or failed. A check mark means that it finished while you were elsewhere. A folded folder shows the mark that needs you most. Point at a session to see its changed lines, worktree and branch.
 
 `⌘N` starts the next session with the folder and the agent of the one you were in, or with the project you just came from in the editor. If that folder was deleted, you get the one used before it. Choose others on the page if you want them. The + beside a folder in the sidebar starts a session in that folder, and asks you for another one if it was deleted.
 
@@ -62,7 +64,7 @@ The button at the bottom of the sidebar, or `⇧⌘H`, shows the sessions you st
 
 The whole conversation belongs to the agent. Flint keeps the list of sessions and, on your Mac, the end of each conversation, so that it can show it right away. If an agent can't load an old session, or the agent or the session's folder is gone, this end is all you see of it. Deleting a session deletes it too.
 
-To continue a conversation you started outside Flint, start a session in the same folder and use the history button next to the message field.
+To continue a conversation you started outside Flint, start a session in the same folder and choose Past Conversations in the menu of the plus button.
 
 ## Approvals
 
@@ -98,7 +100,7 @@ To turn notifications off, open Settings and switch off **General > Agents Windo
 
 ## Usage limits
 
-The line under the message field shows how much of your subscription is used and when each limit resets. Current versions of the Claude Code and Codex adapters report this themselves. If they have no numbers yet, it says "No usage data". If they could not be read again, for Kiro CLI and omp too, the last numbers stay and "Not up to date, from 14:05" says when they came.
+The line under the message field shows how much of your subscription is used. Point at it to see when each limit resets, your plan, how full the agent's context is, how fast it writes and what the session cost. Without limits to show, it says "Usage" for you to point at. The speed is in tokens per second and leaves out the time that tools take. `~` stands for an estimate: agents tell the exact number of tokens only at the end of the turn, and Kiro CLI never does. Current versions of the Claude Code and Codex adapters report this themselves. If they have no numbers yet, it says "No usage data". If they could not be read again, for Kiro CLI and omp too, the last numbers stay and "Not up to date, from 14:05" says when they came.
 
 With an older adapter, Flint reads the numbers with the agent's own login. For Claude Code, macOS may then ask you to allow access to the Keychain. To avoid that, update the adapter with the command from [What to install](#what-to-install).
 
@@ -109,9 +111,9 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 - `/` lists the agent's commands and `@` adds a file. Codex also has `$` for skills, omp has `^` for models. `/` also works in front of text you have already typed.
 - `↑` in the first line of the message field brings back your earlier prompts, without their pictures. `↓` in the last line goes the other way, and ends at the text you haven't sent. You can change a prompt you brought back: `↓` still returns to that text. When you send the prompt, the text comes back to the message field.
 - The send button says Queue only when the message waits for the turn to end; commands Flint runs itself go out at once. A chosen `/` command replaces the whole first word.
-- The plus button attaches any files. You can also paste them, copied in Finder, or drop them on the message field. PNG, JPEG, GIF and WebP pictures go along as images and show above the text, where you can remove them. Any other file is mentioned with its path, and the agent reads it from there.
+- The plus button has a menu to attach files of any kind and to go on with a past conversation. For omp it also opens Models, Task agents and Session tree. The rest of omp's commands are under More omp commands, and Kiro's, such as its context, under More Kiro commands. You can also paste files, copied in Finder, or drop them on the message field. PNG, JPEG, GIF and WebP pictures go along as images and show above the text, where you can remove them. Any other file is mentioned with its path, and the agent reads it from there.
 - Paste a screenshot or a copied picture to attach it.
-- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, move, remove or send a waiting message at once. Click the conversation and press `Tab` to reach the buttons that move it. While you edit a message, you can paste more pictures into it or remove those it has. An agent's command, such as `/compact`, always waits for the end of the turn, and so does a message with a keyword such as `ultrathink` or `orchestrate`, because the agent acts on keywords only at the start of a turn. If you stop the agent, waiting messages stay there until you send them, also when the agent is started again. A message you type after that goes out before them.
+- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, move or remove a waiting message there, and right-click it to send it at once. Click the conversation and press `Tab` to reach the buttons that move it. While you edit a message, you can paste more pictures into it or remove those it has. An agent's command, such as `/compact`, always waits for the end of the turn, and so does a message with a keyword such as `ultrathink` or `orchestrate`, because the agent acts on keywords only at the start of a turn. If you stop the agent, waiting messages stay there until you send them with the button in their row, also when the agent is started again. A message you type after that goes out before them.
 - If an agent no longer has the session, for example because Claude Code's process ended, Flint loads it again and sends your message once more. If that fails, the session says why and offers Retry.
 - A message you send while the agent waits for an approval refuses that request and tells it what you wrote instead; while it waits for a question that takes a typed answer, your message is the answer. In a question with several fields, Enter goes to the next unanswered one, a single choice takes either an option or your own answer, and the Submit button says how many questions are still unanswered.
 - A command that a panel puts in the message field puts your draft back when you send it or clear the field.
@@ -121,7 +123,7 @@ The files and pictures also work on the page where you start a session. The list
 
 ## Choose a model with `/model`
 
-In an omp session, `/model` or `/models`, or Models… in the ⋯ menu, opens a card above the message field. It has two tabs:
+In an omp session, `/model` or `/models`, or Models… in the menu of the plus button, opens a card above the message field. It has two tabs:
 
 - **Main model**: the model of this session and of new ones.
 - **Subagents**: the model of the agents that omp's `task` tool starts. `Same as the main model` removes your choice of model, not your effort. Some of omp's agents name a model of their own: the card says which, and leads to Task agents, where you can change it.
@@ -145,19 +147,17 @@ In omp, these commands without anything after them open what Flint has for them:
 
 ## Follow the work
 
-Above the message field you see what the session is busy with. Click a line to open or close it. The plan and the subagents fold while a question waits for your answer.
+Above the message field you see what the session is busy with: how long the agent has worked, what runs in the background and how many files changed. Click the files to list them. The plan and the subagents have a card of their own, which folds while a question waits for your answer.
 
 - **Plan**: the agent's to-do list, and how much of it is done.
 - **Subagents**: the agents that the agent started, what each one does now and how long it has worked. Click one to read its whole conversation in the place of the main one, and Back or `Esc` to return. It stays there until your next message. If omp keeps its sessions in a folder of your own, you see only the last tools and the result.
-- The files that were changed, by the agent or by one of its subagents, and the messages that wait their turn. A file leaves this list, and the Changes tab, when it is committed. If the agent changes it again, you see only what is new since the commit. A file that is back to what it was leaves too. A file comes back when the agent's change is uncommitted again, for example after `git stash pop` or `git reset --soft HEAD~1`. This also holds for files in another worktree or repository. The files of a removed worktree leave as well, as does any file outside both a repository and the session's folder whose own folder was deleted. In a session whose folder is in no repository, the files of a worktree that was removed from inside that folder stay if Flint did not see them while the worktree was there, for example after a restart.
+- **Files**: those that were changed, by the agent or by one of its subagents. A file leaves this list, and the Changes tab, when it is committed. If the agent changes it again, you see only what is new since the commit. A file that is back to what it was leaves too. A file comes back when the agent's change is uncommitted again, for example after `git stash pop` or `git reset --soft HEAD~1`. This also holds for files in another worktree or repository. The files of a removed worktree leave as well, as does any file outside both a repository and the session's folder whose own folder was deleted. In a session whose folder is in no repository, the files of a worktree that was removed from inside that folder stay if Flint did not see them while the worktree was there, for example after a restart.
 
 In a Git repository, the changed files include those that commands change, such as a formatter, a code generator, `mv` or `rm`. Empty files that a command deletes or creates count as changes too. For Claude Code, Codex and Kiro CLI, Flint compares the folder of the session, and the folder of a subagent that works in one of its own, such as a worktree, before and after each turn, and as long as a subagent works in the background. So everything that changes there while the agent works is listed, also what you or another session change. Ignored files, files that aren't text and files over 2 MB are left out, and so is everything after the first 1,000 files. When you open the conversation again later, you see only what the agent changed with its edit tools.
 
-In the conversation, each step is one line that says what the agent did, such as which files it read or what it searched for. Click it to see the whole command and its output. A command that Flint can't put into words is shown as it is. A step that you stopped or didn't allow says Stopped or Denied. Pictures that a step returned, such as screenshots, are there too. A click on the name of the file opens it at the line that the agent worked on. The title of the window names the session, its folder and the branch that is checked out there now.
+In the conversation, the commands, reads, searches and thoughts between two answers are one line, such as "Read 1 file, ran 2 commands". Click it to see each step, and a step to see the whole command and its output. While the agent works, the line names the step that runs now. Changed files have a line of their own, a step that failed is counted in red, and a question is always in sight. A command that Flint can't put into words is shown as it is. A step that you stopped or didn't allow says Stopped or Denied. Pictures that a step returned, such as screenshots, are there too. A click on the name of the file opens it at the line that the agent worked on. The line under the message field names the folder and the branch that is checked out there now.
 
-Work that goes on in the background is shown in its row and in a line above the message field, with a Stop button where the agent lets Flint stop it; a message you send meanwhile gets a new answer at once, and in omp the conversation says when that answer waits for the background work. Pictures you sent stay with their messages when you open the conversation again.
-
-Every answer says how fast it was written, in tokens per second. The time that tools take doesn't count. `~` stands for an estimate: agents tell the exact number of tokens only at the end of the turn, and Kiro CLI never does. Conversations that were loaded again don't show it.
+Work that goes on in the background is shown in its step and above the message field, with a Stop button where the agent lets Flint stop it; a message you send meanwhile gets a new answer at once, and in omp the conversation says when that answer waits for the background work. Pictures you sent stay with their messages when you open the conversation again.
 
 A path in an answer, such as `src/main.rs:12`, is a link if the file exists: click it to open the file at that line.
 

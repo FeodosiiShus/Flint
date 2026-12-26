@@ -11,7 +11,7 @@ use std::{
 use chrono::{Duration as Age, Utc};
 use gpui::{
     ClipboardItem, Context, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    Modifiers, ParentElement as _, Render, ScrollDelta, ScrollWheelEvent, Styled as _,
+    Modifiers, MouseButton, ParentElement as _, Render, ScrollDelta, ScrollWheelEvent, Styled as _,
     TestAppContext, VisualTestContext, Window, div, point, px, size,
 };
 use serde_json::{Value, json};
@@ -299,7 +299,7 @@ fn an_answer_that_streams_moves_nothing_back_and_forth() {
             }
         });
         assert_no_empty_rows(&recording, "a long answer");
-        for name in ["thread-composer", "session-footer", "thread-generating"] {
+        for name in ["thread-composer", "session-footer"] {
             let places = recording
                 .0
                 .iter()
@@ -310,6 +310,12 @@ fn an_answer_that_streams_moves_nothing_back_and_forth() {
             assert!(
                 places.is_sorted() || name == "thread-composer",
                 "{name} went back up: {places:?}"
+            );
+        }
+        for (index, frame) in recording.0.iter().enumerate() {
+            assert!(
+                frame.place("thread-generating").is_none(),
+                "no Working row while streaming in frame {index}"
             );
         }
         let recording = record(&mut window.cx, LONG_QUIET, |_| {
@@ -493,6 +499,8 @@ fn a_background_command_shows_in_its_row_and_above_the_message_field() {
                     "type": "bash"}}}}),
         );
         settle(&mut window);
+        click(&mut window.cx, "thread-tool-header-1");
+        settle(&mut window);
         let frame = Frame::take(&mut window.cx);
         assert!(
             frame
@@ -502,9 +510,7 @@ fn a_background_command_shows_in_its_row_and_above_the_message_field() {
             frame.text_in("thread-tool-header-1")
         );
         assert!(
-            frame
-                .text_in("thread-background")
-                .contains("1commandrunsinthebackground"),
+            frame.text_in("thread-background").contains("1inbackground"),
             "{}",
             frame.text_in("thread-background")
         );
@@ -550,6 +556,8 @@ fn background_work_without_a_way_to_stop_shows_no_stop_button() {
         );
         end_turn(&window.launcher.agent());
         settle(&mut window);
+        click(&mut window.cx, "thread-tool-header-1");
+        settle(&mut window);
         let frame = Frame::take(&mut window.cx);
         assert!(
             frame
@@ -559,9 +567,7 @@ fn background_work_without_a_way_to_stop_shows_no_stop_button() {
             frame.text_in("thread-tool-header-1")
         );
         assert!(
-            frame
-                .text_in("thread-background")
-                .contains("1commandrunsinthebackground"),
+            frame.text_in("thread-background").contains("1inbackground"),
             "{}",
             frame.text_in("thread-background")
         );
@@ -669,6 +675,53 @@ fn the_states_of_a_tool_follow_each_other_without_a_detour() {
             end_turn(&window.launcher.agent())
         });
         recording.assert_direct("the end of the turn");
+    });
+}
+
+fn read(id: &str) -> Value {
+    json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "Read main.rs",
+        "kind": "read", "status": "completed", "locations": [{"path": "/code/app/src/main.rs"}]})
+}
+
+#[test]
+fn steps_join_their_line_and_open_without_a_detour() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        update(&window, read("first"));
+        settle(&mut window);
+        for id in ["second", "third"] {
+            let recording = record(&mut window.cx, LONG_QUIET, |_| {
+                window.launcher.agent().update("s", read(id));
+            });
+            recording.assert_direct(id);
+            assert_no_empty_rows(&recording, id);
+        }
+        for input in ["the line opens", "the line closes"] {
+            let recording = record(&mut window.cx, LONG_QUIET, |cx| click(cx, "thread-steps-1"));
+            recording.assert_direct(input);
+        }
+    });
+}
+
+#[test]
+fn the_strip_above_the_message_field_comes_in_one_step() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        stream(&window, "Editing.");
+        settle(&mut window);
+        let recording = record(&mut window.cx, LONG_QUIET, |_| {
+            window
+                .launcher
+                .agent()
+                .update("s", edit("edit", &lines(0..4), &lines(0..6)));
+        });
+        recording.assert_direct("the first changed file");
+        let last = recording.0.last().expect("a frame");
+        assert!(
+            last.text_in("thread-strip").contains("1file"),
+            "{}",
+            last.text_in("thread-strip")
+        );
     });
 }
 
@@ -1242,20 +1295,42 @@ fn the_sidebar_keeps_a_sessions_line_counts_while_it_loads() {
         let (mut window, id) = with_stored_session(&loads, cx).await;
         let row = row(id);
         assert!(
-            Frame::take(&mut window.cx).text_in(&row).contains("+2"),
+            tooltip_of(&mut window.cx, &row).contains("+2"),
             "the counts are stored"
         );
-        let opened = record(&mut window.cx, LONG_QUIET, |cx| click(cx, &row));
-        assert_stays(&opened, &row, "+2");
-        let loaded = record(&mut window.cx, LONG_QUIET, |_| finish_load(&loads));
-        assert_stays(&loaded, &row, "+2");
+        record(&mut window.cx, LONG_QUIET, |cx| click(cx, &row));
         assert!(
-            loaded
-                .0
-                .iter()
-                .all(|frame| frame.text_in(&row).contains("+2"))
+            tooltip_of(&mut window.cx, &row).contains("+2"),
+            "while the session loads"
+        );
+        record(&mut window.cx, LONG_QUIET, |_| finish_load(&loads));
+        assert!(
+            tooltip_of(&mut window.cx, &row).contains("+2"),
+            "once it is loaded"
         );
     });
+}
+
+/// What the tooltip of the element says, once the mouse has come to rest on it.
+fn tooltip_of(cx: &mut VisualTestContext, name: &str) -> String {
+    let bounds = cx
+        .debug_bounds_with_prefix(name)
+        .into_iter()
+        .find(|(painted, _)| painted == name)
+        .map(|(_, bounds)| bounds)
+        .unwrap_or_else(|| panic!("{name} is painted"));
+    let outside = gpui::point(bounds.right() + px(400.), bounds.center().y);
+    for position in [outside, bounds.center()] {
+        cx.simulate_mouse_move(position, None::<MouseButton>, Modifiers::none());
+        cx.run_until_parked();
+    }
+    cx.executor().advance_clock(TOOLTIP_QUIET);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let text = Frame::take(cx).text_in("thread-item-tooltip");
+    cx.simulate_mouse_move(outside, None::<MouseButton>, Modifiers::none());
+    cx.run_until_parked();
+    text
 }
 
 #[test]
@@ -1409,7 +1484,8 @@ fn an_opening_panel_leaves_no_hole_in_the_window() {
             sidebar.0.len() > 3,
             "the sidebar comes in over several frames"
         );
-        assert_has_an_island(&sidebar, "agents-window-sidebar");
+        // The sidebar has no island of its own: the window's frame shows behind it.
+        assert_has_an_island(&sidebar, "agents-window-frame");
     });
 }
 

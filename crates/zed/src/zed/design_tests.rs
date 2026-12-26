@@ -1663,7 +1663,7 @@ fn film_left_dock_toggle(
 mod design_pixels {
     use std::path::PathBuf;
 
-    use gpui::{Hsla, Rgba};
+    use gpui::{Hsla, Rgba, ScrollDelta, ScrollWheelEvent};
     use ui::ActiveTheme as _;
 
     use super::super::ui_script::{FilmVerdict, changed_pixels, color_distance, film_verdict};
@@ -2278,7 +2278,7 @@ mod design_pixels {
             (
                 "sidebar",
                 point(sidebar.center().x, sidebar.bottom() - px(80.)),
-                island,
+                frame,
             ),
             (
                 "conversation",
@@ -2302,12 +2302,12 @@ mod design_pixels {
         assert_eq!(
             title_row.bottom(),
             conversation.top(),
-            "the islands start right under the title row"
+            "the conversation starts right under the title row"
         );
     }
 
     #[test]
-    fn the_agents_window_shows_the_editors_picture_and_rounded_islands() {
+    fn the_agents_window_shows_the_editors_picture_in_its_frame_and_its_island() {
         run_pixel_test(async |cx| {
             let (mut project, fs) = open_design_project(cx).await;
             for density in DENSITIES {
@@ -2337,6 +2337,46 @@ mod design_pixels {
                 }
                 set_theme(&mut project, "Eva Dark");
             }
+        });
+    }
+
+    #[test]
+    #[ignore = "writes target/design-tests/agents-window-*.png for a person to look at"]
+    fn agents_window_sheet() {
+        run_pixel_test(async |cx| {
+            let (mut project, fs) = open_design_project(cx).await;
+            apply(&mut project, DEFAULT_CONFIGURATION);
+            set_picture(&mut project, &fs, Some(BLUE_PICTURE)).await;
+            let mut agents = open_agents_window(&mut project);
+            for (theme_name, theme_key) in [("Eva Dark", "dark"), ("One Light", "light")] {
+                set_theme(&mut project, theme_name);
+                settle_window(&mut agents);
+                save(
+                    &capture_window(&mut agents),
+                    &format!("agents-window-{theme_key}"),
+                );
+            }
+            set_theme(&mut project, "Eva Dark");
+
+            let conversation = agents_bounds(&mut agents, "thread-timeline");
+            agents.simulate_event(ScrollWheelEvent {
+                position: conversation.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), px(10_000.))),
+                ..ScrollWheelEvent::default()
+            });
+            settle_window(&mut agents);
+            let edit = agents_bounds(&mut agents, "thread-tool-header-3");
+            agents.simulate_click(
+                edit.origin + point(edit.size.width - px(40.), edit.size.height / 2.),
+                Modifiers::none(),
+            );
+            settle_window(&mut agents);
+            save(&capture_window(&mut agents), "agents-window-steps");
+
+            let new_session = agents_bounds(&mut agents, "new-agent-session");
+            agents.simulate_click(new_session.center(), Modifiers::none());
+            settle_window(&mut agents);
+            save(&capture_window(&mut agents), "agents-window-start-page");
         });
     }
 
