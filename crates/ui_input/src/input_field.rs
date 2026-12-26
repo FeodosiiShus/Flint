@@ -4,7 +4,7 @@ use gpui::{App, FocusHandle, Focusable, Hsla, Length};
 use std::sync::Arc;
 
 use ui::prelude::*;
-use ui::{Tooltip, component_corner_radii};
+use ui::{SurfaceMotion, Tooltip, component_corner_radii, field_focus_ring};
 
 use crate::ErasedEditor;
 
@@ -194,10 +194,7 @@ impl Render for InputField {
                     .bg(style.background_color)
                     .border_1()
                     .border_color(style.border_color)
-                    .when(
-                        editor.focus_handle(cx).contains_focused(window, cx),
-                        |this| this.border_color(theme_color.border_focused),
-                    )
+                    .relative()
                     .when(has_error, |this| this.border_color(error_border))
                     .when_some(self.start_icon, |this, icon| {
                         this.gap_1()
@@ -227,10 +224,26 @@ impl Render for InputField {
                                 },
                             )),
                         )
-                    }),
+                    })
+                    .when(
+                        !has_error && editor.focus_handle(cx).contains_focused(window, cx),
+                        |this| {
+                            this.border_color(gpui::transparent_black())
+                                .child(field_focus_ring(
+                                    ("input-focus", cx.entity_id()),
+                                    corner_radius,
+                                    style.border_color,
+                                    cx,
+                                ))
+                        },
+                    ),
             )
             .when_some(self.error.clone(), |this, error| {
-                this.child(Label::new(error).size(LabelSize::Small).color(Color::Error))
+                this.child(SurfaceMotion::ROW.present(
+                    ("input-error", cx.entity_id()),
+                    Label::new(error).size(LabelSize::Small).color(Color::Error),
+                    cx,
+                ))
             })
     }
 }

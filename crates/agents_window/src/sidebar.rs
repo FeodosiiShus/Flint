@@ -1668,7 +1668,12 @@ pub(crate) fn search_field(
         .mx_2()
         .mb_1()
         .when(is_focused, |this| {
-            this.border_color(cx.theme().colors().border_focused)
+            this.child(ui::field_focus_ring(
+                ("search-field-focus", editor.entity_id()),
+                ui::GLASS_RADIUS_MEDIUM,
+                gpui::transparent_black(),
+                cx,
+            ))
         })
         .child(
             Icon::new(IconName::MagnifyingGlass)
