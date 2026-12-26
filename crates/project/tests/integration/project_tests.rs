@@ -16,6 +16,7 @@ mod lsp_command;
 mod lsp_store;
 mod manifest_tree;
 mod project_search;
+mod remote_reset;
 mod search;
 mod search_history;
 mod signature_help;
@@ -24308,7 +24309,7 @@ async fn test_commit_reloads_the_repository_without_waiting_for_file_events(
 }
 
 #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-async fn open_real_git_project(
+pub(crate) async fn open_real_git_project(
     dir: &Path,
     cx: &mut gpui::TestAppContext,
 ) -> (Entity<Project>, Entity<Worktree>, Entity<Repository>) {
