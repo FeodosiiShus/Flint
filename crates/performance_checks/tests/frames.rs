@@ -69,14 +69,18 @@ fn main() {
             );
         }
     }
+    let is_window_expected = check_window(window_counts);
     assert!(
         is_expected,
         "the window redraws more or less often than before"
     );
-    check_window(window_counts);
+    assert!(
+        is_window_expected,
+        "the editor window redraws differently: more than one look for one action is a flicker"
+    );
 }
 
-fn check_window(scenarios: Vec<(&'static str, Shown, Shown)>) {
+fn check_window(scenarios: Vec<(&'static str, Shown, Shown)>) -> bool {
     let mut is_expected = true;
     for (name, expected, shown) in scenarios {
         println!(
@@ -91,10 +95,7 @@ fn check_window(scenarios: Vec<(&'static str, Shown, Shown)>) {
             );
         }
     }
-    assert!(
-        is_expected,
-        "the editor window redraws differently: more than one look for one action is a flicker"
-    );
+    is_expected
 }
 
 /// What the user does in the window of the editor, by the actions and keys they use, so that the

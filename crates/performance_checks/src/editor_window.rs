@@ -336,7 +336,7 @@ impl EditorWindow {
 
     /// The frames that are drawn while the user does nothing.
     pub fn stay_idle(&mut self) -> usize {
-        self.draw_until_nothing_changes();
+        self.wait_until_quiet(IDLE_QUIET_CHECKS);
         FRAMES.with_borrow_mut(Vec::clear);
         IS_RECORDING.set(true);
         for _ in 0..IDLE_CHECKS {
