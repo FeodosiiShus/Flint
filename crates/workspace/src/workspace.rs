@@ -15659,10 +15659,8 @@ mod tests {
         );
         assert!(shown(cx), "they show while the mouse is anywhere over the sidebar");
 
-        cx.simulate_click(
-            painted_bounds("tool_window_header_left", cx).center(),
-            gpui::Modifiers::none(),
-        );
+        let header = painted_bounds("tool_window_header_left", cx);
+        cx.simulate_click(header.center(), gpui::Modifiers::none());
         cx.simulate_mouse_move(center.center(), None, gpui::Modifiers::none());
         assert!(!shown(cx), "focus alone doesn't show them");
 
