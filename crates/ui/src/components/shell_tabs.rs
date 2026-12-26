@@ -1,9 +1,12 @@
-use gpui::{AnyElement, Hsla, Interactivity, MouseButton, Rgba, Role, Stateful};
+use gpui::{
+    AnyElement, Hsla, Interactivity, MouseButton, Rgba, Role, Stateful, linear_color_stop,
+    linear_gradient,
+};
 use smallvec::SmallVec;
 
 use crate::prelude::*;
 use crate::{
-    GLASS_RADIUS_XSMALL, PILL_TAB_HEIGHT, PILL_TAB_PADDING, PILL_TAB_RADIUS, window_fills,
+    IconButton, IconButtonShape, GLASS_RADIUS_XSMALL, PILL_TAB_HEIGHT, PILL_TAB_PADDING, PILL_TAB_RADIUS, window_fills,
 };
 
 const SIDE_TAB_HEIGHT: Pixels = px(24.);
@@ -14,6 +17,8 @@ const TAB_FOCUS_BORDER: Pixels = px(1.);
 const SIDE_TAB_OUTLINE_PADDING: Pixels = px(3.);
 const PILL_TAB_GROUP: &str = "pill-tab";
 const HOVER_SLOT_INSET: Pixels = px(3.);
+const HOVER_SLOT_FADE_WIDTH: Pixels = px(12.);
+const HOVER_SLOT_FADE_HEIGHT: Pixels = px(16.);
 
 /// A tool window of a side as a bare word: the open one in the strong text colour, the others in
 /// the placeholder colour, none with a fill. Place them [`crate::SIDE_TAB_GAP`] apart.
@@ -212,6 +217,7 @@ impl RenderOnce for PillTab {
         // The hover slot covers the end of the name, so it needs an opaque fill of its own.
         let hover_slot = self.hover_slot.map(|element| {
             let background = cx.theme().colors().editor_background.alpha(1.);
+            let fill = background.blend(window_fills(cx).hover);
             div()
                 .absolute()
                 .top_0()
@@ -220,10 +226,18 @@ impl RenderOnce for PillTab {
                 .flex()
                 .items_center()
                 .visible_on_hover(PILL_TAB_GROUP)
+                // The name fades out under the slot instead of being cut off.
+                .child(div().h(HOVER_SLOT_FADE_HEIGHT).w(HOVER_SLOT_FADE_WIDTH).bg(
+                    linear_gradient(
+                        90.,
+                        linear_color_stop(fill.alpha(0.), 0.),
+                        linear_color_stop(fill, 1.),
+                    ),
+                ))
                 .child(
                     div()
                         .rounded(GLASS_RADIUS_XSMALL)
-                        .bg(background.blend(window_fills(cx).hover))
+                        .bg(fill)
                         .child(element),
                 )
         });
@@ -263,6 +277,21 @@ impl RenderOnce for PillTab {
     }
 }
 
+/// A square button at the end of a row of file tabs: 28 px with a muted icon, the light fill
+/// while it is toggled on.
+pub fn tab_row_button(button: IconButton, cx: &App) -> IconButton {
+    let fills = window_fills(cx);
+    button
+        .shape(IconButtonShape::Square)
+        .size(ButtonSize::None)
+        .box_size(PILL_TAB_HEIGHT)
+        .corner_radius(PILL_TAB_RADIUS)
+        .icon_color(Color::Muted)
+        .selected_icon_color(Color::Default)
+        .hover_background(fills.hover)
+        .active_background(fills.open)
+}
+
 /// A tab the keyboard can reach. A click on it leaves the focus where it was.
 fn focusable_tab(id: ElementId) -> Stateful<Div> {
     div()
@@ -276,8 +305,8 @@ mod tests {
     use super::*;
     use crate::{PILL_TAB_GAP, SIDE_TAB_GAP};
     use gpui::{
-        AppContext as _, Context, FocusHandle, Modifiers, MouseDownEvent, MouseUpEvent, Render, TestAppContext,
-        VisualTestContext, point,
+        AppContext as _, Context, FocusHandle, Modifiers, MouseDownEvent, MouseUpEvent, Render,
+        TestAppContext, VisualTestContext, point,
     };
     use std::time::Duration;
 
@@ -285,9 +314,7 @@ mod tests {
 
     impl Render for TooltipProbe {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .debug_selector(|| "TAB_TOOLTIP".into())
-                .size(px(20.))
+            div().debug_selector(|| "TAB_TOOLTIP".into()).size(px(20.))
         }
     }
 

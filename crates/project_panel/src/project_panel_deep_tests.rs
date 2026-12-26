@@ -40,18 +40,16 @@ fn folded(ids: &[usize], depth: usize) -> FoldedAncestors {
 }
 
 #[test]
-fn compact_content_metrics_are_four_four_two() {
+fn compact_content_metrics_are_two_two() {
     let metrics = ProjectPanelContentMetrics::for_density(UiDensity::Compact);
-    assert_eq!(metrics.inset_x, px(4.));
-    assert_eq!(metrics.inset_top, px(4.));
+    assert_eq!(metrics.inset_top, px(2.));
     assert_eq!(metrics.inset_bottom, px(2.));
 }
 
 #[test]
-fn default_content_metrics_are_six_six_four() {
+fn default_content_metrics_are_two_four() {
     let metrics = ProjectPanelContentMetrics::for_density(UiDensity::Default);
-    assert_eq!(metrics.inset_x, px(6.));
-    assert_eq!(metrics.inset_top, px(6.));
+    assert_eq!(metrics.inset_top, px(2.));
     assert_eq!(metrics.inset_bottom, px(4.));
 }
 
@@ -60,41 +58,26 @@ fn comfortable_content_metrics_match_default() {
     let comfortable = ProjectPanelContentMetrics::for_density(UiDensity::Comfortable);
     let default = ProjectPanelContentMetrics::for_density(UiDensity::Default);
     assert_eq!(comfortable, default);
-    assert_eq!(comfortable.inset_x, px(6.));
-    assert_eq!(comfortable.inset_top, px(6.));
-    assert_eq!(comfortable.inset_bottom, px(4.));
 }
 
 #[test]
 fn compact_content_metrics_are_never_larger_than_default() {
     let compact = ProjectPanelContentMetrics::for_density(UiDensity::Compact);
     let default = ProjectPanelContentMetrics::for_density(UiDensity::Default);
-    assert!(compact.inset_x < default.inset_x);
-    assert!(compact.inset_top < default.inset_top);
+    assert!(compact.inset_top <= default.inset_top);
     assert!(compact.inset_bottom < default.inset_bottom);
 }
 
 #[test]
-fn compact_content_metrics_keep_bottom_inset_half_of_side() {
-    let metrics = ProjectPanelContentMetrics::for_density(UiDensity::Compact);
-    assert_eq!(metrics.inset_bottom * 2., metrics.inset_top);
-    assert_eq!(metrics.inset_top, metrics.inset_x);
-}
-
-#[test]
-fn compact_tree_rows_are_22_with_tight_insets() {
+fn compact_tree_rows_are_22() {
     let metrics = TreeRowMetrics::for_density(UiDensity::Compact);
     assert_eq!(metrics.row_height, px(22.));
-    assert_eq!(metrics.inset_left, px(8.));
-    assert_eq!(metrics.inset_vertical, px(2.));
 }
 
 #[test]
-fn default_tree_rows_are_24_with_standard_insets() {
+fn default_tree_rows_are_24() {
     let metrics = TreeRowMetrics::for_density(UiDensity::Default);
     assert_eq!(metrics.row_height, px(24.));
-    assert_eq!(metrics.inset_left, px(12.));
-    assert_eq!(metrics.inset_vertical, px(4.));
 }
 
 #[test]
@@ -315,231 +298,6 @@ fn control_left_advances_one_indent_per_depth() {
     }
 }
 
-macro_rules! to_renderer_case {
-    ($name:ident, $indent:expr, $expected:expr) => {
-        #[test]
-        fn $name() {
-            assert_eq!(
-                TreeRowMetrics::control_to_renderer(px($indent)),
-                px($expected)
-            );
-        }
-    };
-}
-
-to_renderer_case!(renderer_clamps_negative, -10., 18.);
-to_renderer_case!(renderer_clamps_zero, 0., 18.);
-to_renderer_case!(renderer_clamps_five, 5., 18.);
-to_renderer_case!(renderer_clamps_below, 17.999, 18.);
-to_renderer_case!(renderer_keeps_minimum, 18., 18.);
-to_renderer_case!(renderer_keeps_just_above, 18.001, 18.001);
-to_renderer_case!(renderer_keeps_19, 19., 19.);
-to_renderer_case!(renderer_keeps_20, 20., 20.);
-to_renderer_case!(renderer_keeps_32, 32., 32.);
-to_renderer_case!(renderer_keeps_fractional, 18.5, 18.5);
-to_renderer_case!(renderer_keeps_100, 100., 100.);
-
-macro_rules! gap_case {
-    ($name:ident, $indent:expr, $expected:expr) => {
-        #[test]
-        fn $name() {
-            assert_eq!(
-                TreeRowMetrics::control_to_content_gap(px($indent)),
-                px($expected)
-            );
-        }
-    };
-}
-
-gap_case!(gap_negative, -100., 5.);
-gap_case!(gap_zero, 0., 5.);
-gap_case!(gap_ten, 10., 5.);
-gap_case!(gap_just_below_minimum, 17.99, 5.);
-gap_case!(gap_minimum, 18., 5.);
-gap_case!(gap_18_5, 18.5, 5.5);
-gap_case!(gap_19, 19., 6.);
-gap_case!(gap_20, 20., 7.);
-gap_case!(gap_22, 22., 9.);
-gap_case!(gap_30, 30., 17.);
-gap_case!(gap_100, 100., 87.);
-
-macro_rules! selection_left_case {
-    ($name:ident, $density:expr, $indent:expr, $depth:expr, $chevron:expr, $expected:expr) => {
-        #[test]
-        fn $name() {
-            assert_eq!(
-                TreeRowMetrics::for_density($density).selection_left(px($indent), $depth, $chevron),
-                px($expected)
-            );
-        }
-    };
-}
-
-selection_left_case!(
-    selection_compact_root_plain,
-    UiDensity::Compact,
-    16.,
-    0,
-    false,
-    8.
-);
-selection_left_case!(
-    selection_compact_root_chevron,
-    UiDensity::Compact,
-    16.,
-    0,
-    true,
-    12.
-);
-selection_left_case!(
-    selection_compact_depth1_plain,
-    UiDensity::Compact,
-    16.,
-    1,
-    false,
-    12.
-);
-selection_left_case!(
-    selection_compact_depth1_chevron,
-    UiDensity::Compact,
-    16.,
-    1,
-    true,
-    12.
-);
-selection_left_case!(
-    selection_compact_depth2_plain,
-    UiDensity::Compact,
-    16.,
-    2,
-    false,
-    12.
-);
-selection_left_case!(
-    selection_compact_depth3_chevron,
-    UiDensity::Compact,
-    16.,
-    3,
-    true,
-    12.
-);
-selection_left_case!(
-    selection_compact_zero_indent_root_plain,
-    UiDensity::Compact,
-    0.,
-    0,
-    false,
-    8.
-);
-selection_left_case!(
-    selection_compact_zero_indent_root_chevron,
-    UiDensity::Compact,
-    0.,
-    0,
-    true,
-    12.
-);
-selection_left_case!(
-    selection_default_root_plain,
-    UiDensity::Default,
-    16.,
-    0,
-    false,
-    12.
-);
-selection_left_case!(
-    selection_default_root_chevron,
-    UiDensity::Default,
-    16.,
-    0,
-    true,
-    12.
-);
-selection_left_case!(
-    selection_default_depth1_plain,
-    UiDensity::Default,
-    16.,
-    1,
-    false,
-    12.
-);
-selection_left_case!(
-    selection_default_depth1_chevron,
-    UiDensity::Default,
-    16.,
-    1,
-    true,
-    12.
-);
-selection_left_case!(
-    selection_default_zero_indent,
-    UiDensity::Default,
-    0.,
-    0,
-    false,
-    12.
-);
-selection_left_case!(
-    selection_default_small_indent,
-    UiDensity::Default,
-    5.,
-    0,
-    false,
-    12.
-);
-selection_left_case!(
-    selection_comfortable_depth2_plain,
-    UiDensity::Comfortable,
-    16.,
-    2,
-    false,
-    12.
-);
-selection_left_case!(
-    selection_comfortable_depth2_chevron,
-    UiDensity::Comfortable,
-    16.,
-    2,
-    true,
-    12.
-);
-selection_left_case!(
-    selection_default_22px_depth2,
-    UiDensity::Default,
-    22.,
-    2,
-    false,
-    12.
-);
-selection_left_case!(
-    selection_compact_10px_depth1,
-    UiDensity::Compact,
-    10.,
-    1,
-    false,
-    12.
-);
-
-#[test]
-fn selection_left_never_exceeds_twelve_pixels_for_positive_indents() {
-    for density in [
-        UiDensity::Compact,
-        UiDensity::Default,
-        UiDensity::Comfortable,
-    ] {
-        let metrics = TreeRowMetrics::for_density(density);
-        for indent in [0., 4., 8., 12., 16., 24., 40.] {
-            for depth in 0..6 {
-                for chevron in [false, true] {
-                    let left = metrics.selection_left(px(indent), depth, chevron);
-                    assert!(left <= px(12.));
-                    assert!(left >= px(0.));
-                }
-            }
-        }
-    }
-}
-
 macro_rules! guide_case {
     ($name:ident, $density:expr, $expected:expr) => {
         #[test]
@@ -564,10 +322,7 @@ fn guide_is_centered_on_the_icon_after_the_row_inset() {
         UiDensity::Comfortable,
     ] {
         let metrics = TreeRowMetrics::for_density(density);
-        assert_eq!(
-            metrics.guide_left(),
-            metrics.inset_left + TREE_ICON_SIZE / 2.
-        );
+        assert_eq!(metrics.guide_left(), TREE_INSET_LEFT + TREE_ICON_SIZE / 2.);
     }
 }
 
@@ -598,7 +353,7 @@ fn end_slot_padding_is_never_less_than_four() {
         assert!(metrics.end_slot_padding() >= TREE_END_SLOT_PADDING);
         assert_eq!(
             metrics.end_slot_padding(),
-            (TREE_SELECTION_INSET - metrics.inset_left).max(Pixels::ZERO) + TREE_END_SLOT_PADDING
+            ui::SIDEBAR_INSET + TREE_END_SLOT_PADDING
         );
     }
 }
@@ -804,7 +559,6 @@ fn item_colors() -> ItemColors {
         hover: hsla(0.2, 0.3, 0.4, 1.),
         drag_over: hsla(0.3, 0.4, 0.5, 1.),
         marked: hsla(0.4, 0.5, 0.6, 1.),
-        marked_inactive: hsla(0.5, 0.6, 0.7, 1.),
         focused: hsla(0.6, 0.7, 0.8, 1.),
     }
 }
@@ -812,7 +566,7 @@ fn item_colors() -> ItemColors {
 #[test]
 fn selection_pill_drag_target_uses_drag_over_fill() {
     let items = item_colors();
-    let pill = selection_pill_colors(&items, false, true, false, None);
+    let pill = selection_pill_colors(&items, false, true, None);
     assert_eq!(pill.background, items.drag_over);
     assert_eq!(pill.hover_background, items.drag_over);
     assert_eq!(pill.border, gpui::transparent_black());
@@ -821,7 +575,7 @@ fn selection_pill_drag_target_uses_drag_over_fill() {
 #[test]
 fn selection_pill_drag_target_ignores_marked_and_focus() {
     let items = item_colors();
-    let pill = selection_pill_colors(&items, true, true, true, Some(items.focused));
+    let pill = selection_pill_colors(&items, true, true, Some(items.focused));
     assert_eq!(pill.background, items.drag_over);
     assert_eq!(pill.hover_background, items.drag_over);
     assert_eq!(pill.border, gpui::transparent_black());
@@ -830,7 +584,7 @@ fn selection_pill_drag_target_ignores_marked_and_focus() {
 #[test]
 fn selection_pill_unmarked_has_no_background() {
     let items = item_colors();
-    let pill = selection_pill_colors(&items, false, false, false, None);
+    let pill = selection_pill_colors(&items, false, false, None);
     assert_eq!(pill.background, gpui::transparent_black());
     assert_eq!(pill.hover_background, items.hover);
     assert_eq!(pill.border, gpui::transparent_black());
@@ -839,7 +593,7 @@ fn selection_pill_unmarked_has_no_background() {
 #[test]
 fn selection_pill_unmarked_keeps_focused_border() {
     let items = item_colors();
-    let pill = selection_pill_colors(&items, false, false, false, Some(items.focused));
+    let pill = selection_pill_colors(&items, false, false, Some(items.focused));
     assert_eq!(pill.background, gpui::transparent_black());
     assert_eq!(pill.hover_background, items.hover);
     assert_eq!(pill.border, items.focused);
@@ -848,74 +602,10 @@ fn selection_pill_unmarked_keeps_focused_border() {
 #[test]
 fn selection_pill_marked_focused_uses_marked_fill() {
     let items = item_colors();
-    let pill = selection_pill_colors(&items, true, false, true, Some(items.focused));
+    let pill = selection_pill_colors(&items, true, false, Some(items.focused));
     assert_eq!(pill.background, items.marked);
     assert_eq!(pill.hover_background, items.marked);
     assert_eq!(pill.border, items.focused);
-}
-
-#[test]
-fn selection_pill_marked_unfocused_uses_marked_inactive_fill() {
-    let items = item_colors();
-    let pill = selection_pill_colors(&items, true, false, false, None);
-    assert_eq!(pill.background, items.marked_inactive);
-    assert_eq!(pill.hover_background, items.marked_inactive);
-    assert_eq!(pill.border, gpui::transparent_black());
-}
-
-#[test]
-fn inactive_selection_keeps_distinct_element_background() {
-    let element = hsla(0.2, 0.4, 0.6, 1.);
-    let panel = hsla(0.3, 0.5, 0.7, 1.);
-    let selection = hsla(0.4, 0.6, 0.8, 1.);
-    assert_eq!(inactive_selection_color(element, panel, selection), element);
-}
-
-#[test]
-fn inactive_selection_falls_back_for_transparent_element_background() {
-    let panel = hsla(0.3, 0.5, 0.7, 1.);
-    let selection = hsla(0.4, 0.6, 0.8, 1.);
-    let result = inactive_selection_color(gpui::transparent_black(), panel, selection);
-    assert_eq!(result.s, 0.);
-    assert!((result.a - INACTIVE_SELECTION_FALLBACK_OPACITY).abs() < 1e-6);
-}
-
-#[test]
-fn inactive_selection_falls_back_when_element_matches_panel() {
-    let panel = hsla(0.3, 0.5, 0.7, 1.);
-    let selection = hsla(0.4, 0.6, 0.8, 1.);
-    let result = inactive_selection_color(panel, panel, selection);
-    assert_eq!(
-        result,
-        selection
-            .grayscale()
-            .opacity(INACTIVE_SELECTION_FALLBACK_OPACITY)
-    );
-}
-
-#[test]
-fn inactive_selection_fallback_preserves_lightness() {
-    let panel = hsla(0.3, 0.5, 0.7, 1.);
-    let selection = hsla(0.4, 0.6, 0.8, 1.);
-    let result = inactive_selection_color(gpui::transparent_black(), panel, selection);
-    assert!((result.l - selection.l).abs() < 1e-6);
-    assert!((result.h - selection.h).abs() < 1e-6);
-}
-
-#[test]
-fn inactive_selection_fallback_uses_half_opacity_constant() {
-    assert_eq!(INACTIVE_SELECTION_FALLBACK_OPACITY, 0.5);
-}
-
-#[test]
-fn inactive_selection_equal_panel_comparison_uses_full_hsla() {
-    let panel = hsla(0.3, 0.5, 0.7, 1.);
-    let selection = hsla(0.4, 0.6, 0.8, 1.);
-    let same_rgb_different_alpha = hsla(0.3, 0.5, 0.7, 0.5);
-    assert_eq!(
-        inactive_selection_color(same_rgb_different_alpha, panel, selection),
-        same_rgb_different_alpha
-    );
 }
 
 #[test]

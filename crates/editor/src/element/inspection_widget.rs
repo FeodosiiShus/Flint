@@ -19,12 +19,16 @@ use crate::{
 
 const STATUS_ICON_CELL_SIZE: Pixels = px(18.);
 const TOOLBAR_BORDER: Pixels = px(2.);
+/// Where the widget stands from the top right corner of the text.
+const WIDGET_TOP_MARGIN: Pixels = px(4.);
+const WIDGET_RIGHT_MARGIN: Pixels = px(9.);
+const WIDGET_GROUP: &str = "inspection-widget";
 const CORNER_RADIUS: Pixels = px(4.);
 const BUTTON_INSET: Pixels = px(2.);
 const NAVIGATION_BUTTON_SIDE_INSET: Pixels = px(1.);
 const STATUS_EDGE_PADDING: Pixels = px(5.);
 const SEVERITY_GROUP_GAP: Pixels = px(6.);
-const ICON_COUNT_GAP: Pixels = px(1.);
+const ICON_COUNT_GAP: Pixels = px(3.);
 const COUNT_FONT_SIZE_REDUCTION: Pixels = px(2.);
 const POPUP_MIN_WIDTH: Pixels = px(296.);
 const POPUP_INSET: Pixels = px(10.);
@@ -414,7 +418,7 @@ fn render_status_content(
                     .child(
                         div()
                             .text_size(count_font_size)
-                            .text_color(count_color)
+                            .text_color(severity.color.color(cx))
                             .child(severity.count.to_string()),
                     )
             }))
@@ -466,19 +470,13 @@ fn render_inspection_widget(
         }
     });
 
-    h_flex()
-        .id("inspection-widget")
-        .p(TOOLBAR_BORDER)
-        .font_ui(cx)
-        .block_mouse_except_scroll()
-        .child(
-            h_flex()
-                .items_stretch()
-                .rounded(CORNER_RADIUS)
-                .bg(cx.theme().colors().editor_background)
-                .child(status_button)
-                .when(model.shows_navigation, |this| {
-                    this.child(
+    // The arrows show under the mouse. Their room stands before the status from the start, so
+    // that the counts stay at the right edge and nothing moves.
+    let navigation = model.shows_navigation.then(|| {
+        h_flex()
+            .invisible()
+            .group_hover(WIDGET_GROUP, |style| style.visible())
+            .child(
                         toolbar_button(
                             "inspection-widget-previous-error",
                             Edges {
@@ -514,8 +512,8 @@ fn render_inspection_widget(
                                 });
                             }
                         }),
-                    )
-                    .child(
+            )
+            .child(
                         toolbar_button(
                             "inspection-widget-next-error",
                             Edges {
@@ -551,8 +549,24 @@ fn render_inspection_widget(
                                 });
                             }
                         }),
-                    )
-                }),
+            )
+    });
+
+    h_flex()
+        .id("inspection-widget")
+        .group(WIDGET_GROUP)
+        .p(TOOLBAR_BORDER)
+        .pt(WIDGET_TOP_MARGIN)
+        .pr(WIDGET_RIGHT_MARGIN)
+        .font_ui(cx)
+        .block_mouse_except_scroll()
+        .child(
+            h_flex()
+                .items_stretch()
+                .rounded(CORNER_RADIUS)
+                .bg(cx.theme().colors().editor_background)
+                .children(navigation)
+                .child(status_button),
         )
         .into_any_element()
 }

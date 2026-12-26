@@ -4,11 +4,8 @@ use gpui::{AnyElement, Bounds, Hsla, ScrollHandle, canvas, point, size};
 use smallvec::SmallVec;
 
 use crate::prelude::*;
-use crate::{Tab, island_tab_metrics};
+use crate::{PILL_TAB_GAP, SIDEBAR_INSET, TAB_ROW_HEIGHT, Tab, island_tab_metrics};
 
-const ISLAND_END_CHILDREN_GAP: Pixels = px(4.);
-const ISLAND_END_CHILDREN_LEADING_PADDING: Pixels = px(8.);
-const ISLAND_END_CHILDREN_TRAILING_PADDING: Pixels = px(9.);
 const CUT_TAB_FADE_WIDTH: Pixels = px(24.);
 const CUT_TAB_FADE_STEP: Pixels = px(1.);
 
@@ -74,11 +71,15 @@ impl TabBar {
         self
     }
 
+    /// The height of the strip. `islands` is the row of file tabs in the editor's island.
     pub fn strip_height(islands: bool, cx: &App) -> Pixels {
-        if islands {
-            Tab::island_strip_height(cx)
-        } else {
-            Tab::container_height(cx)
+        if !islands {
+            return Tab::container_height(cx);
+        }
+        let region = crate::ChromeRegion::TabBar;
+        match crate::chrome_height(region, cx) {
+            Some(height) => height.max(crate::chrome_fit_height(region, ButtonSize::Default, cx)),
+            None => TAB_ROW_HEIGHT,
         }
     }
 
@@ -246,7 +247,7 @@ fn cut_tab_fade_layer(
 }
 
 impl RenderOnce for TabBar {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let islands = self.islands;
         let in_header = self.in_header;
         let classic_borders = !islands && !in_header;
@@ -257,7 +258,12 @@ impl RenderOnce for TabBar {
         } else {
             cx.theme().colors().tab_bar_background
         };
-        let bottom_border_width = island_tab_metrics(cx).bottom_border_width;
+        let bottom_border_width = if islands {
+            Pixels::ZERO
+        } else {
+            island_tab_metrics(cx).bottom_border_width
+        };
+        let inset_row = islands && !in_header;
         div()
             .id(self.id)
             .group("tab_bar")
@@ -299,6 +305,7 @@ impl RenderOnce for TabBar {
                     .flex_1()
                     .h_full()
                     .overflow_x_hidden()
+                    .when(inset_row, |this| this.px(SIDEBAR_INSET))
                     // Tabs keep the height of a tab strip, which a header may not have.
                     .when(in_header, |this| this.flex().items_center())
                     .when(classic_borders, |this| {
@@ -317,6 +324,8 @@ impl RenderOnce for TabBar {
                             .id("tabs")
                             .flex_grow_1()
                             .overflow_x_scroll()
+                            .when(inset_row, |this| this.h_full())
+                            .when(islands, |this| this.gap(PILL_TAB_GAP))
                             .when_some(self.scroll_handle, |cx, scroll_handle| {
                                 cx.track_scroll(&scroll_handle)
                             })
@@ -331,9 +340,9 @@ impl RenderOnce for TabBar {
                     h_flex()
                         .flex_none()
                         .when(islands, |this| {
-                            this.gap(ISLAND_END_CHILDREN_GAP)
-                                .pl(ISLAND_END_CHILDREN_LEADING_PADDING)
-                                .pr(ISLAND_END_CHILDREN_TRAILING_PADDING)
+                            this.items_center()
+                                .gap(PILL_TAB_GAP)
+                                .pr(SIDEBAR_INSET)
                         })
                         .when(classic_borders, |this| {
                             this.gap(DynamicSpacing::Base04.rems(cx))
@@ -343,25 +352,6 @@ impl RenderOnce for TabBar {
                                 .border_l_1()
                         })
                         .children(self.end_children),
-                )
-            })
-            .when(islands && !in_header, |this| {
-                // The line under the strip masks the content that scrolls beneath it. On a glass
-                // surface an opaque line would read as a bar across the material, so the tabs and
-                // the glass edge separate the strip instead.
-                this.when_some(
-                    (!window.on_glass_surface()).then_some(cx.theme().colors().background),
-                    |this, line_color| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left_0()
-                                .w_full()
-                                .h(bottom_border_width)
-                                .bg(line_color),
-                        )
-                    },
                 )
             })
     }
