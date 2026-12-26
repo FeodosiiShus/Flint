@@ -1,12 +1,36 @@
 use gpui::{
     AnyElement, AnyView, ClickEvent, ElementId, Hsla, IntoElement, KeybindingKeystroke, Keystroke,
-    Role, Styled, Toggled, Window, black, div, hsla, prelude::*, transparent_black, white,
+    Rgba, Role, Styled, Toggled, Window, black, div, hsla, prelude::*, transparent_black, white,
 };
 use std::{rc::Rc, sync::Arc};
 
 use crate::utils::is_light;
 use crate::{COMPONENT_CORNER_RADII, Color, Icon, IconName, ToggleState, Tooltip};
-use crate::{ElevationIndex, KeyBinding, prelude::*};
+use crate::{ElevationIndex, KeyBinding, prelude::*, toggle_motion};
+
+/// The color `position` of the way from `off` to `on`.
+fn mix(off: Hsla, on: Hsla, position: f32) -> Hsla {
+    if position <= 0. {
+        return off;
+    }
+    if position >= 1. {
+        return on;
+    }
+    let (from, to) = (Rgba::from(off), Rgba::from(on));
+    let alpha = from.a + (to.a - from.a) * position;
+    let channel = |from_channel: f32, to_channel: f32| {
+        if alpha <= 0. {
+            return to_channel;
+        }
+        (from_channel * from.a * (1. - position) + to_channel * to.a * position) / alpha
+    };
+    Hsla::from(Rgba {
+        r: channel(from.r, to.r),
+        g: channel(from.g, to.g),
+        b: channel(from.b, to.b),
+        a: alpha,
+    })
+}
 
 const CHECKBOX_BOX_SIZE: Pixels = px(16.);
 const CHECKBOX_FOCUS_RING_WIDTH: Pixels = px(2.);
@@ -214,6 +238,10 @@ impl Checkbox {
     }
 
     fn colors(&self, cx: &App) -> CheckboxColors {
+        self.colors_when(self.is_checked(), cx)
+    }
+
+    fn colors_when(&self, checked: bool, cx: &App) -> CheckboxColors {
         let theme_colors = cx.theme().colors();
         if self.disabled {
             CheckboxColors {
@@ -221,7 +249,7 @@ impl Checkbox {
                 border: theme_colors.border_disabled,
                 mark: Color::Disabled,
             }
-        } else if self.is_checked() {
+        } else if checked {
             let accent = self.accent_color(cx);
             CheckboxColors {
                 background: accent,
@@ -245,6 +273,8 @@ impl Checkbox {
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = self.colors(cx);
+        let unchecked = self.colors_when(false, cx);
+        let checked_colors = self.colors_when(true, cx);
         let is_interactive = !self.disabled && !self.visualization;
         let next_state = self.toggle_state.inverse();
         let placeholder_color = if self.disabled {
@@ -267,6 +297,8 @@ impl RenderOnce for Checkbox {
         let on_click: Option<Rc<dyn Fn(&ToggleState, &ClickEvent, &mut Window, &mut App)>> =
             self.on_click.filter(|_| !self.disabled).map(Rc::from);
 
+        let checked = self.toggle_state != ToggleState::Unselected;
+        let placeholder = self.placeholder;
         let checkbox = h_flex()
             .id(self.id.clone())
             .flex_none()
@@ -292,7 +324,9 @@ impl RenderOnce for Checkbox {
                         })
                 },
             )
-            .child(
+            .child(toggle_motion(
+                (self.id.clone(), "check-motion"),
+                self.toggle_state != ToggleState::Unselected,
                 div()
                     .flex()
                     .flex_none()
@@ -300,20 +334,34 @@ impl RenderOnce for Checkbox {
                     .items_center()
                     .size(CHECKBOX_BOX_SIZE)
                     .rounded(COMPONENT_CORNER_RADII.checkbox)
-                    .bg(colors.background)
-                    .border_1()
-                    .border_color(colors.border)
-                    .when(self.placeholder, |this| {
-                        this.child(
-                            div()
-                                .flex_none()
-                                .rounded_full()
-                                .bg(placeholder_color)
-                                .size(CHECKBOX_PLACEHOLDER_DOT_SIZE),
+                    .border_1(),
+                move |this, position| {
+                    let (background, border) = if checked {
+                        (
+                            mix(unchecked.background, colors.background, position),
+                            mix(unchecked.border, colors.border, position),
                         )
-                    })
-                    .children(mark),
-            );
+                    } else {
+                        (
+                            mix(colors.background, checked_colors.background, position),
+                            mix(colors.border, checked_colors.border, position),
+                        )
+                    };
+                    this.bg(background)
+                        .border_color(border)
+                        .when(placeholder, |this| {
+                            this.child(
+                                div()
+                                    .flex_none()
+                                    .rounded_full()
+                                    .bg(placeholder_color)
+                                    .size(CHECKBOX_PLACEHOLDER_DOT_SIZE),
+                            )
+                        })
+                        .children(mark.map(|mark| div().flex_none().opacity(position).child(mark)))
+                },
+                cx,
+            ));
 
         h_flex()
             .id(self.id)
@@ -534,35 +582,78 @@ impl RenderOnce for Switch {
             .as_ref()
             .and_then(|key_binding| key_binding.keyboard_shortcut_text(window, cx));
 
-        let track = div()
-            .absolute()
-            .left(SWITCH_TRACK_INSET - SWITCH_FOCUS_RING_WIDTH)
-            .top(SWITCH_TRACK_INSET - SWITCH_FOCUS_RING_WIDTH)
-            .w(SWITCH_TRACK_WIDTH)
-            .h(SWITCH_TRACK_HEIGHT)
-            .rounded_full()
-            .bg(track_background)
-            .border_1()
-            .border_color(track_border);
-
-        let notch = if is_on {
-            div()
-                .absolute()
-                .left(SWITCH_ON_NOTCH_LEFT - SWITCH_FOCUS_RING_WIDTH)
-                .top(SWITCH_ON_NOTCH_TOP - SWITCH_FOCUS_RING_WIDTH)
-                .size(SWITCH_ON_NOTCH_DIAMETER)
-                .rounded_full()
-                .bg(notch_color)
+        let (off_background, off_border, off_notch) = if is_light_theme {
+            (
+                black().opacity(SWITCH_OFF_TRACK_ALPHA_LIGHT),
+                transparent_black(),
+                white(),
+            )
         } else {
-            div()
-                .absolute()
-                .left(SWITCH_OFF_NOTCH_LEFT - SWITCH_FOCUS_RING_WIDTH)
-                .top(SWITCH_OFF_NOTCH_TOP - SWITCH_FOCUS_RING_WIDTH)
-                .size(SWITCH_OFF_NOTCH_DIAMETER)
-                .rounded_full()
-                .border_2()
-                .border_color(notch_color)
+            (
+                white().opacity(SWITCH_OFF_TRACK_ALPHA_DARK),
+                transparent_black(),
+                theme_colors.text,
+            )
         };
+        let on_color = self.color.track_color(cx);
+        let disabled = self.disabled;
+        let parts = move |container: Div, position: f32| {
+            let between = |off: Hsla, on: Hsla| {
+                if disabled {
+                    track_background
+                } else {
+                    mix(off, on, position)
+                }
+            };
+            let track = div()
+                .absolute()
+                .left(SWITCH_TRACK_INSET - SWITCH_FOCUS_RING_WIDTH)
+                .top(SWITCH_TRACK_INSET - SWITCH_FOCUS_RING_WIDTH)
+                .w(SWITCH_TRACK_WIDTH)
+                .h(SWITCH_TRACK_HEIGHT)
+                .rounded_full()
+                .bg(between(off_background, on_color))
+                .border_1()
+                .border_color(if disabled {
+                    track_border
+                } else {
+                    between(off_border, on_color)
+                });
+            // How far the notch of one state still is from its place.
+            let travel = SWITCH_ON_NOTCH_LEFT - SWITCH_OFF_NOTCH_LEFT;
+            let on_notch = (position > 0.).then(|| {
+                div()
+                    .absolute()
+                    .left(SWITCH_ON_NOTCH_LEFT - SWITCH_FOCUS_RING_WIDTH - travel * (1. - position))
+                    .top(SWITCH_ON_NOTCH_TOP - SWITCH_FOCUS_RING_WIDTH)
+                    .size(SWITCH_ON_NOTCH_DIAMETER)
+                    .rounded_full()
+                    .bg(if disabled { notch_color } else { white() })
+                    .opacity(position)
+            });
+            let off_notch = (position < 1.).then(|| {
+                div()
+                    .absolute()
+                    .left(SWITCH_OFF_NOTCH_LEFT - SWITCH_FOCUS_RING_WIDTH + travel * position)
+                    .top(SWITCH_OFF_NOTCH_TOP - SWITCH_FOCUS_RING_WIDTH)
+                    .size(SWITCH_OFF_NOTCH_DIAMETER)
+                    .rounded_full()
+                    .border_2()
+                    .border_color(if disabled { notch_color } else { off_notch })
+                    .opacity(1. - position)
+            });
+            container
+                .child(track)
+                .children(on_notch)
+                .children(off_notch)
+        };
+        let parts = toggle_motion(
+            (self.id.clone(), "switch-motion"),
+            is_on,
+            div().relative().size_full(),
+            parts,
+            cx,
+        );
 
         let switch = div()
             .id((self.id.clone(), "switch"))
@@ -600,7 +691,7 @@ impl RenderOnce for Switch {
                         })
                 },
             )
-            .child(div().relative().size_full().child(track).child(notch));
+            .child(parts);
 
         h_flex()
             .id(self.id)
@@ -1222,5 +1313,66 @@ mod tests {
              CheckBox.textIconGap 4",
             label_start - visible_box_end
         );
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+    use crate::enable_surface_motion;
+    use gpui::{Context, Modifiers, TestAppContext, VisualTestContext};
+    use std::time::Duration;
+
+    struct Toggles(bool);
+
+    impl Render for Toggles {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(Switch::new("switch", self.0.into()).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.0 = !this.0;
+                        cx.notify();
+                    },
+                )))
+        }
+    }
+
+    fn painted(cx: &mut VisualTestContext) -> String {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            format!("{:?}", window.painted_quads())
+        })
+    }
+
+    fn next_frame(cx: &mut VisualTestContext) -> usize {
+        let requested = cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        requested
+    }
+
+    #[gpui::test]
+    fn a_switch_acts_at_once_moves_over_and_stands_still(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            enable_surface_motion(true, cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, _| Toggles(false));
+        cx.run_until_parked();
+        assert_eq!(next_frame(cx), 0, "a switch that appears does not move");
+
+        cx.simulate_click(gpui::point(px(10.), px(10.)), Modifiers::none());
+        assert!(view.read_with(cx, |view, _| view.0));
+        cx.executor().advance_clock(Duration::from_millis(30));
+        next_frame(cx);
+        let entering = painted(cx);
+        cx.executor().advance_clock(Duration::from_millis(400));
+        next_frame(cx);
+        let settled = painted(cx);
+        assert_ne!(entering, settled, "it moves over");
+        next_frame(cx);
+        assert_eq!(next_frame(cx), 0, "it stands still");
     }
 }
