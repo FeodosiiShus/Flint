@@ -198,6 +198,7 @@ pub(crate) mod window {
                     directory: PathBuf::from("/code/app"),
                     model: None,
                     effort: None,
+                    mode: None,
                     client_version: "0.0.0".to_string(),
                 },
                 Some(prompt.to_string()),
@@ -543,7 +544,7 @@ pub(crate) mod window {
         });
     }
 
-    fn attaching_agent() -> Arc<FakeLauncher> {
+    pub(crate) fn attaching_agent() -> Arc<FakeLauncher> {
         Arc::new(FakeLauncher::new(
             |message: &Value, agent: &FakeAgentHandle| {
                 let id = &message["id"];
@@ -561,7 +562,7 @@ pub(crate) mod window {
         ))
     }
 
-    fn sent_prompts(launcher: &Arc<FakeLauncher>) -> Vec<Value> {
+    pub(crate) fn sent_prompts(launcher: &Arc<FakeLauncher>) -> Vec<Value> {
         launcher
             .agent()
             .received
@@ -581,7 +582,11 @@ pub(crate) mod window {
             .collect()
     }
 
-    fn choose_harness(view: &Entity<AgentsWindow>, harness: Harness, cx: &mut VisualTestContext) {
+    pub(crate) fn choose_harness(
+        view: &Entity<AgentsWindow>,
+        harness: Harness,
+        cx: &mut VisualTestContext,
+    ) {
         view.update(cx, |this, cx| {
             this.installed = Harness::ALL
                 .iter()
@@ -593,11 +598,11 @@ pub(crate) mod window {
         cx.run_until_parked();
     }
 
-    fn prompt_text(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) -> String {
+    pub(crate) fn prompt_text(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) -> String {
         view.read_with(cx, |this, cx| this.prompt_editor.read(cx).text(cx))
     }
 
-    fn draw(cx: &mut VisualTestContext) {
+    pub(crate) fn draw(cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
@@ -605,7 +610,7 @@ pub(crate) mod window {
         cx.run_until_parked();
     }
 
-    fn painted(cx: &mut VisualTestContext, selector: &str) -> bool {
+    pub(crate) fn painted(cx: &mut VisualTestContext, selector: &str) -> bool {
         draw(cx);
         cx.debug_bounds_with_prefix(selector)
             .into_iter()
@@ -739,6 +744,7 @@ pub(crate) mod window {
         );
 
         click_painted("attach-files", &mut cx);
+        draw(&mut cx);
         cx.simulate_path_prompt_response(|options| {
             assert!(options.files && options.multiple && !options.directories);
             Some(vec!["/outside/report.txt".into()])
@@ -798,6 +804,7 @@ pub(crate) mod window {
     async fn send_path_accepts_open_command_suggestion_instead_of_sending_partial_text(
         cx: &mut TestAppContext,
     ) {
+        use crate::thread_view::Completes as _;
         let app_state = init(cx);
         app_state
             .fs
@@ -904,6 +911,7 @@ pub(crate) mod window {
                     directory: PathBuf::from("/code/app"),
                     model: None,
                     effort: None,
+                    mode: None,
                     client_version: "0.0.0".to_string(),
                 },
                 None,
@@ -1169,6 +1177,9 @@ pub(crate) mod window {
             )
             .await;
         fake_fs.set_head_and_index_for_repo(dot_git, &[("a.rs", "one\n".to_string())]);
+        fake_fs
+            .insert_tree("/elsewhere", json!({"c.rs": "c\n"}))
+            .await;
         let launcher = crate::sidebar::tests::silent_agent();
         let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
         let id = add_session(&view, Harness::ClaudeCode, "edit", &mut cx);
@@ -1240,6 +1251,404 @@ pub(crate) mod window {
         shown.sort();
         left.sort();
         assert_eq!(shown, left);
+    }
+
+    #[gpui::test]
+    async fn files_that_are_uncommitted_again_come_back(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.clone();
+        let fake_fs = fs.as_fake();
+        let dot_git = Path::new("/code/app/.git");
+        fake_fs
+            .insert_tree(
+                "/code/app",
+                json!({".git": {}, "a.rs": "one\ntwo\n", "new.rs": "new\n"}),
+            )
+            .await;
+        let set_head = |files: &[(&str, &str)]| {
+            let files = files
+                .iter()
+                .map(|(path, text)| (*path, text.to_string()))
+                .collect::<Vec<_>>();
+            fake_fs.set_head_and_index_for_repo(dot_git, &files);
+        };
+        set_head(&[("a.rs", "one\n")]);
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
+        let id = add_session(&view, Harness::ClaudeCode, "edit", &mut cx);
+        let agent = launcher.agent();
+        for (path, old_text, new_text) in [
+            ("/code/app/a.rs", "one\n", "one\ntwo\n"),
+            ("/code/app/new.rs", "", "new\n"),
+        ] {
+            agent.update(
+                "s",
+                json!({"sessionUpdate": "tool_call", "toolCallId": path, "title": "Edit",
+                    "kind": "edit", "status": "completed", "content": [{"type": "diff",
+                        "path": path, "oldText": old_text, "newText": new_text}]}),
+            );
+        }
+        crate::sidebar::tests::end_turn(&agent);
+        let mut calls = 0;
+        // As when the window notices what was done in a terminal.
+        let mut changed = |cx: &mut VisualTestContext| {
+            calls += 1;
+            let call = format!("command-{calls}");
+            cx.run_until_parked();
+            agent.update(
+                "s",
+                json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "git",
+                    "kind": "execute", "status": "in_progress"}),
+            );
+            agent.update(
+                "s",
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": call,
+                    "status": "completed"}),
+            );
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_secs(4));
+            cx.run_until_parked();
+            view.read_with(cx, |this, cx| {
+                let session = this.session(id).expect("the session is there");
+                let mut files = session
+                    .thread
+                    .read(cx)
+                    .changed_files()
+                    .into_iter()
+                    .map(|file| (file.path.display().to_string(), file.old_text))
+                    .collect::<Vec<_>>();
+                files.sort();
+                files
+            })
+        };
+        let file = |path: &str, old_text: &str| (path.to_string(), Some(old_text.to_string()));
+        let both = [
+            file("/code/app/a.rs", "one\n"),
+            file("/code/app/new.rs", ""),
+        ];
+        assert_eq!(changed(&mut cx), both);
+
+        // `git stash -u`
+        fake_fs
+            .insert_file("/code/app/a.rs", b"one\n".to_vec())
+            .await;
+        fs.remove_file(Path::new("/code/app/new.rs"), Default::default())
+            .await
+            .expect("the file is there");
+        assert_eq!(changed(&mut cx), []);
+
+        // The user's own change of a stashed file is not the agent's.
+        fake_fs
+            .insert_file("/code/app/a.rs", b"mine\n".to_vec())
+            .await;
+        assert_eq!(changed(&mut cx), []);
+
+        // `git stash pop`
+        fake_fs
+            .insert_file("/code/app/a.rs", b"one\ntwo\n".to_vec())
+            .await;
+        fake_fs
+            .insert_file("/code/app/new.rs", b"new\n".to_vec())
+            .await;
+        assert_eq!(changed(&mut cx), both);
+
+        // A commit stays a commit, whatever the user changes afterwards.
+        set_head(&[("a.rs", "one\ntwo\n"), ("new.rs", "new\n")]);
+        assert_eq!(changed(&mut cx), []);
+        fake_fs
+            .insert_file("/code/app/a.rs", b"one\ntwo\nmine\n".to_vec())
+            .await;
+        assert_eq!(changed(&mut cx), []);
+
+        // `git reset --soft HEAD~1`
+        set_head(&[("a.rs", "one\n")]);
+        assert_eq!(changed(&mut cx), both);
+    }
+
+    #[gpui::test]
+    async fn committed_files_in_another_repository_leave_changes(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.clone();
+        let fake_fs = fs.as_fake();
+        fake_fs.insert_tree("/code/app", json!({".git": {}})).await;
+        fake_fs
+            .insert_tree("/code/other", json!({".git": {}, "a.rs": "new\n"}))
+            .await;
+        fake_fs.set_head_and_index_for_repo(
+            Path::new("/code/other/.git"),
+            &[("a.rs", "old\n".to_string())],
+        );
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
+        let id = add_session(&view, Harness::ClaudeCode, "edit", &mut cx);
+        let agent = launcher.agent();
+        agent.update(
+            "s",
+            json!({"sessionUpdate": "tool_call", "toolCallId": "edit", "title": "Edit",
+                "kind": "edit", "status": "completed", "content": [{"type": "diff",
+                    "path": "/code/other/a.rs", "oldText": "old\n", "newText": "new\n"}]}),
+        );
+        cx.run_until_parked();
+        fake_fs.set_head_and_index_for_repo(
+            Path::new("/code/other/.git"),
+            &[("a.rs", "new\n".to_string())],
+        );
+        agent.update(
+            "s",
+            json!({"sessionUpdate": "tool_call", "toolCallId": "commit", "title": "git commit",
+                "kind": "execute", "status": "in_progress"}),
+        );
+        agent.update(
+            "s",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "commit", "status": "completed"}),
+        );
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(4));
+        cx.run_until_parked();
+        view.read_with(&cx, |this, cx| {
+            assert!(
+                this.session(id)
+                    .unwrap()
+                    .thread
+                    .read(cx)
+                    .changed_files()
+                    .is_empty()
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn files_of_a_removed_worktree_leave_changes(cx: &mut TestAppContext) {
+        removed_worktree_leaves_changes("/code/app-other", json!({".git": {}}), cx).await;
+    }
+
+    #[gpui::test]
+    async fn files_of_a_worktree_removed_inside_a_plain_folder_leave_changes(
+        cx: &mut TestAppContext,
+    ) {
+        removed_worktree_leaves_changes("/code/app/other", json!({}), cx).await;
+    }
+
+    async fn removed_worktree_leaves_changes(
+        worktree: &str,
+        session_folder: Value,
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init(cx);
+        let fs = app_state.fs.clone();
+        let fake_fs = fs.as_fake();
+        fake_fs.insert_tree("/code/app", session_folder).await;
+        fake_fs
+            .insert_tree(
+                worktree,
+                json!({".git": {}, "a.rs": "new\n", "src": {"b.rs": "new\n"}}),
+            )
+            .await;
+        fake_fs.set_head_and_index_for_repo(
+            &Path::new(worktree).join(".git"),
+            &[
+                ("a.rs", "old\n".to_string()),
+                ("src/b.rs", "old\n".to_string()),
+            ],
+        );
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
+        let id = add_session(&view, Harness::Codex, "edit", &mut cx);
+        let agent = launcher.agent();
+        for name in ["a.rs", "src/b.rs"] {
+            let path = format!("{worktree}/{name}");
+            agent.update(
+                "s",
+                json!({"sessionUpdate": "tool_call", "toolCallId": path, "title": "Edit",
+                    "kind": "edit", "status": "completed", "content": [{"type": "diff",
+                        "path": path, "oldText": "old\n", "newText": "new\n"}]}),
+            );
+        }
+        let count = |cx: &mut VisualTestContext| {
+            crate::sidebar::tests::end_turn(&agent);
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_secs(4));
+            cx.run_until_parked();
+            view.read_with(cx, |this, cx| {
+                let session = this.session(id).expect("the session is there");
+                session.thread.read(cx).changed_file_count()
+            })
+        };
+        assert_eq!(count(&mut cx), 2);
+
+        fs.remove_dir(
+            Path::new(worktree),
+            fs::RemoveOptions {
+                recursive: true,
+                ignore_if_not_exists: false,
+            },
+        )
+        .await
+        .expect("the worktree is removed");
+        for status in ["in_progress", "completed"] {
+            agent.update(
+                "s",
+                json!({"sessionUpdate": if status == "completed" { "tool_call_update" }
+                    else { "tool_call" }, "toolCallId": "remove",
+                    "title": "git worktree remove", "kind": "execute", "status": status}),
+            );
+        }
+        assert_eq!(count(&mut cx), 0);
+    }
+
+    #[gpui::test]
+    async fn the_branch_follows_a_checkout_made_outside_the_chat(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.clone();
+        let fake_fs = fs.as_fake();
+        fake_fs.insert_tree("/code/app", json!({".git": {}})).await;
+        let dot_git = Path::new("/code/app/.git");
+        fake_fs.set_branch_name(dot_git, Some("main"));
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher, cx);
+        let id = add_session(&view, Harness::KiroCli, "edit", &mut cx);
+        cx.run_until_parked();
+
+        for branch in ["topic", "other"] {
+            cx.executor().advance_clock(Duration::from_secs(4));
+            fake_fs.set_branch_name(dot_git, Some(branch));
+            fake_fs
+                .insert_file(
+                    "/code/app/.git/HEAD",
+                    format!("ref: refs/heads/{branch}").into_bytes(),
+                )
+                .await;
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_secs(4));
+            cx.run_until_parked();
+            view.read_with(&cx, |this, cx| {
+                let session = this.session(id).expect("the session is there");
+                assert_eq!(session.branch.as_deref(), Some(branch));
+                let stored = this.store.read(cx).entry(id).expect("it is stored");
+                assert_eq!(stored.branch.as_deref(), Some(branch));
+            });
+        }
+    }
+
+    #[gpui::test]
+    async fn the_branch_follows_a_checkout_in_a_symlinked_folder(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.clone();
+        let fake_fs = fs.as_fake();
+        fake_fs.insert_tree("/real/app", json!({".git": {}})).await;
+        fake_fs.insert_tree("/code", json!({})).await;
+        fs.create_symlink(Path::new("/code/app"), PathBuf::from("/real/app"))
+            .await
+            .expect("the folder is linked");
+        let dot_git = Path::new("/real/app/.git");
+        fake_fs.set_branch_name(dot_git, Some("main"));
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher, cx);
+        let id = add_session(&view, Harness::KiroCli, "edit", &mut cx);
+        cx.run_until_parked();
+
+        cx.executor().advance_clock(Duration::from_secs(4));
+        fake_fs.set_branch_name(dot_git, Some("topic"));
+        fake_fs
+            .insert_file("/real/app/.git/HEAD", b"ref: refs/heads/topic".to_vec())
+            .await;
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(4));
+        cx.run_until_parked();
+        view.read_with(&cx, |this, _| {
+            let session = this.session(id).expect("the session is there");
+            assert_eq!(session.branch.as_deref(), Some("topic"));
+        });
+    }
+
+    #[gpui::test]
+    async fn a_long_branch_stays_in_the_column_of_a_narrow_window(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.clone();
+        let fake_fs = fs.as_fake();
+        fake_fs.insert_tree("/code/app", json!({".git": {}})).await;
+        fake_fs.set_branch_name(
+            Path::new("/code/app/.git"),
+            Some("feature/a-branch-name-that-is-much-longer-than-a-narrow-window-can-show"),
+        );
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (_view, mut cx) = open(app_state, vec![PathBuf::from("/code/app")], launcher, cx);
+        cx.run_until_parked();
+        cx.simulate_resize(gpui::size(px(1280.), px(760.)));
+        draw_agents_window(&mut cx);
+        let whole_folder = cx
+            .debug_bounds("agent-folder")
+            .expect("the folder is painted")
+            .size
+            .width;
+        cx.simulate_resize(gpui::size(px(640.), px(760.)));
+        draw_agents_window(&mut cx);
+
+        let card = cx
+            .debug_bounds("start-session-card")
+            .expect("the card is painted");
+        let branch = cx
+            .debug_bounds("agent-checkout")
+            .expect("the branch is painted");
+        assert!(branch.right() <= card.right(), "{branch:?} {card:?}");
+        let folder = cx
+            .debug_bounds("agent-folder")
+            .expect("the folder is painted");
+        assert_eq!(folder.size.width, whole_folder, "a short name stays whole");
+    }
+
+    #[gpui::test]
+    async fn long_folder_and_model_names_stay_in_the_column(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let folder =
+            "/code/a-folder-with-a-name-that-is-much-longer-than-a-narrow-window-can-show-at-all";
+        app_state.fs.as_fake().insert_tree(folder, json!({})).await;
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, vec![PathBuf::from(folder)], launcher, cx);
+        cx.run_until_parked();
+        view.update(&mut cx, |this, cx| {
+            let harness = this.selected_harness;
+            this.remembered_models.insert(harness, "long".into());
+            this.remembered_model_labels.insert(
+                harness,
+                "A model with a name that is much longer than a narrow window can show".into(),
+            );
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(640.), px(760.)));
+        draw_agents_window(&mut cx);
+
+        let card = cx
+            .debug_bounds("start-session-card")
+            .expect("the card is painted");
+        for selector in ["agent-folder", "start-agent-session"] {
+            let bounds = cx.debug_bounds(selector).expect("it is painted");
+            assert!(
+                bounds.right() <= card.right(),
+                "{selector} {bounds:?} {card:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn a_wide_window_shows_a_long_folder_name_whole(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let folder = "/code/a-folder-name-of-more-than-twenty-four-characters";
+        app_state.fs.as_fake().insert_tree(folder, json!({})).await;
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (_view, mut cx) = open(app_state, vec![PathBuf::from(folder)], launcher, cx);
+        cx.run_until_parked();
+        let mut width_in = |window: f32| {
+            cx.simulate_resize(gpui::size(px(window), px(760.)));
+            draw_agents_window(&mut cx);
+            cx.debug_bounds("agent-folder")
+                .expect("the folder is painted")
+                .size
+                .width
+        };
+        let narrow = width_in(640.);
+        let wide = width_in(1280.);
+        assert!(wide > narrow * 1.5, "{wide:?} {narrow:?}");
     }
 
     #[gpui::test]
@@ -1351,7 +1760,7 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
-    async fn the_title_names_the_folder_and_the_branch_it_is_on_now(cx: &mut TestAppContext) {
+    async fn the_title_leaves_the_folder_and_branch_to_its_tooltip(cx: &mut TestAppContext) {
         let app_state = init(cx);
         let fs = app_state.fs.clone();
         fs.as_fake()
@@ -1374,13 +1783,9 @@ pub(crate) mod window {
         assert_eq!(branches(&mut cx), both("main"));
 
         draw(&mut cx);
-        let folder = cx
-            .debug_bounds("agents-session-folder")
-            .expect("the folder shows");
-        let branch = cx
-            .debug_bounds("agents-session-branch")
-            .expect("the branch shows");
-        assert!(folder.right() < branch.left(), "{folder:?} {branch:?}");
+        assert!(cx.debug_bounds("agents-session-header").is_some());
+        assert!(cx.debug_bounds("agents-session-folder").is_none());
+        assert!(cx.debug_bounds("agents-session-branch").is_none());
 
         fs.as_fake()
             .set_branch_name(Path::new("/code/app/.git"), Some("feature/next"));
@@ -1388,10 +1793,9 @@ pub(crate) mod window {
         cx.run_until_parked();
         assert_eq!(branches(&mut cx), both("feature/next"));
         draw(&mut cx);
-        let longer = cx
-            .debug_bounds("agents-session-branch")
-            .expect("the branch shows");
-        assert!(longer.size.width > branch.size.width);
+        assert!(cx.debug_bounds("agents-session-header").is_some());
+        assert!(cx.debug_bounds("agents-session-folder").is_none());
+        assert!(cx.debug_bounds("agents-session-branch").is_none());
     }
 
     #[gpui::test]
@@ -3532,7 +3936,7 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
-    async fn the_sidebar_and_content_are_opaque_islands_on_the_frame(cx: &mut TestAppContext) {
+    async fn the_sidebar_lies_on_the_frame_and_the_content_is_an_island(cx: &mut TestAppContext) {
         use theme::ActiveTheme as _;
         let app_state = init(cx);
         let (_view, mut cx) = open(
@@ -3563,8 +3967,8 @@ pub(crate) mod window {
             "the frame fills the window"
         );
         assert!(
-            paints_solid_quad(&mut cx, sidebar, island_color),
-            "the sidebar is an island"
+            !paints_solid_quad(&mut cx, sidebar, island_color),
+            "the sidebar lies on the frame"
         );
         assert!(
             paints_solid_quad(&mut cx, content, island_color),
@@ -5250,6 +5654,12 @@ pub(crate) mod window {
         let row = session_bounds(&mut cx, format!("agent-session-row-{id}"))
             .expect("the session row is painted");
         cx.simulate_click(row.center(), gpui::Modifiers::none());
+        // Under the mouse the row shows its action in place of its state.
+        cx.simulate_mouse_move(
+            gpui::point(row.right() + gpui::px(200.), row.center().y),
+            None::<gpui::MouseButton>,
+            gpui::Modifiers::none(),
+        );
         cx.run_until_parked();
         draw_agents_window(&mut cx);
 
@@ -7151,6 +7561,33 @@ pub(crate) mod shell {
     }
 
     #[gpui::test]
+    async fn the_whole_harness_pill_and_start_circle_take_clicks(cx: &mut TestAppContext) {
+        let mut window = TestWindow::new(cx);
+        install_every_harness(&mut window);
+        for harness in [Harness::ClaudeCode, Harness::Omp] {
+            window.draw();
+            let pill = window.expect_bounds(&format!("harness-pill-{}", harness.program()));
+            let edge = gpui::point(pill.left() + px(2.), pill.center().y);
+            window.cx.simulate_click(edge, Modifiers::none());
+            window.draw();
+            assert_eq!(
+                window
+                    .view
+                    .read_with(&window.cx, |this, _| this.selected_harness),
+                harness
+            );
+        }
+        window.type_text_in_prompt("fix the build");
+        let circle = window.expect_bounds("start-agent-session");
+        let edge = gpui::point(circle.left() + px(3.), circle.center().y);
+        window.cx.simulate_click(edge, Modifiers::none());
+        window.draw();
+        window.view.read_with(&window.cx, |this, _| {
+            assert!(this.active_session().is_some(), "the session started");
+        });
+    }
+
+    #[gpui::test]
     async fn a_click_on_start_sends_the_task_to_the_chosen_harness(cx: &mut TestAppContext) {
         let mut window = TestWindow::new(cx);
         install_every_harness(&mut window);
@@ -7583,8 +8020,12 @@ pub(crate) mod shell {
         assert!(!has_focus_ring(&mut window, "start-page-model-picker"));
 
         window.press("tab");
-        assert!(has_focus_ring(&mut window, "start-page-model-picker"));
+        assert!(has_focus_ring(&mut window, "start-page-mode-picker"));
         assert!(!has_focus_ring(&mut window, "start-agent-session"));
+
+        window.press("tab");
+        assert!(has_focus_ring(&mut window, "start-page-model-picker"));
+        assert!(!has_focus_ring(&mut window, "start-page-mode-picker"));
 
         window.click("start-page-model-picker");
         assert!(!has_focus_ring(&mut window, "start-page-model-picker"));
@@ -7651,21 +8092,33 @@ pub(crate) mod shell {
     }
 
     #[gpui::test]
-    async fn a_long_title_leaves_the_folder_and_branch_readable(cx: &mut TestAppContext) {
+    async fn a_long_title_stays_in_the_title_row(cx: &mut TestAppContext) {
         let mut window = TestWindow::new(cx);
         window
             .cx
             .simulate_resize(gpui::size(gpui::px(1500.), gpui::px(800.)));
-        let mut widths = Vec::new();
         for title in [
             "short",
             "a session title long enough to fill all the room that the title row gives it and more",
         ] {
             window.add_in("/code/app", "/trees/quiet-otter", Some("feature"), title);
             window.draw();
-            widths.push(window.expect_bounds("agents-session-subtitle").size.width);
+            let row = window.expect_bounds("agents-title-row");
+            let header = window.expect_bounds("agents-session-header");
+            assert!(row.contains(&header.origin) && row.contains(&header.bottom_right()));
+            for selector in [
+                "toggle-review",
+                "browse-session-files",
+                "open-session-folder",
+                "CLOSE_BUTTON-close-session",
+            ] {
+                let action = window.expect_bounds(selector);
+                assert!(
+                    !header.intersects(&action),
+                    "{selector} is not under the title"
+                );
+            }
         }
-        assert_eq!(widths[0], widths[1]);
     }
 
     #[gpui::test]

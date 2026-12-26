@@ -236,3 +236,40 @@ fn prepared_output_shares_the_text_when_nothing_is_skipped() {
     let shown: &str = &output.shown;
     assert!(std::ptr::eq(full, shown));
 }
+
+#[test]
+fn a_diff_in_the_conversation_pairs_the_lines_and_has_no_hunk_header() {
+    let lines: Vec<DiffLine> = vec![
+        DiffLine::Hunk("@@ -41,3 +41,3 @@".into()),
+        DiffLine::Context("[dependencies]".into()),
+        DiffLine::Removed("a = 1".into()),
+        DiffLine::Removed("b = 1".into()),
+        DiffLine::Added("a = 2".into()),
+        DiffLine::Added("b = 2".into()),
+        DiffLine::Hunk("@@ -90 +90 @@".into()),
+        DiffLine::Added("c = 2".into()),
+    ];
+    let diff = PreparedDiff::new(lines.clone().into());
+    let rows = diff
+        .rows
+        .iter()
+        .map(|row| (row.line, row.number))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            (Some(1), Some(41)),
+            (Some(2), Some(42)),
+            (Some(4), Some(42)),
+            (Some(3), Some(43)),
+            (Some(5), Some(43)),
+            (None, None),
+            (Some(7), Some(90)),
+        ]
+    );
+    assert!(
+        diff.text().starts_with("@@ -41,3 +41,3 @@\n"),
+        "copied as it is"
+    );
+    assert_eq!(PreparedDiff::whole(lines.into()).rows.len(), 8);
+}

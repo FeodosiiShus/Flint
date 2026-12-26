@@ -1192,6 +1192,43 @@ fn test_toggle_breadcrumb_does_not_change_settings(cx: &mut TestAppContext) {
     });
 }
 
+struct BreadcrumbStripProbe(Entity<Editor>);
+
+impl Render for BreadcrumbStripProbe {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let segments = vec![HighlightedText {
+            text: "main".into(),
+            highlights: Vec::new(),
+        }];
+        ui::prelude::div().child(render_breadcrumb_text(
+            segments, None, None, &self.0, false, window, cx,
+        ))
+    }
+}
+
+#[gpui::test]
+fn test_the_bottom_breadcrumbs_end_2_px_above_their_strip(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    update_test_editor_settings(cx, &|settings| {
+        settings.toolbar.get_or_insert_default().breadcrumbs = Some(true);
+    });
+    let editor = cx.add_window(|window, cx| {
+        let buffer = MultiBuffer::build_simple("hello", cx);
+        build_editor(buffer, window, cx)
+    });
+    let editor = editor.root(cx).expect("the editor's window is open");
+    let (_, cx) = cx.add_window_view(|_, _| BreadcrumbStripProbe(editor));
+    cx.run_until_parked();
+
+    let strip = cx
+        .debug_bounds("breadcrumb_strip")
+        .expect("the strip is painted");
+    let row = cx
+        .debug_bounds("breadcrumb_row")
+        .expect("the names are painted");
+    assert_eq!(strip.bottom() - row.bottom(), px(2.));
+}
+
 fn breadcrumb_segment_texts(editor: &Editor, cx: &App) -> Option<Vec<String>> {
     editor.breadcrumbs(cx).map(|(segments, _)| {
         segments
@@ -1301,7 +1338,7 @@ async fn test_breadcrumb_segments_show_file_path_only_when_enabled(cx: &mut Test
     cx.update_editor(|editor, _window, cx| {
         assert_eq!(
             breadcrumb_segment_texts(editor, cx),
-            Some(vec!["fn main".to_string()]),
+            Some(vec!["main".to_string()]),
             "Without the file path setting, breadcrumbs show only the code structure"
         );
     });
@@ -1317,10 +1354,7 @@ async fn test_breadcrumb_segments_show_file_path_only_when_enabled(cx: &mut Test
     cx.update_editor(|editor, _window, cx| {
         assert_eq!(
             breadcrumb_segment_texts(editor, cx),
-            Some(vec![
-                path!("dir/file.rs").to_string(),
-                "fn main".to_string()
-            ]),
+            Some(vec![path!("dir/file.rs").to_string(), "main".to_string()]),
             "With the file path setting, the path leads the code structure"
         );
     });

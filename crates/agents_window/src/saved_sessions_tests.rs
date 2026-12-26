@@ -1627,7 +1627,7 @@ async fn an_agent_signed_in_from_the_terminal_can_do_all_it_does(cx: &mut TestAp
 
 /// Opens the past conversations of the active session and picks the first one.
 fn resume_first_past_session(window: &mut TestWindow) {
-    window.click("thread-history");
+    crate::thread_view::composer_tests::press_composer_menu(&mut window.cx, "Past conversations");
     for _ in 0..2 {
         window.cx.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -3961,6 +3961,7 @@ async fn omp_starts_again_in_its_session_when_its_approvals_change(cx: &mut Test
                 directory: PathBuf::from("/code/app"),
                 model: None,
                 effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             Some("fix the build".into()),
@@ -4026,6 +4027,73 @@ async fn omp_starts_again_in_its_session_when_its_approvals_change(cx: &mut Test
     choose_mode(&mut window, "yolo");
     assert_eq!(approval_modes(&launcher), [WRITE, YOLO]);
     assert_eq!(mode_name(&window).as_deref(), Some("YOLO"));
+}
+
+#[gpui::test]
+async fn a_notification_outlasts_the_restart_for_approvals(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    cx.update(|cx| cx.set_app_identity("flint.test", "Flint"));
+    let held_prompt = Arc::new(Mutex::new(None::<Value>));
+    let launcher = agent(Harness::Omp, {
+        let held_prompt = held_prompt.clone();
+        move |message, _| {
+            let holds = method(message) == Some("session/prompt");
+            if holds {
+                *held_prompt.lock() = Some(message["id"].clone());
+            }
+            holds
+        }
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let command = install_omp(&mut window);
+    window.view.update_in(&mut window.cx, |this, window, cx| {
+        let thread = this.start_thread(
+            thread::StartOptions {
+                harness: Harness::Omp,
+                command,
+                directory: PathBuf::from("/code/app"),
+                model: None,
+                effort: None,
+                mode: None,
+                client_version: "0.0.0".into(),
+            },
+            Some("fix the build".into()),
+            cx,
+        );
+        this.add_session(
+            NewAgentSession {
+                harness: Harness::Omp,
+                project: PathBuf::from("/code/app"),
+                directory: PathBuf::from("/code/app"),
+                branch: None,
+                is_linked_worktree: false,
+                thread,
+            },
+            window,
+            cx,
+        );
+    });
+    window.cx.run_until_parked();
+    choose_mode(&mut window, "default");
+    window.cx.deactivate_window();
+    let prompt = held_prompt.lock().clone().expect("the prompt was sent");
+    launcher
+        .agent()
+        .respond(&prompt, json!({"stopReason": "end_turn"}));
+    window.cx.run_until_parked();
+
+    assert_eq!(launcher.launched.lock().len(), 2, "omp started again");
+    let shown = window.cx.cx.shown_system_notifications();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].body.as_ref(), "Finished");
+    assert!(window.cx.cx.dismissed_system_notifications().is_empty());
+
+    window.cx.update(|window, _| window.activate_window());
+    window.cx.run_until_parked();
+    assert_eq!(
+        window.cx.cx.dismissed_system_notifications(),
+        [shown[0].tag.clone()]
+    );
 }
 
 #[gpui::test]
@@ -5691,4 +5759,44 @@ async fn a_change_made_again_after_git_took_it_back_is_shown(cx: &mut TestAppCon
     );
     run_command("commit", &mut window);
     assert_eq!(changed(&mut window), []);
+}
+
+#[gpui::test]
+async fn a_reloaded_conversation_shows_where_its_agent_worked(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code/plain", json!({}))
+        .await;
+    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
+    let id = add_session(
+        &window.view,
+        Harness::Codex,
+        "fix the build",
+        &mut window.cx,
+    );
+
+    let launcher = agent(Harness::Codex, |message, agent| {
+        if method(message) == Some("session/load") {
+            let session_id = message["params"]["sessionId"].as_str().unwrap_or_default();
+            agent.update(
+                session_id,
+                json!({"sessionUpdate": "tool_call", "toolCallId": "old", "title": "ls",
+                    "kind": "execute", "status": "completed",
+                    "rawInput": {"command": "ls", "cwd": "/code/plain"}}),
+            );
+        }
+        false
+    });
+    let mut window = restart(window, launcher);
+    window.click(&row(id));
+    window.cx.run_until_parked();
+
+    let words = window.view.read_with(&window.cx, |this, cx| {
+        let session = this.session(id).expect("the session is there");
+        let composer_area = session.view.read(cx).composer_area.clone();
+        composer_area.read(cx).footer_texts(cx)
+    });
+    assert_eq!(&words[..2], &["plain", "Local"]);
 }

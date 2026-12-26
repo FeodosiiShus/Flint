@@ -5,8 +5,8 @@ mod inspection_widget;
 mod mouse;
 
 use gutter_geometry::{
-    VcsMarkerPlacement, crease_toggle_x, gutter_button_x, gutter_separator_bounds,
-    left_edge_strip_width, line_number_button_x, line_number_font_size,
+    VcsMarkerPlacement, crease_toggle_x, gutter_button_x, left_edge_strip_width,
+    line_number_button_x, line_number_font_size,
 };
 #[cfg(test)]
 pub(crate) use header::StickyHeader;
@@ -4718,15 +4718,25 @@ impl EditorElement {
         // against.
         let gutter_bg = cx.theme().colors().editor_gutter_background;
         let text_bg = self.style.background;
+        // The gutter and the text meet on a whole device pixel: at a fraction of one, two
+        // translucent fills leave a visible seam between them.
+        let mut gutter_bounds = layout.gutter_hitbox.bounds;
+        let mut text_bounds = layout.position_map.text_hitbox.bounds;
+        if gutter_bounds.size.width > Pixels::ZERO {
+            let edge = window.pixel_snap(text_bounds.left());
+            gutter_bounds.size.width = edge - gutter_bounds.left();
+            text_bounds.size.width = text_bounds.right() - edge;
+            text_bounds.origin.x = edge;
+        }
         window.paint_layer(layout.hitbox.bounds, |window| {
-            window.paint_quad(fill(layout.gutter_hitbox.bounds, gutter_bg));
-            window.paint_quad(fill(layout.position_map.text_hitbox.bounds, text_bg));
+            window.paint_quad(fill(gutter_bounds, gutter_bg));
+            window.paint_quad(fill(text_bounds, text_bg));
         });
 
         if !matches!(layout.mode, EditorMode::SingleLine) {
             let image_area = ui::window_background_image_area(window);
             ui::paint_background_image(
-                layout.gutter_hitbox.bounds,
+                gutter_bounds,
                 image_area,
                 ui::BackgroundImageTarget::EditorAndTools,
                 gutter_bg,
@@ -4736,7 +4746,7 @@ impl EditorElement {
                 cx,
             );
             ui::paint_background_image(
-                layout.position_map.text_hitbox.bounds,
+                text_bounds,
                 image_area,
                 ui::BackgroundImageTarget::EditorAndTools,
                 text_bg,
@@ -4903,15 +4913,6 @@ impl EditorElement {
                             size: size(px(1.), layout.position_map.text_hitbox.size.height),
                         }),
                         color,
-                    ));
-                }
-
-                if layout.gutter_hitbox.size.width > Pixels::ZERO {
-                    window.paint_quad(fill(
-                        window.pixel_snap_bounds(gutter_separator_bounds(
-                            layout.gutter_hitbox.bounds,
-                        )),
-                        cx.theme().colors().editor_indent_guide,
                     ));
                 }
             }
@@ -6741,14 +6742,17 @@ pub fn render_breadcrumb_text(
     }
 }
 
-const BOTTOM_BREADCRUMB_HORIZONTAL_PADDING: f32 = 5.;
+const BOTTOM_BREADCRUMB_HORIZONTAL_PADDING: f32 = 3.;
 const BOTTOM_BREADCRUMB_VERTICAL_PADDING: f32 = 3.;
-const BOTTOM_BREADCRUMB_LEFT_GAP: f32 = 5.;
-const BOTTOM_BREADCRUMB_RIGHT_GAP: f32 = 9.;
+const BOTTOM_BREADCRUMB_SEPARATOR_WIDTH: f32 = 11.;
+/// Puts the first name 16 px from the island's edge, under the line numbers.
+const BOTTOM_BREADCRUMB_LEFT_GAP: f32 = 15.;
+/// The room below the names, which keeps them clear of the island's rounded corner.
+const BOTTOM_BREADCRUMB_BOTTOM_GAP: f32 = 2.;
 
 fn bottom_breadcrumb_strip_min_height(window: &Window, cx: &App) -> Pixels {
     let mut text_style = window.text_style();
-    text_style.font_size = TextSize::default().pixels(cx).into();
+    text_style.font_size = TextSize::Small.pixels(cx).into();
     let crumb_line_height = text_style.line_height_in_pixels(window.rem_size());
     px(BOTTOM_BREADCRUMB_VERTICAL_PADDING) * 2. + crumb_line_height
 }
@@ -6767,27 +6771,32 @@ fn render_bottom_breadcrumb_strip(
 
     let crumbs = segments.into_iter().enumerate().map(|(index, segment)| {
         let color = if index == last_crumb_index {
-            Color::Default
-        } else {
             Color::Muted
+        } else {
+            Color::Placeholder
         };
         div()
             .flex_none()
             .px(px(BOTTOM_BREADCRUMB_HORIZONTAL_PADDING))
             .py(px(BOTTOM_BREADCRUMB_VERTICAL_PADDING))
             .hover(move |style| style.bg(crumb_hover_background))
-            .child(Label::new(segment.text).color(color).single_line())
+            .child(
+                Label::new(segment.text)
+                    .size(LabelSize::Small)
+                    .color(color)
+                    .single_line(),
+            )
             .into_any_element()
     });
 
     let crumbs = Itertools::intersperse_with(crumbs, || {
         h_flex()
             .flex_none()
-            .w(px(BOTTOM_BREADCRUMB_LEFT_GAP + BOTTOM_BREADCRUMB_RIGHT_GAP))
+            .w(px(BOTTOM_BREADCRUMB_SEPARATOR_WIDTH))
             .justify_center()
             .child(
-                Icon::new(IconName::ChevronRight)
-                    .size(IconSize::XSmall)
+                Label::new("›")
+                    .size(LabelSize::Small)
                     .color(Color::Placeholder),
             )
             .into_any_element()
@@ -6795,6 +6804,7 @@ fn render_bottom_breadcrumb_strip(
 
     let crumb_row = h_flex()
         .id("breadcrumb_strip")
+        .debug_selector(|| "breadcrumb_row".into())
         .w_full()
         .pl(px(BOTTOM_BREADCRUMB_LEFT_GAP))
         .min_h(bottom_breadcrumb_strip_min_height(window, cx))
@@ -6830,14 +6840,18 @@ fn render_bottom_breadcrumb_strip(
         .relative()
         .w_full()
         .flex_none()
-        .border_t_1()
-        .border_color(colors.editor_indent_guide)
-        // Solid, without the editor image: the strip is empty whenever the cursor is outside
-        // every symbol, and an empty band that shows the wallpaper like the editor above it
-        // reads as a gap between the editor and the tool window below.
+        .pb(px(BOTTOM_BREADCRUMB_BOTTOM_GAP))
+        // The same ground as the code above it, so that the two read as one island.
         .bg(colors.editor_background)
+        .child(ui::background_image_layer(
+            ui::BackgroundImageTarget::EditorAndTools,
+            ui::BackgroundImageArea::Window,
+            colors.editor_background,
+            true,
+            gpui::Corners::default(),
+        ))
         .font_ui(cx)
-        .text_ui(cx)
+        .text_ui_sm(cx)
         .child(crumb_row)
         .into_any_element()
 }
@@ -11432,7 +11446,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_gutter_separator_and_right_margin_use_the_theme_line_colors(cx: &mut TestAppContext) {
+    fn test_the_gutter_has_no_separator_and_the_right_margin_uses_its_theme_color(
+        cx: &mut TestAppContext,
+    ) {
         init_test(cx, |_| {});
         update_test_language_settings(cx, &|settings| {
             settings.defaults.preferred_line_length = Some(20);
@@ -11493,23 +11509,15 @@ mod tests {
         };
         let separators = one_pixel_lines(separator_color);
         let margins = one_pixel_lines(margin_color);
-        assert_eq!(
-            separators.len(),
-            1,
-            "IntelliJ's New UI draws the gutter separator as one line in INDENT_GUIDE, which \
-             Flint's editor.indent_guide carries: {separators:?}"
+        assert!(
+            separators.is_empty(),
+            "the design has no line between the gutter and the code: {separators:?}"
         );
         assert_eq!(
             margins.len(),
             1,
             "the right margin is one line in RIGHT_MARGIN_COLOR, Flint's editor.wrap_guide: \
              {margins:?}"
-        );
-        assert!(
-            separators[0] < margins[0],
-            "the gutter separator {:?} sits left of the right margin {:?}",
-            separators[0],
-            margins[0]
         );
     }
 

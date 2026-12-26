@@ -56,17 +56,22 @@ pub(crate) fn search(
                         process_search_result(&buffer, ranges.get(..take).unwrap_or(&[]), cx);
                     found += matches.len();
                     let replace = std::mem::replace(&mut replace_previous, false);
+                    let found_nothing = matches.is_empty();
                     picker
                         .update(cx, |picker, cx| {
-                            picker
-                                .delegate
-                                .apply_results(search_id, Source::Text, cx, |results| {
+                            picker.delegate.apply_results(
+                                search_id,
+                                Source::Text,
+                                found_nothing,
+                                cx,
+                                move |results| {
                                     if replace {
                                         results.text = matches;
                                     } else {
                                         results.text.extend(matches);
                                     }
-                                });
+                                },
+                            );
                         })
                         .ok();
                 }
@@ -80,7 +85,9 @@ pub(crate) fn search(
                 .update(cx, |picker, cx| {
                     picker
                         .delegate
-                        .apply_results(search_id, Source::Text, cx, |results| results.text.clear());
+                        .apply_results(search_id, Source::Text, true, cx, |results| {
+                            results.text.clear()
+                        });
                 })
                 .ok();
         }

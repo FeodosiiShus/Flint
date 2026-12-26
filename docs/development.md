@@ -80,6 +80,10 @@ exec bash script/check-static
 
 `bash script/clippy` runs Clippy and, if `cargo-dylint` and `dylint-link` are installed, the project's [own lints](../tooling/lints/README.md).
 
+## Compare the windows with the design
+
+`script/design-picture` draws the code window (bottom side closed, then open) and the Agents window into `target/design-pictures/`, at the size of the pictures in the design folders: 2268 × 1418 pixels, in the dark theme. For each design picture it also writes `compare-<picture>.png`: the design on the left or above, the real window on the right or below, then the same places twice as large. It works on macOS and in a Linux container without a screen or a GPU, where it installs the Vulkan driver (`mesa-vulkan-drivers`) with `apt-get` if there is none. The fonts, icons and themes are the ones the app ships. On Linux text is a little thinner than on a Mac.
+
 ## Continuous integration
 
 | Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
@@ -87,6 +91,7 @@ exec bash script/check-static
 | [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
 | [`mutants.yml`](../.github/workflows/mutants.yml)         | On pull requests that change Rust code                             | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
 | [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests, the app, and a test of that app, on one Mac runner                                                     |
+| [`measure-main.yml`](../.github/workflows/measure-main.yml) | On every push to `main` | Measures the speed of `main`, for pull requests to compare with |
 | [`warm-cache.yml`](../.github/workflows/warm-cache.yml)   | Twice a week, and when dependencies or toolchains change on `main` | Fills the build caches that pull requests use                                                                           |
 
 Pushes to `main` and to branches without a pull request are not checked.
@@ -110,7 +115,7 @@ Pull requests open, edit and scroll large files and large diffs, and stream, edi
 - one of them draws the window more or less often than the numbers in [`tests/frames.rs`](../crates/performance_checks/tests/frames.rs) say;
 - opening and closing an editor or an agent session again and again keeps more and more memory.
 
-These checks are steps of the job "Memory and performance". The numbers of the base branch usually come from the pull request that was merged last. They are measured again when there are none for the same code, scenarios, build settings, libraries and processor features. Both versions run the scenarios of the pull request, unless those don't compile on the base branch; then a warning says so.
+These checks are steps of the job "Memory and performance". The numbers of the base branch usually come from the pull request that was merged last, or else from the run of `measure-main.yml` after the merge. They are measured again when there are none for the same code, scenarios, build settings, libraries and processor features. Both versions run the scenarios of the pull request, unless those don't compile on the base branch; then a warning says so.
 
 Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of each scenario are in the summary of the job, and every scenario that got slower has its own error. When a change is slower on purpose, say why in the pull request.
 

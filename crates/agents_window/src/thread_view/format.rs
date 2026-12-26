@@ -6,7 +6,7 @@ use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use ui::prelude::*;
 
 use crate::thread::{
-    ComputedDiff, DiffLine, DiffState, MessageSpeed, Subagent, ToolEntry, TurnStats,
+    ComputedDiff, DiffLine, DiffState, Subagent, ToolEntry, TurnStats,
     command_summary::{command_label, first_line, untitled_command},
 };
 
@@ -100,6 +100,15 @@ pub(crate) fn files_changed_label(count: usize) -> String {
         "1 File Changed".to_string()
     } else {
         format!("{count} Files Changed")
+    }
+}
+
+/// [`relative_path`] of a changed file, after the path it was renamed from.
+pub(crate) fn change_name(path: &Path, renamed_from: Option<&Path>, directory: &Path) -> String {
+    let name = relative_path(path, directory);
+    match renamed_from {
+        Some(old_path) => format!("{} → {name}", relative_path(old_path, directory)),
+        None => name,
     }
 }
 
@@ -216,16 +225,6 @@ pub(super) fn turn_rate_label(stats: &TurnStats) -> Option<String> {
         .tokens_per_second()
         .map(format_rate)
         .or_else(|| stats.estimated_tokens_per_second().map(live_rate_label))
-}
-
-pub(super) fn message_speed_label(speed: MessageSpeed) -> Option<String> {
-    let rate = speed.rate()?;
-    let rate = if speed.is_exact {
-        format_rate(rate)
-    } else {
-        live_rate_label(rate)
-    };
-    Some(format!("{rate} · {}", exact_duration(speed.generating)))
 }
 
 /// Token counts the way omp prints them: `70`, `3.1K`, `18K`, `1.2M`.

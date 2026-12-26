@@ -1,8 +1,10 @@
+use std::collections::HashMap;
+
 use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeDelta, Utc};
 use editor::{Editor, EditorEvent};
 use gpui::{
     App, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable, KeyContext, ListAlignment,
-    ListState, Render, SharedString, Subscription, Window, list,
+    ListState, Render, SharedString, Subscription, Task, Window, list,
 };
 use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use ui::{
@@ -19,6 +21,9 @@ use crate::{
     },
     thread_store::{ThreadId, ThreadStore},
 };
+use text_search::{Excerpt, LoadedTexts};
+
+mod text_search;
 
 const LIST_OVERDRAW: Pixels = px(400.);
 
@@ -66,30 +71,36 @@ struct HistoryRow {
     project_name: SharedString,
     timestamp: SharedString,
     highlight_positions: Vec<usize>,
+    /// Set when only the conversation matches.
+    excerpt: Option<Excerpt>,
 }
 
 enum HistoryItem {
     Bucket(TimeBucket),
+    InConversations,
     Session(Box<HistoryRow>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ItemId {
     Bucket(TimeBucket),
-    Session(ThreadId),
+    InConversations,
+    /// The flag tells whether an excerpt makes the row taller.
+    Session(ThreadId, bool),
 }
 
 impl HistoryItem {
     fn id(&self) -> ItemId {
         match self {
             Self::Bucket(bucket) => ItemId::Bucket(*bucket),
-            Self::Session(row) => ItemId::Session(row.summary.id),
+            Self::InConversations => ItemId::InConversations,
+            Self::Session(row) => ItemId::Session(row.summary.id, row.excerpt.is_some()),
         }
     }
 
     fn session(&self) -> Option<&HistoryRow> {
         match self {
-            Self::Bucket(_) => None,
+            Self::Bucket(_) | Self::InConversations => None,
             Self::Session(row) => Some(row),
         }
     }
@@ -115,6 +126,13 @@ pub(crate) struct HistoryView {
     selection: Option<ThreadId>,
     hovered_session: Option<ThreadId>,
     problem: Option<SharedString>,
+    /// The saved conversations, read once, when something is first searched for.
+    texts: Option<LoadedTexts>,
+    /// What the latest finished search found. It stays until the next one finishes, so that the
+    /// list does not flicker.
+    text_matches: HashMap<ThreadId, Excerpt>,
+    text_search: Option<Task<()>>,
+    says_nothing_found: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -138,16 +156,26 @@ impl HistoryView {
             editor
         });
         let subscriptions = [
-            cx.subscribe(&filter_editor, |this, _, event: &EditorEvent, cx| {
-                if matches!(event, EditorEvent::BufferEdited) {
-                    this.selection = None;
-                    this.update_items(cx);
-                    if this.has_filter_query(cx) {
-                        let first = this.sessions().next().map(|(_, id)| id);
-                        this.selection = first;
+            cx.subscribe_in(
+                &filter_editor,
+                window,
+                |this, _, event: &EditorEvent, window, cx| {
+                    if matches!(event, EditorEvent::BufferEdited) {
+                        this.selection = None;
+                        this.search_texts(window, cx);
+                        this.update_items(cx);
+                        if this.has_filter_query(cx) {
+                            // What was found in conversations may be about the previous query.
+                            this.selection = this
+                                .items
+                                .iter()
+                                .filter_map(HistoryItem::session)
+                                .find(|row| row.excerpt.is_none())
+                                .map(|row| row.summary.id);
+                        }
                     }
-                }
-            }),
+                },
+            ),
             cx.observe(store, |this, _, cx| this.update_items(cx)),
         ];
         let mut this = Self {
@@ -159,6 +187,10 @@ impl HistoryView {
             selection: None,
             hovered_session: None,
             problem: None,
+            texts: None,
+            text_matches: HashMap::new(),
+            text_search: None,
+            says_nothing_found: false,
             _subscriptions: subscriptions,
         };
         this.update_items(cx);
@@ -173,7 +205,8 @@ impl HistoryView {
         let now = Utc::now();
         let today = Local::now().date_naive();
 
-        let mut rows = self
+        let text_matches = &self.text_matches;
+        let (mut rows, mut found_in_text): (Vec<_>, Vec<_>) = self
             .store
             .read(cx)
             .entries()
@@ -184,22 +217,26 @@ impl HistoryView {
                     .branch
                     .as_ref()
                     .is_some_and(|branch| fuzzy_match_positions(query, branch).is_some());
-                if title_match.is_none()
-                    && !branch_matches
-                    && fuzzy_match_positions(query, &project_name).is_none()
-                {
-                    return None;
-                }
+                let name_matches = title_match.is_some()
+                    || branch_matches
+                    || fuzzy_match_positions(query, &project_name).is_some();
+                let excerpt = if name_matches {
+                    None
+                } else {
+                    Some(text_matches.get(&thread.id)?.clone())
+                };
                 Some(Box::new(HistoryRow {
                     summary: SessionSummary::stored(thread),
                     is_archived: thread.archived,
                     project_name,
                     timestamp: format_timestamp(thread.interacted_at, now).into(),
                     highlight_positions: title_match.unwrap_or_default(),
+                    excerpt,
                 }))
             })
-            .collect::<Vec<_>>();
+            .partition(|row| row.excerpt.is_none());
         rows.sort_by_key(|row| std::cmp::Reverse(row.summary.last_interaction));
+        found_in_text.sort_by_key(|row| std::cmp::Reverse(row.summary.last_interaction));
 
         let mut items = Vec::with_capacity(rows.len());
         let mut current_bucket = None;
@@ -216,6 +253,10 @@ impl HistoryView {
             }
             items.push(HistoryItem::Session(row));
         }
+        if !found_in_text.is_empty() {
+            items.push(HistoryItem::InConversations);
+            items.extend(found_in_text.into_iter().map(HistoryItem::Session));
+        }
         self.items = items;
         let ids = self.items.iter().map(HistoryItem::id).collect::<Vec<_>>();
         splice_changed_items(&self.list_state, &previous_ids, &ids);
@@ -229,6 +270,12 @@ impl HistoryView {
                         .or_else(|| self.sessions().last())
                 })
                 .map(|(_, id)| id);
+        }
+        // While a search runs, what was said about the previous one stays.
+        if !self.items.is_empty() {
+            self.says_nothing_found = false;
+        } else if self.text_search.is_none() {
+            self.says_nothing_found = true;
         }
         cx.notify();
     }
@@ -301,7 +348,6 @@ impl HistoryView {
         self.focus_filter(window, cx);
     }
 
-    #[cfg(test)]
     pub(crate) fn filter_is_focused(&self, window: &Window, cx: &App) -> bool {
         self.filter_editor.focus_handle(cx).is_focused(window)
     }
@@ -425,17 +471,8 @@ impl HistoryView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match self.items.get(index) {
-            Some(HistoryItem::Bucket(bucket)) => div()
-                .w_full()
-                .px_4()
-                .pt_2()
-                .pb_1()
-                .child(
-                    Label::new(bucket.label())
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-                .into_any_element(),
+            Some(HistoryItem::Bucket(bucket)) => heading(bucket.label()),
+            Some(HistoryItem::InConversations) => heading("In Conversations"),
             Some(HistoryItem::Session(row)) => self.render_session(row, window, cx),
             None => Empty.into_any_element(),
         }
@@ -491,6 +528,9 @@ impl HistoryView {
             .project_name(row.project_name.clone())
             .timestamp(row.timestamp.clone())
             .highlight_positions(row.highlight_positions.clone())
+            .when_some(row.excerpt.clone(), |this, excerpt| {
+                this.excerpt(excerpt.text, excerpt.highlight_positions)
+            })
             .when(row.is_archived, |this| {
                 this.archived(true).title_label_color(Color::Muted)
             })
@@ -623,13 +663,25 @@ impl HistoryView {
     }
 }
 
+fn heading(label: &'static str) -> AnyElement {
+    div()
+        .w_full()
+        .px_4()
+        .pt_2()
+        .pb_1()
+        .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
+        .into_any_element()
+}
+
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let clear = CloseButton::new("clear-history-filter", CloseButtonSize::Inline)
             .aria_label("Clear search")
             .tooltip(Tooltip::text("Clear Search"))
             .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx)));
-        let message = self.items.is_empty().then(|| {
+        let shows_message =
+            self.items.is_empty() && (!self.has_filter_query(cx) || self.says_nothing_found);
+        let message = shows_message.then(|| {
             if self.has_filter_query(cx) {
                 "No sessions match your search."
             } else {
@@ -692,6 +744,31 @@ impl Render for HistoryView {
             )
             .children(self.render_problem(cx))
     }
+}
+
+#[cfg(test)]
+impl HistoryView {
+    /// The sessions listed, in order, each with what is shown of its conversation.
+    fn listed(&self) -> Vec<(ThreadId, Option<SharedString>)> {
+        self.items
+            .iter()
+            .filter_map(HistoryItem::session)
+            .map(|row| {
+                let excerpt = row.excerpt.as_ref().map(|excerpt| excerpt.text.clone());
+                (row.summary.id, excerpt)
+            })
+            .collect()
+    }
+
+    fn says_nothing_found(&self) -> bool {
+        self.items.is_empty() && self.says_nothing_found
+    }
+}
+
+#[cfg(test)]
+fn excerpt_for_test(message: &str, query: &str) -> Option<(SharedString, Vec<usize>)> {
+    let excerpt = text_search::excerpt(message, query)?;
+    Some((excerpt.text, excerpt.highlight_positions))
 }
 
 #[cfg(test)]

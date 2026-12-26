@@ -42,7 +42,11 @@ mod prompt_history;
 mod pulse;
 mod row_menu;
 mod session_controls;
+mod steps;
 mod suggestions;
+pub(crate) use suggestions::{Completes, Completion, EarlyKey};
+#[cfg(test)]
+pub(crate) use suggestions::{MENTION_SEARCH_DELAY, Suggestion};
 mod timeline;
 mod tool_body;
 mod tool_card;
@@ -53,7 +57,7 @@ pub(crate) use composer::paint_keywords;
 #[cfg(test)]
 pub(crate) use format::tool_label;
 pub(crate) use format::{
-    KnownCounts, files_changed_label, line_counts, relative_path, sum_of_counts,
+    KnownCounts, change_name, files_changed_label, line_counts, relative_path, sum_of_counts,
 };
 
 use child_session_view::SubagentClocks;
@@ -113,7 +117,6 @@ actions!(
 /// How far a line key scrolls.
 const SCROLLED_LINES: f32 = 3.;
 
-const TIMELINE_WIDTH: f32 = 1240.;
 const JUMP_TO_LATEST_HEIGHT: f32 = 30.;
 const JUMP_TO_LATEST_GAP: Pixels = px(8.);
 const MIN_CONVERSATION_WIDTH: Pixels = px(360.);
@@ -1159,6 +1162,8 @@ impl Element for Conversation {
         placed.timeline.paint(window, cx);
         self.pulses.paint(self.view.entity_id(), window, cx);
         placed.composer_area.paint(window, cx);
+        let composer_pulses = self.composer_area.read(cx).pulses.clone();
+        composer_pulses.paint(self.view.entity_id(), window, cx);
         if let Some(jump_to_latest) = &mut placed.jump_to_latest {
             jump_to_latest.paint(window, cx);
         }
@@ -1180,4 +1185,4 @@ pub(crate) fn needs_ticks(thread: &AgentThread) -> bool {
 }
 
 #[cfg(test)]
-mod composer_tests;
+pub(crate) mod composer_tests;

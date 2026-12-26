@@ -520,6 +520,7 @@ impl TerminalView {
         let Some(editor) = self.rename_editor.take() else {
             return;
         };
+        cx.emit(ItemEvent::UpdateTab);
         self.rename_editor_subscription = None;
         if save {
             let new_label = editor.read(cx).text(cx).trim().to_string();
@@ -574,6 +575,7 @@ impl TerminalView {
 
         self.rename_editor = Some(rename_editor.clone());
         self.rename_editor_subscription = Some(rename_editor_subscription);
+        cx.emit(ItemEvent::UpdateTab);
 
         rename_editor.update(cx, |editor, cx| {
             editor.set_text(current_label, window, cx);
@@ -1615,6 +1617,10 @@ impl Item for TerminalView {
         Some(Icon::new(icon_for_ai_harness(
             self.terminal.read(cx).ai_harness(),
         )))
+    }
+
+    fn has_tab_editor(&self, _cx: &App) -> bool {
+        self.rename_editor.is_some()
     }
 
     fn tab_activity(&self, cx: &App) -> Option<ActivityIndicatorKind> {

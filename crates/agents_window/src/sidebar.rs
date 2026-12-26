@@ -9,9 +9,10 @@ use std::{
 use chrono::{DateTime, Utc};
 use editor::{Editor, EditorEvent};
 use gpui::{
-    App, AppContext as _, ClickEvent, ClipboardItem, Context, Empty, Entity, EventEmitter,
-    FocusHandle, Focusable, KeyContext, ListAlignment, ListOffset, ListState, MouseButton,
-    MouseDownEvent, Render, SharedString, Subscription, Task, Window, list,
+    App, AppContext as _, BorderStyle, Bounds, ClickEvent, ClipboardItem, Context, Empty, Entity,
+    EventEmitter, FocusHandle, Focusable, KeyContext, ListAlignment, ListOffset, ListState,
+    MouseButton, MouseDownEvent, Orbit, Render, SharedString, Subscription, Task, Window, canvas,
+    fill, list, point, quad, size,
 };
 use menu::{
     Cancel, Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
@@ -37,7 +38,12 @@ use crate::{
 /// How long a row that joined the list may still fade in when it is drawn.
 const JOINED_ROW_LIFETIME: Duration = Duration::from_millis(300);
 const LIST_OVERDRAW: Pixels = px(400.);
-const PROJECT_HEADER_HEIGHT: Rems = rems(1.75);
+/// What the rows keep free at each side, beside the gap of the window's frame.
+const SIDE_INSET: Pixels = px(4.);
+const RING_PERIOD: Duration = Duration::from_millis(900);
+const RING_ARC_DOTS: usize = 10;
+const RING_ARC_STEP: f32 = 0.18;
+const PROJECT_HEADER_HEIGHT: Pixels = px(38.);
 
 /// The checkout of a session that works in a linked worktree.
 #[derive(Clone, Debug, PartialEq)]
@@ -148,7 +154,6 @@ struct ProjectHeader {
     waiting_session_count: usize,
     has_failed_sessions: bool,
     has_notifications: bool,
-    is_active: bool,
 }
 
 struct SessionEntry {
@@ -188,7 +193,6 @@ pub(crate) struct AgentsSidebar {
     focus_handle: FocusHandle,
     filter_editor: Entity<Editor>,
     list_state: ListState,
-    project_header_height: Pixels,
     snapshot: SidebarSnapshot,
     entries: Vec<ListEntry>,
     selection: Option<EntryId>,
@@ -226,7 +230,7 @@ impl AgentsSidebar {
             .detach();
         let filter_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Search sessions…", window, cx);
+            editor.set_placeholder_text("Search sessions", window, cx);
             editor
         });
         cx.subscribe(&filter_editor, |this, _, event: &EditorEvent, cx| {
@@ -243,7 +247,6 @@ impl AgentsSidebar {
             focus_handle,
             filter_editor,
             list_state: ListState::new(0, ListAlignment::Top, LIST_OVERDRAW),
-            project_header_height: PROJECT_HEADER_HEIGHT.to_pixels(window.rem_size()),
             snapshot: SidebarSnapshot::default(),
             entries: Vec::new(),
             selection: None,
@@ -274,6 +277,11 @@ impl AgentsSidebar {
 
     pub(crate) fn shows_history(&self) -> bool {
         self.history.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn history_view(&self) -> Option<Entity<HistoryView>> {
+        self.history.as_ref().map(|(history, _)| history.clone())
     }
 
     #[cfg(test)]
@@ -495,9 +503,6 @@ impl AgentsSidebar {
                 has_notifications: sessions
                     .clone()
                     .any(|session| session.activity == Some(ActivityIndicatorKind::Completed)),
-                is_active: sessions
-                    .clone()
-                    .any(|session| self.snapshot.active_session == Some(session.id)),
                 project,
             }));
             entries.append(&mut rows);
@@ -574,7 +579,14 @@ impl AgentsSidebar {
             self.list_state.scroll_to(row_before);
             if is_measured(row_before.item_ix) {
                 self.list_state.scroll_to(revealed);
-                self.list_state.scroll_by(-self.project_header_height);
+                self.list_state.scroll_by(-PROJECT_HEADER_HEIGHT);
+            }
+        } else if is_session && let Some(row) = self.list_state.bounds_for_item(index) {
+            // The header is taller than a row, so the row before does not always clear it.
+            let covered =
+                self.list_state.viewport_bounds().top() + PROJECT_HEADER_HEIGHT - row.top();
+            if covered > px(0.) {
+                self.list_state.scroll_by(-covered);
             }
         }
     }
@@ -987,21 +999,16 @@ impl AgentsSidebar {
         let id = SharedString::from(format!("{prefix}agent-project-{path}"));
         let new_session_id = SharedString::from(format!("{prefix}agent-project-new-{path}"));
         let waiting_id = SharedString::from(format!("{prefix}agent-project-waiting-{path}"));
-        let label_color = if header.is_active {
-            Color::Default
-        } else {
-            Color::Muted
-        };
         let label = if header.highlight_positions.is_empty() {
             Label::new(header.label.clone())
                 .size(LabelSize::Small)
-                .color(label_color)
+                .color(Color::Placeholder)
                 .truncate()
                 .into_any_element()
         } else {
             HighlightedLabel::new(header.label.clone(), header.highlight_positions.clone())
                 .size(LabelSize::Small)
-                .color(label_color)
+                .color(Color::Placeholder)
                 .truncate()
                 .into_any_element()
         };
@@ -1071,9 +1078,9 @@ impl AgentsSidebar {
             .group(id.clone())
             .h_full()
             .w_full()
-            .pl_2()
-            .pr_1()
-            .gap_1()
+            .pl(px(8.))
+            .pr(px(4.))
+            .gap(px(4.))
             .rounded(GLASS_RADIUS_SMALL)
             .border_1()
             .border_color(if has_keyboard_cursor {
@@ -1153,9 +1160,11 @@ impl AgentsSidebar {
         div()
             .flex_none()
             .w_full()
-            .h(self.project_header_height)
-            .px_2()
-            .pt_1()
+            .h(PROJECT_HEADER_HEIGHT)
+            .px(SIDE_INSET)
+            .pt(px(16.))
+            .pb(px(6.))
+            .line_height(px(16.))
             .block_mouse_except_scroll()
             .child(row)
             .into_any_element()
@@ -1193,7 +1202,7 @@ impl AgentsSidebar {
             .and_then(|(next_index, _)| {
                 let bounds = self.list_state.bounds_for_item(next_index)?;
                 let top = bounds.top() - self.list_state.viewport_bounds().top();
-                (top < self.project_header_height).then_some(top - self.project_header_height)
+                (top < PROJECT_HEADER_HEIGHT).then_some(top - PROJECT_HEADER_HEIGHT)
             })
             .unwrap_or(px(0.));
 
@@ -1204,7 +1213,8 @@ impl AgentsSidebar {
                 .top(top_offset)
                 .left_0()
                 .w_full()
-                .child(ui::island_cover_layer())
+                .bg(cx.theme().colors().background)
+                .child(ui::frame_image_layer(gpui::Corners::default()))
                 .child(self.render_project_header(header, true, has_keyboard_cursor, cx))
                 .into_any_element(),
         )
@@ -1226,6 +1236,7 @@ impl AgentsSidebar {
             summary,
             session.worktree_highlight_positions.clone(),
         )
+        .one_line(true)
         .fills(row_fills(cx))
         .when_some(summary.activity, |this, activity| {
             this.status_slot(render_activity(id, activity))
@@ -1263,7 +1274,7 @@ impl AgentsSidebar {
         }));
 
         let sidebar = cx.weak_entity();
-        let row = div().px_2().pb_px().child(
+        let row = div().px(SIDE_INSET).pb(px(2.)).child(
             right_click_menu(SharedString::from(format!("agent-session-row-menu-{id}")))
                 .trigger(move |_, _, _| {
                     div()
@@ -1353,17 +1364,26 @@ impl AgentsSidebar {
                 this.focus_filter(window, cx);
             }));
         search_field(&self.filter_editor, Some(clear), window, cx)
+            .mx(SIDE_INSET)
             .debug_selector(|| "agents-sidebar-filter".into())
     }
 
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shows_history = self.history.is_some();
-        h_flex().flex_none().px_2().pb_2().pt_1().child(
+        h_flex().flex_none().pl(px(1.)).pr_2().pb_2().pt_1().child(
             div()
                 .debug_selector(|| "toggle-agents-history".into())
                 .child(
-                    IconButton::new("toggle-agents-history", IconName::Clock)
-                        .icon_size(IconSize::Small)
+                    Button::new("toggle-agents-history", "History")
+                        .style(ButtonStyle::Subtle)
+                        .size(ButtonSize::Medium)
+                        .label_size(LabelSize::Default)
+                        .color(Color::Muted)
+                        .start_icon(
+                            Icon::new(IconName::Clock)
+                                .size(IconSize::Medium)
+                                .color(Color::Muted),
+                        )
                         .toggle_state(shows_history)
                         .aria_label("History")
                         .tooltip(Tooltip::for_action_title(
@@ -1484,11 +1504,6 @@ impl Render for AgentsSidebar {
         {
             self.render_count += 1;
         }
-        let project_header_height = PROJECT_HEADER_HEIGHT.to_pixels(window.rem_size());
-        if self.project_header_height != project_header_height {
-            self.project_header_height = project_header_height;
-            self.list_state.remeasure();
-        }
         let list = match &self.history {
             Some((history, _)) => history.clone().into_any_element(),
             None => self.render_list(window, cx).into_any_element(),
@@ -1499,7 +1514,6 @@ impl Render for AgentsSidebar {
             .child(
                 v_flex()
                     .id("agents-sidebar")
-                    .pt_2()
                     .capture_any_mouse_down(cx.listener(
                         |this, event: &MouseDownEvent, window, _| {
                             if event.click_count == 1 {
@@ -1649,7 +1663,8 @@ pub(crate) fn search_field(
     cx: &App,
 ) -> Div {
     let is_focused = editor.focus_handle(cx).is_focused(window);
-    crate::field(cx)
+    ui::field(cx)
+        .h(ui::SEARCH_FIELD_HEIGHT)
         .mx_2()
         .mb_1()
         .when(is_focused, |this| {
@@ -1674,17 +1689,12 @@ pub(crate) fn search_field(
 /// The fills of the sidebar's rows. The active session is marked in the colour of a control in
 /// use rather than of a selection, since the keyboard is in the session and not in the list.
 pub(crate) fn row_fills(cx: &App) -> ToolbarWidgetColors {
-    if cx.theme().appearance().is_light() {
-        // A light island is as bright as the frame's white glass, which would not show on it.
-        ToolbarWidgetColors::current(cx)
-    } else if ui::bar_is_glass(cx) {
-        ToolbarWidgetColors {
-            open: ui::flat_card_fill(cx),
-            ..ToolbarWidgetColors::on_frame(cx)
-        }
+    let (hover, open) = if cx.theme().appearance().is_light() {
+        (0.04, 0.08)
     } else {
-        ToolbarWidgetColors::on_frame(cx)
-    }
+        (0.05, 0.09)
+    };
+    ui::light_fills(hover, open, cx)
 }
 
 /// What every list of sessions shows about one of them.
@@ -1732,7 +1742,62 @@ fn render_activity(id: ThreadId, activity: ActivityIndicatorKind) -> impl IntoEl
     };
     div()
         .debug_selector(move || format!("agent-session-{label}-{id}"))
-        .child(ActivityIndicator::new(activity).size(IconSize::XSmall))
+        .map(|this| match activity {
+            ActivityIndicatorKind::Running => this.child(turning_ring()),
+            ActivityIndicatorKind::Completed
+            | ActivityIndicatorKind::NeedsAttention
+            | ActivityIndicatorKind::Failed
+            | ActivityIndicatorKind::Closed => {
+                this.child(ActivityIndicator::new(activity).size(IconSize::XSmall))
+            }
+        })
+}
+
+/// A ring with a bright arc going round it. The arc is dots the renderer moves on their orbit,
+/// so that a working session asks for no frames of its own.
+fn turning_ring() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |bounds, _, window, cx| {
+            let side = bounds.size.width;
+            let stroke = px(1.5);
+            let color = Color::Muted.color(cx);
+            window.paint_quad(quad(
+                bounds,
+                side / 2.,
+                gpui::transparent_black(),
+                stroke,
+                color.opacity(0.25),
+                BorderStyle::Solid,
+            ));
+            let radius = (side - stroke) / 2.;
+            let dot = Bounds::new(
+                bounds.center() - point(stroke / 2., stroke / 2.),
+                size(stroke, stroke),
+            );
+            for index in 0..RING_ARC_DOTS {
+                let phase = index as f32 * RING_ARC_STEP;
+                if cx.reduce_motion() {
+                    let offset = point(radius * phase.cos(), radius * phase.sin());
+                    window.paint_quad(
+                        fill(Bounds::new(dot.origin + offset, dot.size), color)
+                            .corner_radii(stroke / 2.),
+                    );
+                } else {
+                    window.paint_orbiting_quad(
+                        fill(dot, color).corner_radii(stroke / 2.),
+                        Orbit {
+                            radius: point(radius, radius),
+                            period: RING_PERIOD,
+                            phase,
+                        },
+                    );
+                }
+            }
+        },
+    )
+    .flex_none()
+    .size(IconSize::XSmall.rems())
 }
 
 /// The byte offsets in `candidate` of the first case-insensitive occurrence of `query`.
@@ -1783,3 +1848,6 @@ impl Render for DraggedAgentsSidebar {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod look_tests;

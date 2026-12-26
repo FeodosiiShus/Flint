@@ -47,6 +47,23 @@ fn steps_of_time(cx: &mut VisualTestContext, step: Duration, count: usize) {
     }
 }
 
+fn set_status(view: &Entity<ThreadView>, cx: &mut VisualTestContext, status: ThreadStatus) {
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.status = status;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+}
+
+/// Messages do not fold into one line as steps do, so enough of them make the conversation scroll.
+fn many_messages(count: usize) -> Vec<ThreadEntry> {
+    (0..count)
+        .map(|index| user(&format!("message {index}")))
+        .collect()
+}
+
 /// Opens a menu, which takes the focus only frames later.
 pub(super) fn open_popover(cx: &mut VisualTestContext, selector: &str) {
     click_at(cx, selector);
@@ -164,15 +181,16 @@ async fn typing_draws_neither_the_transcript_nor_the_inspector(cx: &mut TestAppC
     settle(cx);
     let before = renders(&view, cx);
 
-    for character in "abcdefghi ".repeat(10).chars() {
+    // Stays on one line: a field that grows moves the transcript, which draws it again.
+    for character in "abcdefghi ".repeat(7).chars() {
         cx.simulate_input(&character.to_string());
     }
     let after = renders(&view, cx);
 
-    assert_eq!(composer_text(&view, cx).len(), 101);
+    assert_eq!(composer_text(&view, cx).len(), 71);
     assert_eq!(
         after.composer,
-        before.composer + 100,
+        before.composer + 70,
         "every character is drawn, and only once"
     );
     assert_eq!(after.timeline, before.timeline);
@@ -217,6 +235,13 @@ async fn running_icons_breathe_without_drawing_any_part_again(cx: &mut TestAppCo
             read_tool(1, ToolCallStatus::InProgress),
         ],
     );
+    set_status(
+        &view,
+        cx,
+        ThreadStatus::Working {
+            since: Instant::now(),
+        },
+    );
     show_inspector(&view, cx);
     // An unfocused composer has no caret to blink.
     cx.update(|window, cx| window.blur(cx));
@@ -243,6 +268,7 @@ async fn running_icons_breathe_without_drawing_any_part_again(cx: &mut TestAppCo
             if let Some(ThreadEntry::Tool(tool)) = thread.entries.last_mut() {
                 tool.status = ToolCallStatus::Completed;
             }
+            thread.status = ThreadStatus::Idle;
             cx.notify();
         })
     });
@@ -264,6 +290,13 @@ async fn a_hidden_window_stops_running_icons_until_it_is_shown(cx: &mut TestAppC
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     push_entries(&view, cx, vec![read_tool(0, ToolCallStatus::InProgress)]);
+    set_status(
+        &view,
+        cx,
+        ThreadStatus::Working {
+            since: Instant::now(),
+        },
+    );
     cx.update(|window, cx| window.blur(cx));
     settle(cx);
     assert_eq!(view.read_with(cx, |view, _| view.pulses.len()), 1);
@@ -295,6 +328,13 @@ async fn reduced_motion_keeps_running_icons_still(cx: &mut TestAppContext) {
         window.blur(cx);
     });
     push_entries(&view, cx, vec![read_tool(0, ToolCallStatus::InProgress)]);
+    set_status(
+        &view,
+        cx,
+        ThreadStatus::Working {
+            since: Instant::now(),
+        },
+    );
     settle(cx);
     let before = view.read_with(cx, |view, _| (view.renders, view.pulses.len()));
     assert_eq!(before.1, 1, "the icon is still painted");
@@ -359,13 +399,7 @@ async fn a_growing_composer_moves_the_transcript_in_the_same_frame(cx: &mut Test
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    push_entries(
-        &view,
-        cx,
-        (0..80)
-            .map(|id| read_tool(id, ToolCallStatus::Completed))
-            .collect(),
-    );
+    push_entries(&view, cx, many_messages(80));
     settle(cx);
     let (list, layout, composer) = view.read_with(cx, |view, cx| {
         (
@@ -446,6 +480,8 @@ async fn opened_entries_stay_open_when_the_entries_before_them_change(cx: &mut T
             edit_tool("edit-b", "/code/app/b.rs", 3),
         ],
     );
+    click_at(cx, "thread-steps-1");
+    draw(cx);
     click_at(cx, "thread-tool-2");
     draw(cx);
     assert!(has_bounds(cx, "thread-tool-body-2"));
@@ -496,6 +532,8 @@ async fn only_open_tools_have_bodies_and_only_shown_diff_lines_are_drawn(cx: &mu
     draw(cx);
     assert_eq!(open_bodies(&view, cx), 0);
 
+    click_at(cx, "thread-steps-0");
+    draw(cx);
     click_at(cx, "thread-tool-9");
     draw(cx);
     assert_eq!(open_bodies(&view, cx), 1);
@@ -877,13 +915,7 @@ async fn the_way_back_to_the_end_shows_while_rows_below_are_unmeasured(cx: &mut 
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    push_entries(
-        &view,
-        cx,
-        (0..400)
-            .map(|id| read_tool(id, ToolCallStatus::Completed))
-            .collect(),
-    );
+    push_entries(&view, cx, many_messages(400));
     draw(cx);
     assert!(!has_bounds(cx, "thread-jump-to-latest"));
 
@@ -994,18 +1026,33 @@ async fn a_question_folds_the_plan_until_it_is_answered(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn a_long_plan_step_ends_inside_a_narrow_window(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(360.), px(700.)));
+    set_plan(
+        &view,
+        cx,
+        vec![PlanItem {
+            content: "Update the three dependencies in a draft worktree and run every check".into(),
+            status: PlanEntryStatus::InProgress,
+        }],
+    );
+    draw(cx);
+
+    let row = assert_bounds(cx, "thread-plan-item-0");
+    let text = assert_bounds(cx, "thread-plan-item-text-0");
+    assert!(text.right() <= row.right(), "{text:?} {row:?}");
+}
+
+#[gpui::test]
 async fn the_wheel_over_a_long_plan_scrolls_only_the_plan(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
     cx.simulate_resize(gpui::size(px(900.), px(700.)));
-    push_entries(
-        &view,
-        cx,
-        (0..60)
-            .map(|id| read_tool(id, ToolCallStatus::Completed))
-            .collect(),
-    );
+    push_entries(&view, cx, many_messages(60));
     let steps = |count: usize| {
         (0..count)
             .map(|step| PlanItem {
@@ -1136,7 +1183,7 @@ async fn a_file_link_in_a_thought_opens_the_editor_at_its_line(cx: &mut TestAppC
     toggle_entry(&view, 0, cx);
     draw(cx);
     let body = assert_bounds(cx, "thread-thought-body-0");
-    let on_the_link = gpui::point(body.left() + px(24.), body.center().y);
+    let on_the_link = gpui::point(body.left() + px(30.), body.center().y);
     cx.simulate_mouse_move(on_the_link, None::<MouseButton>, Modifiers::none());
     cx.simulate_click(on_the_link, Modifiers::none());
     cx.run_until_parked();
@@ -1186,7 +1233,7 @@ async fn a_file_link_in_an_answer_opens_the_editor_at_its_line(cx: &mut TestAppC
     push_entries(&view, cx, vec![link]);
     draw(cx);
     let row = assert_bounds(cx, "timeline-row-content-0");
-    let on_the_link = gpui::point(row.left() + px(24.), row.center().y);
+    let on_the_link = on_the_first_word(row);
     cx.simulate_mouse_move(on_the_link, None::<MouseButton>, Modifiers::none());
     cx.simulate_click(on_the_link, Modifiers::none());
     cx.run_until_parked();
@@ -1245,13 +1292,18 @@ pub(super) fn opened_editor(cx: &mut VisualTestContext) -> (String, u32) {
         .expect("the window is open")
 }
 
+/// Where the first word of a row of one line is: under the gap that parts it from the row above.
+fn on_the_first_word(row: gpui::Bounds<gpui::Pixels>) -> gpui::Point<gpui::Pixels> {
+    gpui::point(row.left() + px(24.), row.bottom() - px(11.))
+}
+
 /// Clicks the first word of a row, which is drawn before and after the files it names were
 /// looked up.
 fn click_first_word(cx: &mut VisualTestContext, row: usize) {
     draw(cx);
     draw(cx);
     let row = assert_bounds(cx, &format!("timeline-row-content-{row}"));
-    let word = gpui::point(row.left() + px(24.), row.center().y);
+    let word = on_the_first_word(row);
     cx.simulate_mouse_move(word, None::<MouseButton>, Modifiers::none());
     cx.simulate_click(word, Modifiers::none());
     cx.run_until_parked();
@@ -1490,6 +1542,8 @@ async fn a_step_the_user_stopped_says_so(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(step_detail(&view, "build", cx), None, "it runs");
     draw(cx);
+    click_at(cx, "thread-tool-header-1");
+    draw(cx);
     assert!(!has_bounds(cx, "thread-tool-detail-1"));
 
     cx.simulate_keystrokes("escape");
@@ -1599,6 +1653,8 @@ async fn a_stopped_edit_says_so_beside_its_line_counts(cx: &mut TestAppContext) 
     }
     let done = edit_tool("done", "/code/app/b.rs", 2);
     push_entries(&view, cx, vec![stopped, done]);
+    draw(cx);
+    click_at(cx, "thread-steps-0");
     draw(cx);
     let word = assert_bounds(cx, "thread-tool-detail-0");
     assert!(assert_bounds(cx, "thread-tool-header-0").contains(&word.center()));
