@@ -19,8 +19,10 @@ use serde_json::Value;
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, PendingPermission, ToolEntry, new_tool, text_of, tool_from_call, update_tool,
+    AgentThread, OptionCategory, PendingPermission, ToolEntry, new_tool, text_of, thread_options,
+    tool_from_call, update_tool,
 };
+use crate::harness::Harness;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildState {
@@ -57,6 +59,9 @@ pub struct ChildSession {
     pub error: Option<SharedString>,
     pub cwd: Option<PathBuf>,
     pub can_cancel: bool,
+    /// The name of the model it runs on, when the agent says.
+    pub model: Option<SharedString>,
+    pub effort: Option<SharedString>,
     /// What its parent asked of it.
     pub task: Option<String>,
     /// What it reported back to its parent.
@@ -92,6 +97,8 @@ impl ChildSession {
             error: None,
             cwd: None,
             can_cancel: false,
+            model: None,
+            effort: None,
             task: None,
             answer: None,
             entries: Vec::new(),
@@ -500,6 +507,19 @@ impl ChildSessions {
                 }
             }
             SessionUpdate::ToolCallUpdate(update) => apply_tool_update(child, &update),
+            // Each update holds everything the agent knows of the child.
+            SessionUpdate::ConfigOptionUpdate(update) => {
+                let options = thread_options(&update.config_options, None);
+                let of = |category| options.iter().find(|option| option.category == category);
+                child.model = of(OptionCategory::Model).map(|option| {
+                    option
+                        .choices
+                        .iter()
+                        .find(|choice| choice.value == option.current)
+                        .map_or_else(|| option.current.clone(), |choice| choice.name.clone())
+                });
+                child.effort = of(OptionCategory::Thinking).map(|option| option.current.clone());
+            }
             SessionUpdate::SessionInfoUpdate(info) => {
                 if let MaybeUndefined::Value(title) = info.title
                     && !title.trim().is_empty()
@@ -541,6 +561,30 @@ impl ChildSessions {
                     .timed
                     .then(|| now.saturating_duration_since(child.started));
                 self.presumed_cancelled.insert(child.id.clone());
+            }
+        }
+        changed
+    }
+
+    /// Returns the sessions this changed.
+    fn cancel_open_tools_of_cancelled(&mut self) -> Vec<SharedString> {
+        let mut changed = Vec::new();
+        for child in &mut self.sessions {
+            if !child.cancelled() {
+                continue;
+            }
+            let mut has_changed = false;
+            for entry in &mut child.entries {
+                if let ChildEntry::Tool(tool) = entry
+                    && !tool.background
+                    && tool.cancel_if_open()
+                {
+                    tool.forget_readings();
+                    has_changed = true;
+                }
+            }
+            if has_changed {
+                changed.push(child.id.clone());
             }
         }
         changed
@@ -608,6 +652,37 @@ fn apply_tool_update(child: &mut ChildSession, update: &schema::ToolCallUpdate) 
 }
 
 impl AgentThread {
+    /// Claude Code's interrupt spares the subagents in the background, and the
+    /// adapter says which ones it stopped. The other agents leave that to us.
+    fn agent_says_which_subagents_stopped(&self) -> bool {
+        match self.harness {
+            Harness::ClaudeCode => true,
+            Harness::Codex | Harness::Omp | Harness::KiroCli => false,
+        }
+    }
+
+    pub(super) fn cancel_child_tools_of_turn(&mut self) {
+        if !self.agent_says_which_subagents_stopped() {
+            let children = self.children.cancel_open_tools();
+            self.note_child_updates(children);
+        }
+    }
+
+    pub(super) fn cancel_children_of_turn(&mut self, now: Instant) {
+        if !self.agent_says_which_subagents_stopped() {
+            let children = self.children.cancel_running(now);
+            self.note_child_updates(children);
+        }
+    }
+
+    /// Closes what a subagent the agent reports as cancelled left open.
+    pub(super) fn close_tools_of_stopped_subagents(&mut self) {
+        if self.agent_says_which_subagents_stopped() {
+            let children = self.children.cancel_open_tools_of_cancelled();
+            self.note_child_updates(children);
+        }
+    }
+
     /// The tool a permission is asked for, in the session that asks.
     pub fn permission_tool(&self, permission: &PendingPermission) -> Option<&ToolEntry> {
         if let Some(child) = &permission.child_session

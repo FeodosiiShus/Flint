@@ -15,10 +15,9 @@ fn agent_with_subagents(
     Arc::new(FakeLauncher::new(move |message, agent| {
         let id = &message["id"];
         match method(message) {
-            Some("initialize") => agent.respond(
-                id,
-                json!({"protocolVersion": 1, "agentCapabilities": {}}),
-            ),
+            Some("initialize") => {
+                agent.respond(id, json!({"protocolVersion": 1, "agentCapabilities": {}}))
+            }
             Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
             Some("session/prompt") => {
                 *prompt_id.lock().unwrap_or_else(|error| error.into_inner()) = Some(id.clone());
