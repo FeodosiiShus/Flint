@@ -24,7 +24,7 @@ use super::{
     },
 };
 use crate::{
-    composer_card,
+    composer_card, design,
     text_style::{AgentText, StyledAgentText as _, markdown_style, text_field},
     thread::{
         AgentThread,
@@ -1350,8 +1350,7 @@ impl Render for ElicitationCard {
                 this.move_focus(false, window, cx)
             }))
             .when(is_approval, |card| {
-                let warning = cx.theme().status().warning;
-                card.border_color(warning.opacity(0.4))
+                card.border_color(design::question_border())
             })
             .gap_3()
             .p_3()

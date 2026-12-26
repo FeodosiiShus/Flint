@@ -61,10 +61,18 @@ pub(crate) fn raised_card(corner_radius: Pixels, cx: &App) -> Div {
 
 /// A question that waits for an answer: warm, so that it stands out from what only reports.
 pub(crate) fn question_card(cx: &App) -> Div {
-    let warning = cx.theme().status().warning;
     raised_card(CARD_RADIUS, cx)
-        .border_color(warning.opacity(0.4))
-        .bg(warning.opacity(0.06))
+        .border_color(question_border())
+        .bg(amber().opacity(0.06))
+}
+
+pub(crate) fn question_border() -> Hsla {
+    amber().opacity(0.4)
+}
+
+/// The same in every theme: themes paint warnings from yellow to nearly red.
+fn amber() -> Hsla {
+    gpui::rgb(0xd99a3d).into()
 }
 
 /// The colour of "failed", softer than the theme's pure error red.
