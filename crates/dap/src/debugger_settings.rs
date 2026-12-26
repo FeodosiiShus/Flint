@@ -34,6 +34,7 @@ pub struct DebuggerSettings {
 }
 
 impl Settings for DebuggerSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &SettingsContent) -> Self {
         let content = content.debugger.clone().unwrap();
         Self {

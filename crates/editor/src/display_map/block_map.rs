@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 5841 lines")
+)]
 use super::{
     Highlights,
     fold_map::Chunk,
@@ -346,6 +350,7 @@ pub enum BlockId {
 }
 
 impl From<BlockId> for ElementId {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from(value: BlockId) -> Self {
         match value {
             BlockId::Custom(CustomBlockId(id)) => ("Block", id).into(),
@@ -807,6 +812,7 @@ impl BlockMap {
     }
 
     #[ztracing::instrument(skip_all, fields(edits = ?edits))]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn sync(
         &self,
         wrap_snapshot: &WrapSnapshot,
@@ -1303,6 +1309,7 @@ impl BlockMap {
         })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn spacer_blocks(
         &self,
         bounds: (Bound<MultiBufferPoint>, Bound<MultiBufferPoint>),
@@ -1815,6 +1822,7 @@ impl BlockMapWriterCompanion<'_> {
 
 impl BlockMapWriter<'_> {
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn insert(
         &mut self,
         blocks: impl IntoIterator<Item = BlockProperties<Anchor>>,
@@ -3004,6 +3012,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_basic_blocks(cx: &mut gpui::TestAppContext) {
         cx.update(init_test);
 
@@ -3639,6 +3648,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_custom_blocks_inside_buffer_folds(cx: &mut gpui::TestAppContext) {
         cx.update(init_test);
 
@@ -4063,6 +4073,7 @@ mod tests {
     }
 
     #[gpui::test(iterations = 60)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_random_blocks(cx: &mut gpui::TestAppContext, mut rng: StdRng) {
         cx.update(init_test);
 
@@ -4807,6 +4818,7 @@ mod tests {
     /// the fold tree disorder are fixed by making anchor comparison track
     /// resolution; the canonical-form violation is still unfixed.
     #[gpui::test(iterations = 20)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_random_excerpt_removal_with_diffs(
         cx: &mut gpui::TestAppContext,
         mut rng: StdRng,

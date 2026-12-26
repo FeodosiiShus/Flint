@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1197 lines")
+)]
 use futures::future::join_all;
 use itertools::Itertools;
 use language::language_settings::LanguageSettings;
@@ -669,6 +673,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_lsp_folding_ranges_collapsed_text(cx: &mut TestAppContext) {
         init_test(cx, |_| {});
 

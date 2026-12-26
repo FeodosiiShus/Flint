@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4119 lines")
+)]
 use crate::{
     Anchor, Editor, EditorSettings, EditorSnapshot, FindAllReferences, GotoDefinitionKind,
     HighlightKey, Navigated, PointForPosition, SelectPhase, ShowUsages,
@@ -505,6 +509,7 @@ impl Editor {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn show_link_definition(
     shift_held: bool,
     editor: &mut Editor,
@@ -1960,6 +1965,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_hover_links(cx: &mut gpui::TestAppContext) {
         init_test(cx, |_| {});
 
@@ -2259,6 +2265,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_inlay_hover_links(cx: &mut gpui::TestAppContext) {
         init_test(cx, |settings| {
             settings.defaults.inlay_hints = Some(InlayHintSettingsContent {

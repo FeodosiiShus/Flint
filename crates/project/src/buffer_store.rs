@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2054 lines")
+)]
 use crate::{
     ProjectPath,
     lsp_store::OpenLspBufferHandle,
@@ -734,6 +738,7 @@ impl LocalBufferStore {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn open_buffer(
         &self,
         path: Arc<RelPath>,
@@ -908,6 +913,7 @@ impl BufferStore {
     }
 
     /// Creates a buffer store, optionally retaining its buffers.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn local(worktree_store: Entity<WorktreeStore>, cx: &mut Context<Self>) -> Self {
         Self {
             state: BufferStoreState::Local(LocalBufferStore {

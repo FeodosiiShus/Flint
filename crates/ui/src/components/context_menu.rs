@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3011 lines")
+)]
 use crate::{
     ButtonCommon, ButtonStyle, IconButtonShape, KeyBinding, ListItem, ListItemSpacing,
     POPUP_MENU_METRICS, PopupRowMetrics, PopupRowStyle, SurfaceMotion, Tooltip, prelude::*,
@@ -1786,6 +1790,7 @@ impl ContextMenu {
             )
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_menu_entry(
         &self,
         ix: usize,
@@ -2319,6 +2324,7 @@ fn menu_header(
 }
 
 impl Render for ContextMenu {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme_settings = theme::theme_settings(cx);
         let ui_font_size = theme_settings.ui_font_size(cx);

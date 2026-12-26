@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1095 lines")
+)]
 use super::*;
 use project::project_settings::GoToDiagnosticSeverity;
 use std::cell::Cell;

@@ -445,17 +445,20 @@ impl PlatformWindow for TestWindow {
         )
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn activate(&self) {
         // Bound first so that the lock is released before the platform takes it again.
         let platform = self.0.lock().platform.upgrade().unwrap();
         platform.activate_window(self.clone());
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn take_place_of(&self, other: AnyWindowHandle, stays: bool) {
         let platform = self.0.lock().platform.upgrade().unwrap();
         platform.take_place(self.clone(), other, stays);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn wait_behind(&self, other: AnyWindowHandle) {
         let platform = self.0.lock().platform.upgrade().unwrap();
         platform.wait_behind(self, other);
@@ -521,6 +524,7 @@ impl PlatformWindow for TestWindow {
         unimplemented!()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn minimize(&self) {
         let platform = self.0.lock().platform.upgrade().unwrap();
         platform.minimize_window(self);

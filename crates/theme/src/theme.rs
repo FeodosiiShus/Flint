@@ -1,3 +1,8 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
 #![deny(missing_docs)]
 
 //! # Theme
@@ -140,6 +145,7 @@ pub enum LoadThemes {
 /// This sets up the [`ThemeRegistry`], [`FontFamilyCache`], [`SystemAppearance`],
 /// and [`GlobalTheme`] with the default dark theme. It does NOT load bundled
 /// themes from JSON or integrate with settings — use `theme_settings::init` for that.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
     SystemAppearance::init(cx);
     let assets = match themes_to_load {

@@ -1,3 +1,4 @@
+#![expect(clippy::mod_module_files, reason = "Has to be renamed")]
 mod anchored;
 mod animation;
 mod canvas;

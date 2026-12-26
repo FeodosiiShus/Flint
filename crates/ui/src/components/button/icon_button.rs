@@ -394,6 +394,7 @@ impl Component for IconButton {
         The most frequently used button in the Zed codebase."
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
         v_flex()
             .gap_6()

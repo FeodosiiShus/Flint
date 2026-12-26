@@ -4,6 +4,7 @@ use proc_macro2::Ident;
 use quote::quote;
 use syn::{Data, DeriveInput, LitStr, Token, parse::ParseStream};
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub(crate) fn derive_action(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as DeriveInput);
 

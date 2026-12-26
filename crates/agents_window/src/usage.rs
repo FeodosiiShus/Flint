@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1621 lines")
+)]
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},

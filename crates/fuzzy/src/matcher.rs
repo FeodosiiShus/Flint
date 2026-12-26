@@ -132,6 +132,7 @@ impl<'a> Matcher<'a> {
         true
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn score_match(
         &mut self,
         path: &[char],

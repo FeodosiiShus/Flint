@@ -163,6 +163,7 @@ fn display_ranges<'a>(
         .map(move |s| s.start.to_display_point(display_map)..s.end.to_display_point(display_map))
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn deploy_context_menu(
     editor: &mut Editor,
     position: Option<Point<Pixels>>,

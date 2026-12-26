@@ -17,6 +17,7 @@ struct TestClockState {
 }
 
 impl TestClock {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new() -> Self {
         const START_TIME: &str = "2025-07-01T23:59:58-00:00";
         let utc_now = DateTime::parse_from_rfc3339(START_TIME).unwrap().to_utc();

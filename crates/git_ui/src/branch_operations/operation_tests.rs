@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2574 lines")
+)]
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;

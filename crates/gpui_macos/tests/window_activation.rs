@@ -4,6 +4,14 @@
 //! AppKit needs the main thread and one application per process, so this binary has no libtest
 //! harness. It speaks the part of libtest's command line that nextest and `cargo test` use, and
 //! runs every test in a process of its own.
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
 use std::process::ExitCode;
 

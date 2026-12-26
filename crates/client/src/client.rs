@@ -1,3 +1,10 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 pub mod os_info;
 pub mod user;
 
@@ -344,6 +351,7 @@ impl Client {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn add_message_handler_impl<M, E, H, F>(
         self: &Arc<Self>,
         entity: WeakEntity<E>,

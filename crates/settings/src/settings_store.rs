@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3453 lines")
+)]
 use anyhow::{Context as _, Result};
 use collections::{BTreeMap, HashMap, TypeIdHashMap, btree_map, hash_map};
 use fs::Fs;
@@ -282,6 +286,7 @@ impl SettingsStore {
         Self::new_with_semantic_tokens(cx, default_settings)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new_with_semantic_tokens(cx: &mut App, default_settings: &str) -> Self {
         let default_settings = Self::parse_default_settings(default_settings).unwrap();
         Self::from_settings_content(cx, default_settings)
@@ -334,6 +339,7 @@ impl SettingsStore {
         cx.update_global(f)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn watch_settings_files(
         &mut self,
         fs: Arc<dyn Fs>,
@@ -522,6 +528,7 @@ impl SettingsStore {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn test(cx: &mut App) -> Self {
         static CACHED_SETTINGS_CONTENT: std::sync::LazyLock<SettingsContent> =
             std::sync::LazyLock::new(|| {
@@ -542,6 +549,7 @@ impl SettingsStore {
     ) {
         let mut content = self.user_settings.clone().unwrap_or_default().content;
         update(&mut content);
+        #[expect(clippy::unwrap_used, reason = "Has to return an error")]
         fn trail(this: &mut SettingsStore, content: Box<SettingsContent>, cx: &mut App) {
             let new_text = serde_json::to_string(&UserSettingsContent {
                 content,
@@ -926,6 +934,7 @@ impl SettingsStore {
     }
 
     /// The settings in `text` before and after the update.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn values_for_update(
         text: &str,
         update: &mut dyn FnMut(&mut SettingsContent),
@@ -1356,6 +1365,7 @@ impl SettingsStore {
             .to_value()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn recompute_values(
         &mut self,
         changed_local_path: Option<(WorktreeId, &RelPath)>,
@@ -1495,6 +1505,7 @@ impl SettingsParseResult {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn unwrap(self) -> bool {
         self.result().unwrap()
     }
@@ -1630,10 +1641,12 @@ impl<T: Settings> AnySettingValue for SettingValue<T> {
             .unwrap_or_else(|| panic!("no default value for setting {}", self.setting_type_name()))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn set_global_value(&mut self, value: Box<dyn Any>) {
         self.global_value = Some(*value.downcast().unwrap());
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn set_local_value(&mut self, root_id: WorktreeId, path: Arc<RelPath>, value: Box<dyn Any>) {
         let value = *value.downcast().unwrap();
         match self
@@ -2158,6 +2171,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_setting_store_update(cx: &mut App) {
         let mut store = SettingsStore::new(cx, &test_settings());
 
@@ -2371,6 +2385,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_vscode_import(cx: &mut App) {
         let mut store = SettingsStore::new(cx, &test_settings());
         store.register_setting::<DefaultLanguageSettings>();

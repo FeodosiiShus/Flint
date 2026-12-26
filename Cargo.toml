@@ -828,6 +828,16 @@ todo = "deny"
 declare_interior_mutable_const = "deny"
 
 redundant_clone = "deny"
+
+# Keep code small and errors visible. Never allow or expect one of these in new code. What was
+# there before has an `expect`, which goes away with the refactoring. The length of a file is
+# checked by `file_too_long` in tooling/lints.
+excessive_nesting = "deny"
+let_underscore_must_use = "deny"
+mod_module_files = "deny"
+too_many_lines = "deny"
+unwrap_used = "deny"
+
 disallowed_methods = "deny"
 
 # The parts of Google's Rust style guide (https://google.github.io/styleguide/rustguide.html)

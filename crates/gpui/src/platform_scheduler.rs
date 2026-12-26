@@ -140,6 +140,10 @@ impl Scheduler for PlatformScheduler {
             .spawn(
                 move |_| {
                     futures::future::lazy(move |_| {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "The error has to be handled"
+                        )]
                         let _ = tx.send(());
                     })
                 },
@@ -354,6 +358,10 @@ mod tests {
         impl Drop for DropSignal {
             fn drop(&mut self) {
                 if let Some(tx) = self.tx.take() {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = tx.send(std::thread::current().id());
                 }
             }

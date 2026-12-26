@@ -70,6 +70,7 @@ impl ModalView for SecurityModal {
 }
 
 impl Render for SecurityModal {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.restricted_paths.is_empty() {
             self.dismiss(cx);

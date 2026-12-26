@@ -7,6 +7,7 @@ pub struct WhichKeySettings {
 }
 
 impl Settings for WhichKeySettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &SettingsContent) -> Self {
         let which_key: &WhichKeySettingsContent = content.which_key.as_ref().unwrap();
 

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1250 lines")
+)]
 use std::{
     collections::VecDeque,
     sync::{Arc, Weak},
@@ -505,6 +509,7 @@ impl LogStore {
         log_store
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn add_project(&mut self, project: &Entity<Project>, cx: &mut Context<Self>) {
         let weak_project = project.downgrade();
         self.projects.insert(

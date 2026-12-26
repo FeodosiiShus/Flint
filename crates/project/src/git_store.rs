@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 15777 lines")
+)]
 mod conflict_set;
 pub mod diff_buffer_list;
 pub mod git_traversal;
@@ -2351,6 +2355,7 @@ impl GitStore {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn open_diff_internal(
         this: WeakEntity<Self>,
         kind: DiffKind,
@@ -6364,6 +6369,7 @@ impl BufferGitState {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn recalculate_diffs(&mut self, buffer: text::BufferSnapshot, cx: &mut Context<Self>) {
         *self.recalculating_tx.borrow_mut() = true;
 
@@ -7098,6 +7104,7 @@ impl RepositorySnapshot {
         Self::abs_path_to_repo_path_inner(&self.work_directory_abs_path, abs_path, self.path_style)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn repo_path_to_abs_path(&self, repo_path: &RepoPath) -> PathBuf {
         let repo_path = repo_path.display(self.path_style);
         PathBuf::from(
@@ -7467,6 +7474,7 @@ impl Repository {
         self.git_store.upgrade()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn reload_buffer_diff_bases(&mut self, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let git_store = self.git_store.clone();
@@ -9281,6 +9289,7 @@ impl Repository {
         cx.background_spawn(async move { receiver.await? })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn stage_or_unstage_entries(
         &mut self,
         stage: bool,
@@ -13193,6 +13202,7 @@ pub fn linked_worktree_short_name(
     Some(name.into())
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn get_permalink_in_rust_registry_src(
     provider_registry: Arc<GitHostingProviderRegistry>,
     path: PathBuf,
@@ -15406,6 +15416,8 @@ async fn load_revisions_of_files(
 /// running the git commands on the background thread. We update branch, head,
 /// remotes, and worktrees first so the UI can react sooner, then compute file
 /// state and emit those events immediately after.
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn compute_snapshot(
     this: Entity<Repository>,
     backend: Arc<dyn GitRepository>,
