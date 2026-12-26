@@ -1,6 +1,11 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2921 lines")
+    expect(file_too_long, reason = "at most 2926 lines")
 )]
 #![expect(
     clippy::unwrap_used,

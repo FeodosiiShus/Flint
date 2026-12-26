@@ -1,3 +1,8 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
 #![cfg_attr(
     target_os = "macos",
     expect(

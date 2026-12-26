@@ -1,3 +1,8 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
 #![expect(
     clippy::unwrap_used,
     reason = "Older code, has to return errors instead"

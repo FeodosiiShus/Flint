@@ -1,6 +1,14 @@
 //! Renders the standard components at the scales and font sizes a Mac runs them at and checks
 //! the geometry they paint against `ui::SurfaceKind`, `ui::CloseButtonSize` and
 //! `ui::DIALOG_METRICS`.
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
 use gpui::{
     AnyElement, App, Bounds, Context, IntoElement, ParentElement, Pixels, Quad, Render,

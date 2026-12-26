@@ -1,3 +1,9 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::unwrap_used
+)]
 #[path = "merge_diff/by_char.rs"]
 mod by_char;
 #[path = "merge_diff/by_line.rs"]

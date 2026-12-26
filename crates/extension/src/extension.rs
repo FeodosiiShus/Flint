@@ -1,3 +1,10 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
 mod capabilities;
 pub mod extension_builder;
 mod extension_events;

@@ -1,4 +1,11 @@
 //! Paths to locations used by Flint.
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 #![expect(
     clippy::unwrap_used,
     reason = "Older code, has to return errors instead"

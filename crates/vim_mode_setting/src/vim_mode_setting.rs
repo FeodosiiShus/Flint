@@ -3,6 +3,13 @@
 //! This is in its own crate as we want other crates to be able to enable or
 //! disable Vim/Helix modes without having to depend on the `vim` crate in its
 //! entirety.
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 #![expect(
     clippy::unwrap_used,
     reason = "Older code, has to return errors instead"

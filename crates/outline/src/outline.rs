@@ -1,6 +1,11 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::mod_module_files,
+    clippy::unwrap_used
+)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1231 lines")
+    expect(file_too_long, reason = "at most 1236 lines")
 )]
 use std::ops::Range;
 use std::{cmp, sync::Arc};

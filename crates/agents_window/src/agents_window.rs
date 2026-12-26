@@ -1,6 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::unwrap_used
+)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 7758 lines")
+    expect(file_too_long, reason = "at most 7764 lines")
 )]
 mod acp;
 mod adapter_install;

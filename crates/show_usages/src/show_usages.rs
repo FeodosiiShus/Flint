@@ -1,6 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::unwrap_used
+)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1239 lines")
+    expect(file_too_long, reason = "at most 1245 lines")
 )]
 mod collect;
 mod find_usages_dialog;
