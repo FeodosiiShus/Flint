@@ -1240,6 +1240,8 @@ pub enum ThreadEvent {
     SubagentRanCommand,
     /// [`AgentThread::work_evidence`] is another.
     WorkingFolderMoved,
+    /// Claude Code has finished a command, whose hook has written where the shell is.
+    ShellCommandFinished,
     /// Kiro's `/spawn`: `prompt` runs in a new session with the same agent.
     SpawnSession {
         prompt: String,
@@ -2195,7 +2197,7 @@ impl AgentThread {
             recorded_changes: Default::default(),
             command_changes: Default::default(),
             committed_edits: HashMap::default(),
-            work_trail: Default::default(),
+            work_trail: working_folder::WorkTrail::new(options.harness),
             followed_changes: Default::default(),
             #[cfg(test)]
             changed_file_refreshes: 0,

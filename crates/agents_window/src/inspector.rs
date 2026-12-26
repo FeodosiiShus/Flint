@@ -510,7 +510,7 @@ impl Inspector {
             | ThreadEvent::SessionChanged { .. }
             | ThreadEvent::TurnFinished
             | ThreadEvent::SubagentRanCommand => true,
-            ThreadEvent::WorkingFolderMoved => false,
+            ThreadEvent::WorkingFolderMoved | ThreadEvent::ShellCommandFinished => false,
             ThreadEvent::EntriesRemoved(_)
             | ThreadEvent::QueueChanged
             | ThreadEvent::OptionsChanged

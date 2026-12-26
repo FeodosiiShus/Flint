@@ -30,7 +30,7 @@ use super::{
     kiro::commands::APPROVE_FOR_ME,
     legacy_models,
     message_queue::MessageQueue,
-    offers_yolo, retry, thread_options,
+    offers_yolo, retry, thread_options, working_folder,
 };
 use crate::{
     acp::{self, AcpConnection, RpcError},
@@ -141,6 +141,7 @@ fn request_session(
 
 fn request_new_session(
     harness: Harness,
+    shell_folder_file: Option<&Path>,
     connection: &Rc<AcpConnection>,
     directory: &Path,
     meta: Option<schema::Meta>,
@@ -149,8 +150,12 @@ fn request_new_session(
     let response = request_session(
         connection,
         AGENT_METHOD_NAMES.session_new,
-        serde_json::to_value(schema::NewSessionRequest::new(directory).meta(meta))
-            .map(|params| retry::ask_for_retries(harness, params)),
+        serde_json::to_value(schema::NewSessionRequest::new(directory).meta(meta)).map(|params| {
+            working_folder::ask_for_shell_folder(
+                retry::ask_for_retries(harness, params),
+                shell_folder_file,
+            )
+        }),
         presets,
     );
     async move {
@@ -171,6 +176,7 @@ fn request_new_session(
 /// neither, as Kiro without a login, gets the first.
 fn request_stored_session(
     harness: Harness,
+    shell_folder_file: Option<&Path>,
     connection: &Rc<AcpConnection>,
     features: &AgentFeatures,
     session: &PastSession,
@@ -194,7 +200,12 @@ fn request_stored_session(
             )),
         )
     };
-    let params = params.map(|params| retry::ask_for_retries(harness, params));
+    let params = params.map(|params| {
+        working_folder::ask_for_shell_folder(
+            retry::ask_for_retries(harness, params),
+            shell_folder_file,
+        )
+    });
     let response = request_session(connection, method, params, presets);
     async move {
         let (raw, granted_presets) = response.await?;
@@ -588,6 +599,7 @@ impl AgentThread {
         let session_id = schema::SessionId::new(session.id.to_string());
         let request = request_stored_session(
             self.harness,
+            self.shell_folder_file(),
             connection,
             &self.features,
             &session,
@@ -700,6 +712,7 @@ impl AgentThread {
         // Kiro starts the new session with the agent, model and effort the old one ran.
         let request = request_new_session(
             self.harness,
+            self.shell_folder_file(),
             connection,
             &self.directory,
             self.kiro_new_session_meta(),
@@ -827,6 +840,7 @@ impl AgentThread {
         let Some(session) = self.restored_session.clone() else {
             return Box::pin(request_new_session(
                 self.harness,
+                self.shell_folder_file(),
                 connection,
                 &self.directory,
                 None,
@@ -844,6 +858,7 @@ impl AgentThread {
         cx.notify();
         Box::pin(request_stored_session(
             self.harness,
+            self.shell_folder_file(),
             connection,
             &self.features,
             &session,

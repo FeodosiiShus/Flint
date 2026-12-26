@@ -2937,9 +2937,8 @@ impl AgentsWindow {
                 .try_global::<AgentActivity>()
                 .and_then(|activity| activity.session_activity(session.activity_id)),
             worktree: match &session.working {
-                Some(working) => working
-                    .is_linked_worktree
-                    .then(|| session_worktree(&working.folder, working.branch.as_ref())),
+                // Named also when it is no linked worktree: it is not where the session started.
+                Some(working) => Some(session_worktree(&working.folder, working.branch.as_ref())),
                 None => session.worktree.clone(),
             },
             lines_added,
@@ -5278,7 +5277,11 @@ impl AgentsWindow {
                     ThreadEvent::EntriesRemoved(_) | ThreadEvent::EntriesReset => return,
                     ThreadEvent::WorkingFolderMoved => {
                         this.read_subagent_checkouts(id, cx);
-                        this.read_checkout(id, Duration::ZERO, cx);
+                        this.locate_working_folder(id, cx);
+                        return;
+                    }
+                    ThreadEvent::ShellCommandFinished => {
+                        this.read_shell_folder(id, cx);
                         return;
                     }
                     ThreadEvent::SubagentRanCommand => {
@@ -5691,42 +5694,7 @@ impl AgentsWindow {
                     log::debug!("reading the checkout of {}: {error:#}", directory.display())
                 }
             }
-            let Ok(evidence) = thread.read_with(cx, |thread, _| thread.work_evidence().cloned())
-            else {
-                return;
-            };
-            let Ok(current) = this.read_with(cx, |this, _| {
-                let working = this
-                    .session(id)
-                    .and_then(|session| session.working.as_ref());
-                working.map(|working| working.folder.clone())
-            }) else {
-                return;
-            };
-            let working = cx
-                .background_spawn({
-                    let fs = fs.clone();
-                    let directory = directory.clone();
-                    let git_binary = git_binary.clone();
-                    async move {
-                        working_folder::locate(
-                            fs.as_ref(),
-                            &directory,
-                            git_binary.as_deref(),
-                            evidence.as_ref(),
-                            current.as_deref(),
-                        )
-                        .await
-                    }
-                })
-                .await;
-            match working {
-                Ok(working) => {
-                    this.update(cx, |this, cx| this.set_working_folder(id, working, cx))
-                        .ok();
-                }
-                Err(error) => log::debug!("finding where the agent works: {error:#}"),
-            }
+            Self::find_working_folder(&this, id, cx).await;
             let Ok(Some(check)) = thread.read_with(cx, |thread, _| thread.command_check()) else {
                 return;
             };
@@ -5882,6 +5850,89 @@ impl AgentsWindow {
             .update(cx, |store, cx| store.set_branch(id, branch, cx));
         self.sync_changed_session(id, cx);
         cx.notify();
+    }
+
+    /// Names where the agent works now. Unlike [`Self::read_checkout`] it asks Git for no status,
+    /// so that it can follow every move during a turn.
+    fn locate_working_folder(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        self.queue_git_work(id, cx, async move |this, cx| {
+            Self::find_working_folder(&this, id, cx).await;
+        });
+    }
+
+    async fn find_working_folder(this: &WeakEntity<Self>, id: ThreadId, cx: &mut AsyncApp) {
+        let Ok(Some((fs, git_binary, directory, evidence, current))) =
+            this.read_with(cx, |this, cx| {
+                let session = this.session(id)?;
+                let thread = session.thread.read(cx);
+                Some((
+                    this.app_state.fs.clone(),
+                    this.services.git_binary.clone(),
+                    session.directory.clone(),
+                    thread.work_evidence().cloned(),
+                    session
+                        .working
+                        .as_ref()
+                        .map(|working| working.folder.clone()),
+                ))
+            })
+        else {
+            return;
+        };
+        let working = cx
+            .background_spawn(async move {
+                working_folder::locate(
+                    fs.as_ref(),
+                    &directory,
+                    git_binary.as_deref(),
+                    evidence.as_ref(),
+                    current.as_deref(),
+                )
+                .await
+            })
+            .await;
+        match working {
+            Ok(working) => {
+                this.update(cx, |this, cx| this.set_working_folder(id, working, cx))
+                    .ok();
+            }
+            Err(error) => log::debug!("finding where the agent works: {error:#}"),
+        }
+    }
+
+    /// Reads the folder that Claude Code's hook wrote after its last command.
+    fn read_shell_folder(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        let thread = session.thread.downgrade();
+        let Some(file) = session
+            .thread
+            .read(cx)
+            .shell_folder_file()
+            .map(Path::to_path_buf)
+        else {
+            return;
+        };
+        let fs = self.app_state.fs.clone();
+        self.queue_git_work(id, cx, async move |_, cx| {
+            let written = cx
+                .background_spawn(async move { fs.load(&file).await })
+                .await;
+            match written {
+                Ok(folder) => {
+                    let folder = folder.trim_end_matches('\n');
+                    if !folder.is_empty() {
+                        thread
+                            .update(cx, |thread, cx| {
+                                thread.note_reported_folder(folder.into(), cx)
+                            })
+                            .ok();
+                    }
+                }
+                Err(error) => log::debug!("reading the folder of Claude's shell: {error:#}"),
+            }
+        });
     }
 
     fn set_working_folder(

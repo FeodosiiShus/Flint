@@ -2,19 +2,25 @@
 //!
 //! Only what the agent reports counts, and the files it has edited:
 //! - Codex names the folder of each command.
-//! - Claude Code tells when it enters or leaves a worktree. A `cd` of its shell is not told, and
-//!   the folder it gives a command's terminal is always the session's.
+//! - Claude Code gives a command's terminal the session's folder, wherever its shell is. A hook
+//!   that Flint adds to the session writes the shell's folder to a file after each `Bash` call,
+//!   and Claude Code tells when it enters or leaves a worktree itself.
 //! - omp's `bash` names a folder that a leading `cd` chose, and Flint's extension adds the folder
 //!   of the session.
-//! - Kiro CLI tells no folder.
+//! - Kiro CLI puts no folder into what it sends, and reads hooks only from the user's and the
+//!   project's files, so Flint doesn't yet receive it.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use agent_client_protocol_schema::v1::{self as schema, ToolCallStatus, ToolKind};
 use anyhow::Result;
 use fs::Fs;
 use gpui::{Context, SharedString};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{AgentThread, ThreadEvent, ToolEntry};
 use crate::{harness::Harness, worktree};
@@ -31,10 +37,50 @@ pub(crate) enum WorkEvidence {
 
 #[derive(Default)]
 pub(super) struct WorkTrail {
-    /// The folder the agent reported last. Codex reports one with every command, so only a change
-    /// of it says that the agent went somewhere.
+    /// The folder the agent reported last. Codex reports one with every command, the session's
+    /// own by default, so that one says something only after another.
     reported: Option<PathBuf>,
     evidence: Option<WorkEvidence>,
+    /// The calls whose folder or file has counted: agents go on reporting on a call, also after
+    /// later ones.
+    reporting_calls: HashSet<SharedString>,
+    editing_calls: HashSet<SharedString>,
+    finished_commands: HashSet<SharedString>,
+    /// Where Claude Code's hook writes the folder of its shell.
+    shell_folder_file: Option<PathBuf>,
+}
+
+impl WorkTrail {
+    pub(super) fn new(harness: Harness) -> Self {
+        static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
+        Self {
+            shell_folder_file: (harness == Harness::ClaudeCode).then(|| {
+                std::env::temp_dir().join("flint-claude-cwd").join(format!(
+                    "{}-{}",
+                    std::process::id(),
+                    NEXT_FILE.fetch_add(1, Ordering::Relaxed)
+                ))
+            }),
+            ..Self::default()
+        }
+    }
+}
+
+/// Has Claude Code write the folder of its shell to `file` after each command, which its
+/// adapter doesn't tell. The hooks are added to the user's own.
+pub(super) fn ask_for_shell_folder(mut params: Value, file: Option<&Path>) -> Value {
+    let Some(file) = file else {
+        return params;
+    };
+    let quoted = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"));
+    let Some(directory) = file.parent() else {
+        return params;
+    };
+    let command = format!("mkdir -p {} && pwd > {}", quoted(directory), quoted(file));
+    let hook = json!([{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]);
+    params["_meta"]["claudeCode"]["options"]["settings"]["hooks"] =
+        json!({"PostToolUse": hook, "PostToolUseFailure": hook});
+    params
 }
 
 impl AgentThread {
@@ -47,9 +93,8 @@ impl AgentThread {
         self.work_trail.reported.as_ref()
     }
 
-    #[cfg(test)]
     pub(crate) fn shell_folder_file(&self) -> Option<&Path> {
-        None
+        self.work_trail.shell_folder_file.as_deref()
     }
 
     pub(super) fn note_working_folder(
@@ -61,25 +106,52 @@ impl AgentThread {
         let Some(tool) = self.entries.tool(id) else {
             return;
         };
-        let reported = reported_by(self.harness, tool, meta).map(|folder| {
-            // Joining an absolute path gives that path.
-            self.directory.join(folder)
-        });
+        let reported = reported_by(self.harness, tool, meta);
         let edited = edited_file(tool).map(|file| self.directory.join(file));
-        let mut evidence = None;
+        let is_finished_command = tool.kind == ToolKind::Execute
+            && matches!(
+                tool.status,
+                ToolCallStatus::Completed | ToolCallStatus::Failed
+            );
+        let id = SharedString::from(id.to_string());
         if let Some(folder) = reported
-            && folder != *self.work_trail.reported.as_ref().unwrap_or(&self.directory)
+            && self.work_trail.reporting_calls.insert(id.clone())
         {
-            self.work_trail.reported = Some(folder.clone());
-            evidence = Some(WorkEvidence::Folder(folder));
+            self.note_reported_folder(folder, cx);
         }
-        if let Some(file) = edited {
-            evidence = Some(WorkEvidence::Edited(file));
-        }
-        if let Some(evidence) = evidence
-            && self.work_trail.evidence.as_ref() != Some(&evidence)
+        if let Some(file) = edited
+            && self.work_trail.editing_calls.insert(id.clone())
         {
-            self.work_trail.evidence = Some(evidence);
+            self.set_work_evidence(WorkEvidence::Edited(file), cx);
+        }
+        if is_finished_command
+            && self.work_trail.shell_folder_file.is_some()
+            && self.work_trail.finished_commands.insert(id)
+        {
+            cx.emit(ThreadEvent::ShellCommandFinished);
+        }
+    }
+
+    pub(crate) fn note_reported_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        // Joining an absolute path gives that path.
+        let folder = self.directory.join(folder);
+        let last = self.work_trail.reported.as_ref();
+        if folder == self.directory && folder == *last.unwrap_or(&self.directory) {
+            return;
+        }
+        self.work_trail.reported = Some(folder.clone());
+        self.set_work_evidence(WorkEvidence::Folder(folder), cx);
+    }
+
+    fn set_work_evidence(&mut self, evidence: WorkEvidence, cx: &mut Context<Self>) {
+        let says_the_same = match (&self.work_trail.evidence, &evidence) {
+            (Some(WorkEvidence::Edited(last)), WorkEvidence::Edited(file)) => {
+                last.parent() == file.parent()
+            }
+            (last, evidence) => last.as_ref() == Some(evidence),
+        };
+        self.work_trail.evidence = Some(evidence);
+        if !says_the_same {
             cx.emit(ThreadEvent::WorkingFolderMoved);
         }
     }
@@ -146,25 +218,40 @@ pub(crate) async fn locate(
     evidence: Option<&WorkEvidence>,
     current: Option<&Path>,
 ) -> Result<Option<WorkingFolder>> {
-    let folder = match evidence {
+    let mut folder = match evidence {
         None => return Ok(None),
-        Some(WorkEvidence::Folder(folder)) => folder.as_path(),
+        Some(WorkEvidence::Folder(folder)) => folder.clone(),
         Some(WorkEvidence::Edited(file)) => {
-            let folder = file.parent().unwrap_or(file);
+            // The file and its folders may be gone again.
+            let mut folder = file.parent().unwrap_or(file);
+            while fs.metadata(folder).await?.is_none()
+                && let Some(parent) = folder.parent()
+            {
+                folder = parent;
+            }
             if is_same_repository(fs, session_folder, folder, git_binary).await? {
-                folder
+                folder.to_path_buf()
             } else {
                 match current {
-                    Some(current) => current,
+                    Some(current) => current.to_path_buf(),
                     None => return Ok(None),
                 }
             }
         }
     };
-    // A worktree that was removed is not where anybody works.
-    if fs.metadata(folder).await?.is_none() {
-        return Ok(None);
+    if fs.metadata(&folder).await?.is_none() {
+        // A folder inside the worktree can go while the agent stays in the worktree. A worktree
+        // that was removed is not where anybody works.
+        match current {
+            Some(current)
+                if folder.starts_with(current) && fs.metadata(current).await?.is_some() =>
+            {
+                folder = current.to_path_buf();
+            }
+            _ => return Ok(None),
+        }
     }
+    let folder = folder.as_path();
     let home = worktree::repository_for_folder(fs, session_folder, git_binary).await?;
     let Some(found) = worktree::repository_for_folder(fs, folder, git_binary).await? else {
         return Ok((folder != session_folder).then(|| WorkingFolder {
