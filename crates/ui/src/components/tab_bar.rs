@@ -340,9 +340,7 @@ impl RenderOnce for TabBar {
                     h_flex()
                         .flex_none()
                         .when(islands, |this| {
-                            this.items_center()
-                                .gap(PILL_TAB_GAP)
-                                .pr(SIDEBAR_INSET)
+                            this.items_center().gap(PILL_TAB_GAP).pr(SIDEBAR_INSET)
                         })
                         .when(classic_borders, |this| {
                             this.gap(DynamicSpacing::Base04.rems(cx))

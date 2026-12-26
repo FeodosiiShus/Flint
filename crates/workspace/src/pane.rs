@@ -51,9 +51,8 @@ use theme_settings::ThemeSettings;
 use ui::{
     ActivityIndicator, BackgroundImageArea, BackgroundImageTarget, CloseButton, CloseButtonSize,
     ContextMenu, DecoratedIcon, IconButtonShape, IconDecoration, IconDecorationKind, PillTab,
-    PopoverMenu, PopoverMenuHandle, TabBar, Tooltip,
-    background_image_layer, has_any_background_image, has_background_image, prelude::*,
-    right_click_menu,
+    PopoverMenu, PopoverMenuHandle, TabBar, Tooltip, background_image_layer,
+    has_any_background_image, has_background_image, prelude::*, right_click_menu,
 };
 use util::{
     ResultExt, debug_panic, markdown::MarkdownInlineCode, maybe, paths::PathStyle,
@@ -3042,9 +3041,7 @@ impl Pane {
         let file_color = island_tab_file_color(item, cx);
 
         let tab_icon_size = if ui::chrome_icon_scale(ui::ChromeRegion::TabBar, cx).is_none() {
-            IconSize::Custom(gpui::rems(
-                TAB_ICON_SIZE / f32::from(window.rem_size()),
-            ))
+            IconSize::Custom(gpui::rems(TAB_ICON_SIZE / f32::from(window.rem_size())))
         } else {
             ui::chrome_icon_size(ui::ChromeRegion::TabBar, IconSize::Small, cx)
         };
@@ -3177,9 +3174,8 @@ impl Pane {
         }
         let has_icon = icon.is_some();
         let icon = icon.or_else(|| {
-            (!capability.editable()).then(|| {
-                read_only_toggle(capability == Capability::Read).into_any_element()
-            })
+            (!capability.editable())
+                .then(|| read_only_toggle(capability == Capability::Read).into_any_element())
         });
 
         let dirty_dot = dirty_dot_color.filter(|_| !is_pinned).map(|color| {
@@ -3229,7 +3225,15 @@ impl Pane {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().flex_none().size(close_box_size).flex().items_center().justify_center().child(content))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(close_box_size)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(content),
+                )
         };
         let end_slot = end_slot_content.map(end_slot);
         let (leading_slot, trailing_slot) = match close_side {
@@ -5180,12 +5184,7 @@ impl Render for DraggedTab {
                 PillTab::new("dragged_tab")
                     .toggle_state(self.is_active)
                     .tint(island_tab_file_color(self.item.as_ref(), cx))
-                    .child(
-                        h_flex()
-                            .gap(TAB_ICON_LABEL_GAP)
-                            .children(icon)
-                            .child(label),
-                    ),
+                    .child(h_flex().gap(TAB_ICON_LABEL_GAP).children(icon).child(label)),
             )
     }
 }
@@ -10692,7 +10691,8 @@ mod tests {
     #[track_caller]
     fn assert_done_in_one_frame(cx: &mut VisualTestContext) {
         let first_frame = drawn_tab_row(cx);
-        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.refresh();
