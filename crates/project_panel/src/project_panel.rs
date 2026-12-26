@@ -1,9 +1,10 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 8786 lines")
+    expect(file_too_long, reason = "at most 8690 lines")
 )]
 pub mod project_panel_settings;
+mod restore;
 mod undo;
 mod utils;
 
@@ -2848,103 +2849,6 @@ impl ProjectPanel {
 
     fn delete(&mut self, action: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         self.remove(false, action.skip_prompt, window, cx);
-    }
-
-    fn restore_file(
-        &mut self,
-        action: &git::RestoreFile,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        maybe!({
-            let selection = self.selection?;
-            let project = self.project.read(cx);
-
-            let (_worktree, entry) = self.selected_sub_entry(cx)?;
-            if entry.is_dir() {
-                return None;
-            }
-
-            let project_path = project.path_for_entry(selection.entry_id, cx)?;
-
-            let git_store = project.git_store();
-            let (repository, repo_path) = git_store
-                .read(cx)
-                .repository_and_path_for_project_path(&project_path, cx)?;
-
-            let snapshot = repository.read(cx).snapshot();
-            let status = snapshot.status_for_path(&repo_path)?;
-            if !status.status.is_modified() && !status.status.is_deleted() {
-                return None;
-            }
-
-            let file_name = entry.path.file_name()?.to_string();
-
-            let answer = if !action.skip_prompt {
-                let prompt = format!("Discard changes to {}?", MarkdownInlineCode(&file_name));
-                Some(window.prompt(PromptLevel::Info, &prompt, None, &["Restore", "Cancel"], cx))
-            } else {
-                None
-            };
-
-            cx.spawn_in(window, async move |panel, cx| {
-                if let Some(answer) = answer
-                    && answer.await != Ok(0)
-                {
-                    return anyhow::Ok(());
-                }
-
-                let task = panel.update(cx, |_panel, cx| {
-                    repository.update(cx, |repo, cx| {
-                        repo.checkout_files("HEAD", vec![repo_path], cx)
-                    })
-                })?;
-
-                if let Err(e) = task.await {
-                    panel
-                        .update(cx, |panel, cx| {
-                            let message = format!("Failed to restore {}: {}", file_name, e);
-                            let toast = StatusToast::new(message, cx, |this, _| {
-                                this.icon(
-                                    Icon::new(IconName::XCircle)
-                                        .size(IconSize::Small)
-                                        .color(Color::Error),
-                                )
-                            });
-                            panel
-                                .workspace
-                                .update(cx, |workspace, cx| {
-                                    workspace.toggle_status_toast(toast, cx);
-                                })
-                                .ok();
-                        })
-                        .ok();
-                }
-
-                panel
-                    .update(cx, |panel, cx| {
-                        panel.project.update(cx, |project, cx| {
-                            if let Some(buffer_id) = project
-                                .buffer_store()
-                                .read(cx)
-                                .buffer_id_for_project_path(&project_path)
-                            {
-                                if let Some(buffer) = project.buffer_for_id(*buffer_id, cx) {
-                                    buffer.update(cx, |buffer, cx| {
-                                        let _ = buffer.reload(cx);
-                                    });
-                                }
-                            }
-                        })
-                    })
-                    .ok();
-
-                anyhow::Ok(())
-            })
-            .detach_and_log_err(cx);
-
-            Some(())
-        });
     }
 
     fn add_to_gitignore(

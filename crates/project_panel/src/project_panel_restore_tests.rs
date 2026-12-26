@@ -84,7 +84,8 @@ impl RestoreFixture {
     }
 
     async fn answer_restore_prompt(&mut self, answer: &str) {
-        self.cx.dispatch_action(git::RestoreFile { skip_prompt: false });
+        self.cx
+            .dispatch_action(git::RestoreFile { skip_prompt: false });
         self.cx.run_until_parked();
         assert!(self.cx.has_pending_prompt(), "restoring asks first");
         self.cx.simulate_prompt_answer(answer);

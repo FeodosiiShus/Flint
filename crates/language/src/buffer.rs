@@ -1,8 +1,9 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 6798 lines")
+    expect(file_too_long, reason = "at most 6712 lines")
 )]
 mod bracket_ranges;
+mod decode;
 pub mod row_chunk;
 
 pub use bracket_ranges::BracketMatch;
@@ -31,8 +32,9 @@ use anyhow::{Context as _, Result};
 use clock::Lamport;
 pub use clock::ReplicaId;
 use collections::{HashMap, hash_map::Entry};
+use decode::{CurrentText, decode_changed_file, unfinished_write_delay};
 use encoding_rs::Encoding;
-use file_content::{ByteContent, DecodedText, decode_byte_header, decode_text};
+use file_content::DecodedText;
 use fs::{ContentDigest, MTime};
 use futures::{FutureExt as _, channel::oneshot, future::Shared};
 use futures_lite::future::yield_now;
@@ -1012,6 +1014,10 @@ impl EditPreview {
     }
 }
 
+/// The outcome of a reload. It is cancelled if another reload took over or if what was typed in
+/// the meantime is in the way.
+pub type Reloaded = oneshot::Receiver<Result<Option<Transaction>>>;
+
 /// Which pre-existing line to exclude from auto-indentation when inserting
 /// text.
 #[derive(Clone, Copy, Debug)]
@@ -1020,103 +1026,6 @@ pub enum AutoIndentExclusion {
     PrecedingLine,
     /// Exclude the following line when the inserted text ends with a newline.
     FollowingLine,
-}
-
-/// How long an open file has to stay empty before the editor shows it as empty. A command like
-/// `format > file` empties the file first and writes to it later. Showing that would lose the
-/// cursor, the scroll position and the folds.
-const EMPTY_FILE_DELAY: Duration = Duration::from_secs(1);
-/// The same for a file that ends in the middle of a line, because the program that writes it isn't
-/// done yet.
-const SHORTENED_FILE_DELAY: Duration = Duration::from_millis(250);
-
-/// How long to wait for the rest of a file, if `new_text` is only the beginning of `old_text`.
-/// Whole lines that are missing at the end were most likely removed on purpose.
-fn unfinished_write_delay(old_text: &Rope, new_text: &str) -> Option<Duration> {
-    if old_text.is_empty() {
-        return None;
-    }
-    if new_text.is_empty() {
-        return Some(EMPTY_FILE_DELAY);
-    }
-    if new_text.ends_with(['\n', '\r']) {
-        return None;
-    }
-    let mut new_text = new_text.to_owned();
-    LineEnding::normalize(&mut new_text);
-    let mut rest = new_text.as_str();
-    for chunk in old_text.chunks() {
-        if rest.len() < chunk.len() {
-            return chunk.starts_with(rest).then_some(SHORTENED_FILE_DELAY);
-        }
-        rest = rest.strip_prefix(chunk)?;
-    }
-    None
-}
-
-struct CurrentText {
-    rope: Rope,
-    encoding: &'static Encoding,
-    has_bom: bool,
-}
-
-/// Decodes a file that is reloaded: in `forced_encoding`, else in the current encoding, unless the
-/// program that changed the file wrote it in another one.
-fn decode_changed_file(
-    bytes: Vec<u8>,
-    current: &CurrentText,
-    forced_encoding: Option<&'static Encoding>,
-) -> Result<DecodedText> {
-    let (bom_encoding, byte_content) = decode_byte_header(&bytes);
-    anyhow::ensure!(
-        byte_content != ByteContent::Binary,
-        "Binary files are not supported"
-    );
-
-    let is_utf_16 =
-        |encoding| encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE;
-    if let Some(encoding) = forced_encoding
-        && encoding != encoding_rs::UTF_8
-        && !is_utf_16(encoding)
-    {
-        let (text, _) = encoding.decode_without_bom_handling(&bytes);
-        return Ok(DecodedText {
-            text: text.into_owned(),
-            encoding,
-            has_bom: false,
-        });
-    }
-
-    let target_encoding = forced_encoding.unwrap_or(current.encoding);
-    let (text, encoding, had_errors) = target_encoding.decode(&bytes);
-    let has_bom = bom_encoding == Some(encoding);
-    if forced_encoding.is_none() && !has_bom && !bytes.is_empty() {
-        let is_probably_utf_8 = || {
-            std::str::from_utf8(&bytes).is_ok_and(|text| {
-                if is_utf_16(encoding) {
-                    !text.contains(|character: char| {
-                        character.is_control() && !character.is_ascii_whitespace()
-                    })
-                } else {
-                    encoding != encoding_rs::UTF_8 && !text.is_ascii()
-                }
-            })
-        };
-        let could_read_before = || {
-            !current
-                .rope
-                .chars()
-                .any(|character| character == char::REPLACEMENT_CHARACTER)
-        };
-        if current.has_bom || is_probably_utf_8() || (had_errors && could_read_before()) {
-            return decode_text(bytes);
-        }
-    }
-    Ok(DecodedText {
-        text: text.into_owned(),
-        encoding,
-        has_bom,
-    })
 }
 
 impl Buffer {
@@ -1847,7 +1756,7 @@ impl Buffer {
     }
 
     /// Reloads the contents of the buffer from disk.
-    pub fn reload(&mut self, cx: &Context<Self>) -> oneshot::Receiver<Option<Transaction>> {
+    pub fn reload(&mut self, cx: &Context<Self>) -> Reloaded {
         self.reload_impl(None, cx)
     }
 
@@ -1859,7 +1768,7 @@ impl Buffer {
         &mut self,
         encoding: &'static Encoding,
         cx: &Context<Self>,
-    ) -> oneshot::Receiver<Option<Transaction>> {
+    ) -> Reloaded {
         self.reload_impl(Some(encoding), cx)
     }
 
@@ -1867,7 +1776,7 @@ impl Buffer {
         &mut self,
         force_encoding: Option<&'static Encoding>,
         cx: &Context<Self>,
-    ) -> oneshot::Receiver<Option<Transaction>> {
+    ) -> Reloaded {
         let (tx, rx) = futures::channel::oneshot::channel();
         // What is typed from here on isn't in the file, so it must not end up in the diff.
         let current = self.snapshot().text;
@@ -1893,15 +1802,20 @@ impl Buffer {
                     return Ok(());
                 };
 
-                let bytes = load_bytes_task.await?;
-                let (decoded, digest, delay) = cx
-                    .background_spawn(futures::future::lazy(move |_| {
-                        let digest = ContentDigest::of_bytes(&bytes);
-                        let decoded = decode_changed_file(bytes, &current_text, force_encoding)?;
-                        let delay = unfinished_write_delay(&current_text.rope, &decoded.text);
-                        anyhow::Ok((decoded, digest, delay))
-                    }))
-                    .await?;
+                let read = cx.background_spawn(async move {
+                    let bytes = load_bytes_task.await?;
+                    let digest = ContentDigest::of_bytes(&bytes);
+                    let decoded = decode_changed_file(bytes, &current_text, force_encoding)?;
+                    let delay = unfinished_write_delay(&current_text.rope, &decoded.text);
+                    anyhow::Ok((decoded, digest, delay))
+                });
+                let (decoded, digest, delay) = match read.await {
+                    Ok(read) => read,
+                    Err(error) => {
+                        tx.send(Err(error)).ok();
+                        return Ok(());
+                    }
+                };
                 match delay {
                     Some(delay) if can_wait => {
                         can_wait = false;
@@ -1945,7 +1859,7 @@ impl Buffer {
                             );
                         }
                     }
-                    tx.send(transaction).ok();
+                    tx.send(Ok(transaction)).ok();
                     this.has_conflict = false;
                     this.saved_digest = Some(digest);
                     let saved_version = typed_since.unwrap_or_else(|| this.version());
