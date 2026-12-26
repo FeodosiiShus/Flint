@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1463 lines")
+)]
 use collections::{HashMap, IndexMap};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};

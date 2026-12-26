@@ -214,6 +214,7 @@ async fn run_steps(steps: &[Step], run: &mut Run, cx: &mut AsyncApp) -> Result<(
     Ok(())
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn run_step(step: &Step, run: &mut Run, cx: &mut AsyncApp) -> Result<()> {
     match step {
         Step::Wait { milliseconds } => {

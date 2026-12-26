@@ -1,6 +1,9 @@
 allow-private-module-inception = true
 avoid-breaking-exported-api = false
-cognitive-complexity-threshold = 20
+# The same three limits are in crates/git/clippy.toml, which replaces this file there.
+allow-unwrap-in-tests = true
+excessive-nesting-threshold = 10
+too-many-lines-threshold = 150
 disallowed-methods = [
     { path = "std::process::Command::spawn", reason = "Spawning `std::process::Command` can block the current thread for an unknown duration", replacement = "smol::process::Command::spawn" },
     { path = "std::process::Command::output", reason = "Spawning `std::process::Command` can block the current thread for an unknown duration", replacement = "smol::process::Command::output" },

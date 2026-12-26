@@ -178,6 +178,7 @@ impl Render for Example {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     application().run(|cx: &mut App| {
         cx.bind_keys([

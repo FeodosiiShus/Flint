@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1627 lines")
+)]
 use super::test::{TestPanel, ToggleTestPanel};
 use super::*;
 use crate::persistence::model::DockData;

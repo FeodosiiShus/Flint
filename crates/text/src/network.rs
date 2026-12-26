@@ -27,6 +27,7 @@ impl<T: Clone, R: rand::Rng> Network<T, R> {
         self.inboxes.insert(id, Vec::new());
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn disconnect_peer(&mut self, id: ReplicaId) {
         self.disconnected_peers.insert(id);
         self.inboxes.get_mut(&id).unwrap().clear();
@@ -83,6 +84,7 @@ impl<T: Clone, R: rand::Rng> Network<T, R> {
         !self.inboxes[&receiver].is_empty()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn receive(&mut self, receiver: ReplicaId) -> Vec<T> {
         let inbox = self.inboxes.get_mut(&receiver).unwrap();
         let count = self.rng.random_range(0..inbox.len() + 1);

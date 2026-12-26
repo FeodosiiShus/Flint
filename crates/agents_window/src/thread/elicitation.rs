@@ -8,6 +8,10 @@
 //! question of its own. Claude Code's AskUserQuestion does the same with a
 //! `<question>_custom` property that names its question in `_meta`, or by its
 //! key when the marker is absent, and gives its options a preview there.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2849 lines")
+)]
 
 use agent_client_protocol_schema::v1::PermissionOptionKind;
 use gpui::{Context, SharedString};

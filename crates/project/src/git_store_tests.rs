@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1959 lines")
+)]
 use std::{
     ops::{ControlFlow, RangeInclusive},
     path::{Path, PathBuf},
@@ -835,6 +839,7 @@ fn pending_op_by_id_mut_updates_operation() {
     assert_eq!(op.git_status, GitStatus::Staged);
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn opts_update(ops: &mut PendingOps, id: PendingOpId) {
     let op = ops.op_by_id_mut(id).unwrap();
     op.job_status = JobStatus::Finished;
@@ -935,6 +940,7 @@ fn pending_ops_clone_is_equal() {
     assert_eq!(ops.clone(), ops);
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn queue_entries(queue: &GitJobDebugQueue) -> Vec<serde_json::Value> {
     queue.to_debug_value()["entries"]
         .as_array()
@@ -942,9 +948,11 @@ fn queue_entries(queue: &GitJobDebugQueue) -> Vec<serde_json::Value> {
         .clone()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn queue_count(queue: &GitJobDebugQueue, key: &str) -> u64 {
     queue.to_debug_value()["summary"][key].as_u64().unwrap()
 }
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn queue_entry(queue: &GitJobDebugQueue) -> serde_json::Value {
     queue_entries(queue).into_iter().next().unwrap()
 }
@@ -1620,6 +1628,7 @@ yarn_case!(
     None
 );
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn trie_path(path: &str) -> TriePath {
     TriePath::new(RelPath::from_unix_str(path).unwrap())
 }

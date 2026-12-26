@@ -9,6 +9,8 @@ Lints for mistakes that Clippy doesn't know about, most of them specific to GPUI
 | `async_block_without_await`      | An `async` block without an `.await`                                                                               |
 | `blocking_io_on_foreground`      | Blocking I/O on the main thread                                                                                    |
 | `entity_update_in_render`        | Updating an entity inside `Render::render`                                                                         |
+| `file_too_long`                  | A file with more than 1000 lines, or 1500 if it only has tests                                                     |
+| `file_longer_than_expected`      | A file that grew although `expect(file_too_long, reason = "at most 2300 lines")` lets it be too long               |
 | `map_lookup_then_insert`         | Looking up a key in a map or set and then inserting it, where `entry` or a plain `insert` needs one search         |
 | `notify_in_render`               | `Context::notify()` inside `Render::render`                                                                        |
 | `owned_string_into_shared`       | A string literal turned into a `String` first, on its way to a `SharedString`, `Arc<str>`, `Rc<str>` or `Cow<str>` |

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2858 lines")
+)]
 use language::{Bias, LanguageAwareStyling, Point};
 use multi_buffer::{MBTextSummary, MultiBufferRow};
 use std::ops::Range;
@@ -1930,6 +1934,7 @@ mod tests {
     }
 
     #[gpui::test(iterations = 100)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_random_columnar_selections(cx: &mut TestAppContext, mut rng: StdRng) {
         init_test(cx);
         cx.background_executor.set_block_on_ticks(0..=50);
@@ -2557,6 +2562,7 @@ mod tests {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn check_snapshot(
         snapshot: &DisplaySnapshot,
         rebuilt: &DisplaySnapshot,

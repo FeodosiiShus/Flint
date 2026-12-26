@@ -9,6 +9,10 @@
 //! thoroughly as one long stall. [`HangDetector`] drains the journal and
 //! reports each completed activity interval containing hangs as a
 //! [`HangIncident`].
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1510 lines")
+)]
 
 use std::time::Duration;
 

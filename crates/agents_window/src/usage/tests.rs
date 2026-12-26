@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2719 lines")
+)]
 use super::*;
 use fs::FakeFs;
 use gpui::TestAppContext;

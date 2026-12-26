@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1120 lines")
+)]
 #[cfg(any(test, feature = "test-support"))]
 use crate::NoopTextSystem;
 #[cfg(any(test, feature = "test-support"))]
@@ -779,6 +783,7 @@ impl Platform for TestPlatform {
 
     fn quit(&self) {}
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn restart(&self, path: Option<PathBuf>, arguments: Vec<std::ffi::OsString>) {
         if let Some(tx) = self.expect_restart.take() {
             tx.send((path, arguments)).unwrap();

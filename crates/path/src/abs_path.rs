@@ -168,6 +168,7 @@ impl AbsPathBuf {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new_test(path: &'static str) -> Self {
         if cfg!(windows) {
             Self::new(format!("C:{path}")).unwrap()
@@ -178,6 +179,7 @@ impl AbsPathBuf {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn abs_path(path: &str) -> AbsPathBuf {
     if cfg!(windows) {
         AbsPathBuf::new(format!("C:{path}")).unwrap()

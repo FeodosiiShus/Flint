@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2930 lines")
+)]
 use super::breakpoint_store::{
     BreakpointStore, BreakpointStoreEvent, BreakpointUpdatedReason, SourceBreakpoint,
 };
@@ -883,6 +887,7 @@ impl Session {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn boot(
         &mut self,
         binary: DebugAdapterBinary,
@@ -1621,6 +1626,7 @@ impl Session {
     }
 
     /// Ensure that there's a request in flight for the given command, and if not, send it. Use this to run requests that are idempotent.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn fetch<T: LocalDapCommand + PartialEq + Eq + Hash>(
         &mut self,
         request: T,
@@ -2250,6 +2256,10 @@ impl Session {
 
         cx.spawn(async move |this, cx| {
             task.await;
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = this.update(cx, |this, _| {
                 if let Some(adapter_client) = this.adapter_client() {
                     adapter_client.kill();

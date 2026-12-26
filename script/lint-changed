@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+
+# Hook for coding agents: runs the linters on the crates that the branch changes and shows what
+# they say. `turn` runs Clippy when the agent ends its turn, `push` also checks the length of files
+# with dylint before `git push`. The rules are in Cargo.toml, clippy.toml and tooling/lints.
+#
+# Exit status 2 shows the problems to the agent, and refuses a push. When a linter couldn't check
+# the code, a note says so and CI does it.
+
+set -euo pipefail
+
+readonly MODE="$1" SECONDS_FOR_EACH_LINTER="${2:-120}"
+event="$(cat)"
+
+# The agent may work in another worktree than the one that this file was started from.
+root="$(git rev-parse --show-toplevel 2> /dev/null || true)"
+[[ -f "$root/script/lint-changed" ]] || root="$(dirname "$0")/.."
+cd "$root"
+
+# `git push` at the start of a command, also after `cd x &&` or `NAME=value`.
+readonly PUSH='("command": *"|[;&|(]|\\n) *([A-Za-z_]+=[^ ]* +)*git( +-[^ ]+( +[^ -][^ ]*)?)* +push'
+case "$MODE" in
+    turn) [[ ! "$event" =~ \"stop_hook_active\":\ *true ]] || exit 0 ;;
+    push) [[ "$event" =~ $PUSH ]] || exit 0 ;;
+esac
+
+notes=""
+note() {
+    notes+="$1 CI checks it on the pull request. "
+}
+
+# The agent reads this before a push. At the end of a turn it would only start another one, so the
+# user gets it there.
+finish() {
+    if [[ -n "$notes" ]]; then
+        notes="$(tr '\n\t"\\' "  ''" <<< "$notes" | tr -d '\000-\037')"
+        if [[ "$MODE" == push ]]; then
+            echo "{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"additionalContext\": \"$notes\"}}"
+        else
+            echo "{\"systemMessage\": \"$notes\"}"
+        fi
+    fi
+    exit 0
+}
+
+if ! base="$(git merge-base HEAD origin/main 2> /dev/null)"; then
+    note "The linters didn't run, because there is no origin/main to compare with."
+    finish
+fi
+files="$(git diff --name-only --diff-filter=d "$base" -- 'crates/*.rs' 'crates/*/Cargo.toml'
+    git ls-files --others --exclude-standard -- 'crates/*.rs')"
+packages=()
+for manifest in $(sed -nE 's#^(crates/[^/]+)/.*#\1/Cargo.toml#p' <<< "$files" | sort -u); do
+    [[ -f "$manifest" ]] && packages+=(--package "$(sed -nE 's/^name = "(.*)"/\1/p' "$manifest" | head -n 1)")
+done
+((${#packages[@]})) || exit 0
+
+# Nothing to do when the same code already passed.
+state="$MODE $(git hash-object Cargo.toml Cargo.lock clippy.toml $files | git hash-object --stdin)"
+passed="target/lint-changed-$MODE"
+[[ "$(cat "$passed" 2> /dev/null)" != "$state" ]] || exit 0
+
+# One build of the dependencies for every crate, as AGENTS.md describes.
+export CARGO_UNSTABLE_FEATURE_UNIFICATION=true CARGO_RESOLVER_FEATURE_UNIFICATION=workspace
+export CARGO_TERM_COLOR=never
+toolchain="$(sed -nE 's/^channel = "(.*)"/\1/p' tooling/lints/rust-toolchain.toml)"
+
+run() {
+    local name="$1" status=0 output
+    shift
+    output="$(timeout "$SECONDS_FOR_EACH_LINTER" "$@" 2>&1)" || status=$?
+    if ((status == 0)); then
+        return
+    elif ((status == 124)); then
+        note "$name didn't finish within $SECONDS_FOR_EACH_LINTER seconds."
+    elif grep -q '^error: could not compile' <<< "$output"; then
+        grep -vE '^ +(Checking|Compiling|Finished|Blocking|Downloaded|Downloading) ' <<< "$output" | head -n 150 >&2
+        echo "$name found this in the crates that you changed. Fix the code; don't add allow or expect." >&2
+        exit 2
+    else
+        note "$name didn't start: $(tail -n 3 <<< "$output")."
+    fi
+}
+
+# This is what `cargo clippy` runs. It can't be used here, because it would take the Clippy of the
+# nightly toolchain that feature unification needs.
+if rustc="$(rustup which rustc 2> /dev/null)" && driver="$(rustup which clippy-driver 2> /dev/null)"; then
+    run Clippy env RUSTC="$rustc" RUSTC_WORKSPACE_WRAPPER="$driver" \
+        CLIPPY_ARGS="--deny__CLIPPY_HACKERY__warnings__CLIPPY_HACKERY__" \
+        cargo "+$toolchain" check --locked --all-targets "${packages[@]}"
+else
+    note "Clippy isn't installed."
+fi
+
+if [[ "$MODE" == push ]]; then
+    if command -v cargo-dylint > /dev/null &&
+        compgen -G "target/dylint/target/$toolchain-*/debug/deps/libgpui-*" > /dev/null; then
+        # Incremental data would double the space that the build takes.
+        run Dylint env CARGO_INCREMENTAL=0 DYLINT_RUSTFLAGS="-A warnings -D file_too_long" \
+            cargo dylint --all -- --locked --all-targets "${packages[@]}"
+    else
+        note "Dylint isn't built yet, so the length of files wasn't checked."
+    fi
+fi
+
+[[ -n "$notes" ]] || echo "$state" > "$passed"
+finish

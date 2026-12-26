@@ -1,3 +1,8 @@
+#![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8784 lines")
+)]
 pub mod project_panel_settings;
 mod undo;
 mod utils;
@@ -976,6 +981,7 @@ enum RemovalKind {
 }
 
 impl ProjectPanel {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn new(
         workspace: &mut Workspace,
         window: &mut Window,
@@ -1386,6 +1392,7 @@ impl ProjectPanel {
                 .is_some_and(|context_menu| context_menu.menu.focus_handle(cx).is_focused(window))
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn deploy_context_menu(
         &mut self,
         placement: ContextMenuPlacement,
@@ -2336,6 +2343,7 @@ impl ProjectPanel {
         cx.notify();
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn confirm_edit(
         &mut self,
         refocus: bool,
@@ -3889,6 +3897,7 @@ impl ProjectPanel {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn create_paste_path(
         &self,
         source: &SelectedEntry,
@@ -4694,6 +4703,7 @@ impl ProjectPanel {
         Some(())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn create_new_git_entry(
         parent_entry: &Entry,
         git_summary: GitSummary,
@@ -4824,6 +4834,8 @@ impl ProjectPanel {
             });
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_visible_entries(
         &mut self,
         new_selected_entry: Option<(WorktreeId, ProjectEntryId)>,
@@ -5414,6 +5426,7 @@ impl ProjectPanel {
         Self::file_drag_paths_for_selections(&self.project, entries, cx)
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn drag_onto(
         &mut self,
         selections: &DraggedSelection,
@@ -6273,6 +6286,7 @@ impl ProjectPanel {
         false
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_entry(
         &self,
         entry_id: ProjectEntryId,
@@ -7782,6 +7796,7 @@ fn item_width_estimate(depth: usize, item_text_chars: usize, is_symlink: bool) -
 }
 
 impl Render for ProjectPanel {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !cx.has_active_drag() {
             self.clear_drag_state(cx);

@@ -1,3 +1,8 @@
+#![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4910 lines")
+)]
 mod persistence;
 #[cfg(test)]
 mod terminal_copy_tests;
@@ -687,6 +692,7 @@ impl TerminalView {
         cx.notify();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn show_character_palette(
         &mut self,
         _: &ShowCharacterPalette,
@@ -2346,6 +2352,10 @@ mod tests {
 
         let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
             assert!(window.is_action_available(&editor::actions::Copy, cx));
             assert!(window.is_action_available(&editor::actions::Paste, cx));
@@ -2662,6 +2672,10 @@ mod tests {
 
         let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
         cx.run_until_parked();
@@ -2707,6 +2721,10 @@ mod tests {
 
         let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
         cx.run_until_parked();
@@ -2739,6 +2757,10 @@ mod tests {
 
         let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
         cx.run_until_parked();
@@ -2766,6 +2788,10 @@ mod tests {
 
         let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
         cx.run_until_parked();
@@ -4147,6 +4173,10 @@ mod tests {
             add_display_only_terminal(&project, window_handle, true, false, cx);
         let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
         cx.run_until_parked();
@@ -4159,6 +4189,10 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
         cx.run_until_parked();
@@ -4178,6 +4212,10 @@ mod tests {
         );
         cx.run_until_parked();
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
         let item = cx
@@ -4208,6 +4246,10 @@ mod tests {
         );
         cx.run_until_parked();
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
         assert!(

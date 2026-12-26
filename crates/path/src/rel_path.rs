@@ -111,6 +111,7 @@ impl RelPath {
     }
 
     #[track_caller]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new_test<'a>(path: &'a str) -> Cow<'a, Self> {
         Self::new(Path::new(path), PathStyle::Unix).unwrap()
     }
@@ -154,10 +155,12 @@ impl RelPath {
         self.components().next_back()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn file_stem(&self) -> Option<&str> {
         Some(self.as_std_path().file_stem()?.to_str().unwrap())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn extension(&self) -> Option<&str> {
         Some(self.as_std_path().extension()?.to_str().unwrap())
     }
@@ -374,6 +377,7 @@ impl RelPathBuf {
         RelPath::from_str(self.0.as_str())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_extension(&mut self, extension: &str) -> bool {
         if let Some(filename) = self.file_name() {
             let mut filename = PathBuf::from(filename);
@@ -475,6 +479,7 @@ impl TryFrom<&str> for RelPathBuf {
 
 #[cfg(any(test, feature = "test-support"))]
 #[track_caller]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn rel_path(path: &str) -> &RelPath {
     RelPath::from_unix_str(path).unwrap()
 }

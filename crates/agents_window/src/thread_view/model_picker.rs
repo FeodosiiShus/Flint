@@ -1,5 +1,9 @@
 //! A searchable list of a session's models, grouped by provider the way
 //! omp's own model picker is: omp can offer hundreds of models.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1559 lines")
+)]
 
 use std::{
     collections::HashMap,

@@ -1,6 +1,10 @@
 //! The bar above the composer that says what the session is busy with: the agent's plan, its
 //! subagents, the files it changed and the messages that wait their turn. Each part opens on its
 //! own.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1131 lines")
+)]
 
 use std::{path::PathBuf, rc::Rc};
 

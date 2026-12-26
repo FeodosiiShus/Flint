@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1033 lines")
+)]
 use std::collections::HashMap;
 
 use crate::by_char::compare_punctuation;

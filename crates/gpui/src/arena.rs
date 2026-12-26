@@ -41,6 +41,7 @@ impl Drop for Chunk {
 }
 
 impl Chunk {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn new(chunk_size: NonZeroUsize) -> Self {
         // this only fails if chunk_size is unreasonably huge
         let layout = alloc::Layout::from_size_align(chunk_size.get(), 1).unwrap();
@@ -101,6 +102,7 @@ impl Drop for Arena {
 }
 
 impl Arena {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new(chunk_size: usize) -> Self {
         let chunk_size = NonZeroUsize::try_from(chunk_size).unwrap();
         Self {

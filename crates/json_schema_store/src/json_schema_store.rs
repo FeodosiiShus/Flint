@@ -1,3 +1,10 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, Result};
@@ -363,6 +370,7 @@ async fn resolve_dynamic_schema(
 
 const JSONC_LANGUAGE_NAME: &str = "JSONC";
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn all_schema_file_associations(
     languages: &Arc<LanguageRegistry>,
     path: Option<SettingsLocation<'_>>,
@@ -451,6 +459,7 @@ pub fn all_schema_file_associations(
     file_associations
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn generate_jsonc_schema() -> serde_json::Value {
     let generator = schemars::generate::SchemaSettings::draft2019_09()
         .with_transform(DefaultDenyUnknownFields)
@@ -472,6 +481,7 @@ fn generate_jsonc_schema() -> serde_json::Value {
 }
 
 #[cfg(debug_assertions)]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn generate_inspector_style_schema() -> serde_json::Value {
     let schema = schemars::generate::SchemaSettings::draft2019_09()
         .with_transform(util::schemars::DefaultDenyUnknownFields)
@@ -537,6 +547,7 @@ fn all_lsp_adapter_names(languages: &LanguageRegistry) -> Vec<String> {
 }
 
 #[inline]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn schema_file_match(path: &std::path::Path) -> String {
     path.strip_prefix(path.parent().unwrap().parent().unwrap())
         .unwrap()

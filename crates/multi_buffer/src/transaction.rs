@@ -60,6 +60,7 @@ impl History {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn end_transaction(
         &mut self,
         now: Instant,
@@ -288,6 +289,7 @@ impl MultiBuffer {
         self.end_transaction_at(Instant::now(), cx)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn end_transaction_with_source(
         &mut self,
         source: BufferEditSource,
@@ -317,6 +319,7 @@ impl MultiBuffer {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn end_transaction_at(
         &mut self,
         now: Instant,

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2180 lines")
+)]
 use crate::{
     AbsoluteLength, Along, Anchor, Axis, Bounds, Corners, DefiniteLength, DevicePixels, Edges,
     Half, IsZero, Length, Percentage, Pixels, Point, Radians, Rems, ScaledPixels, Size, auto,

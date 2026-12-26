@@ -1,3 +1,10 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 mod async_body;
 #[cfg(not(target_family = "wasm"))]
 pub mod github;
@@ -394,6 +401,7 @@ impl FakeHttpClient {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn with_404_response() -> Arc<HttpClientWithUrl> {
         log::warn!("Using fake HTTP client with 404 response");
         Self::create(|_| async move {
@@ -404,6 +412,7 @@ impl FakeHttpClient {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn with_200_response() -> Arc<HttpClientWithUrl> {
         log::warn!("Using fake HTTP client with 200 response");
         Self::create(|_| async move {
@@ -414,6 +423,7 @@ impl FakeHttpClient {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn replace_handler<Fut, F>(&self, new_handler: F)
     where
         Fut: futures::Future<Output = anyhow::Result<Response<AsyncBody>>> + Send + 'static,
@@ -436,6 +446,7 @@ impl fmt::Debug for FakeHttpClient {
 
 #[cfg(feature = "test-support")]
 impl HttpClient for FakeHttpClient {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn send(
         &self,
         req: Request<AsyncBody>,
