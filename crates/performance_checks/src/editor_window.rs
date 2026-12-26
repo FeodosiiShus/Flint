@@ -37,6 +37,8 @@ const LINES_PER_FILE: usize = 200;
 const INPUT_PAUSE: Duration = Duration::from_millis(25);
 const IDLE_CHECKS: usize = 40;
 const IDLE_PAUSE: Duration = Duration::from_millis(50);
+const STEP_QUIET_CHECKS: usize = 5;
+const STEP_PAUSE: Duration = Duration::from_millis(20);
 const QUIET_CHECKS: usize = 20;
 /// Longer than the delayed work that follows opening a file, such as hiding the names at the
 /// cursors and saving.
@@ -271,16 +273,27 @@ impl EditorWindow {
 
     /// Draws the frame that follows right away, and then one for all that finished in the
     /// background since the last one. Unlike `draw_until_still` it goes on when the action itself
-    /// had nothing to draw, as one that opens something once a task is done.
+    /// had nothing to draw, as one that opens something once a task is done, and it waits for git,
+    /// which answers outside of the executors: else what it says would arrive in a later step or
+    /// not at all, as fast as the machine is.
     fn draw_until_nothing_changes(&self) {
         self.app.draw_scheduled_frames();
-        for _ in 0..MAXIMUM_FRAMES_PER_ACTION {
+        let mut frame_count = 0;
+        let mut quiet_checks = 0;
+        while quiet_checks < STEP_QUIET_CHECKS {
             self.app.run_until_idle_without_frames();
-            if !self.app.draw_scheduled_frames() {
-                return;
+            if self.app.draw_scheduled_frames() {
+                quiet_checks = 0;
+                frame_count += 1;
+                assert!(
+                    frame_count < MAXIMUM_FRAMES_PER_ACTION,
+                    "the window doesn't stop drawing"
+                );
+            } else {
+                quiet_checks += 1;
+                thread::sleep(STEP_PAUSE);
             }
         }
-        panic!("the window doesn't stop drawing");
     }
 
     pub fn dispatch(&mut self, action: impl Action) -> Shown {
@@ -418,11 +431,7 @@ fn init(cx: &mut gpui::App) {
     diagnostics::init(cx);
 }
 
-fn add_breadcrumbs(
-    workspace: &Entity<Workspace>,
-    window: &mut gpui::Window,
-    cx: &mut gpui::App,
-) {
+fn add_breadcrumbs(workspace: &Entity<Workspace>, window: &mut gpui::Window, cx: &mut gpui::App) {
     let panes: Vec<Entity<Pane>> = workspace.read(cx).panes().to_vec();
     for pane in panes {
         let breadcrumbs = cx.new(|_| Breadcrumbs::new());
@@ -465,8 +474,18 @@ fn large_project() -> tempfile::TempDir {
 fn git(root: &Path, arguments: &[&str]) {
     let output = Command::new("git")
         .current_dir(root)
-        .args(["-c", "user.name=Performance", "-c", "user.email=performance@example.com"])
-        .args(["-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
+        .args([
+            "-c",
+            "user.name=Performance",
+            "-c",
+            "user.email=performance@example.com",
+        ])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
         .args(arguments)
         .output()
         .expect("git runs");

@@ -1,7 +1,7 @@
+use git_ui::changes_panel;
 use gungraun::{
     Callgrind, EventKind, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main,
 };
-use git_ui::changes_panel;
 use performance_checks::{ClosedEditor, EditorWindow, OpenAgents, OpenEditor};
 use zed_actions::search_everywhere;
 

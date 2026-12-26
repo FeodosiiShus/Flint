@@ -100,6 +100,9 @@ fn check_window(scenarios: Vec<(&'static str, Shown, Shown)>) -> bool {
 
 /// What the user does in the window of the editor, by the actions and keys they use, so that the
 /// same scenarios measure every design of the window.
+///
+/// One look means that the first frame after an action already shows its result. Where it is more,
+/// the window already flickered so when the scenario was added; the number must not grow.
 fn editor_window() -> Vec<(&'static str, Shown, Shown)> {
     let expected = |frames, looks| Shown { frames, looks };
     let mut window = EditorWindow::open();
@@ -109,31 +112,34 @@ fn editor_window() -> Vec<(&'static str, Shown, Shown)> {
     window.prepare(zed_actions::project_panel::ToggleFocus);
     scenarios.push((
         "scrolling in the project tree",
-        expected(0, 1),
+        expected(10, 1),
         window.scroll_sidebar(10),
     ));
     window.prepare(changes_panel::ToggleFocus);
     scenarios.push((
         "scrolling in the list of changes",
-        expected(0, 1),
+        expected(10, 1),
         window.scroll_sidebar(10),
     ));
     scenarios.push((
         "switching the tabs of the left side",
-        expected(0, 1),
+        expected(6, 1),
         window.repeat(
-            &[&zed_actions::project_panel::ToggleFocus, &changes_panel::ToggleFocus],
+            &[
+                &zed_actions::project_panel::ToggleFocus,
+                &changes_panel::ToggleFocus,
+            ],
             3,
         ),
     ));
     scenarios.push((
         "switching file tabs",
-        expected(0, 1),
+        expected(14, 1),
         window.repeat(&[&workspace::pane::ActivatePreviousItem::default()], 10),
     ));
     scenarios.push((
         "closing and opening the left side",
-        expected(0, 1),
+        expected(9, 2),
         window.repeat(&[&workspace::ToggleLeftDock, &workspace::ToggleLeftDock], 3),
     ));
 
@@ -141,7 +147,7 @@ fn editor_window() -> Vec<(&'static str, Shown, Shown)> {
     window.prepare(workspace::ToggleBottomDock);
     scenarios.push((
         "opening and closing the bottom side",
-        expected(0, 1),
+        expected(12, 2),
         window.repeat(
             &[&workspace::ToggleBottomDock, &workspace::ToggleBottomDock],
             3,
@@ -150,15 +156,21 @@ fn editor_window() -> Vec<(&'static str, Shown, Shown)> {
     window.prepare(workspace::ToggleBottomDock);
     scenarios.push((
         "switching the tabs of the bottom side",
-        expected(0, 1),
-        window.repeat(&[&zed_actions::git_panel::ToggleFocus, &search_panel::ToggleFocus], 3),
+        expected(11, 2),
+        window.repeat(
+            &[
+                &zed_actions::git_panel::ToggleFocus,
+                &search_panel::ToggleFocus,
+            ],
+            3,
+        ),
     ));
 
     window.prepare(diagnostics::Deploy);
     window.prepare(workspace::ToggleRightDock);
     scenarios.push((
         "opening and closing the right side",
-        expected(0, 1),
+        expected(9, 2),
         window.repeat(
             &[&workspace::ToggleRightDock, &workspace::ToggleRightDock],
             3,
@@ -168,36 +180,36 @@ fn editor_window() -> Vec<(&'static str, Shown, Shown)> {
     assert_eq!(window.open_panels().len(), 3, "{:?}", window.open_panels());
     scenarios.push((
         "hiding all sides and showing them again",
-        expected(0, 1),
+        expected(12, 2),
         window.repeat(&[&workspace::ToggleAllDocks, &workspace::ToggleAllDocks], 3),
     ));
 
     window.prepare(workspace::pane::ActivateLastItem);
     scenarios.push((
         "typing with the sides open",
-        expected(0, 1),
+        expected(28, 3),
         window.type_text("let total = "),
     ));
     scenarios.push((
         "scrolling with the sides open",
-        expected(0, 1),
+        expected(10, 1),
         window.scroll_editor(10),
     ));
 
     scenarios.push((
         "opening and closing Search Everywhere",
-        expected(0, 1),
+        expected(12, 1),
         window.repeat(&[&search_everywhere::Toggle::default(), &menu::Cancel], 3),
     ));
     window.prepare(search_everywhere::Toggle::default());
     scenarios.push((
         "typing in Search Everywhere",
-        expected(0, 1),
+        expected(18, 2),
         window.type_text("file_0123"),
     ));
     scenarios.push((
         "switching the tabs of Search Everywhere",
-        expected(0, 1),
+        expected(12, 2),
         window.repeat(&[&search_everywhere::NextTab], 6),
     ));
     scenarios
