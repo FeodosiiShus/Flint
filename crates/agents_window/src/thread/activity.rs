@@ -272,6 +272,8 @@ pub(super) struct RunningTurn {
     held_cancel: Option<Task<()>>,
     /// A command Flint sends for its own sake, whose reply is not the agent's answer.
     pub(super) silent: bool,
+    /// Why the agent sends its request again, until it goes on.
+    pub(super) retry: Option<SharedString>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,6 +329,7 @@ impl RunningTurn {
             unprompted: None,
             has_started: false,
             held_cancel: None,
+            retry: None,
             silent: false,
         }
     }
@@ -810,9 +813,9 @@ impl AgentThread {
         self.flush_streamed_text(cx);
         self.end_thoughts();
         std::mem::take(&mut turn.generation).finish();
+        self.last_turn_stopped = turn.is_stopping();
         if turn.is_stopping() {
-            let children = self.children.cancel_running(cx.background_executor().now());
-            self.note_child_updates(children);
+            self.cancel_children_of_turn(cx.background_executor().now());
             self.push_notice(STOPPED_NOTICE, false);
         }
         self.settle_status(cx);
@@ -1014,6 +1017,8 @@ impl AgentThread {
                         }
                     }
                 }
+                // The user asked for this silent turn to stop work, so its end is no news.
+                this.last_turn_stopped = true;
                 this.publish(cx);
                 this.settle_status(cx);
                 this.run_waiting_work(cx);
@@ -1201,8 +1206,7 @@ impl AgentThread {
             send_cancel(&connection, session_id);
         }
         self.cancel_open_tools_of_turn();
-        let children = self.children.cancel_open_tools();
-        self.note_child_updates(children);
+        self.cancel_child_tools_of_turn();
         if let Some(turn) = &mut self.turn {
             if let Some(work) = &mut turn.unprompted {
                 work.last_heard = cx.background_executor().now();
@@ -1290,6 +1294,11 @@ impl AgentThread {
         self._quota_timer = Task::ready(());
         self.hibernated = false;
         self.close(ThreadStatus::Closed(STOPPED.into()), cx);
+    }
+
+    /// Whether the user ended the agent.
+    pub fn was_stopped(&self) -> bool {
+        matches!(&self.status, ThreadStatus::Closed(reason) if reason.as_ref() == STOPPED)
     }
 
     /// Ends everything that waited on the agent.

@@ -167,8 +167,8 @@ pub fn delivery(harness: Harness, accepts_embedded_context: bool) -> MentionDeli
     }
 }
 
-/// The prompt for `text`: the text as typed, then each mentioned file that
-/// exists. A mention of something that is not a file stays plain text.
+/// The prompt for `text`: the text as typed, then each mentioned file or folder that
+/// exists. A mention of anything else stays plain text.
 pub async fn prompt_blocks(
     text: &str,
     directory: &Path,
@@ -188,7 +188,7 @@ pub async fn prompt_blocks(
             continue;
         }
         let metadata = match fs.metadata(&path).await {
-            Ok(Some(metadata)) if !metadata.is_dir => metadata,
+            Ok(Some(metadata)) => metadata,
             _ => continue,
         };
         let Ok(uri) = url::Url::from_file_path(&path) else {
@@ -198,6 +198,12 @@ pub async fn prompt_blocks(
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| mention.path.clone());
+        if metadata.is_dir {
+            blocks.push(ContentBlock::ResourceLink(
+                schema::ResourceLink::new(name, uri.to_string()).title(mention.path),
+            ));
+            continue;
+        }
         let contents =
             if delivery == MentionDelivery::Embedded && metadata.len <= MAX_EMBEDDED_BYTES {
                 // Files that are not text are linked instead.
@@ -221,7 +227,7 @@ pub async fn prompt_blocks(
     blocks
 }
 
-/// The files of a session's folder, for the `@` picker. Built once in the
+/// The files and folders of a session's folder, for the `@` picker. Built once in the
 /// background; searching it runs in the background too.
 pub struct FileIndex {
     candidates: Vec<StringMatchCandidate>,
@@ -235,7 +241,17 @@ impl FileIndex {
             Some(paths) => paths,
             None => walk(&fs, &root, limit.saturating_add(1)).await,
         };
-        paths.sort_by(|left, right| depth(left).cmp(&depth(right)).then_with(|| left.cmp(right)));
+        let folders = paths
+            .iter()
+            .flat_map(|path| {
+                path.match_indices('/')
+                    .map(|(end, _)| path[..=end].to_string())
+            })
+            .collect::<HashSet<_>>();
+        paths.extend(folders);
+        // A folder ends in `/`, which is no level of its own.
+        let level = |path: &str| depth(path.trim_end_matches('/'));
+        paths.sort_by(|left, right| level(left).cmp(&level(right)).then_with(|| left.cmp(right)));
         paths.dedup();
         #[cfg(test)]
         let truncated = paths.len() > limit;
@@ -843,6 +859,7 @@ mod tests {
                 "README.md",
                 "big.log",
                 "logo.png",
+                "src/",
                 "src/lib.rs",
                 "src/main.rs"
             ]
@@ -1224,19 +1241,24 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn men_ext_embedded_skips_directories_and_missing_paths(cx: &mut TestAppContext) {
+    async fn men_ext_folders_are_linked_and_missing_paths_stay_text(cx: &mut TestAppContext) {
         let fs: Arc<dyn Fs> = fake_fs(cx).await;
-        let blocks = prompt_blocks(
-            "look at @src and @missing.rs and @target",
-            Path::new("/code/app"),
-            MentionDelivery::Embedded,
-            Some(fs),
-        )
-        .await;
-        assert_eq!(blocks.len(), 1);
-        assert!(
-            matches!(&blocks[0], ContentBlock::Text(text) if text.text.as_str() == "look at @src and @missing.rs and @target")
-        );
+        for delivery in [MentionDelivery::Embedded, MentionDelivery::Linked] {
+            let blocks = prompt_blocks(
+                "look at @src/ and @src and @missing.rs",
+                Path::new("/code/app"),
+                delivery,
+                Some(fs.clone()),
+            )
+            .await;
+            assert_eq!(blocks.len(), 2, "{delivery:?}");
+            let ContentBlock::ResourceLink(link) = &blocks[1] else {
+                panic!("expected a resource link, got {:?}", blocks[1]);
+            };
+            assert_eq!(link.name, "src");
+            assert_eq!(link.uri, "file:///code/app/src/");
+            assert_eq!(link.size, None);
+        }
     }
 
     #[gpui::test]
@@ -1414,8 +1436,8 @@ mod tests {
             .into_iter()
             .map(|found| found.string)
             .collect::<Vec<_>>();
-        assert_eq!(found, ["a.rs", "b.rs", "dir/c.rs"]);
-        assert_eq!(index.len(), 4);
+        assert_eq!(found, ["a.rs", "b.rs", "dir/"]);
+        assert_eq!(index.len(), 5);
         assert!(!index.truncated);
     }
 

@@ -32,6 +32,7 @@ mod controls_tests;
 mod deep_ui;
 mod steps_tests;
 mod strip_tests;
+mod subagent_tests;
 mod view_tests;
 
 fn init(cx: &mut TestAppContext) -> Arc<AppState> {
@@ -181,6 +182,7 @@ fn suggested(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<Strin
     view.read_with(cx, |view, cx| {
         view.composer_area
             .read(cx)
+            .completion
             .suggestions
             .as_ref()
             .map(|suggestions| {
@@ -202,6 +204,7 @@ fn selected(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Option<usi
     view.read_with(cx, |view, cx| {
         view.composer_area
             .read(cx)
+            .completion
             .suggestions
             .as_ref()
             .map(|suggestions| suggestions.selected)
@@ -342,7 +345,11 @@ async fn files_are_found_after_an_at_sign_off_the_main_thread(cx: &mut TestAppCo
     cx.simulate_input("explain @ma");
     view.read_with(cx, |view, cx| {
         let composer_area = view.composer_area.read(cx);
-        let suggestions = composer_area.suggestions.as_ref().expect("a file list");
+        let suggestions = composer_area
+            .completion
+            .suggestions
+            .as_ref()
+            .expect("a file list");
         assert_eq!(suggestions.kind, SuggestionKind::Files);
         assert!(
             suggestions.searching && suggestions.items.is_empty(),
@@ -358,10 +365,11 @@ async fn files_are_found_after_an_at_sign_off_the_main_thread(cx: &mut TestAppCo
         assert_eq!(
             view.composer_area
                 .read(cx)
+                .completion
                 .mention_index
                 .as_ref()
                 .map(|index| index.len()),
-            Some(3)
+            Some(4)
         );
     });
     cx.executor().advance_clock(MENTION_SEARCH_DELAY);
@@ -387,7 +395,11 @@ async fn files_are_found_after_an_at_sign_off_the_main_thread(cx: &mut TestAppCo
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
         let composer_area = view.composer_area.read(cx);
-        let suggestions = composer_area.suggestions.as_ref().expect("a file list");
+        let suggestions = composer_area
+            .completion
+            .suggestions
+            .as_ref()
+            .expect("a file list");
         assert_eq!(suggestions.query, "li");
         assert!(!suggestions.searching);
     });

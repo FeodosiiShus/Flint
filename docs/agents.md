@@ -60,7 +60,7 @@ If an agent stops working by itself, Retry starts it again in the same session. 
 
 ## History
 
-The button at the bottom of the sidebar, or `⇧⌘H`, shows the sessions you started in Flint, including closed ones. Search them, open or restore one, or delete it. Deleting also removes the session from the agent if the agent supports that; omp doesn't, so there it disappears only from Flint. Deleting the last session in a linked worktree asks whether to delete the worktree too; its branch stays.
+The button at the bottom of the sidebar, or `⇧⌘H`, shows the sessions you started in Flint, including closed ones. Search them, open or restore one, or delete it. Deleting also removes the session from the agent if the agent supports that; omp doesn't, so there it disappears only from Flint. Deleting the last session in a linked worktree asks whether to delete the worktree too; its branch stays. A worktree with uncommitted changes is not deleted; files that git ignores go with it, and the question names them. One with submodules is also kept if a submodule has ignored files or commits that no remote has.
 
 The whole conversation belongs to the agent. Flint keeps the list of sessions and, on your Mac, the end of each conversation, so that it can show it right away. If an agent can't load an old session, or the agent or the session's folder is gone, this end is all you see of it. Deleting a session deletes it too.
 
@@ -96,6 +96,14 @@ To change the mode, use the drop-down, or `⇧Tab`. A mode of another kind that 
 
 When an agent asks, its question appears as a card in the conversation, and the session gets a warning sign in the sidebar until you answer. These modes only allow tools: questions the agent has for you, such as which plan to follow, still wait for your answer. In omp, the agents that a task starts don't ask on their own: allowing the task allows what they do.
 
+## Notifications
+
+macOS shows a notification when an agent finishes, fails or waits for your answer while you aren't looking at its session: no Flint window is in front, or the one in front shows something else. The first time, macOS asks whether Flint may send notifications.
+
+Click a notification to open its session. It goes away once you open the session or the question is answered. A turn you stop yourself isn't reported.
+
+To turn notifications off, open Settings and switch off **General > Agents Window > Notifications**, or set `"agents_window_notifications": false`. They need the Flint app: a binary run outside it, as with `cargo run`, shows none.
+
 ## Usage limits
 
 The line under the message field shows how much of your subscription is used. Point at it to see when each limit resets, your plan, how full the agent's context is, how fast it writes and what the session cost. Without limits to show, it says "Usage" for you to point at. The speed is in tokens per second and leaves out the time that tools take. `~` stands for an estimate: agents tell the exact number of tokens only at the end of the turn, and Kiro CLI never does. Current versions of the Claude Code and Codex adapters report this themselves. If they have no numbers yet, it says "No usage data". If they could not be read again, for Kiro CLI and omp too, the last numbers stay and "Not up to date, from 14:05" says when they came.
@@ -106,7 +114,7 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 
 ## Write messages
 
-- `/` lists the agent's commands and `@` adds a file. Codex also has `$` for skills, omp has `^` for models. `/` also works in front of text you have already typed.
+- `/` lists the agent's commands and `@` adds a file or a folder. The agent gets a folder as a link, not its contents. Codex also has `$` for skills, omp has `^` for models. `/` also works in front of text you have already typed.
 - `↑` in the first line of the message field brings back your earlier prompts, without their pictures. `↓` in the last line goes the other way, and ends at the text you haven't sent. You can change a prompt you brought back: `↓` still returns to that text. When you send the prompt, the text comes back to the message field.
 - The send button says Queue only when the message waits for the turn to end; commands Flint runs itself go out at once. A chosen `/` command replaces the whole first word.
 - The plus button has a menu to attach files of any kind and to go on with a past conversation. For omp it also opens Models, Task agents and Session tree. The rest of omp's commands are under More omp commands, and Kiro's, such as its context, under More Kiro commands. You can also paste files, copied in Finder, or drop them on the message field. PNG, JPEG, GIF and WebP pictures go along as images and show above the text, where you can remove them. Any other file is mentioned with its path, and the agent reads it from there.
@@ -117,14 +125,18 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 - A command that a panel puts in the message field puts your draft back when you send it or clear the field.
 - A page request shows its address, opens only web pages, and leaves the address in the conversation to open it again.
 
-The files and pictures also work on the page where you start a session. The lists behind `/`, `@`, `$` and `^` need a running agent.
+The files and pictures also work on the page where you start a session. `@` works there too, and `/` (and `$` for Codex) lists the commands that agent last reported for the chosen folder. Until a session of it has run in that folder since you started Flint, there is no list. `^` needs a running agent.
 
 ## Choose a model with `/model`
 
 In an omp session, `/model` or `/models`, or Models… in the menu of the plus button, opens a card above the message field. It has two tabs:
 
 - **Main model**: the model of this session and of new ones.
-- **Subagents**: the model of the agents that omp's `task` tool starts. `Same as the main model` removes your choice. Some of omp's agents name a model of their own: the card says which, and leads to Task agents, where you can change it.
+- **Subagents**: the model of the agents that omp's `task` tool starts. `Same as the main model` removes your choice of model, not your effort. Some of omp's agents name a model of their own: the card says which, and leads to Task agents, where you can change it.
+
+On the Subagents tab, **Reasoning effort** sets how much these agents think: click it, or press `⌘E`. It offers the levels of their model, and is missing for a model without any. `Agent's default` leaves the choice to each agent. With `Same as the main model` you can still set an effort of their own: the agents then use the main model saved in omp's settings. Choosing another model keeps the effort, and omp uses the nearest level the model has. The agent that starts a task can ask for another effort for it.
+
+omp 19.8.5 and later don't let subagents think harder than the thread that starts them, and run them with thinking off in a thread whose effort is off. The card says so when this applies. To let them use the effort you chose, run `omp config set task.capEffortAtParent false`.
 
 Type to search, move with the arrows, and press `Enter` to take the model or `Esc` to close. `←` and `→` change the provider while the search field is empty, and `Tab` switches between the two tabs.
 
@@ -144,12 +156,14 @@ In omp, these commands without anything after them open what Flint has for them:
 Above the message field you see what the session is busy with: how long the agent has worked, what runs in the background and how many files changed. Click the files to list them. The plan and the subagents have a card of their own, which folds while a question waits for your answer.
 
 - **Plan**: the agent's to-do list, and how much of it is done.
-- **Subagents**: the agents that the agent started, what each one does now and how long it has worked. Click one to read its whole conversation in the place of the main one, and Back or `Esc` to return. It stays there until your next message. If omp keeps its sessions in a folder of your own, you see only the last tools and the result.
-- **Files**: those that were changed, by the agent or by one of its subagents. A file leaves this list, and the Changes tab, when it is committed. If the agent changes it again, you see only what is new since the commit. A file that is back to what it was leaves too. This also holds for files in another worktree or repository. The files of a removed worktree leave as well, as does any file outside both a repository and the session's folder whose own folder was deleted. In a session whose folder is in no repository, the files of a worktree that was removed from inside that folder stay if Flint did not see them while the worktree was there, for example after a restart.
+- **Subagents**: the agents that the agent started, what each one does now and how long it has worked. Click one to read its whole conversation in the place of the main one, and Back or `Esc` to return. It stays there until your next message. There you also see the model and effort it runs with, where the agent reports them. Stopping the agent leaves Claude Code's subagents in the background running, and each has its own Stop button there. If omp keeps its sessions in a folder of your own, you see only the last tools and the result.
+- **Files**: those that were changed, by the agent or by one of its subagents. A file leaves this list, and the Changes tab, when it is committed. If the agent changes it again, you see only what is new since the commit. A file that is back to what it was leaves too. A file comes back when the agent's change is uncommitted again, for example after `git stash pop` or `git reset --soft HEAD~1`. This also holds for files in another worktree or repository. The files of a removed worktree leave as well, as does any file outside both a repository and the session's folder whose own folder was deleted. In a session whose folder is in no repository, the files of a worktree that was removed from inside that folder stay if Flint did not see them while the worktree was there, for example after a restart.
 
-In a Git repository, the changed files include those that commands change, such as a formatter, a code generator, `mv` or `rm`. Empty files that a command deletes or creates count as changes too. For Claude Code, Codex and Kiro CLI, Flint compares the folder of the session before and after each turn. So everything that changes there while the agent works is listed, also what you or another session change. Ignored files, files that aren't text and files over 2 MB are left out, and so is everything after the first 1,000 files. When you open the conversation again later, you see only what the agent changed with its edit tools.
+In a Git repository, the changed files include those that commands change, such as a formatter, a code generator, `mv` or `rm`. Empty files that a command deletes or creates count as changes too. For Claude Code, Codex and Kiro CLI, Flint compares the folder of the session, and the folder of a subagent that works in one of its own, such as a worktree, before and after each turn, and as long as a subagent works in the background. So everything that changes there while the agent works is listed, also what you or another session change. Ignored files, files that aren't text and files over 2 MB are left out, and so is everything after the first 1,000 files. When you open the conversation again later, you see only what the agent changed with its edit tools.
 
 In the conversation, the commands, reads, searches and thoughts between two answers are one line, such as "Read 1 file, ran 2 commands". Click it to see each step, and a step to see the whole command and its output. While the agent works, the line names the step that runs now. Changed files have a line of their own, a step that failed is counted in red, and a question is always in sight. A command that Flint can't put into words is shown as it is. A step that you stopped or didn't allow says Stopped or Denied. Pictures that a step returned, such as screenshots, are there too. A click on the name of the file opens it at the line that the agent worked on. The line under the message field names the folder and the branch that is checked out there now.
+
+When the connection drops or the model's servers are overloaded, Claude Code and Codex send the request again by themselves. Meanwhile the end of the conversation says that the agent retries and why, until the answer goes on.
 
 Work that goes on in the background is shown in its step and above the message field, with a Stop button where the agent lets Flint stop it; a message you send meanwhile gets a new answer at once, and in omp the conversation says when that answer waits for the background work. Pictures you sent stay with their messages when you open the conversation again.
 

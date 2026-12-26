@@ -7,7 +7,7 @@ use std::{
     ops::{Deref, Range},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, Weak},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -50,6 +50,7 @@ pub(crate) mod message_answer;
 pub mod message_queue;
 pub mod omp;
 mod printed_text;
+mod retry;
 pub mod sessions;
 mod streaming_text;
 mod text_search;
@@ -134,6 +135,10 @@ pub enum ThreadEntry {
 }
 
 impl ThreadEntry {
+    pub(crate) fn may_have_run_a_command(&self) -> bool {
+        matches!(self, ThreadEntry::Tool(tool) if tool.may_have_run_a_command())
+    }
+
     pub(crate) fn holds_subagents(&self) -> bool {
         match self {
             ThreadEntry::Tool(tool) => !tool.reading(ToolEntry::subagents).is_empty(),
@@ -144,15 +149,6 @@ impl ThreadEntry {
             | ThreadEntry::Notice { .. }
             | ThreadEntry::TurnEnd(_) => false,
         }
-    }
-
-    pub(crate) fn may_have_run_a_command(&self) -> bool {
-        matches!(
-            self,
-            ThreadEntry::Tool(tool)
-                if matches!(tool.kind, ToolKind::Execute | ToolKind::Other)
-                    && matches!(tool.status, ToolCallStatus::Completed | ToolCallStatus::Failed)
-        )
     }
 }
 
@@ -479,6 +475,14 @@ impl ToolEntry {
         if is_empty {
             self.output = None;
         }
+    }
+
+    fn may_have_run_a_command(&self) -> bool {
+        matches!(self.kind, ToolKind::Execute | ToolKind::Other)
+            && matches!(
+                self.status,
+                ToolCallStatus::Completed | ToolCallStatus::Failed
+            )
     }
 
     pub fn subagents(&self) -> Vec<Subagent> {
@@ -1206,6 +1210,8 @@ pub enum ThreadEvent {
     StatusChanged,
     TitleChanged,
     TurnFinished,
+    /// A subagent has finished a command or its work, which may have changed files.
+    SubagentRanCommand,
     /// Kiro's `/spawn`: `prompt` runs in a new session with the same agent.
     SpawnSession {
         prompt: String,
@@ -1658,6 +1664,83 @@ impl UncommittedFile {
     }
 }
 
+/// A file some of whose edits are committed, which therefore are not listed.
+pub(crate) struct HiddenFile {
+    committed: UncommittedFile,
+    /// The edits made since, which are listed.
+    later: Vec<Arc<FileDiff>>,
+}
+
+impl HiddenFile {
+    pub(crate) fn path(&self) -> &Path {
+        &self.committed.path
+    }
+
+    /// For a file that is not as in the last commit: what of its hidden edits that commit still
+    /// has, if the disk has more of them, as after `git stash pop` or `git reset --soft`.
+    /// `head` is the commit's text and `disk` the file's, `None` where there is no file.
+    pub(crate) fn uncommitted_again(
+        self,
+        head: Option<&str>,
+        disk: Option<&str>,
+    ) -> Option<UncommittedFile> {
+        let Self {
+            mut committed,
+            later,
+        } = self;
+        if !committed.written.is_empty() {
+            let disk = disk.unwrap_or_default();
+            if head == Some(disk) || !committed.written.contains(&hash_of(disk)) {
+                return None;
+            }
+            let first = committed.edits.first()?;
+            committed.edits = head
+                .filter(|head| committed.written.contains(&hash_of(head)))
+                .map(|head| {
+                    Arc::new(FileDiff {
+                        path: first.path.clone(),
+                        old_text: first.old_text.clone(),
+                        new_text: head.to_string(),
+                    })
+                })
+                .into_iter()
+                .collect();
+            return Some(committed);
+        }
+        let mut edits = committed.edits.clone();
+        edits.extend(later);
+        let last_text = &edits.last()?.new_text;
+        // How many of the edits, from the first one on, are written in the text.
+        let written_in = |text: &str| {
+            if last_text == text {
+                return edits.len();
+            }
+            let file = UncommittedFile {
+                path: committed.path.clone(),
+                edits: edits.clone(),
+                written: Vec::new(),
+                taken_back_after: None,
+            };
+            file.committed_in(text).map_or(0, |file| file.edits.len())
+        };
+        let in_head = head.map_or(0, written_in);
+        if in_head >= committed.edits.len() {
+            return None;
+        }
+        let on_disk = match disk {
+            // Someone has made a new file where the agent's was deleted.
+            Some(disk) if head.is_none() && last_text.is_empty() && !disk.is_empty() => 0,
+            Some(disk) => written_in(disk),
+            None if last_text.is_empty() => edits.len(),
+            None => 0,
+        };
+        (on_disk > in_head).then(|| {
+            committed.edits.truncate(in_head);
+            committed
+        })
+    }
+}
+
 fn hash_of(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
@@ -1720,6 +1803,7 @@ pub struct AgentThread {
     pub cost: Option<SessionCost>,
     pub last_turn: Option<TurnStats>,
     last_turn_failed: bool,
+    last_turn_stopped: bool,
     /// omp's subscription reports for every account it can use; the footer
     /// picks the ones of the model's provider.
     pub quota_reports: Option<Value>,
@@ -1807,6 +1891,9 @@ pub struct AgentThread {
     changed_file_sources: Vec<ChangedFileSource>,
     /// Whether a tool changed so that the changed files may be others now.
     changed_files_are_stale: bool,
+    subagents_changed: bool,
+    /// How many commands of subagents, and how many subagents, had finished when last told.
+    finished_subagent_work: (usize, usize),
     recorded_changes: omp::change_log::RecordedChanges,
     command_changes: command_changes::CommandChanges,
     committed_edits: HashMap<PathBuf, CommittedFile>,
@@ -2037,6 +2124,7 @@ impl AgentThread {
             context_percent: None,
             credits: None,
             last_turn_failed: false,
+            last_turn_stopped: false,
             turn_credits: None,
             permissions: Vec::new(),
             elicitations: Vec::new(),
@@ -2069,6 +2157,8 @@ impl AgentThread {
             changed_files: Vec::new(),
             changed_file_sources: Vec::new(),
             changed_files_are_stale: false,
+            subagents_changed: false,
+            finished_subagent_work: (0, 0),
             recorded_changes: Default::default(),
             command_changes: Default::default(),
             committed_edits: HashMap::default(),
@@ -2461,6 +2551,25 @@ impl AgentThread {
         self.last_turn_failed
     }
 
+    /// Whether the user stopped the last turn that ended.
+    pub fn last_turn_stopped(&self) -> bool {
+        self.last_turn_stopped
+    }
+
+    /// Whether the first message of this run still has to be answered.
+    pub fn awaits_first_answer(&self) -> bool {
+        self.opening_prompt.is_some()
+    }
+
+    /// What the agent asks the user first.
+    pub fn open_question(&self) -> Option<SharedString> {
+        let permission = self
+            .permissions
+            .first()
+            .map(|request| request.title.clone());
+        permission.or_else(|| Some(self.elicitations.first()?.question()))
+    }
+
     /// Shows a message and starts a turn with it.
     fn start_turn(&mut self, message: UserMessage, cx: &mut Context<Self>) {
         self.show_user_message(&message, cx);
@@ -2759,6 +2868,7 @@ impl AgentThread {
             &response,
             Ok(response) if response.stop_reason == schema::StopReason::Cancelled
         );
+        self.last_turn_stopped = was_cancelled || turn.is_stopping();
         let ended_early = match &response {
             Ok(response) => response.stop_reason != schema::StopReason::EndTurn,
             Err(_) => true,
@@ -2784,10 +2894,8 @@ impl AgentThread {
             });
         }
         if was_cancelled {
-            let children = self.children.cancel_open_tools();
-            self.note_child_updates(children);
-            let children = self.children.cancel_running(cx.background_executor().now());
-            self.note_child_updates(children);
+            self.cancel_child_tools_of_turn();
+            self.cancel_children_of_turn(cx.background_executor().now());
         }
         // A subagent in the background goes on without the turn, and so does
         // its question.
@@ -3577,6 +3685,9 @@ impl AgentThread {
             self.refresh_changed_files(cx);
         }
         self.follow_change_log(cx);
+        if std::mem::take(&mut self.subagents_changed) {
+            self.tell_of_finished_subagent_work(cx);
+        }
         if self.stored_tail.is_some() && self.loading.is_none() && !self.entries.is_empty() {
             self.stored_tail = None;
             self.entries.tell_again();
@@ -3591,6 +3702,25 @@ impl AgentThread {
         }
         if self.queue.take_change() {
             cx.emit(ThreadEvent::QueueChanged);
+        }
+    }
+
+    fn tell_of_finished_subagent_work(&mut self, cx: &mut Context<Self>) {
+        let commands = self
+            .children
+            .iter()
+            .flat_map(|child| child.tools())
+            .filter(|tool| tool.may_have_run_a_command())
+            .count();
+        let subagents = self
+            .children
+            .iter()
+            .filter(|child| !child.is_running())
+            .count();
+        if std::mem::replace(&mut self.finished_subagent_work, (commands, subagents))
+            != (commands, subagents)
+        {
+            cx.emit(ThreadEvent::SubagentRanCommand);
         }
     }
 
@@ -3689,6 +3819,7 @@ impl AgentThread {
     /// Notes that the subagent `id` changed, which shows in its own entry or in
     /// the one of the subagent that started it.
     fn note_child_update(&mut self, id: &str) {
+        self.subagents_changed = true;
         let shown = self
             .children
             .with_ancestors(id)
@@ -3853,6 +3984,7 @@ impl AgentThread {
     }
 
     fn apply_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
+        self.end_retry(&update);
         match update {
             SessionUpdate::AgentMessageChunk(chunk) => {
                 if self.turn.as_ref().is_some_and(|turn| turn.silent) {
@@ -4015,6 +4147,7 @@ impl AgentThread {
                 } else {
                     self.note_child_update(&child);
                 }
+                self.close_tools_of_stopped_subagents();
             }
             SessionUpdate::SessionMessage(message) => {
                 let own = self
@@ -4088,6 +4221,7 @@ impl AgentThread {
             }
             SessionUpdate::SessionInfoUpdate(update) => {
                 self.apply_kiro_session_info(update.meta.as_ref(), cx);
+                self.note_codex_retry(update.meta.as_ref(), cx);
                 if let agent_client_protocol_schema::MaybeUndefined::Value(title) = update.title
                     && !title.trim().is_empty()
                 {
@@ -4128,6 +4262,13 @@ impl AgentThread {
             }
             _ => {}
         }
+    }
+
+    /// The commands the agent announced itself.
+    pub fn announced_commands(&self) -> impl Iterator<Item = &SlashCommand> {
+        self.agent_commands
+            .iter()
+            .filter(|command| !command.name.starts_with(omp::extension::COMMAND_PREFIX))
     }
 
     fn merge_commands(&mut self) {
@@ -4215,6 +4356,7 @@ impl AgentThread {
                     );
                 }
             }
+            "_claude/sdkMessage" => self.note_claude_retry(params),
             _ => log::debug!("skipping the agent's {method} notification"),
         }
     }
@@ -4466,8 +4608,12 @@ impl AgentThread {
             _ => {}
         }
         let now = cx.background_executor().now();
+        let is_subagent_update = matches!(update, SessionUpdate::SubagentUpdate(_));
         if self.children.apply(session, update, now) {
             self.note_child_updates(changed);
+            if is_subagent_update {
+                self.close_tools_of_stopped_subagents();
+            }
         }
     }
 
@@ -4512,16 +4658,53 @@ impl AgentThread {
             .map(|(diff, source)| UncommittedFile {
                 path: diff.path().to_path_buf(),
                 edits: source.edits.clone(),
-                written: self
-                    .recorded_changes
-                    .files
-                    .iter()
-                    .find(|recorded| recorded.diff.path == diff.path())
-                    .map(|recorded| recorded.written.clone())
-                    .unwrap_or_default(),
+                written: self.written_by_omp(diff.path()),
                 taken_back_after: None,
             })
             .collect()
+    }
+
+    pub(crate) fn hidden_files(&self) -> Vec<HiddenFile> {
+        let listed = self.uncommitted_files();
+        self.committed_edits
+            .iter()
+            .map(|(path, committed)| HiddenFile {
+                committed: UncommittedFile {
+                    path: path.clone(),
+                    edits: committed.edits.clone(),
+                    written: self.written_by_omp(path),
+                    taken_back_after: None,
+                },
+                later: listed
+                    .iter()
+                    .find(|file| &file.path == path)
+                    .map(|file| file.edits.clone())
+                    .unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    fn written_by_omp(&self, path: &Path) -> Vec<u64> {
+        self.recorded_changes
+            .files
+            .iter()
+            .find(|recorded| recorded.diff.path == path)
+            .map(|recorded| recorded.written.clone())
+            .unwrap_or_default()
+    }
+
+    /// Lists again what [`HiddenFile::uncommitted_again`] found to be no longer committed.
+    pub(crate) fn note_uncommitted(&mut self, files: Vec<UncommittedFile>, cx: &mut Context<Self>) {
+        for file in files {
+            if file.edits.is_empty() {
+                self.committed_edits.remove(&file.path);
+            } else if let Some(committed) = self.committed_edits.get_mut(&file.path) {
+                committed.edits = file.edits;
+                committed.taken_back_after = None;
+            }
+        }
+        self.restore_command_changes();
+        self.refresh_changed_files(cx);
     }
 
     pub(crate) fn note_committed(&mut self, files: Vec<UncommittedFile>, cx: &mut Context<Self>) {
@@ -4678,17 +4861,11 @@ impl AgentThread {
             edits.insert(position.map_or(0, |position| position + 1), &change.diff);
             *writes += change.writes;
         }
-        let covered = self
-            .command_changes
-            .covered
+        let covered = command_changes
             .iter()
-            .map(Weak::as_ptr)
-            .chain(
-                command_changes
-                    .iter()
-                    .flat_map(|change| &change.covers)
-                    .map(Arc::as_ptr),
-            )
+            .chain(&self.command_changes.committed)
+            .flat_map(|change| &change.covers)
+            .map(Arc::as_ptr)
             .collect::<HashSet<_>>();
         for (edits, _) in &mut files {
             edits.retain(|edit| !covered.contains(&Arc::as_ptr(&edit.file)));
@@ -5508,10 +5685,10 @@ fn combine_excerpt(
     let old_text = edit.old_text.as_deref().unwrap_or_default();
     // Made once, as that costs more than a search and a file can have hundreds of edits.
     let finder = finder_of(old_text);
-    let mut holders = excerpts.iter_mut().filter(|earlier| {
+    let mut holders = excerpts.iter_mut().enumerate().filter(|(_, earlier)| {
         !old_text.is_empty() && only_place_of(&finder, &earlier.text(as_shown).new_text).is_some()
     });
-    if let (Some(holder), None) = (holders.next(), holders.next()) {
+    if let (Some((held, holder)), None) = (holders.next(), holders.next()) {
         let earlier = holder.text(as_shown);
         let file = FileDiff {
             path: earlier.path.clone(),
@@ -5519,6 +5696,7 @@ fn combine_excerpt(
             new_text: earlier.new_text.replacen(old_text, &edit.new_text, 1),
         };
         *holder = CombinedExcerpt::new(holder.edit, Arc::new(file), true);
+        drop_changed_context(excerpts, edit, as_shown, Some(held));
         return true;
     }
     let mut touched = excerpts
@@ -5540,8 +5718,68 @@ fn combine_excerpt(
         index += 1;
         !is_touched
     });
+    drop_changed_context(excerpts, edit, as_shown, None);
     excerpts.push(CombinedExcerpt::new(added.edit, Arc::new(file), true));
     true
+}
+
+/// Takes the lines that `edit` changes out of the context of the excerpts it was not combined with.
+fn drop_changed_context(
+    excerpts: &mut [CombinedExcerpt],
+    edit: &FileDiff,
+    as_shown: bool,
+    combined: Option<usize>,
+) {
+    for (index, excerpt) in excerpts.iter_mut().enumerate() {
+        if combined != Some(index)
+            && let Some(file) = without_changed_context(excerpt.text(as_shown), edit)
+        {
+            *excerpt = CombinedExcerpt::new(excerpt.edit, Arc::new(file), true);
+        }
+    }
+}
+
+/// `earlier` without the context lines that `edit` removed or rewrote. Excerpts that share only
+/// context stay apart, so one of them would go on showing such lines after the other got the edit.
+fn without_changed_context(earlier: &FileDiff, edit: &FileDiff) -> Option<FileDiff> {
+    let edited = edit.old_text.as_deref()?;
+    let place = only_place(edited, &earlier.new_text)?;
+    let before = edited.split('\n').collect::<Vec<_>>();
+    let after = edit.new_text.split('\n').collect::<Vec<_>>();
+    let same = |(one, other): &(&&str, &&str)| one == other;
+    let start = before.iter().zip(&after).take_while(same).count();
+    let kept_at_end = before.iter().rev().zip(after.iter().rev());
+    let kept_at_end = kept_at_end
+        .take_while(same)
+        .count()
+        .min(before.len().min(after.len()) - start);
+    let end = before.len() - kept_at_end;
+
+    let mut written = earlier.new_text.split('\n').collect::<Vec<_>>();
+    let mut replaced = earlier.old_text.as_deref()?.split('\n').collect::<Vec<_>>();
+    let first = edited.get(..place)?.matches('\n').count();
+    // The lines of `earlier` that the edit changes, none of them if it only inserts between two.
+    let from = start.saturating_sub(first).min(written.len());
+    let to = end.saturating_sub(first).min(written.len());
+    let leading = written.iter().zip(&replaced).take_while(same).count();
+    let trailing = written.iter().rev().zip(replaced.iter().rev());
+    let trailing = trailing.take_while(same).count();
+    // Everything from there to the edge goes, so that what is left stays in one piece.
+    if to <= leading && to > 0 {
+        written.drain(..to);
+        replaced.drain(..to);
+    } else if from >= written.len() - trailing && from < written.len() {
+        let cut = written.len() - from;
+        written.truncate(from);
+        replaced.truncate(replaced.len().checked_sub(cut)?);
+    } else {
+        return None;
+    }
+    Some(FileDiff {
+        path: earlier.path.clone(),
+        old_text: Some(replaced.join("\n")),
+        new_text: written.join("\n"),
+    })
 }
 
 /// Where the text of `earlier` starts in the old text of `edit`, negative if it starts above that.
