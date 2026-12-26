@@ -360,19 +360,35 @@ impl SurfacePresence {
     }
 }
 
-/// The focused outline of a text field, faded in over its 1 px border. The field must be
-/// `relative`, and draws it only while it has the focus, so that it leaves at once.
-pub fn field_focus_ring(id: impl Into<ElementId>, corner_radius: Pixels, cx: &App) -> AnyElement {
-    let ring = div()
+/// The outline of a focused text field: `resting` with the focused color fading in over it. The
+/// field must be `relative`, give its own border no color and draw this only while it has the
+/// focus. GPUI paints a border over the element's children, so the field's own would hide it.
+pub fn field_focus_ring(
+    id: impl Into<ElementId>,
+    corner_radius: Pixels,
+    resting: gpui::Hsla,
+    cx: &App,
+) -> Div {
+    let outline = |color| {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .rounded(corner_radius)
+            .border_1()
+            .border_color(color)
+    };
+    let focused = outline(cx.theme().colors().border_focused);
+    // Siblings, since the resting outline's border would hide a child of its own.
+    div()
         .absolute()
         .top(px(-1.))
         .right(px(-1.))
         .bottom(px(-1.))
         .left(px(-1.))
-        .rounded(corner_radius)
-        .border_1()
-        .border_color(cx.theme().colors().border_focused);
-    SurfaceMotion::FIELD_FOCUS.present(id, ring, cx)
+        .child(outline(resting))
+        .child(SurfaceMotion::FIELD_FOCUS.present(id, focused, cx))
 }
 
 /// Asserts that the 1 px outlines in `color` of what just appeared fade in, and that no frame is
@@ -383,15 +399,22 @@ pub fn assert_outline_fades_in(cx: &mut gpui::VisualTestContext, color: gpui::Hs
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
-            window
-                .painted_quads()
-                .into_iter()
-                .filter(|quad| {
+            let quads = window.painted_quads();
+            quads
+                .iter()
+                .enumerate()
+                .filter(|(index, quad)| {
                     let border = quad.border_color;
-                    quad.border_widths.top.0 > 0.
+                    let covered = quads.iter().skip(index + 1).any(|above| {
+                        above.bounds == quad.bounds
+                            && above.border_widths.top.0 > 0.
+                            && above.border_color.a > 0.
+                    });
+                    !covered
+                        && quad.border_widths.top.0 > 0.
                         && (border.h, border.s, border.l) == (color.h, color.s, color.l)
                 })
-                .map(|quad| quad.border_color.a)
+                .map(|(_, quad)| quad.border_color.a)
                 .sum()
         })
     }

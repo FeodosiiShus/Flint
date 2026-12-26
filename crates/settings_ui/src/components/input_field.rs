@@ -199,11 +199,13 @@ impl RenderOnce for SettingsInputField {
             .bg(theme_colors.panel_background)
             .relative()
             .when(editor.focus_handle(cx).is_focused(window), |this| {
-                this.child(field_focus_ring(
-                    ("field-focus", editor.entity_id()),
-                    corner_radius,
-                    cx,
-                ))
+                this.border_color(gpui::transparent_black())
+                    .child(field_focus_ring(
+                        ("field-focus", editor.entity_id()),
+                        corner_radius,
+                        theme_colors.border,
+                        cx,
+                    ))
             })
             .map(|this| {
                 let focus_handle = editor.focus_handle(cx);

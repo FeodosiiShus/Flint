@@ -1671,6 +1671,7 @@ pub(crate) fn search_field(
             this.child(ui::field_focus_ring(
                 ("search-field-focus", editor.entity_id()),
                 ui::GLASS_RADIUS_MEDIUM,
+                gpui::transparent_black(),
                 cx,
             ))
         })

@@ -228,11 +228,13 @@ impl Render for InputField {
                     .when(
                         !has_error && editor.focus_handle(cx).contains_focused(window, cx),
                         |this| {
-                            this.child(field_focus_ring(
-                                ("input-focus", cx.entity_id()),
-                                corner_radius,
-                                cx,
-                            ))
+                            this.border_color(gpui::transparent_black())
+                                .child(field_focus_ring(
+                                    ("input-focus", cx.entity_id()),
+                                    corner_radius,
+                                    style.border_color,
+                                    cx,
+                                ))
                         },
                     ),
             )
