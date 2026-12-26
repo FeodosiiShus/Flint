@@ -61,6 +61,7 @@ PERFORMANCE_SCRIPT = "script/ci-performance"
 APP_PACKAGES = ("zed", "cli")
 TEST_SUPPORT_PACKAGES = ("fs", "project", "worktree")
 JOBS = ("format", "check-app", "clippy", "dylint", "performance")
+DRAFT_JOBS = ("format",)
 
 TEST_TARGET_DIRECTORIES = ("tests/", "benches/", "examples/")
 TEST_ATTRIBUTE = "#[cfg(test)]"
@@ -248,6 +249,16 @@ class Snapshot:
     def package_digest(self, name: str, with_tests: bool) -> str:
         files = self.all_files if with_tests else self.shipped_files
         return digest([self.packages[name].declarations_digest(with_tests), files[name]])
+
+    def own_digest(self, name: str) -> str:
+        """Only what belongs to the package itself: not its dependencies, and not the sources of
+        other packages that its tests scan."""
+        files = {
+            path: content_digest
+            for path, content_digest in self.all_files[name].items()
+            if name in self.packages_using(path)
+        }
+        return digest([self.packages[name].declarations_digest(True), files])
 
     def test_key(self, name: str) -> str:
         return digest(["test", name, self.inputs(name, with_tests=True)])
@@ -503,6 +514,21 @@ def pending_checks(head: Snapshot, base: Snapshot | None, passed: frozenset[str]
     return PendingChecks(tests, jobs)
 
 
+def draft_checks(pending: PendingChecks, head: Snapshot, base: Snapshot | None) -> PendingChecks:
+    """The part of the pending checks that a draft gets: the tests of the packages it edits. The
+    rest stays out of the plan, so it can't be recorded as passed."""
+
+    def is_edited(name: str) -> bool:
+        if base is None or name not in base.packages:
+            return True
+        return head.own_digest(name) != base.own_digest(name)
+
+    return PendingChecks(
+        {name: key for name, key in pending.tests.items() if is_edited(name)},
+        {job: key for job, key in pending.jobs.items() if job in DRAFT_JOBS},
+    )
+
+
 def is_valid_seconds(value: object) -> bool:
     return type(value) in (int, float) and 0 <= value <= MAXIMUM_PLAUSIBLE_TEST_SECONDS
 
@@ -653,11 +679,13 @@ def plan(
     timings_path: Path | None,
     passed_path: Path | None,
     output_path: Path,
+    is_draft: bool = False,
 ) -> None:
     head = take_snapshot(REPOSITORY_ROOT)
     base = snapshot_of(base_revision)
     passed = load_passed(passed_path)
-    pending = pending_checks(head, base, passed)
+    all_pending = pending_checks(head, base, passed)
+    pending = draft_checks(all_pending, head, base) if is_draft else all_pending
     shards = build_shards(package_costs(head, pending.tests, load_timings(timings_path)))
     matrix = [shard.matrix_entry() for shard in shards]
 
@@ -668,7 +696,11 @@ def plan(
         report(f"full run: {' '.join(sorted({path for path, _ in changed}))} changed")
     changed_tests = pending_checks(head, base, frozenset()).tests
     report(f"affected packages: {len(changed_tests)}")
-    report(f"already passed: {len(changed_tests) - len(pending.tests)}")
+    report(f"already passed: {len(changed_tests) - len(all_pending.tests)}")
+    if is_draft:
+        left_tests = sorted(all_pending.tests.keys() - pending.tests.keys())
+        left_jobs = [job for job in all_pending.jobs if job not in pending.jobs]
+        report(f"left for the full checks: {' '.join([*left_jobs, *left_tests]) or 'none'}")
     report(f"packages to test: {' '.join(pending.tests) or 'none'}")
     report(f"jobs to run: {' '.join(pending.jobs) or 'none'}")
     for shard in shards:
@@ -709,10 +741,13 @@ def shard_passes(shard: dict[str, str], index: int, reports: Path) -> set[str]:
 
 
 def passed_keys(plan_content: dict, reports: Path, job_results: dict[str, dict]) -> set[str]:
+    tested: set[str] = set()
     failed: set[str] = set()
     for index, shard in enumerate(plan_content["shards"]):
-        failed |= set(shard["packages"].split()) - shard_passes(shard, index, reports)
-    keys = {key for name, key in plan_content["tests"].items() if name not in failed}
+        packages = set(shard["packages"].split())
+        tested |= packages
+        failed |= packages - shard_passes(shard, index, reports)
+    keys = {key for name, key in plan_content["tests"].items() if name in tested - failed}
     keys |= {
         key
         for job, key in plan_content["jobs"].items()
@@ -752,6 +787,7 @@ def parse_arguments() -> argparse.Namespace:
     plan_parser.add_argument("--timings", type=Path)
     plan_parser.add_argument("--passed", type=Path)
     plan_parser.add_argument("--output", type=Path, required=True)
+    plan_parser.add_argument("--draft", action="store_true")
     macos_parser = commands.add_parser("macos-packages")
     macos_parser.add_argument("--base")
     record_parser = commands.add_parser("record")
@@ -769,7 +805,13 @@ def parse_arguments() -> argparse.Namespace:
 def main() -> None:
     arguments = parse_arguments()
     if arguments.command == "plan":
-        plan(arguments.base, arguments.timings, arguments.passed, arguments.output)
+        plan(
+            arguments.base,
+            arguments.timings,
+            arguments.passed,
+            arguments.output,
+            arguments.draft,
+        )
     elif arguments.command == "macos-packages":
         list_macos_packages(arguments.base)
     elif arguments.command == "record":

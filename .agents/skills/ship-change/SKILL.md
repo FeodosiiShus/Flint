@@ -17,7 +17,7 @@ Tests run in GitHub Actions, never on this machine, whether that is a Mac or a c
 ## 1. Test, then code
 
 1. Write the test that describes the behavior and commit it on its own.
-2. For a bug, push that commit and open the pull request now. The test has to fail in CI for the reported reason. Write the fix while it runs.
+2. For a bug, push that commit and open the pull request as a draft now. The test has to fail in CI for the reported reason. Write the fix while it runs.
 3. Write the code and commit it.
 
 Tests must run on Ubuntu, because the pull request checks do. If one can only run on macOS, add it to `[profile.macos]` in `.config/nextest.toml`.
@@ -28,7 +28,15 @@ If the app changes, raise `version` in `crates/zed/Cargo.toml` in the same pull 
 
 A pull request that adds a tool or a script says in its description what was searched and tried and why this was chosen, see "Tools before scripts" in `AGENTS.md`.
 
-Push the branch, open a pull request if there is none, and wait in the background:
+Push the branch and open the pull request as a draft if there is none. While it is a draft, CI checks only the formatting and tests only the crates that it edits. The crates built on them, Clippy and the other checks run when it is ready.
+
+| Step                 | On a Mac                         | In a cloud session                                                          |
+| -------------------- | -------------------------------- | --------------------------------------------------------------------------- |
+| Open a draft         | `gh pr create --draft`           | `gh api repos/FeodosiiShus/Flint/pulls -F draft=true -f base=main -f head=<branch> -f title=<title> -F body=@<file>` |
+| Mark it as ready     | `gh pr ready <number>`           | `gh api -X POST repos/FeodosiiShus/Flint/pulls/<number>/ccr/ready_for_review` |
+| Back to a draft      | `gh pr ready --undo <number>`    | `gh api -X POST repos/FeodosiiShus/Flint/pulls/<number>/ccr/convert_to_draft` |
+
+Wait in the background:
 
 ```sh
 script/ci-watch checks
@@ -36,10 +44,12 @@ script/ci-watch checks
 
 It ends as soon as one job fails, and prints why. Don't wait for the other jobs:
 
-1. Fix the cause. Look through the output for other failures that you can fix in the same push.
-2. Commit, push, and start `script/ci-watch checks` again.
+1. Fix the cause. Look through the output for other failures, and fix everything that is known to be wrong before you push.
+2. Commit, push once, and start `script/ci-watch checks` again. Every push cancels the run before it, and its jobs have to wait for a runner again.
 
-Repeat until it reports `passed`. A new push cancels the old run, and checks that already passed for the same code are skipped, so pushing early costs little.
+Repeat until it reports `passed (draft checks only)`. Then finish everything that is still planned, such as documentation, and mark the pull request as ready. That starts the full checks for the same commit. Start `script/ci-watch checks` again and repeat until it reports `passed`. Checks that already passed for the same code are skipped.
+
+If the full checks show that the change needs more than a small fix, turn the pull request back into a draft while you work on it. That cancels the full run.
 
 The last lines name the commit, the run, its attempt and the next step. `replaced` means that the branch has a newer commit: there is nothing to fix in that run. To see where a branch stands at any moment, or whether a failure that GitHub reports is still current, use this instead of writing `gh api` queries:
 
@@ -48,18 +58,18 @@ script/ci-watch status [--ref <branch>]
 ```
 
 - Never delete, ignore or weaken a test to get green, and don't re-run a job in the hope that it passes. If a test is flaky, find out why with the `gpui-test` skill.
-- "No checks started" usually means a conflict with `main`. Merge `origin/main` into the branch and push.
+- While a pull request conflicts with `main`, GitHub starts no checks for it, not even after a push or when it is marked as ready. Don't wait: merge `origin/main` into the branch and push. `script/ci-watch checks` names the conflict.
 - Don't run "Build macOS" for a single pull request. The exception is a change that can only be checked on a Mac: then run only the tests it needs. Cut `build-macos.yml` down to them in a temporary commit on the branch, run `script/ci-watch build --ref <branch>`, and take the commit out again before merging.
 
 ## 3. Merge
 
-As soon as the checks are green, merge without asking:
+As soon as the full checks are green, merge without asking:
 
 ```sh
 script/ci-watch merge <number>
 ```
 
-It refuses unless the checks of the latest commit passed. `.claude/settings.json` allows it without a prompt, but only as a command of its own, so don't chain it with others. Don't merge in another way, and never while a job is red, still running or cancelled.
+It refuses unless the full checks of the latest commit passed. The checks of a draft never count, even when the commit is the same. Neither does a run that was started by hand, because it tests the branch without merging it into `main`. `.claude/settings.json` allows it without a prompt, but only as a command of its own, so don't chain it with others. Don't merge in another way, and never while a job is red, still running or cancelled.
 
 ## 4. Publish
 

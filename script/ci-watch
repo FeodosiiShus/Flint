@@ -2,7 +2,8 @@
 """Wait for GitHub Actions and stop at the first failure.
 
   script/ci-watch checks [--commit COMMIT]
-      Wait for the pull request checks of a pushed commit (HEAD by default).
+      Wait for the pull request checks of a pushed commit (HEAD by default). A draft gets only
+      some of them. Once it is marked as ready, this waits for the full checks.
 
   script/ci-watch build [--ref BRANCH] [--run RUN_ID]
       Start "Build macOS" and wait for it. While GitHub has no runner for it, start it again.
@@ -13,7 +14,8 @@
       and whether they belong to its latest commit.
 
   script/ci-watch merge PULL_REQUEST
-      Merge a pull request into main if the checks of its latest commit passed. Refuses otherwise.
+      Merge a pull request into main if the full checks of its latest commit passed. Refuses
+      otherwise, also when only the checks of a draft passed.
 
 The last lines name the commit, the run and its attempt, and what to do next.
 Exit status: 0 passed or merged, 1 failed or not merged, 3 cancelled or replaced by a newer commit.
@@ -33,7 +35,10 @@ from datetime import datetime, timedelta, timezone
 DEFAULT_REPOSITORY = "FeodosiiShus/Flint"
 CHECKS_WORKFLOW = "checks.yml"
 BUILD_WORKFLOW = "build-macos.yml"
+# Only the full checks have a job with the first name, see checks.yml.
 RESULT_JOB = "Checks result"
+DRAFT_RESULT_JOB = "Draft checks result"
+RESULT_JOBS = (RESULT_JOB, DRAFT_RESULT_JOB)
 
 POLL_SECONDS = 20
 RUN_START_TIMEOUT = timedelta(minutes=5)
@@ -74,6 +79,19 @@ def checks_state(run, jobs):
     return State.FAILED if failed_jobs(jobs) else State.WAITING
 
 
+def full_checks_passed(run, jobs):
+    """The run of a draft succeeds too, so the conclusion of a run alone doesn't allow a merge."""
+    return checks_state(run, jobs) is State.PASSED and any(
+        job["name"] == RESULT_JOB and job["conclusion"] == "success" for job in jobs
+    )
+
+
+def result_name(workflow, state, run, jobs):
+    if workflow == CHECKS_WORKFLOW and state is State.PASSED and not full_checks_passed(run, jobs):
+        return f"{state.value} (draft checks only)"
+    return state.value
+
+
 def never_had_a_runner(job):
     return not job.get("runner_id") and not job.get("steps")
 
@@ -105,7 +123,7 @@ def describe(run, head):
     return f"commit {commit[:7]} ({age}), run {run['id']}, attempt {run['run_attempt']}"
 
 
-def next_step(workflow, state, run, newer):
+def next_step(workflow, state, run, jobs, newer):
     if state is State.REPLACED:
         command = f"build --run {newer}" if workflow == BUILD_WORKFLOW else f"checks --commit {newer}"
         return (
@@ -125,11 +143,16 @@ def next_step(workflow, state, run, newer):
         return "a build of a branch publishes nothing."
     if state is State.FAILED:
         return "fix the cause, push, and start script/ci-watch checks again. Don't wait for the other jobs."
+    if not full_checks_passed(run, jobs):
+        return (
+            "when nothing else is planned for this change, mark the pull request as ready and "
+            "start script/ci-watch checks again. Only the full checks allow a merge."
+        )
     return f"script/ci-watch merge <pull request> merges commit {run['head_sha']}"
 
 
 def summarize_jobs(jobs, now):
-    failed = [job["name"] for job in failed_jobs(jobs) if job["name"] != RESULT_JOB]
+    failed = [job["name"] for job in failed_jobs(jobs) if job["name"] not in RESULT_JOBS]
     queued = [job for job in jobs if job["status"] == "queued"]
     parts = []
     if failed:
@@ -194,11 +217,30 @@ class Repository:
         self.actions = f"repos/{name}/actions"
         self.git = f"repos/{name}/git"
         self.pulls = f"repos/{name}/pulls"
+        self.commits = f"repos/{name}/commits"
 
     def latest_run(self, workflow, query):
         path = f"{self.actions}/workflows/{workflow}/runs?per_page=1&{query}"
         runs = github_json(path)["workflow_runs"]
         return runs[0] if runs else None
+
+    def latest_checks(self, commit):
+        return self.latest_run(CHECKS_WORKFLOW, f"event=pull_request&head_sha={commit}")
+
+    def open_pulls(self, commit):
+        return [
+            pull
+            for pull in github_json(f"{self.commits}/{commit}/pulls")
+            if pull["state"] == "open" and pull["head"]["sha"] == commit
+        ]
+
+    def conflicting_pull(self, pulls):
+        """GitHub starts no checks for a pull request that conflicts with its base."""
+        for pull in pulls:
+            # None means that GitHub has not found out yet.
+            if github_json(f"{self.pulls}/{pull['number']}")["mergeable"] is False:
+                return pull["number"]
+        return None
 
     def branch_head(self, branch):
         # Unlike "git/ref", this answers with an empty list when the branch is gone.
@@ -212,11 +254,11 @@ class Repository:
         return github_json(f"{self.actions}/runs/{run_id}")
 
     def jobs(self, run_id):
-        return github_json(f"{self.actions}/runs/{run_id}/jobs?per_page=100")["jobs"]
+        return github_json(f"{self.actions}/runs/{run_id}/jobs?filter=latest&per_page=100")["jobs"]
 
     def show_failures(self, jobs):
         failed = failed_jobs(jobs)
-        for job in [job for job in failed if job["name"] != RESULT_JOB] or failed:
+        for job in [job for job in failed if job["name"] not in RESULT_JOBS] or failed:
             say(f"\nFailed: {job['name']}\n{job['html_url']}")
             try:
                 say(failure_excerpt(github(f"{self.actions}/jobs/{job['id']}/logs")))
@@ -235,33 +277,53 @@ class Repository:
             newer = newest["id"] if replaced else None
         if newer:
             state = State.REPLACED
-            failed = [job["name"] for job in failed_jobs(jobs) if job["name"] != RESULT_JOB]
+            failed = [job["name"] for job in failed_jobs(jobs) if job["name"] not in RESULT_JOBS]
             if failed:
                 say(f"Failed in the replaced run: {', '.join(failed)}. The newer run repeats them.")
         else:
             self.show_failures(jobs)
-        say(f"\nResult: {state.value}, {describe(run, head)}\n{run['html_url']}")
-        say(f"Next: {next_step(workflow, state, run, newer)}")
+        result = result_name(workflow, state, run, jobs)
+        say(f"\nResult: {result}, {describe(run, head)}\n{run['html_url']}")
+        say(f"Next: {next_step(workflow, state, run, jobs, newer)}")
         return state
 
     def wait_for_checks(self, commit):
+        # A pull request that is marked as ready gets a new run for the same commit.
+        waiting_for, missing = None, "checks"
         deadline = time.monotonic() + RUN_START_TIMEOUT.total_seconds()
-        while not (run := self.latest_run(CHECKS_WORKFLOW, f"head_sha={commit}")):
+        while True:
+            run = self.latest_checks(commit)
+            pulls = None
+            if run:
+                if run["id"] != waiting_for:
+                    waiting_for = run["id"]
+                    head = self.branch_head(run["head_branch"])
+                    say(f"Waiting for {describe(run, head)}\n{run['html_url']}")
+                jobs = self.jobs(run["id"])
+                state = checks_state(run, jobs)
+                if state is State.WAITING:
+                    deadline = time.monotonic() + RUN_START_TIMEOUT.total_seconds()
+                else:
+                    if state is State.PASSED and not full_checks_passed(run, jobs):
+                        pulls = [pull for pull in self.open_pulls(commit) if not pull["draft"]]
+                    if not pulls:
+                        return self.finish(CHECKS_WORKFLOW, state, run, jobs)
+                    missing = "full checks"
+            else:
+                pulls = self.open_pulls(commit)
+            if pulls and (number := self.conflicting_pull(pulls)):
+                say(
+                    f"\nResult: failed, no {missing} started for {commit}: #{number} conflicts with "
+                    "its base\nNext: merge origin/main into the branch and push. Waiting doesn't help."
+                )
+                return State.FAILED
             if time.monotonic() > deadline:
                 say(
-                    f"\nResult: failed, no checks started for {commit}\nNext: push the commit, open a "
-                    "pull request, and merge main into the branch if they conflict."
+                    f"\nResult: failed, no {missing} started for {commit}\nNext: push the commit, "
+                    "open a pull request, and merge main into the branch if they conflict."
                 )
                 return State.FAILED
             time.sleep(POLL_SECONDS)
-        say(f"Waiting for {describe(run, self.branch_head(run['head_branch']))}\n{run['html_url']}")
-        while True:
-            jobs = self.jobs(run["id"])
-            state = checks_state(run, jobs)
-            if state is not State.WAITING:
-                return self.finish(CHECKS_WORKFLOW, state, run, jobs)
-            time.sleep(POLL_SECONDS)
-            run = self.run(run["id"])
 
     def start_build(self, reference):
         response = github_json(
@@ -310,13 +372,14 @@ class Repository:
                 continue
             jobs = self.jobs(run["id"])
             state = (checks_state if workflow == CHECKS_WORKFLOW else build_state)(run, jobs)
-            say(f"\n{name}: {state.value}, {describe(run, head)}\n{run['html_url']}")
+            result = result_name(workflow, state, run, jobs)
+            say(f"\n{name}: {result}, {describe(run, head)}\n{run['html_url']}")
             say(summarize_jobs(jobs, datetime.now(timezone.utc)))
 
     def merge(self, number):
         pull = github_json(f"{self.pulls}/{number}")
         commit = pull["head"]["sha"]
-        run = self.latest_run(CHECKS_WORKFLOW, f"head_sha={commit}")
+        run = self.latest_checks(commit)
         if pull["state"] != "open" or pull["draft"]:
             obstacle = "it is closed or a draft"
         elif pull["base"]["ref"] != "main":
@@ -326,6 +389,8 @@ class Repository:
         elif run["status"] != "completed" or run["conclusion"] != "success":
             result = run["conclusion"] or run["status"]
             obstacle = f"the checks of its latest commit {commit[:7]} are not green: {result}"
+        elif not full_checks_passed(run, self.jobs(run["id"])):
+            obstacle = f"only the draft checks ran for its latest commit {commit[:7]}"
         else:
             # With "sha" GitHub refuses if the branch has moved since.
             merged = json.loads(
