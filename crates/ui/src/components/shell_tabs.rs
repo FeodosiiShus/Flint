@@ -112,6 +112,7 @@ pub struct PillTab {
     base: Stateful<Div>,
     selected: bool,
     tint: Option<Hsla>,
+    shrinkable: bool,
     start_slot: Option<AnyElement>,
     end_slot: Option<AnyElement>,
     children: SmallVec<[AnyElement; 1]>,
@@ -123,6 +124,7 @@ impl PillTab {
             base: focusable_tab(id.into()),
             selected: false,
             tint: None,
+            shrinkable: false,
             start_slot: None,
             end_slot: None,
             children: SmallVec::new(),
@@ -132,6 +134,12 @@ impl PillTab {
     /// A colour the tab keeps also while it isn't open, such as the green of a test file.
     pub fn tint(mut self, tint: impl Into<Option<Hsla>>) -> Self {
         self.tint = tint.into();
+        self
+    }
+
+    /// Lets the tab get narrower than its content, which then has to truncate itself.
+    pub fn shrinkable(mut self) -> Self {
+        self.shrinkable = true;
         self
     }
 
@@ -207,7 +215,10 @@ impl RenderOnce for PillTab {
 
         self.base
             .flex()
-            .flex_none()
+            .map(|this| match self.shrinkable {
+                true => this.flex_grow_1().flex_shrink_1().min_w_0().justify_center(),
+                false => this.flex_none(),
+            })
             .items_center()
             .h(PILL_TAB_HEIGHT)
             .px(PILL_TAB_PADDING - TAB_FOCUS_BORDER)

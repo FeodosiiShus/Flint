@@ -189,6 +189,7 @@ pub enum IconName {
     OutgoingCommits,
     PageDown,
     PageUp,
+    PanelBottom,
     Pencil,
     Person,
     Pin,

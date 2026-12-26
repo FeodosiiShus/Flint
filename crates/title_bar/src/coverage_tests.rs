@@ -13,7 +13,7 @@ use crate::{
     HeadTagLookup, MAX_SHORT_SHA_LENGTH, REBASE_IN_PROGRESS_TOOLTIP, RepositoryWidgetState,
     branch_status_icon, branch_widget_presentation, branch_widget_tooltip_meta,
     branch_widget_tooltip_text, branch_widget_tooltip_title, incoming_outgoing_tooltip,
-    linked_worktree_name_anchor, project_tab_separators, project_widget_tooltip, reusable_head_tag,
+    linked_worktree_name_anchor, project_widget_tooltip, reusable_head_tag,
     short_sha, worktree_display_label,
 };
 
@@ -89,65 +89,6 @@ fn short_sha_constant_is_eight() {
     assert_eq!(MAX_SHORT_SHA_LENGTH, SHORT_SHA_LENGTH);
 }
 
-macro_rules! separator_case {
-    ($name:ident, $input:expr, $expected:expr) => {
-        #[test]
-        fn $name() {
-            assert_eq!(project_tab_separators($input), $expected.to_vec());
-        }
-    };
-}
-
-separator_case!(separators_empty, &[], &[] as &[bool]);
-separator_case!(separators_one_plain, &[false], &[false]);
-separator_case!(separators_one_active, &[true], &[false]);
-separator_case!(separators_two_plain, &[false, false], &[true, false]);
-separator_case!(separators_two_first_active, &[true, false], &[false, false]);
-separator_case!(
-    separators_two_second_active,
-    &[false, true],
-    &[false, false]
-);
-separator_case!(
-    separators_three_middle_active,
-    &[false, true, false],
-    &[false, false, false]
-);
-separator_case!(
-    separators_three_first_active,
-    &[true, false, false],
-    &[false, true, false]
-);
-separator_case!(
-    separators_three_last_active,
-    &[false, false, true],
-    &[true, false, false]
-);
-separator_case!(
-    separators_four_alternating,
-    &[false, true, false, true],
-    &[false, false, false, false]
-);
-separator_case!(
-    separators_four_plain,
-    &[false, false, false, false],
-    &[true, true, true, false]
-);
-separator_case!(
-    separators_five_with_ends_highlighted,
-    &[true, false, false, false, true],
-    &[false, true, true, false, false]
-);
-separator_case!(
-    separators_six_only_one_plain,
-    &[true, true, false, true, true, true],
-    &[false, false, false, false, false, false]
-);
-separator_case!(
-    separators_seven_plain_after_active,
-    &[true, false, false, false, false, false, false],
-    &[false, true, true, true, true, true, false]
-);
 
 macro_rules! branch_icon_case {
     ($name:ident, $status:expr, $expected_icon:expr, $expected_color:expr) => {
@@ -912,16 +853,12 @@ macro_rules! upstream_tracking_case {
     ($name:ident, $ahead:expr, $behind:expr, $expected_incoming:expr, $expected_outgoing:expr) => {
         #[test]
         fn $name() {
-            let tracking = upstream_tracking($ahead, $behind);
-            match tracking {
-                None => {
-                    assert!(!$expected_incoming && !$expected_outgoing);
-                }
-                Some(tracking) => {
-                    assert_eq!(tracking.incoming, $expected_incoming);
-                    assert_eq!(tracking.outgoing, $expected_outgoing);
-                }
-            }
+            let counts = upstream_tracking($ahead, $behind)
+                .map(|tracking| (tracking.incoming, tracking.outgoing))
+                .unwrap_or_default();
+            assert_eq!(counts, ($behind, $ahead));
+            assert_eq!(counts.0 > 0, $expected_incoming);
+            assert_eq!(counts.1 > 0, $expected_outgoing);
         }
     };
 }

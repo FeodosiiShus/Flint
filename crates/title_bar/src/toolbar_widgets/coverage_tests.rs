@@ -41,8 +41,8 @@ fn toolbar_widget_loading_sets_state() {
 #[test]
 fn toolbar_widget_upstream_sets_tracking() {
     let tracking = UpstreamTracking {
-        incoming: true,
-        outgoing: false,
+        incoming: 1,
+        outgoing: 0,
     };
     let widget = widget().upstream(Some(tracking));
     assert_eq!(widget.upstream, Some(tracking));
