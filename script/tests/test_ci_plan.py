@@ -289,6 +289,38 @@ class PassedKeysTest(PlanTest):
         self.assertEqual(set(everything.tests), set(MEMBERS))
 
 
+class DraftTest(PlanTest):
+    def draft(self, passed=frozenset()):
+        head = self.snapshot()
+        pending = ci_plan.pending_checks(head, self.base, passed)
+        return ci_plan.draft_checks(pending, head, self.base)
+
+    def test_a_draft_tests_only_the_crates_it_edits(self):
+        self.append("crates/engine/src/gears.rs")
+        self.append("crates/helper/src/helper.rs")
+        draft = self.draft()
+        self.assertEqual(set(draft.tests), {"engine", "helper"})
+        self.assertEqual(set(draft.jobs), {"format"})
+
+    def test_a_draft_tests_a_crate_whose_dependencies_or_tests_changed(self):
+        self.replace("Cargo.toml", 'parser = "1"', 'parser = "1.0"')
+        self.append("crates/panel/src/panel.rs", "\n#[cfg(test)]\nmod tests {\n}\n")
+        self.assertEqual(set(self.draft().tests), {"engine", "panel"})
+
+    def test_a_draft_leaves_a_change_of_the_checks_to_the_full_run(self):
+        self.append(".github/workflows/checks.yml", "# changed\n")
+        self.assertEqual(self.draft().tests, {})
+
+    def test_the_full_run_repeats_only_what_the_draft_left_out(self):
+        self.append("crates/engine/src/gears.rs")
+        draft = self.draft()
+        passed = frozenset({*draft.tests.values(), *draft.jobs.values()})
+        self.assertEqual(self.draft(passed), ci_plan.PendingChecks({}, {}))
+        full = ci_plan.pending_checks(self.snapshot(), self.base, passed)
+        self.assertEqual(set(full.tests), {"panel", "zed", "ui"})
+        self.assertIn("clippy", full.jobs)
+
+
 class ShardTest(PlanTest):
     def shards(self, **test_seconds):
         head = self.snapshot()
@@ -420,6 +452,15 @@ class RecordTest(unittest.TestCase):
 
     def test_a_shard_without_a_report_records_nothing(self):
         self.assertEqual(self.passed(), set())
+
+    def test_a_package_that_no_shard_tested_is_not_recorded(self):
+        self.plan["tests"]["zed"] = "key-zed"
+        for index in range(3):
+            self.report(index, 0)
+        self.assertEqual(self.passed(), {"key-engine", "key-panel", "key-ui"})
+
+    def test_a_job_that_was_skipped_is_not_recorded(self):
+        self.assertEqual(self.passed({"clippy": {"result": "skipped"}}), set())
 
     def test_successful_jobs_are_recorded(self):
         jobs = {"clippy": {"result": "success"}, "format": {"result": "cancelled"}}
