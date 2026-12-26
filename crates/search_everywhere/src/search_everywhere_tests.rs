@@ -2,7 +2,9 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use editor::Editor;
 use futures::StreamExt;
-use gpui::{App, Entity, Focusable, TestAppContext, VisualContext, VisualTestContext};
+use gpui::{
+    App, Entity, Focusable, TestAppContext, UpdateGlobal as _, VisualContext, VisualTestContext,
+};
 use language::{FakeLspAdapter, Language, LanguageConfig, LanguageMatcher};
 use lsp::OneOf;
 use picker::{Direction, Picker, PickerDelegate};
@@ -325,7 +327,7 @@ async fn test_all_tab_groups_results_and_more_row_switches_tab(cx: &mut TestAppC
         .insert_tree(
             path!("/dir"),
             json!({
-                "qzalpha1.txt": "",
+                "qzalpha1.txt": "qzalpha",
                 "qzalpha2.txt": "",
                 "qzalpha3.txt": "",
                 "qzalpha4.txt": "",
@@ -346,14 +348,11 @@ async fn test_all_tab_groups_results_and_more_row_switches_tab(cx: &mut TestAppC
     assert_eq!(all_entries.first().map(String::as_str), Some("# Files"));
     assert_eq!(
         all_entries.len(),
-        8,
-        "the All tab shows a header, six files and a more row: {all_entries:?}"
+        10,
+        "two sections have headers, six files and a more row: {all_entries:?}"
     );
-    assert_eq!(all_entries.last().map(String::as_str), Some("more Files"));
-    assert!(
-        !all_entries.iter().any(|entry| entry == "# Text"),
-        "no file contains the query, so the All tab has no text section"
-    );
+    assert_eq!(all_entries.get(7).map(String::as_str), Some("more Files"));
+    assert_eq!(all_entries.get(8).map(String::as_str), Some("# Text"));
 
     picker.update_in(cx, |picker, window, cx| {
         assert_eq!(
@@ -363,8 +362,13 @@ async fn test_all_tab_groups_results_and_more_row_switches_tab(cx: &mut TestAppC
         assert!(!picker.delegate.can_select(0, window, cx));
         picker.set_selected_index(0, Some(Direction::Up), true, window, cx);
         assert_eq!(
-            picker.delegate.selected_index, 7,
+            picker.delegate.selected_index, 9,
             "moving up from the header skips it and wraps to the last row"
+        );
+        picker.set_selected_index(8, Some(Direction::Up), true, window, cx);
+        assert_eq!(
+            picker.delegate.selected_index, 7,
+            "moving up onto a header goes on to the row above it"
         );
     });
     assert_eq!(selected_entry(&picker, cx), "more Files");
@@ -802,8 +806,8 @@ async fn test_text_results_in_text_tab_and_all_tab(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(
         entries(&picker, cx),
-        vec!["# Text", "notes.md:2"],
-        "the All tab shows text matches in their own section"
+        vec!["notes.md:2"],
+        "the All tab shows text matches, and one section needs no header"
     );
 }
 
@@ -1007,4 +1011,182 @@ async fn test_single_file_worktree_preview_points_at_the_file(cx: &mut TestAppCo
             Some(std::path::PathBuf::from(path!("/external/notes.txt")))
         );
     });
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> gpui::Bounds<gpui::Pixels> {
+    cx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"))
+}
+
+async fn open_over_files(
+    files: serde_json::Value,
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Picker<SearchEverywhereDelegate>>,
+    &mut VisualTestContext,
+) {
+    let app_state = init_test(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/dir"), files)
+        .await;
+    let project = Project::test(app_state.fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let (workspace, cx) = build_workspace(project, cx);
+    let picker = open_search_everywhere(None, &workspace, cx);
+    (picker, cx)
+}
+
+#[gpui::test]
+async fn the_window_has_the_sizes_of_the_design(cx: &mut TestAppContext) {
+    let files = json!({ "button.tsx": "", "button.css": "" });
+    let (picker, cx) = open_over_files(files, cx).await;
+    // The pictures are drawn at the default UI font size.
+    cx.update(|_, cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(15.0.into());
+            });
+        });
+    });
+    type_query(cx, "button");
+    draw(cx);
+    assert_eq!(
+        entries(&picker, cx).len(),
+        2,
+        "a query that matches one section has no header"
+    );
+
+    let surface = bounds(cx, "picker_shell_surface");
+    cx.update(|window, _| assert_eq!(window.rem_size(), gpui::px(15.)));
+    assert_eq!(surface.size.width, gpui::px(640.));
+    let field = bounds(cx, "search_everywhere_field");
+    assert_eq!(field.size.height, gpui::px(46.));
+    let tabs = bounds(cx, "search_everywhere_tabs");
+    assert_eq!(tabs.top(), field.bottom(), "the tabs stand under the field");
+    assert_eq!(tabs.size.height, gpui::px(30.));
+    let first_tab = bounds(cx, "search_everywhere_tab-0");
+    let second_tab = bounds(cx, "search_everywhere_tab-1");
+    // Each focus outline reaches 4 px beyond its text on both sides.
+    assert_eq!(second_tab.left() - first_tab.right(), gpui::px(14. - 8.));
+
+    let row = bounds(cx, "search_everywhere_row-0");
+    let next_row = bounds(cx, "search_everywhere_row-1");
+    assert_eq!(row.size.height, gpui::px(30.));
+    assert_eq!(next_row.top(), row.bottom());
+    assert_eq!(
+        row.top() - tabs.bottom(),
+        gpui::px(1. + 6.),
+        "the line, then 6 px"
+    );
+    let selected = bounds(cx, "search_everywhere_selected_row");
+    assert_eq!(selected.left() - surface.left(), gpui::px(1. + 6.));
+    assert_eq!(surface.right() - selected.right(), gpui::px(1. + 6.));
+
+    let footer = bounds(cx, "picker_shell_footer");
+    assert_eq!(footer.size.height, gpui::px(30.));
+    assert_eq!(footer.top() - next_row.bottom(), gpui::px(6.));
+}
+
+#[gpui::test]
+async fn a_narrow_window_keeps_the_tabs_and_rows_inside(cx: &mut TestAppContext) {
+    let files = json!({ "a_very_long_folder_name_for_the_components_of_the_interface": {
+        "and_one_more_level_with_a_long_name_as_well": {
+            "a_button_component_with_a_name_that_does_not_fit_either.tsx": ""
+        }
+    } });
+    let (_, cx) = open_over_files(files, cx).await;
+    cx.simulate_resize(gpui::size(gpui::px(420.), gpui::px(600.)));
+    type_query(cx, "button");
+    draw(cx);
+    let surface = bounds(cx, "picker_shell_surface");
+    assert!(surface.size.width <= gpui::px(420.), "{surface:?}");
+    for selector in [
+        "search_everywhere_tab-5",
+        "search_everywhere_row-0",
+        "search_everywhere_field",
+    ] {
+        let part = bounds(cx, selector);
+        assert!(
+            part.left() >= surface.left() && part.right() <= surface.right(),
+            "{selector} {part:?} leaves {surface:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn opening_and_switching_a_tab_take_one_frame(cx: &mut TestAppContext) {
+    let files = json!({ "button.tsx": "" });
+    let (picker, cx) = open_over_files(files, cx).await;
+    for selector in ["search_everywhere_field", "search_everywhere_tabs"] {
+        bounds(cx, selector);
+    }
+    type_query(cx, "button");
+
+    cx.dispatch_action(Toggle {
+        tab: Some(Tab::Files),
+    });
+    // No clock moves: what follows is what the first frame draws.
+    draw(cx);
+    assert_eq!(entries(&picker, cx), vec!["button.tsx"]);
+    bounds(cx, "search_everywhere_row-0");
+}
+
+#[gpui::test]
+async fn typing_never_blanks_the_list_while_sources_search(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let (project, _buffer) = project_with_symbols(
+        vec![symbol_information(
+            "zzz_target",
+            lsp::SymbolKind::FUNCTION,
+            path!("/dir/test.rs"),
+        )],
+        Some("zzz"),
+        cx,
+    )
+    .await;
+    drop(app_state);
+    let (workspace, cx) = build_workspace(project, cx);
+    let picker = open_search_everywhere(None, &workspace, cx);
+
+    picker.update_in(cx, |picker, window, cx| {
+        picker.set_query("test", window, cx)
+    });
+    cx.run_until_parked();
+    settle(cx);
+    assert!(entries(&picker, cx).contains(&"test.rs".to_string()));
+
+    picker.update_in(cx, |picker, window, cx| picker.set_query("zzz", window, cx));
+    cx.run_until_parked();
+    settle(cx);
+    draw(cx);
+    assert!(
+        !entries(&picker, cx).is_empty(),
+        "old rows stay until something answers with rows"
+    );
+    bounds(cx, "search_everywhere_row-0");
+    assert!(cx.debug_bounds("picker_shell_empty").is_none());
+
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(entries(&picker, cx), vec!["zzz_target"]);
+}
+
+#[gpui::test]
+async fn a_query_without_matches_says_so_after_the_search(cx: &mut TestAppContext) {
+    let files = json!({ "button.tsx": "" });
+    let (picker, cx) = open_over_files(files, cx).await;
+    type_query(cx, "qqqqqq");
+    settle(cx);
+    draw(cx);
+    assert!(entries(&picker, cx).is_empty());
+    bounds(cx, "picker_shell_empty");
+    bounds(cx, "picker_shell_footer");
 }
