@@ -7009,7 +7009,7 @@ impl ProjectPanel {
                             h_flex().min_w_0().overflow_hidden().map(|this| {
                                 match self.state.ancestors.get(&entry_id) {
                                     Some(folded_ancestors) => {
-                                        this.children(self.render_folder_elements(
+                                        this.flex_1().children(self.render_folder_elements(
                                             folded_ancestors,
                                             entry_id,
                                             file_name,
@@ -7140,12 +7140,14 @@ impl ProjectPanel {
                             "project_panel_path_component_{}_{index}",
                             entry_id.to_usize()
                         )))
-                        // Only the last name of a folded path gives way, with an ellipsis.
-                        .map(|this| {
+                        // The last name of a folded path gives way first and keeps room for its
+                        // ellipsis; the names before it follow.
+                        .map(|mut this| {
                             if index == components_len - 1 {
-                                this.min_w_0()
+                                this.style().flex_shrink = Some(1000.);
+                                this.min_w(px(14.))
                             } else {
-                                this.flex_none()
+                                this.min_w_0()
                             }
                         })
                         .when(index == 0, |this| this.ml_neg_0p5())

@@ -103,6 +103,23 @@ fn numbered_file_names(count: usize) -> Vec<String> {
 }
 
 #[gpui::test]
+async fn the_options_menu_offers_no_side_the_window_cannot_go_to(cx: &mut TestAppContext) {
+    let (_workspace, cx) = open_changes_panel(&numbered_file_names(1), cx).await;
+
+    let options = cx
+        .debug_bounds("tool_window_options_left")
+        .expect("Changes has the options button in the row of its side");
+    cx.simulate_click(options.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("MENU_ITEM-Hide").is_some());
+    assert!(cx.debug_bounds("MENU_ITEM-Dock Left").is_some());
+    for entry in ["MENU_ITEM-Dock Right", "MENU_ITEM-Dock Bottom"] {
+        assert_eq!(cx.debug_bounds(entry), None, "{entry} would do nothing");
+    }
+}
+
+#[gpui::test]
 async fn clicking_a_file_row_opens_its_diff(cx: &mut TestAppContext) {
     let file_names = numbered_file_names(3);
     let (workspace, cx) = open_changes_panel(&file_names, cx).await;
