@@ -416,6 +416,23 @@ async fn an_empty_file_a_command_makes_or_removes_is_a_change(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn a_command_change_whose_commit_is_taken_back_comes_back(cx: &mut TestAppContext) {
+    let mut checkout = Checkout::new(&[("a.rs", "one\n")], cx).await;
+    let id = checkout.start(Harness::ClaudeCode);
+    checkout.write("a.rs", "one\ntwo\n").await;
+    checkout.run_command("make");
+    let changed = [("a.rs", Some("one\n"), "one\ntwo\n")];
+    checkout.assert_changes(id, &changed);
+    checkout.commit(&[("a.rs", "one\ntwo\n")], "second");
+    checkout.run_command("git commit");
+    checkout.assert_changes(id, &[]);
+
+    checkout.commit(&[("a.rs", "one\n")], "first");
+    checkout.run_command("git reset --soft HEAD~1");
+    checkout.assert_changes(id, &changed);
+}
+
+#[gpui::test]
 async fn a_committed_command_change_is_not_kept(cx: &mut TestAppContext) {
     let mut checkout = Checkout::new(&[("a.rs", "one\n")], cx).await;
     let id = checkout.start(Harness::ClaudeCode);
