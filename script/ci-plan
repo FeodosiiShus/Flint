@@ -87,7 +87,7 @@ MINIMUM_SHARD_BUDGET_SECONDS = 400
 # How many full runs of checks.yml work at once, and into how many shards each splits its tests when
 # it is alone and when it is not. Next to the tests a full run has six jobs, so two runs that are
 # not alone use 2 * (6 + 3) = 18 runners. The rest of the runners is for drafts.
-FULL_RUN_SLOTS, MAXIMUM_SHARDS, MAXIMUM_SHARDS_WHEN_BUSY = 2, 5, 3
+FULL_RUN_SLOTS, MAXIMUM_SHARDS, MAXIMUM_SHARDS_WHEN_BUSY = 1, 5, 3
 SLOT_ARTIFACT = "full-checks-{}"
 UNFINISHED_STATUSES = ("in_progress", "queued", "pending", "waiting", "requested")
 MAXIMUM_PLAUSIBLE_TEST_SECONDS = 1_000_000_000
