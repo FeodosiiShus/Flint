@@ -289,6 +289,8 @@ class GateTest(unittest.TestCase):
 
     def run_of_checks(self, **changes):
         run = {
+            "id": 7,
+            "run_attempt": 1,
             "conclusion": "success",
             "event": "pull_request",
             "head_sha": "abc",
@@ -298,8 +300,17 @@ class GateTest(unittest.TestCase):
         }
         return {**run, **changes}
 
-    def reason(self, run=None, head="abc", files=("crates/engine/src/engine.rs",)):
-        return ci_mutants.skip_reason(run or self.run_of_checks(), head, list(files))
+    def reason(self, run=None, head="abc", files=("crates/engine/src/engine.rs",), **changes):
+        run = run or self.run_of_checks()
+        state = {
+            "jobs": [{"name": "Checks result", "conclusion": "success"}],
+            "newest": {"id": 7, "run_attempt": 1},
+            "pull": {"state": "open", "draft": False, "merged_at": None},
+            **changes,
+        }
+        return ci_mutants.skip_reason(
+            run, head, list(files), state["jobs"], state["newest"], state["pull"]
+        )
 
     def test_a_green_run_of_the_latest_commit_starts(self):
         self.assertIsNone(self.reason())
@@ -311,6 +322,32 @@ class GateTest(unittest.TestCase):
 
     def test_only_runs_of_pull_requests_start(self):
         self.assertIsNotNone(self.reason(self.run_of_checks(event="workflow_dispatch")))
+
+    def test_only_a_full_run_starts(self):
+        for jobs in (
+            [{"name": "Draft checks result", "conclusion": "success"}],
+            [{"name": "Checks result", "conclusion": "skipped"}],
+            [{"name": "Plan", "conclusion": "success"}],
+            [],
+        ):
+            with self.subTest(jobs):
+                self.assertIsNotNone(self.reason(jobs=jobs))
+
+    def test_a_run_that_a_newer_one_or_attempt_replaced_does_not_start(self):
+        self.assertIsNotNone(self.reason(newest={"id": 8, "run_attempt": 1}))
+        self.assertIsNotNone(self.reason(newest={"id": 7, "run_attempt": 2}))
+        self.assertIsNotNone(self.reason(newest=None))
+
+    def test_a_draft_or_abandoned_pull_request_does_not_start(self):
+        for pull in (
+            {"state": "open", "draft": True, "merged_at": None},
+            {"state": "closed", "draft": False, "merged_at": None},
+            None,
+        ):
+            with self.subTest(pull):
+                self.assertIsNotNone(self.reason(pull=pull))
+        merged = {"state": "closed", "draft": False, "merged_at": "2026-01-01T00:00:00Z"}
+        self.assertIsNone(self.reason(pull=merged))
 
     def test_a_replaced_or_deleted_commit_does_not_start(self):
         self.assertIsNotNone(self.reason(head="def"))
