@@ -364,6 +364,17 @@ async fn forget_deleted_worktrees(
         if worktree.is_main || !is_in_the_way || fs.is_dir(&worktree.path).await {
             continue;
         }
+        // A folder whose parent is missing too may be on a drive that is not connected.
+        let has_parent = match worktree.path.parent() {
+            Some(parent) => fs.is_dir(parent).await,
+            None => false,
+        };
+        anyhow::ensure!(
+            has_parent,
+            "the worktree {} is out of reach; connect its drive, or run `git worktree prune` \
+             if it is gone for good",
+            worktree.path.display()
+        );
         let common_directory = repository.main_repository_path();
         anyhow::ensure!(
             !holds_submodules(fs, &common_directory, &worktree.path).await?,

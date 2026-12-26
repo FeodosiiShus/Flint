@@ -2190,3 +2190,36 @@ async fn deleting_a_worktree_names_the_ignored_files_it_takes_along(cx: &mut Tes
     test.cx.run_until_parked();
     assert!(worktree.join(".env").exists());
 }
+
+#[gpui::test]
+async fn a_worktree_on_a_drive_that_is_not_connected_keeps_its_registration(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let drive = fixture.root.join("drive");
+    let away = fixture.root.join("away");
+    let worktree = drive.join("agent");
+    git(
+        &fixture.app,
+        &["worktree", "add", "-b", "agent", text(&worktree)],
+    );
+    std::fs::write(worktree.join("staged.txt"), "mine").expect("the file is written");
+    git(&worktree, &["add", "staged.txt"]);
+    std::fs::rename(&drive, &away).expect("the drive is disconnected");
+
+    let error = resolve(
+        &fixture.app,
+        new_worktree(&fixture.app, fixture.agent_path(), existing_branch("agent")),
+        cx,
+    )
+    .await
+    .err()
+    .expect("the branch is still taken");
+
+    assert!(
+        format!("{error:#}").contains("git worktree prune"),
+        "{error:#}"
+    );
+    std::fs::rename(&away, &drive).expect("the drive is connected");
+    assert_eq!(git(&worktree, &["status", "--porcelain"]), "A  staged.txt");
+}
