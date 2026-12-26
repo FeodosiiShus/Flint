@@ -551,6 +551,8 @@ struct AgentSession {
     checkout_read: Option<CheckoutRead>,
     checkout_read_is_queued: bool,
     _head_watch: Task<()>,
+    /// The repositories that changed files were found in, which may be gone by now.
+    changed_repositories: HashSet<PathBuf>,
     /// The last of the Git calls in the background, which waits for those before it.
     git_work: Task<()>,
     followed_turn: Option<std::time::Instant>,
@@ -5332,6 +5334,7 @@ impl AgentsWindow {
                 checkout_read: None,
                 checkout_read_is_queued: false,
                 _head_watch: head_watch,
+                changed_repositories: HashSet::default(),
                 git_work: Task::ready(()),
                 followed_turn: None,
                 _subscriptions: subscriptions,
@@ -5365,8 +5368,14 @@ impl AgentsWindow {
                 return;
             };
             use futures::StreamExt as _;
-            let (mut events, _watcher) =
-                fs.watch(&found.repository.path(), HEAD_WATCH_LATENCY).await;
+            // The system reports events under resolved paths only.
+            let git_directory = found.repository.path();
+            let git_directory = fs
+                .canonicalize(&git_directory)
+                .await
+                .log_err()
+                .unwrap_or(git_directory);
+            let (mut events, _watcher) = fs.watch(&git_directory, HEAD_WATCH_LATENCY).await;
             while let Some(events) = events.next().await {
                 let is_head_moved = events
                     .iter()
@@ -5426,12 +5435,16 @@ impl AgentsWindow {
         let fs = self.app_state.fs.clone();
         let git_binary = self.services.git_binary.clone();
         self.queue_git_work(id, cx, async move |this, cx| {
-            this.update(cx, |this, _| {
-                if let Some(session) = this.session_mut(id) {
-                    session.checkout_read_is_queued = false;
-                }
-            })
-            .ok();
+            let mut seen_repositories = this
+                .update(cx, |this, _| {
+                    this.session_mut(id)
+                        .map(|session| {
+                            session.checkout_read_is_queued = false;
+                            session.changed_repositories.clone()
+                        })
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
             let Ok(files) = thread.read_with(cx, |thread, _| thread.uncommitted_files()) else {
                 return;
             };
@@ -5439,21 +5452,32 @@ impl AgentsWindow {
                 .iter()
                 .map(|file| file.path.clone())
                 .collect::<Vec<_>>();
-            let (mut committed_texts, branch) = cx
+            let (mut committed_texts, seen_repositories, branch) = cx
                 .background_spawn({
                     let fs = fs.clone();
                     let directory = directory.clone();
                     let git_binary = git_binary.clone();
                     async move {
                         let git_binary = git_binary.as_deref();
-                        let committed =
-                            worktree::committed_files(fs.as_ref(), &directory, git_binary, &paths)
-                                .await;
+                        let committed = worktree::committed_files(
+                            fs.as_ref(),
+                            &directory,
+                            git_binary,
+                            &paths,
+                            &mut seen_repositories,
+                        )
+                        .await;
                         let branch = checked_out_branch(fs.as_ref(), &directory, git_binary).await;
-                        (committed, branch)
+                        (committed, seen_repositories, branch)
                     }
                 })
                 .await;
+            this.update(cx, |this, _| {
+                if let Some(session) = this.session_mut(id) {
+                    session.changed_repositories = seen_repositories;
+                }
+            })
+            .ok();
             let committed = cx
                 .background_spawn(async move {
                     files
@@ -6784,7 +6808,9 @@ async fn checked_out_branch(
     Ok(worktree::list_worktrees(repository.repository.as_ref())
         .await?
         .into_iter()
-        .find(|worktree| worktree.path == work_directory)
+        .find(|worktree| {
+            worktree.path == work_directory || worktree.path == repository.work_directory
+        })
         .map(|worktree| worktree.branch.map(Into::into)))
 }
 
