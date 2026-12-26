@@ -969,6 +969,26 @@ impl ComputedDiff {
         self
     }
 
+    /// A file that moved to the diff's path. One whose text is the same has no lines to
+    /// compare, however large it is.
+    fn renamed(file: FileDiff, renamed_from: Option<PathBuf>) -> Self {
+        let mut diff = if file.old_text.as_ref() == Some(&file.new_text) {
+            Self {
+                file: Arc::new(file),
+                lines: Arc::from([]),
+                added: 0,
+                removed: 0,
+                state: DiffState::Ready,
+                line: None,
+                renamed_from: None,
+            }
+        } else {
+            Self::deferred(file)
+        };
+        diff.renamed_from = renamed_from;
+        diff
+    }
+
     fn joined(edits: &[&Self]) -> Self {
         let texts = |text: fn(&FileDiff) -> &str| {
             edits
@@ -5042,68 +5062,124 @@ impl AgentThread {
         listed: &mut Vec<(ComputedDiff, ChangedFileSource)>,
         pending: &mut Vec<ComputedDiff>,
     ) -> Vec<(PathBuf, ChangedFileSource)> {
-        let mut renamed_sources = Vec::new();
-        for change in &self.command_changes.files {
-            let Some(old_path) = &change.renamed_from else {
+        let changes = &self.command_changes.files;
+        if changes.iter().all(|change| change.renamed_from.is_none()) {
+            return Vec::new();
+        }
+        // A folder of hundreds of files can be renamed, and this runs for every streamed chunk.
+        let removals = changes
+            .iter()
+            .filter(|change| change.is_removal)
+            .map(|change| ((change.turn, change.diff.path()), change))
+            .collect::<HashMap<_, _>>();
+        let moved_on = changes
+            .iter()
+            .filter_map(|change| {
+                let old_path = change.renamed_from.as_deref()?;
+                removals.get(&(change.turn, old_path))
+            })
+            .map(|removal| Arc::as_ptr(&removal.diff.file))
+            .collect::<HashSet<_>>();
+        let deleted = removals
+            .values()
+            .map(|removal| Arc::as_ptr(&removal.diff.file))
+            .filter(|removal| !moved_on.contains(removal))
+            .collect::<HashSet<_>>();
+        let indices = listed
+            .iter()
+            .enumerate()
+            .map(|(index, (diff, _))| (diff.path().to_path_buf(), index))
+            .collect::<HashMap<_, _>>();
+        let previous_renames = self
+            .changed_files
+            .iter()
+            .filter(|diff| diff.renamed_from.is_some())
+            .map(|diff| (diff.path(), diff))
+            .collect::<HashMap<_, _>>();
+        let mut merged = HashSet::new();
+        for change in changes {
+            let Some(old_path) = change.renamed_from.as_deref() else {
                 continue;
             };
-            let new_path = change.diff.path();
-            let Some(removed) = self.command_changes.files.iter().find(|removed| {
-                removed.is_removal && removed.turn == change.turn && removed.diff.path() == old_path
-            }) else {
+            let Some(removal) = removals.get(&(change.turn, old_path)) else {
                 continue;
             };
-            // Neither a file made again at the old path, nor one whose new path holds only parts
-            // of its text, is a rename any more.
-            let old_index = listed.iter().position(|(diff, source)| {
-                diff.path() == old_path
-                    && source
-                        .edits
-                        .last()
-                        .is_some_and(|edit| Arc::ptr_eq(edit, &removed.diff.file))
-            });
-            let new_index = listed.iter().position(|(diff, source)| {
-                diff.path() == new_path
-                    && diff.file.old_text.is_none()
-                    && source.excerpts.len() <= 1
-            });
-            let (Some(old_index), Some(new_index)) = (old_index, new_index) else {
+            let (Some(&old_index), Some(&new_index)) =
+                (indices.get(old_path), indices.get(change.diff.path()))
+            else {
                 continue;
             };
-            let Some((old, _)) = listed.get(old_index) else {
+            if merged.contains(&old_index) || merged.contains(&new_index) {
+                continue;
+            }
+            let (Some((old, old_source)), Some((new, new_source))) =
+                (listed.get(old_index), listed.get(new_index))
+            else {
                 continue;
             };
-            let old_text = old.file.old_text.clone();
-            let renamed_from = match (&old.renamed_from, &old_text) {
+            // Neither a file made again at the old path, nor one that is gone from the new path
+            // or holds only parts of its text there, is a rename any more.
+            let is_rename = old_source
+                .edits
+                .last()
+                .is_some_and(|edit| Arc::ptr_eq(edit, &removal.diff.file))
+                && new.file.old_text.is_none()
+                && new_source.excerpts.len() <= 1
+                && new_source
+                    .edits
+                    .last()
+                    .is_none_or(|edit| !deleted.contains(&Arc::as_ptr(edit)));
+            if !is_rename {
+                continue;
+            }
+            let renamed_from = match (&old.renamed_from, &old.file.old_text) {
                 (Some(first_path), _) => Some(first_path.clone()),
-                (None, Some(_)) => Some(old_path.clone()),
+                (None, Some(_)) => Some(old_path.to_path_buf()),
                 // The file is new, wherever it is now.
                 (None, None) => None,
             };
-            if let Some((new, _)) = listed.get_mut(new_index)
-                && renamed_from.is_some()
-            {
-                let file = FileDiff {
-                    path: new.file.path.clone(),
-                    old_text,
-                    new_text: new.file.new_text.clone(),
+            if renamed_from.is_some() {
+                let previous = previous_renames.get(change.diff.path()).filter(|previous| {
+                    previous.renamed_from == renamed_from
+                        && previous.file.old_text == old.file.old_text
+                        && previous.file.new_text == new.file.new_text
+                });
+                let diff = match previous {
+                    Some(previous) => ComputedDiff::clone(previous),
+                    None => ComputedDiff::renamed(
+                        FileDiff {
+                            path: new.file.path.clone(),
+                            old_text: old.file.old_text.clone(),
+                            new_text: new.file.new_text.clone(),
+                        },
+                        renamed_from,
+                    ),
                 };
-                let previous = self.changed_files.iter().find(|previous| {
-                    previous.renamed_from == renamed_from && *previous.file == file
-                });
-                let mut diff = previous.cloned().unwrap_or_else(|| {
-                    let mut diff = ComputedDiff::deferred(file);
-                    diff.renamed_from = renamed_from;
-                    diff
-                });
                 if diff.state == DiffState::Pending {
                     pending.push(diff.clone());
                 }
-                std::mem::swap(new, &mut diff);
+                if let Some((new, _)) = listed.get_mut(new_index) {
+                    *new = diff;
+                }
             }
-            let (old, source) = listed.remove(old_index);
-            renamed_sources.push((old.path().to_path_buf(), source));
+            merged.insert(old_index);
         }
+        let mut renamed_sources = Vec::new();
+        let mut index = 0;
+        listed.retain_mut(|(diff, source)| {
+            let keep = !merged.contains(&index);
+            if !keep {
+                let source = ChangedFileSource {
+                    edits: std::mem::take(&mut source.edits),
+                    writes: source.writes,
+                    waits_for_edits: false,
+                    excerpts: Vec::new(),
+                };
+                renamed_sources.push((diff.path().to_path_buf(), source));
+            }
+            index += 1;
+            keep
+        });
         renamed_sources
     }
 

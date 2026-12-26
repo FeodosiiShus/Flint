@@ -12,6 +12,7 @@ use crate::{
     harness::Harness,
     sidebar::tests::{end_turn, silent_agent},
     tests::window::{add_session, init, open},
+    thread::DiffState,
     thread_store::ThreadId,
 };
 
@@ -791,4 +792,54 @@ async fn a_renamed_file_is_one_change_until_committed(cx: &mut TestAppContext) {
     checkout.commit(&[("core.rs", "one\ntwo\n")], "second");
     checkout.run_command("git commit -m rename");
     checkout.assert_changes(id, &[]);
+}
+
+async fn rename(checkout: &mut Checkout, from: &str, to: &str) {
+    let fs: &dyn fs::Fs = checkout.fs.as_ref();
+    fs.rename(
+        &Path::new(FOLDER).join(from),
+        &Path::new(FOLDER).join(to),
+        RenameOptions::default(),
+    )
+    .await
+    .expect("the file is there");
+    checkout.run_command("git mv");
+}
+
+#[gpui::test]
+async fn a_renamed_large_file_has_no_changed_lines(cx: &mut TestAppContext) {
+    let text = "a line of a large file\n".repeat(70_000);
+    let mut checkout = Checkout::new(&[("big.rs", text.as_str())], cx).await;
+    let id = checkout.start(Harness::ClaudeCode);
+    rename(&mut checkout, "big.rs", "core.rs").await;
+    checkout.settle();
+
+    let diffs = checkout.view.read_with(&checkout.cx, |this, cx| {
+        let session = this.session(id).expect("the session is there");
+        session
+            .thread
+            .read(cx)
+            .changed_diffs()
+            .iter()
+            .map(|diff| (diff.state, diff.added, diff.removed))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(diffs, [(DiffState::Ready, 0, 0)]);
+}
+
+#[gpui::test]
+async fn a_renamed_file_that_is_then_deleted_is_not_a_rename(cx: &mut TestAppContext) {
+    let mut checkout = Checkout::new(&[("big.rs", "one\n")], cx).await;
+    let id = checkout.start(Harness::ClaudeCode);
+    rename(&mut checkout, "big.rs", "core.rs").await;
+    end_turn(&checkout.agent());
+    checkout.settle();
+
+    checkout.start_turn(id);
+    let fs: &dyn fs::Fs = checkout.fs.as_ref();
+    fs.remove_file(&Path::new(FOLDER).join("core.rs"), RemoveOptions::default())
+        .await
+        .expect("the file is there");
+    checkout.run_command("rm core.rs");
+    checkout.assert_changes(id, &[("big.rs", Some("one\n"), ""), ("core.rs", None, "")]);
 }

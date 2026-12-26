@@ -569,21 +569,30 @@ fn pair_renames(changes: &mut [CommandChange]) {
             removed.entry(text).or_default().push(change.diff.path());
         }
     }
-    let mut renames = Vec::new();
-    for (index, change) in changes.iter().enumerate() {
-        if change.is_removal || change.diff.file.old_text.is_some() {
-            continue;
-        }
-        let Some(paths) = removed.get_mut(change.diff.file.new_text.as_str()) else {
-            continue;
-        };
-        // Of several files with one text, the one of the same name has moved here.
-        let position = paths
-            .iter()
-            .position(|path| path.file_name() == change.diff.path().file_name())
-            .unwrap_or(0);
-        if position < paths.len() {
-            renames.push((index, paths.remove(position).to_path_buf()));
+    let mut renames = HashMap::new();
+    // Of several files with one text, the one of the same name has moved here, so those are
+    // paired before any other takes it.
+    for needs_same_name in [true, false] {
+        for (index, change) in changes.iter().enumerate() {
+            if change.is_removal
+                || change.diff.file.old_text.is_some()
+                || renames.contains_key(&index)
+            {
+                continue;
+            }
+            let Some(paths) = removed.get_mut(change.diff.file.new_text.as_str()) else {
+                continue;
+            };
+            let position = if needs_same_name {
+                paths
+                    .iter()
+                    .position(|path| path.file_name() == change.diff.path().file_name())
+            } else {
+                (!paths.is_empty()).then_some(0)
+            };
+            if let Some(position) = position {
+                renames.insert(index, paths.remove(position).to_path_buf());
+            }
         }
     }
     for (index, old_path) in renames {
