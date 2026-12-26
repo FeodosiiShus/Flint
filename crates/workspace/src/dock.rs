@@ -1782,8 +1782,8 @@ pub(crate) fn add_panel_context_entries(
             },
         );
         let panel_for_fixed = panel.clone();
-        let dock_for_fixed = dock.clone();
-        let workspace_for_fixed = workspace.clone();
+        let dock_for_fixed = dock;
+        let workspace_for_fixed = workspace;
         menu = menu.toggleable_entry(
             "Fixed Width",
             !currently_flexible,

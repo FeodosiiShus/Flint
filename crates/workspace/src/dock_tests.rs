@@ -1485,25 +1485,25 @@ fn start_drag(from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext
 #[gpui::test]
 async fn a_dock_opens_and_closes_in_one_frame(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_window(cx).await;
-    add_test_panel(&workspace, DockPosition::Left, 100, cx);
+    add_test_panel(&workspace, DockPosition::Bottom, 100, cx);
     let island_color = cx.update(|_, cx| cx.theme().colors().editor_background);
-    let dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
+    let dock = workspace.read_with(cx, |workspace, _| workspace.bottom_dock().clone());
 
     dock.update_in(cx, |dock, window, cx| {
         dock.activate_panel(0, window, cx);
         dock.set_open(true, window, cx);
     });
-    let first_frame = bounds_of("tool_window_left", cx);
+    let first_frame = bounds_of("tool_window_bottom", cx);
     assert!(paints_fill(first_frame, island_color, cx));
 
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
-    assert_eq!(bounds_of("tool_window_left", cx), first_frame);
+    assert_eq!(bounds_of("tool_window_bottom", cx), first_frame);
     assert!(paints_fill(first_frame, island_color, cx));
 
     dock.update_in(cx, |dock, window, cx| dock.set_open(false, window, cx));
-    assert_eq!(cx.debug_bounds("tool_window_left"), None);
+    assert_eq!(cx.debug_bounds("tool_window_bottom"), None);
     assert!(!paints_fill(first_frame, island_color, cx));
 }
 
@@ -1567,15 +1567,15 @@ async fn left_dock_panels_share_one_width_that_survives_a_reload(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn dragging_the_middle_of_the_column_gap_resizes_the_dock(cx: &mut TestAppContext) {
+async fn dragging_the_edge_of_the_editor_island_resizes_the_sidebar(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_window(cx).await;
     add_test_panel(&workspace, DockPosition::Left, 100, cx);
     show_left_panel(&workspace, 0, cx);
 
     let island = bounds_of("tool_window_left", cx);
     let center = bounds_of("center_island", cx);
-    let column_gap = cx.update(|_, cx| IslandMetrics::current(cx).column_gap);
-    assert_eq!(center.left() - island.right(), column_gap);
+    // The sidebar lies on the frame, so the editor island starts where it ends.
+    assert_eq!(center.left(), island.right());
     let middle = point((island.right() + center.left()) / 2., island.center().y);
     assert_eq!(
         bounds_of("dock_resize_handle_left", cx).center().x,

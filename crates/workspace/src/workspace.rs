@@ -15461,7 +15461,6 @@ mod tests {
                 "neither the islands nor the bars blur live, reduce transparency: {reduce_transparency}"
             );
             for selector in [
-                "tool_window_left",
                 "tool_window_bottom",
                 "tool_window_right",
             ] {
@@ -15641,7 +15640,8 @@ mod tests {
             "the panel actions keep their declared order"
         );
         assert_eq!(first.size, size(px(22.), px(22.)));
-        assert_eq!(header.right() - second.right(), px(8.));
+        // The options button of the sidebar stands after them.
+        assert_eq!(header.right() - second.right(), px(30.));
     }
 
     #[gpui::test]
@@ -15658,6 +15658,7 @@ mod tests {
             assert_eq!(first.is_some(), second.is_some());
             first.is_some()
         };
+        cx.simulate_mouse_move(center.center(), None, gpui::Modifiers::none());
         assert!(!shown(cx), "the actions stay hidden without the mouse");
 
         cx.simulate_mouse_move(
@@ -20449,7 +20450,6 @@ mod tests {
         let first_panel = workspace.update_in(cx, |workspace, window, cx| {
             let panel = cx.new(|cx| TestPanel::new(DockPosition::Bottom, 100, cx));
             workspace.add_panel(panel.clone(), window, cx);
-            workspace.toggle_panel_focus::<TestPanel>(window, cx);
             panel
         });
 

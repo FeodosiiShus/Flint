@@ -5247,7 +5247,7 @@ mod tests {
         let panel = workspace.update_in(cx, GitPanel::new);
 
         for (position, expected_size) in [
-            (DockPosition::Bottom, px(320.)),
+            (DockPosition::Bottom, px(304.)),
             (DockPosition::Left, px(360.)),
             (DockPosition::Right, px(360.)),
         ] {

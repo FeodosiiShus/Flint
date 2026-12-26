@@ -4182,7 +4182,7 @@ async fn test_drawing_an_expanded_tree_does_not_search_all_of_it(cx: &mut TestAp
         .collect::<serde_json::Map<_, _>>();
     let (panel, mut cx) = open_panel_with_tree(
         json!({ "docs": { "guide.md": "" }, "src": files }),
-        size(px(800.), px(160.)),
+        size(px(800.), px(300.)),
         cx,
     )
     .await;

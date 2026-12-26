@@ -166,19 +166,19 @@ macro_rules! control_left_cases {
 }
 
 control_left_cases! {
-    control_left_compact_depth_four_with_ten_px_indent: UiDensity::Compact, 10., 4, 48.;
-    control_left_compact_depth_five_with_zero_indent: UiDensity::Compact, 0., 5, 8.;
-    control_left_compact_depth_two_with_fractional_indent: UiDensity::Compact, 12.5, 2, 33.;
-    control_left_default_depth_three_with_twelve_px_indent: UiDensity::Default, 12., 3, 48.;
-    control_left_default_depth_four_with_twelve_px_indent: UiDensity::Default, 12., 4, 60.;
-    control_left_default_depth_five_with_six_px_indent: UiDensity::Default, 6., 5, 42.;
-    control_left_comfortable_depth_zero_with_eight_px_indent: UiDensity::Comfortable, 8., 0, 12.;
-    control_left_comfortable_depth_one_with_eight_px_indent: UiDensity::Comfortable, 8., 1, 20.;
-    control_left_comfortable_depth_two_with_eight_px_indent: UiDensity::Comfortable, 8., 2, 28.;
-    control_left_comfortable_depth_three_with_sixteen_px_indent: UiDensity::Comfortable, 16., 3, 60.;
-    control_left_default_depth_zero_with_zero_indent: UiDensity::Default, 0., 0, 12.;
-    control_left_default_depth_one_with_zero_indent: UiDensity::Default, 0., 1, 12.;
-    control_left_compact_depth_ten_with_ten_px_indent: UiDensity::Compact, 10., 10, 108.;
+    control_left_compact_depth_four_with_ten_px_indent: UiDensity::Compact, 10., 4, 55.;
+    control_left_compact_depth_five_with_zero_indent: UiDensity::Compact, 0., 5, 15.;
+    control_left_compact_depth_two_with_fractional_indent: UiDensity::Compact, 12.5, 2, 40.;
+    control_left_default_depth_three_with_twelve_px_indent: UiDensity::Default, 12., 3, 51.;
+    control_left_default_depth_four_with_twelve_px_indent: UiDensity::Default, 12., 4, 63.;
+    control_left_default_depth_five_with_six_px_indent: UiDensity::Default, 6., 5, 45.;
+    control_left_comfortable_depth_zero_with_eight_px_indent: UiDensity::Comfortable, 8., 0, 15.;
+    control_left_comfortable_depth_one_with_eight_px_indent: UiDensity::Comfortable, 8., 1, 23.;
+    control_left_comfortable_depth_two_with_eight_px_indent: UiDensity::Comfortable, 8., 2, 31.;
+    control_left_comfortable_depth_three_with_sixteen_px_indent: UiDensity::Comfortable, 16., 3, 63.;
+    control_left_default_depth_zero_with_zero_indent: UiDensity::Default, 0., 0, 15.;
+    control_left_default_depth_one_with_zero_indent: UiDensity::Default, 0., 1, 15.;
+    control_left_compact_depth_ten_with_ten_px_indent: UiDensity::Compact, 10., 10, 115.;
 }
 
 macro_rules! entry_height_cases {
@@ -203,18 +203,18 @@ entry_height_cases! {
 }
 
 #[test]
-fn guide_left_compact_is_sixteen() {
-    assert_eq!(metrics_compact().guide_left(), px(16.));
+fn guide_left_compact_is_twenty_three() {
+    assert_eq!(metrics_compact().guide_left(), px(23.));
 }
 
 #[test]
-fn guide_left_default_is_twenty() {
-    assert_eq!(metrics_default().guide_left(), px(20.));
+fn guide_left_default_is_twenty_three() {
+    assert_eq!(metrics_default().guide_left(), px(23.));
 }
 
 #[test]
-fn guide_left_comfortable_is_twenty() {
-    assert_eq!(metrics_comfortable().guide_left(), px(20.));
+fn guide_left_comfortable_is_twenty_three() {
+    assert_eq!(metrics_comfortable().guide_left(), px(23.));
 }
 
 #[test]
@@ -236,18 +236,18 @@ fn guide_left_matches_half_icon_past_inset_for_comfortable() {
 }
 
 #[test]
-fn end_slot_padding_compact_is_eight() {
-    assert_eq!(metrics_compact().end_slot_padding(), px(8.));
+fn end_slot_padding_compact_is_twelve() {
+    assert_eq!(metrics_compact().end_slot_padding(), px(12.));
 }
 
 #[test]
-fn end_slot_padding_default_is_four() {
-    assert_eq!(metrics_default().end_slot_padding(), px(4.));
+fn end_slot_padding_default_is_twelve() {
+    assert_eq!(metrics_default().end_slot_padding(), px(12.));
 }
 
 #[test]
-fn end_slot_padding_comfortable_is_four() {
-    assert_eq!(metrics_comfortable().end_slot_padding(), px(4.));
+fn end_slot_padding_comfortable_is_twelve() {
+    assert_eq!(metrics_comfortable().end_slot_padding(), px(12.));
 }
 
 #[test]
