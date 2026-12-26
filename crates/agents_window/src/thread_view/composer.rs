@@ -305,7 +305,7 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let placeholder = placeholder(thread.read(cx).harness);
+        let placeholder = SHORT_PLACEHOLDER;
         let composer = cx.new(|cx| {
             let mut editor = Editor::auto_height(1, 10, window, cx);
             editor.set_placeholder_text(placeholder, window, cx);
@@ -446,9 +446,7 @@ impl ComposerArea {
         };
         let full = {
             let thread = self.thread.read(cx);
-            thread
-                .message_placeholder()
-                .unwrap_or_else(|| placeholder(thread.harness))
+            thread.message_placeholder().unwrap_or(SHORT_PLACEHOLDER)
         };
         let room = column - design::COLUMN_INSET * 2.;
         let is_cut = text_width(
@@ -989,7 +987,15 @@ impl ComposerArea {
             right.push(self.render_model_picker(model, has_effort));
         }
         for effort in efforts {
-            right.push(self.render_option_menu(effort, true));
+            let menu = self.render_option_menu(effort, true);
+            // The two buttons read as one label, "Opus 5.6 Max".
+            right.push(
+                div()
+                    .min_w_0()
+                    .ml(design::EFFORT_PULL)
+                    .child(menu)
+                    .into_any_element(),
+            );
         }
         (left, right)
     }
@@ -2201,14 +2207,6 @@ fn option_menu(
         }
         menu
     }))
-}
-
-fn placeholder(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Omp => "Send follow-up…  / for commands, @ for files, ^ for models",
-        Harness::Codex => "Send follow-up…  / for commands, $ for skills, @ for files",
-        Harness::ClaudeCode | Harness::KiroCli => "Send follow-up…  / for commands, @ for files",
-    }
 }
 
 pub(super) fn context_ring_track(cx: &App) -> Hsla {
