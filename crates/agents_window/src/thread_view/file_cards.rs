@@ -6,7 +6,8 @@ use crate::AgentSession;
 use gpui::WindowVisibility;
 use std::time::Instant;
 use std::{
-    collections::{HashMap, HashSet},
+    cell::RefCell,
+    collections::HashSet,
     hash::{DefaultHasher, Hash as _, Hasher as _},
     path::{Path, PathBuf},
     rc::Rc,
@@ -17,13 +18,17 @@ use anyhow::{Context as _, Result};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use fs::Fs;
 use gpui::{
-    App, ClipboardItem, Context, ElementId, Global, MouseButton, ObjectFit, RenderImage,
-    RenderOnce, Size, StyledImage as _, Subscription, Task, WeakEntity, Window, img,
+    App, Bounds, ClipboardItem, Context, ElementId, MouseButton, ObjectFit, Pixels, RenderImage,
+    RenderOnce, Size, StyledImage as _, Task, WeakEntity, Window, img,
 };
 use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeStream};
 use ui::{ContextMenu, Tooltip, prelude::*, right_click_menu};
 use util::{ResultExt as _, size::format_file_size};
 use workspace::AppState;
+
+mod remembered;
+
+use remembered::Slot;
 
 use super::{
     links::{self, LinkTarget},
@@ -272,14 +277,7 @@ impl AnswerFiles {
 /// A picture and the size it is shown in.
 type Thumbnail = (Arc<RenderImage>, Size<f32>);
 
-/// The sizes pictures and first frames are shown in, so that one drawn again has its place at
-/// once.
-#[derive(Default)]
-struct ShownSizes(HashMap<FileSource, Size<f32>>);
-
-impl Global for ShownSizes {}
-
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Preview {
     detail: SharedString,
     thumbnail: Option<Thumbnail>,
@@ -395,38 +393,37 @@ fn data_bytes(data: &str, is_base64: bool) -> Result<Vec<u8>> {
 
 struct CardState {
     preview: Preview,
+    /// Where the cards of its row were drawn last.
+    place: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     _loading: Task<()>,
-    _release: Subscription,
 }
 
 impl CardState {
-    fn new(file: AgentFile, is_typing: bool, cx: &mut Context<Self>) -> Self {
-        let source = file.source.clone();
+    fn new(file: AgentFile, is_typing: bool, slot: Slot, cx: &mut Context<Self>) -> Self {
+        let key = remembered::key(&file.source);
         let preview = AppState::try_global(cx)
             .filter(|_| !is_typing)
             .map(|app_state| cx.background_spawn(preview_of(file, app_state.fs.clone())));
         Self {
-            preview: Preview::default(),
+            preview: remembered::recall(key, cx).unwrap_or_default(),
+            place: Rc::default(),
             _loading: cx.spawn(async move |this, cx| {
                 let Some(preview) = preview else {
                     return;
                 };
                 let preview = preview.await;
                 this.update(cx, |this, cx| {
-                    let sizes = &mut cx.default_global::<ShownSizes>().0;
-                    match &preview.thumbnail {
-                        Some((_, shown)) => sizes.insert(source, *shown),
-                        None => sizes.remove(&source),
-                    };
+                    let shown = preview.thumbnail.as_ref().map(|(_, shown)| *shown);
+                    if this.preview.thumbnail.is_none()
+                        && let Some(shown) = shown
+                    {
+                        slot.keep_read_in_place(&this.place.borrow(), shown, cx);
+                    }
+                    remembered::remember(key, &preview, cx);
                     this.preview = preview;
                     cx.notify();
                 })
                 .ok();
-            }),
-            _release: cx.on_release(|this, cx| {
-                if let Some((thumbnail, _)) = this.preview.thumbnail.take() {
-                    cx.drop_image(thumbnail, None);
-                }
             }),
         }
     }
@@ -548,7 +545,7 @@ fn picture(
     selector: &str,
     file: &AgentFile,
     detail: SharedString,
-    frame: Option<Arc<RenderImage>>,
+    frame: Arc<RenderImage>,
     shown: Size<f32>,
 ) -> (Div, Option<SharedString>) {
     let play = (file.kind() == FileKind::Video).then(|| {
@@ -569,18 +566,14 @@ fn picture(
             )
     });
     let ready = format!("{selector}-thumbnail-ready");
-    let tooltip = if detail.is_empty() {
-        file.name.to_string()
-    } else {
-        format!("{} · {detail}", file.name)
-    };
+    let tooltip = format!("{} · {detail}", file.name);
     let picture = div()
         .relative()
         .flex_none()
         .w(px(shown.width))
         .max_w_full()
         .aspect_ratio(shown.width / shown.height)
-        .children(frame.map(|frame| {
+        .child(
             div()
                 .debug_selector(move || ready)
                 .absolute()
@@ -590,14 +583,14 @@ fn picture(
                         .size_full()
                         .rounded(BUBBLE_RADIUS)
                         .object_fit(ObjectFit::Contain),
-                )
-        }))
+                ),
+        )
         .children(play);
     (picture, Some(tooltip.into()))
 }
 
 /// Every other file, and one that cannot be shown: a line with its name and size.
-fn row(
+fn row_of_text(
     selector: &str,
     file: &AgentFile,
     detail: SharedString,
@@ -655,6 +648,10 @@ struct FileCard {
     on_right_press: PressedFile,
     selector: String,
     file: AgentFile,
+    /// Which row of the conversation it is in, and which of its cards it is.
+    row: usize,
+    card: usize,
+    place: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     /// The agent may still be writing the file, so it is read again once the turn ends.
     is_typing: bool,
     timeline: WeakEntity<Timeline>,
@@ -668,13 +665,22 @@ impl RenderOnce for FileCard {
             file,
             is_typing,
             timeline,
+            row,
+            card,
+            place,
         } = self;
         let mut hasher = DefaultHasher::new();
         (&file, is_typing).hash(&mut hasher);
         let key = ElementId::NamedInteger(selector.clone().into(), hasher.finish());
+        let slot = Slot {
+            timeline: timeline.clone(),
+            row,
+            card,
+        };
         let state = window.use_keyed_state(key.clone(), cx, |_, cx| {
-            CardState::new(file.clone(), is_typing, cx)
+            CardState::new(file.clone(), is_typing, slot, cx)
         });
+        state.update(cx, |state, _| state.place = place);
         let preview = &state.read(cx).preview;
         let (detail, thumbnail, is_missing) = (
             preview.detail.clone(),
@@ -682,15 +688,8 @@ impl RenderOnce for FileCard {
             preview.is_missing,
         );
         let shown = match thumbnail {
-            Some((frame, shown)) => picture(&selector, &file, detail, Some(frame), shown),
-            None => match cx
-                .try_global::<ShownSizes>()
-                .and_then(|sizes| sizes.0.get(&file.source).copied())
-                .filter(|_| detail.is_empty())
-            {
-                Some(shown) => picture(&selector, &file, detail, None, shown),
-                None => row(&selector, &file, detail, is_missing, cx),
-            },
+            Some((frame, shown)) => picture(&selector, &file, detail, frame, shown),
+            None => row_of_text(&selector, &file, detail, is_missing, cx),
         };
         let (shown, tooltip) = shown;
         let is_row = tooltip.is_none();
@@ -727,6 +726,7 @@ impl RenderOnce for FileCard {
 
 /// Draws the cards of `files` below each other; `prefix` tells them from those of every other row.
 pub(super) fn render_file_cards(
+    row: usize,
     prefix: &str,
     files: &[AgentFile],
     is_typing: bool,
@@ -741,13 +741,19 @@ pub(super) fn render_file_cards(
             .ok();
     });
     (!files.is_empty()).then(|| {
+        let place = Rc::<RefCell<Vec<Bounds<Pixels>>>>::default();
+        let drawn = place.clone();
         h_flex()
+            .on_children_prepainted(move |bounds, _, _| *drawn.borrow_mut() = bounds)
             .flex_wrap()
             .w_full()
             .min_w_0()
             .items_start()
             .gap(BLOCK_GAP)
             .children(files.iter().enumerate().map(|(index, file)| FileCard {
+                row,
+                card: index,
+                place: place.clone(),
                 on_right_press: on_right_press.clone(),
                 selector: format!("{prefix}-file-{index}"),
                 file: file.clone(),

@@ -18,7 +18,7 @@ impl Timeline {
         let thread = self.thread.read(cx);
         let is_typing = matches!(thread.status, ThreadStatus::Working { .. })
             && index + 1 == thread.shown_entries().len();
-        let cards = self.file_cards(&format!("answer-{index}"), &files, is_typing, cx);
+        let cards = self.file_cards(index, &format!("answer-{index}"), &files, is_typing, cx);
         let has_attachments = pictures.is_some() || cards.is_some();
         if text.is_empty() && has_attachments {
             return v_flex()
@@ -78,7 +78,7 @@ impl Timeline {
             tool.status,
             ToolCallStatus::Pending | ToolCallStatus::InProgress
         );
-        let cards = self.file_cards(&format!("tool-{}", tool.id), &files, is_running, cx);
+        let cards = self.file_cards(index, &format!("tool-{}", tool.id), &files, is_running, cx);
         v_flex()
             .w_full()
             .min_w_0()
@@ -106,11 +106,12 @@ impl Timeline {
 
     fn file_cards(
         &self,
+        row: usize,
         prefix: &str,
         files: &[AgentFile],
         is_typing: bool,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        file_cards::render_file_cards(prefix, files, is_typing, cx.weak_entity())
+        file_cards::render_file_cards(row, prefix, files, is_typing, cx.weak_entity())
     }
 }
