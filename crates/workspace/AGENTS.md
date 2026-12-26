@@ -36,6 +36,15 @@ The approved pictures are in `design/`: `editor.webp` (the window as a project o
 
 All keys stay. The menu of a former bar icon (move to another side, hide) is on the tab. `⋯` after the tabs holds what is hidden or doesn't fit. The header buttons (new terminal, split, full size, hide) are in the right-click menu of the row.
 
+## Speed and no flicker
+
+The user requires that the design costs no speed and that nothing flickers.
+
+- No scenario of "Memory and performance" is more than 3 % slower than on `main`, and the numbers in `crates/performance_checks/tests/frames.rs` don't grow.
+- Every opening, closing and switching has a test that it is done in one frame, such as `left_tool_windows_open_and_close_in_one_frame` in `crates/zed/src/zed/design_tests.rs`.
+- No measuring, allocating or reading of settings per frame beyond what `main` does, and no extra blurs or layers. `cx.notify` only on a real change of state.
+- Hover changes no size and moves no neighbour. Buttons and the close cross that show on hover keep their place from the start.
+
 ## Shared parts
 
 Both windows take these from `ui`; don't write a size or a surface colour of your own into a view.
