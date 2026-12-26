@@ -6926,6 +6926,7 @@ impl Workspace {
             let session_id = self.session_id.clone();
             let window_id = window.window_handle().window_id().as_u64();
             return cx.background_spawn(async move {
+                eprintln!("DUMP move {database_id:?} {session_id:?} {window_id}");
                 db.move_to_session(database_id, session_id, Some(window_id))
                     .await
                     .log_err();

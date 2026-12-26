@@ -1374,6 +1374,7 @@ impl MultiWorkspace {
             self.pending_removal_tasks.retain(|task| !task.is_ready());
             self.pending_removal_tasks
                 .push(cx.background_spawn(async move {
+                    eprintln!("DUMP unbind {workspace_id:?}");
                     db.set_session_binding(workspace_id, None, None)
                         .await
                         .log_err();
@@ -1641,6 +1642,7 @@ impl MultiWorkspace {
                     this.serialize(cx);
                     let db = db.clone();
                     cx.background_spawn(async move {
+                        eprintln!("DUMP bind-mw {workspace_id:?} {session_id:?} {window_id}");
                         db.set_session_binding(workspace_id, session_id, Some(window_id))
                             .await
                             .log_err();
@@ -1683,6 +1685,7 @@ impl MultiWorkspace {
                 // window's session is written after the workspace saved its own one.
                 tasks.push(cx.background_spawn(async move {
                     flush.await;
+                    eprintln!("DUMP bind-flush {db_id:?} {session_id:?} {window_id_u64}");
                     db.set_session_binding(db_id, session_id, Some(window_id_u64))
                         .await
                         .log_err();
