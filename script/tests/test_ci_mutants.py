@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -435,9 +436,11 @@ class SweepTest(unittest.TestCase):
             path.write_text(json.dumps(event))
             with mock.patch.object(ci_mutants, "github", self.answer):
                 with mock.patch.object(ci_mutants.ci_plan, "command_output") as command:
-                    with contextlib.redirect_stderr(io.StringIO()):
-                        ci_mutants.gate(path)
-        return [" ".join(call.args) for call in command.call_args_list]
+                    with mock.patch.object(ci_mutants, "cancel") as cancel:
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            ci_mutants.gate(path)
+        cancelled = [f"cancel {call.args[1]}" for call in cancel.call_args_list]
+        return cancelled + [" ".join(call.args) for call in command.call_args_list]
 
     def failed_elsewhere(self):
         return checks_run("zzz", "other", 9, conclusion="failure")
@@ -468,7 +471,22 @@ class SweepTest(unittest.TestCase):
         ]
         posted = self.sweep(checks_run(status="requested", conclusion=None))
         self.assertEqual(len(posted), 1)
-        self.assertIn("actions/runs/20/cancel", posted[0])
+        self.assertEqual(posted[0], "cancel 20")
+
+
+class CancelTest(unittest.TestCase):
+    def cancel(self, exit_code, error):
+        completed = subprocess.CompletedProcess([], exit_code, b"", error)
+        with mock.patch.object(ci_mutants.subprocess, "run", return_value=completed):
+            with contextlib.redirect_stderr(io.StringIO()):
+                ci_mutants.cancel("owner/name", 20)
+
+    def test_a_run_that_has_just_finished_needs_no_cancelling(self):
+        self.cancel(1, b"gh: Cannot cancel a workflow run that is completed. (HTTP 409)")
+
+    def test_any_other_refusal_fails_the_job(self):
+        with self.assertRaises(SystemExit):
+            self.cancel(1, b"gh: Resource not accessible by integration (HTTP 403)")
 
 
 if __name__ == "__main__":
