@@ -699,7 +699,8 @@ async fn a_picture_taken_out_of_a_waiting_message_does_not_go_with_it(cx: &mut T
 
     click_at(cx, "thread-queue-change-0");
     draw(cx);
-    cx.simulate_keystrokes(&["backspace"; 11].join(" "));
+    // The last picture's marker goes as a whole; the space left behind is trimmed.
+    cx.simulate_keystrokes("backspace");
     cx.simulate_keystrokes("enter");
     assert_eq!(queued_messages(&view, cx), ["see [Image #1]", "[Image #1]"]);
     click_at(cx, "thread-queue-change-1");
@@ -2706,12 +2707,27 @@ async fn stop_shows_at_once_while_kiro_has_not_started(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn closing_the_history_returns_to_the_message_field(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(&view, cx, vec![user("old")]);
+    open_composer_menu(cx);
+    open_popover(cx, "MENU_ITEM-New conversation");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.simulate_input("next");
+    assert_eq!(composer_text(&view, cx), "next");
+}
+
+#[gpui::test]
 async fn the_history_button_starts_a_new_conversation(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = idle_agent();
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     push_entries(&view, cx, vec![user("old")]);
-    press_composer_menu(cx, "New conversation");
+    open_composer_menu(cx);
+    open_popover(cx, "MENU_ITEM-New conversation");
     view.read_with(cx, |view, cx| {
         assert!(view.composer_area.read(cx).history_menu.is_deployed())
     });
@@ -3206,7 +3222,8 @@ async fn sessions_that_arrive_after_the_history_opens_are_drawn(cx: &mut TestApp
         )
     });
     let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    press_composer_menu(cx, "Past conversations");
+    open_composer_menu(cx);
+    open_popover(cx, "MENU_ITEM-Past conversations");
     draw(cx);
     assert_bounds(cx, "session-row-0");
     assert_bounds(cx, "session-row-1");
@@ -3224,7 +3241,8 @@ async fn the_history_says_that_it_loads_and_why_listing_failed(cx: &mut TestAppC
     {
         let launcher = listing_agent(|_, _| {});
         let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-        press_composer_menu(cx, "Past conversations");
+        open_composer_menu(cx);
+        open_popover(cx, "MENU_ITEM-Past conversations");
         cx.executor().advance_clock(ui::LOADING_SHOW_DELAY);
         cx.run_until_parked();
         draw(cx);
@@ -3237,7 +3255,8 @@ async fn the_history_says_that_it_loads_and_why_listing_failed(cx: &mut TestAppC
 
     let launcher = listing_agent(|id, agent| agent.fail(id, "the store is locked"));
     let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    press_composer_menu(cx, "Past conversations");
+    open_composer_menu(cx);
+    open_popover(cx, "MENU_ITEM-Past conversations");
     draw(cx);
     assert_bounds(cx, "session-row-0");
     assert_bounds(cx, "session-list-error");

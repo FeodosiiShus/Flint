@@ -12,7 +12,6 @@ pub(crate) const BUBBLE_MAX_FRACTION: f32 = 0.8;
 pub(crate) const CARD_RADIUS: Pixels = GLASS_RADIUS_XLARGE;
 pub(crate) const THUMBNAIL_HEIGHT: Pixels = px(80.);
 pub(crate) const THUMBNAIL_MAX_WIDTH: Pixels = px(144.);
-pub(crate) const SESSION_ROW_HEIGHT: Pixels = px(32.);
 pub(crate) const ROUND_BUTTON_SIDE: Pixels = px(28.);
 
 const DARK_RAISED_LIGHT: f32 = 0.06;

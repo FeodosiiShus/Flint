@@ -307,7 +307,8 @@ impl Timeline {
             .child(self.tool_status_icon(tool, cx));
         let line = if is_rail {
             line.items_center()
-                .child(div().flex_1().min_w_0().child(label))
+                // A flex row, so that a file link is only as wide as its text.
+                .child(h_flex().flex_1().min_w_0().child(label))
                 .children(detail)
                 .children(background_time)
                 .children(counts)

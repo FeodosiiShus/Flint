@@ -1279,30 +1279,6 @@ impl ComposerArea {
             .key_context("AgentComposer")
             .on_action(cx.listener(Self::send_message))
             .on_action(cx.listener(Self::cycle_mode))
-            // Before the editor moves its cursor: the keys walk an open list.
-            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
-                if this.move_suggestion(-1, cx) || this.recall_prompt(Recall::Earlier, window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
-                if this.move_suggestion(1, cx) || this.recall_prompt(Recall::Later, window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
-                if this.paste_attachments(window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &editor::actions::Tab, window, cx| {
-                if this.wait_for_files(EarlyKey::Tab, window, cx) {
-                    cx.stop_propagation();
-                } else if this.has_open_suggestions(cx) {
-                    this.accept_open_suggestion(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
             .overflow_hidden()
             .children(queued)
             .children(strip)
@@ -1311,11 +1287,42 @@ impl ComposerArea {
                 attached_images_strip(&self.pasted_images, &self.composer, cx)
                     .map(|strip| strip.pt(px(12.)).px(px(12.))),
             )
-            .child(div().pt(px(12.)).px(px(15.)).pb(px(6.)).child(text_field(
-                &self.composer,
-                AgentText::Message,
-                cx,
-            )))
+            .child(
+                div()
+                    .pt(px(12.))
+                    .px(px(15.))
+                    .pb(px(6.))
+                    // On the field alone: the card also holds the box of a waiting message.
+                    // Before the editor moves its cursor: the keys walk an open list.
+                    .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                        if this.move_suggestion(-1, cx)
+                            || this.recall_prompt(Recall::Earlier, window, cx)
+                        {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                        if this.move_suggestion(1, cx)
+                            || this.recall_prompt(Recall::Later, window, cx)
+                        {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
+                        if this.paste_attachments(window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &editor::actions::Tab, window, cx| {
+                        if this.wait_for_files(EarlyKey::Tab, window, cx) {
+                            cx.stop_propagation();
+                        } else if this.has_open_suggestions(cx) {
+                            this.accept_open_suggestion(window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(text_field(&self.composer, AgentText::Message, cx)),
+            )
             .child(div().pt(px(2.)).px(px(8.)).pb(px(8.)).child(toolbar));
         accept_file_drops(
             card,
@@ -1362,11 +1369,18 @@ impl ComposerArea {
                                 .read_with(cx, |thread, _| thread.status.is_running())
                                 .unwrap_or(true);
                             let show = history_menu.clone();
-                            menu = menu.item(
-                                ContextMenuEntry::new(label)
-                                    .disabled(running)
-                                    .handler(move |window, cx| show.show(window, cx)),
-                            );
+                            menu =
+                                menu.item(ContextMenuEntry::new(label).disabled(running).handler(
+                                    move |window, cx| {
+                                        let show = show.clone();
+                                        // Opened after this menu has given the focus back, so
+                                        // that closing the list returns it there again.
+                                        window.defer(cx, move |window, cx| {
+                                            window
+                                                .defer(cx, move |window, cx| show.show(window, cx));
+                                        });
+                                    },
+                                ));
                         }
                         let running = weak_thread
                             .read_with(cx, |thread, _| thread.status.is_running())

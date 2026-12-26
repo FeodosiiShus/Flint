@@ -1156,6 +1156,7 @@ impl Timeline {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub(crate) fn entry_key(&self, index: usize) -> Option<EntryKey> {
         if let Some((run, key)) = self.folded_run_at(index)
             && run.rows.start == index

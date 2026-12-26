@@ -951,7 +951,6 @@ impl ThreadItem {
         } else {
             gpui::transparent_black()
         };
-        let tooltip_diff_stat_id = tooltip_diff_stat_id.clone();
         h_flex()
             .id(self.id)
             .cursor_pointer()

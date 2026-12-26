@@ -164,15 +164,16 @@ async fn typing_draws_neither_the_transcript_nor_the_inspector(cx: &mut TestAppC
     settle(cx);
     let before = renders(&view, cx);
 
-    for character in "abcdefghi ".repeat(10).chars() {
+    // Stays on one line: a field that grows moves the transcript, which draws it again.
+    for character in "abcdefghi ".repeat(7).chars() {
         cx.simulate_input(&character.to_string());
     }
     let after = renders(&view, cx);
 
-    assert_eq!(composer_text(&view, cx).len(), 101);
+    assert_eq!(composer_text(&view, cx).len(), 71);
     assert_eq!(
         after.composer,
-        before.composer + 100,
+        before.composer + 70,
         "every character is drawn, and only once"
     );
     assert_eq!(after.timeline, before.timeline);

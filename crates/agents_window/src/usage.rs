@@ -1561,6 +1561,7 @@ pub fn quota_reset(window: &UsageWindow, now: DateTime<Utc>) -> Option<String> {
 }
 
 /// One window as omp's status line shows it: `5h 9% (2h 47m)`, `7d 14% (5d 6h)`.
+#[cfg(test)]
 pub fn quota_text(window: &UsageWindow, now: DateTime<Utc>) -> String {
     let mut text = format!("{} {}", quota_label(window), quota_percent(window));
     if let Some(reset) = quota_reset(window, now) {
