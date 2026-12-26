@@ -199,13 +199,14 @@ fn more_tool_windows_menu(
     menu
 }
 
-/// `⋯` after the tabs. It keeps its place from the start and is drawn while a tool window of the
-/// side is hidden or the tabs don't fit.
+/// `⋯` after the tabs. It stands there while a tool window of the side is hidden. While the
+/// tabs only don't fit, it lies over their end, so that nothing moves to make room for it.
 pub(crate) fn more_tool_windows_button(
     dock: Entity<Dock>,
     position_key: &'static str,
     has_hidden: bool,
     tabs_scroll_handle: ScrollHandle,
+    cx: &App,
 ) -> impl IntoElement {
     let menu_dock = dock;
     let button = PopoverMenu::new(("tool-window-more", menu_dock.entity_id()))
@@ -222,13 +223,17 @@ pub(crate) fn more_tool_windows_button(
                 .aria_label("More Tool Windows"),
             Tooltip::text(MORE_TOOL_WINDOWS_TOOLTIP),
         );
+    let background = cx.theme().colors().background;
+    let slot = div()
+        .flex_none()
+        .debug_selector(move || format!("tool_window_more_{position_key}"))
+        .when(!has_hidden, |this| {
+            this.absolute().right_0().occlude().bg(background)
+        })
+        .child(button);
     ShownIf {
         shown: Box::new(move || has_hidden || tabs_scroll_handle.max_offset().x > px(0.5)),
-        child: div()
-            .flex_none()
-            .debug_selector(move || format!("tool_window_more_{position_key}"))
-            .child(button)
-            .into_any_element(),
+        child: slot.into_any_element(),
     }
 }
 

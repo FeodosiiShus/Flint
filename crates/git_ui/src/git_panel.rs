@@ -2867,7 +2867,10 @@ impl Panel for GitPanel {
     }
 
     fn header_content(&self, _window: &Window, cx: &App) -> Option<AnyView> {
-        Some(self.tool_window.read(cx).header_tabs())
+        let tool_window = self.tool_window.read(cx);
+        tool_window
+            .has_several_tabs()
+            .then(|| tool_window.header_tabs())
     }
 
     fn extend_row_menu(&self, menu: ContextMenu, _: &Window, cx: &App) -> ContextMenu {

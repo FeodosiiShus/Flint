@@ -162,6 +162,11 @@ impl GitToolWindow {
         this
     }
 
+    /// A single tab has nothing to switch to, so the row of the side shows none.
+    pub(crate) fn has_several_tabs(&self) -> bool {
+        self.tabs.keys().nth(1).is_some()
+    }
+
     pub(crate) fn header_tabs(&self) -> AnyView {
         self.header.clone().into()
     }
