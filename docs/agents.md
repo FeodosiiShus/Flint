@@ -92,7 +92,7 @@ When an agent asks, its question appears as a card in the conversation, and the 
 
 ## Usage limits
 
-The line under the message field shows how much of your subscription is used. Point at it to see when each limit resets, your plan, how full the agent's context is, how fast it writes and what the session cost. The speed is in tokens per second and leaves out the time that tools take. `~` stands for an estimate: agents tell the exact number of tokens only at the end of the turn, and Kiro CLI never does. Current versions of the Claude Code and Codex adapters report this themselves. If they have no numbers yet, it says "No usage data". If they could not be read again, for Kiro CLI and omp too, the last numbers stay and "Not up to date, from 14:05" says when they came.
+The line under the message field shows how much of your subscription is used. Point at it to see when each limit resets, your plan, how full the agent's context is, how fast it writes and what the session cost. Without limits to show, it says "Usage" for you to point at. The speed is in tokens per second and leaves out the time that tools take. `~` stands for an estimate: agents tell the exact number of tokens only at the end of the turn, and Kiro CLI never does. Current versions of the Claude Code and Codex adapters report this themselves. If they have no numbers yet, it says "No usage data". If they could not be read again, for Kiro CLI and omp too, the last numbers stay and "Not up to date, from 14:05" says when they came.
 
 With an older adapter, Flint reads the numbers with the agent's own login. For Claude Code, macOS may then ask you to allow access to the Keychain. To avoid that, update the adapter with the command from [What to install](#what-to-install).
 

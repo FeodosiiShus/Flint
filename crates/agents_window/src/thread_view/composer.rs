@@ -53,6 +53,7 @@ use super::{
     session_controls::{SessionPickerDelegate, history_entry_label},
     suggestions::{EarlyKey, SuggestionKind, Suggestions},
     timeline::EntryKey,
+    tool_body::ToolSection,
     tool_body::{ToolCache, ToolLook, render_sections},
 };
 use crate::{
@@ -822,11 +823,16 @@ impl ComposerArea {
                     )
                     .into_any_element()
                 });
-                let details = self
+                let (details, shows_call) = self
                     .render_permission_details(index, permission, window, cx)
-                    .unwrap_or_else(|| {
-                        command_box(permission.title.clone().into(), cx).into_any_element()
+                    .map_or((None, false), |(details, shows_call)| {
+                        (Some(details), shows_call)
                     });
+                // The title is often the command, and the output beside it need not repeat it.
+                let title = (!shows_call).then(|| {
+                    command_box(permission.title.clone().into(), cx)
+                        .debug_selector(move || format!("permission-title-{index}"))
+                });
                 design::question_card(cx)
                     .debug_selector(move || format!("permission-card-{index}"))
                     .flex()
@@ -834,7 +840,8 @@ impl ComposerArea {
                     .p_3()
                     .gap_3()
                     .child(question_header(question_title(thread, permission), show))
-                    .child(details)
+                    .children(title)
+                    .children(details)
                     .child(PermissionPrompts::render_answers(
                         &self.permission_prompts,
                         index,
@@ -848,14 +855,14 @@ impl ComposerArea {
 
     /// What a permission is asked for, as the terminal's prompt shows it: the
     /// plan Claude Code's ExitPlanMode wants approved, the edit or the
-    /// command.
+    /// command. The flag says that the command or the change itself is among it.
     fn render_permission_details(
         &self,
         index: usize,
         permission: &PendingPermission,
         window: &Window,
         cx: &App,
-    ) -> Option<AnyElement> {
+    ) -> Option<(AnyElement, bool)> {
         let thread = self.thread.read(cx);
         let sections = thread
             .permission_tool(permission)
@@ -870,8 +877,14 @@ impl ComposerArea {
                     .sections
             })
             .filter(|sections| !sections.is_empty())?;
+        let shows_call = sections.iter().any(|section| {
+            matches!(
+                section,
+                ToolSection::Command { .. } | ToolSection::Diff { .. }
+            )
+        });
         let scroll = self.permission_prompts.read(cx).details_scroll(permission);
-        Some(
+        Some((
             request_inset(("permission-details", index), &scroll, cx)
                 .debug_selector(move || format!("permission-details-{index}"))
                 .children(
@@ -887,7 +900,8 @@ impl ComposerArea {
                     .map(|section| div().flex_none().w_full().min_w_0().child(section)),
                 )
                 .into_any_element(),
-        )
+            shows_call,
+        ))
     }
 
     /// Keeps one card per form the agent waits on, so what the user has
@@ -1810,8 +1824,21 @@ impl ComposerArea {
                 is_kept
             });
         }
-        let (right, left): (Vec<_>, Vec<_>) = parts.into_iter().partition(|part| part.is_trailing);
+        let (mut right, left): (Vec<_>, Vec<_>) =
+            parts.into_iter().partition(|part| part.is_trailing);
         let details = self.usage_details(cx);
+        // The details need something to point at, also without limits or room for them.
+        if right.is_empty() && !details.is_empty() {
+            right.push(FooterPart {
+                rank: FooterRank::Quota,
+                selector: "footer-usage-details",
+                icon: None,
+                text: "Usage".into(),
+                color: Color::Placeholder,
+                is_trailing: true,
+                tooltip: None,
+            });
+        }
         let tooltip_rows = details.clone();
         let right = h_flex()
             .id("session-footer-right")

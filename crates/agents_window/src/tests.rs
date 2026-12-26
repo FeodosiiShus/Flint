@@ -7352,6 +7352,33 @@ pub(crate) mod shell {
     }
 
     #[gpui::test]
+    async fn the_whole_harness_pill_and_start_circle_take_clicks(cx: &mut TestAppContext) {
+        let mut window = TestWindow::new(cx);
+        install_every_harness(&mut window);
+        for harness in [Harness::ClaudeCode, Harness::Omp] {
+            window.draw();
+            let pill = window.expect_bounds(&format!("harness-pill-{}", harness.program()));
+            let edge = gpui::point(pill.left() + px(2.), pill.center().y);
+            window.cx.simulate_click(edge, Modifiers::none());
+            window.draw();
+            assert_eq!(
+                window
+                    .view
+                    .read_with(&window.cx, |this, _| this.selected_harness),
+                harness
+            );
+        }
+        window.type_text_in_prompt("fix the build");
+        let circle = window.expect_bounds("start-agent-session");
+        let edge = gpui::point(circle.left() + px(3.), circle.center().y);
+        window.cx.simulate_click(edge, Modifiers::none());
+        window.draw();
+        window.view.read_with(&window.cx, |this, _| {
+            assert!(this.active_session().is_some(), "the session started");
+        });
+    }
+
+    #[gpui::test]
     async fn a_click_on_start_sends_the_task_to_the_chosen_harness(cx: &mut TestAppContext) {
         let mut window = TestWindow::new(cx);
         install_every_harness(&mut window);

@@ -6187,8 +6187,10 @@ impl AgentsWindow {
             ui::ButtonLike::new(SharedString::from(format!("harness-{}", harness.program())))
                 .style(ButtonStyle::Transparent)
                 .size(ButtonSize::Default)
+                .height(px(30.).into())
                 .child(
                     h_flex()
+                        .px(px(7.))
                         .gap(design::HARNESS_ICON_GAP)
                         .child(
                             Icon::new(harness.icon())
@@ -6218,7 +6220,6 @@ impl AgentsWindow {
             .items_center()
             .h(px(30.))
             .rounded(px(9.))
-            .px(px(7.))
             .when(missing, |this| this.opacity(0.45))
             .when(selected, |this| this.bg(fills.open))
             .when(!selected, |this| {
@@ -6535,10 +6536,11 @@ impl AgentsWindow {
             .tab_index(0)
             .tab_stop(true);
 
-        let start_button = Button::new("start-agent-session", "")
+        let start_button = ui::ButtonLike::new("start-agent-session")
             .style(ButtonStyle::Transparent)
-            .size(ButtonSize::None)
-            .start_icon(
+            .width(design::ROUND_BUTTON_SIDE)
+            .height(design::ROUND_BUTTON_SIDE.into())
+            .child(
                 Icon::new(IconName::ArrowUp)
                     .size(IconSize::Medium)
                     .color(Color::Custom(gpui::white())),

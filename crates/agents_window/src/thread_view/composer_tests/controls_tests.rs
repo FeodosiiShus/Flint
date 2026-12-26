@@ -2067,6 +2067,46 @@ async fn a_permission_card_for_an_edit_names_the_file_before_it_is_allowed(
 }
 
 #[gpui::test]
+async fn a_permission_card_for_a_described_command_shows_the_command(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.ask(
+                "ask-1",
+                "session/request_permission",
+                json!({
+                    "sessionId": "session-1",
+                    "toolCall": {"toolCallId": "run", "title": "rm -rf target",
+                        "kind": "execute", "status": "pending", "content": [
+                            {"type": "content", "content":
+                                {"type": "text", "text": "Remove the build"}}]},
+                    "options": permission_options(),
+                }),
+            ),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let long = answer(&"A paragraph of the answer.\n\n".repeat(80), cx);
+    push_entries(&view, cx, vec![user("before"), long]);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    view.update(cx, |view, cx| {
+        view.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(0, cx))
+    });
+    draw(cx);
+    draw(cx);
+    let card = assert_bounds(cx, "permission-card-0");
+    assert!(card.contains(&assert_bounds(cx, "permission-title-0").center()));
+    assert_bounds(cx, "permission-details-0");
+}
+
+#[gpui::test]
 async fn an_expanded_edit_card_leaves_out_redundant_output(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
