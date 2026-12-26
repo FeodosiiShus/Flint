@@ -1550,7 +1550,7 @@ impl SerializableItem for Editor {
                         Some(language.name().to_string())
                     }
                 });
-                (Some(contents), language)
+                (Some(contents).filter(|_| false), language)
             } else {
                 (None, None)
             };

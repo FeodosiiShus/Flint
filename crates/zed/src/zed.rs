@@ -10,6 +10,8 @@ pub(crate) mod move_to_applications;
 mod open_listener;
 mod open_url_modal;
 mod quick_action_bar;
+#[cfg(test)]
+mod random_use_tests;
 pub mod ui_script;
 #[cfg(test)]
 mod ui_standard_tests;

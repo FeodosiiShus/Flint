@@ -9410,6 +9410,13 @@ impl Editor {
         }
     }
 
+    /// The text that the last drawn frame shows a part of.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_text(&self) -> Option<String> {
+        let position_map = self.last_position_map.as_ref()?;
+        Some(position_map.snapshot.buffer_snapshot().text())
+    }
+
     pub fn has_background_highlights(&self, key: HighlightKey) -> bool {
         self.background_highlights
             .get(&key)
