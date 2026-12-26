@@ -93,6 +93,7 @@ fn start_with_prompt(
                 directory: PathBuf::from("/code/app"),
                 model: None,
                 effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             prompt,
@@ -2478,6 +2479,7 @@ fn start_options(model: Option<&str>) -> StartOptions {
         directory: PathBuf::from("/code/app"),
         model: model.map(|model| model.to_string().into()),
         effort: None,
+        mode: None,
         client_version: "0.0.0".into(),
     }
 }
@@ -2829,6 +2831,47 @@ async fn a_choice_made_before_kiros_late_options_stays(cx: &mut TestAppContext) 
             (json!("autopilot"), json!("off")),
         ]
     );
+}
+
+#[gpui::test]
+async fn kiros_first_message_waits_for_the_picked_mode_among_late_options(cx: &mut TestAppContext) {
+    let options = Arc::new(Mutex::new(options_with_a_model()));
+    let set_options = options.clone();
+    // Neither the models nor Autopilot come with the session.
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, fixture(fixtures::INITIALIZE)),
+            Some("session/new") => {
+                let mut session = fixture(fixtures::SESSION_NEW);
+                if let Some(options) = session["configOptions"].as_array_mut() {
+                    options.retain(|option| option["id"] != AUTOPILOT_OPTION);
+                }
+                agent.respond(id, session);
+            }
+            Some("session/set_config_option") => {
+                let mut options = set_options.lock();
+                set_value(
+                    &mut options,
+                    &message["params"]["configId"],
+                    &message["params"]["value"],
+                );
+                agent.respond(id, json!({"configOptions": options.clone()}));
+            }
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            _ => {}
+        }
+    }));
+    let mut start = start_options(None);
+    start.mode = Some("off".into());
+    let _thread =
+        cx.new(|cx| AgentThread::start(start, Some("go".into()), launcher.clone(), None, cx));
+    cx.run_until_parked();
+    assert!(requests(&launcher, "session/prompt").is_empty());
+
+    send_options(&launcher, &options, cx);
+    assert_eq!(options_set(&launcher), [(json!("autopilot"), json!("off"))]);
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
 }
 
 #[gpui::test]

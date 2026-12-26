@@ -198,6 +198,7 @@ pub(crate) mod window {
                     directory: PathBuf::from("/code/app"),
                     model: None,
                     effort: None,
+                    mode: None,
                     client_version: "0.0.0".to_string(),
                 },
                 Some(prompt.to_string()),
@@ -910,6 +911,7 @@ pub(crate) mod window {
                     directory: PathBuf::from("/code/app"),
                     model: None,
                     effort: None,
+                    mode: None,
                     client_version: "0.0.0".to_string(),
                 },
                 None,
@@ -7928,8 +7930,12 @@ pub(crate) mod shell {
         assert!(!has_focus_ring(&mut window, "start-page-model-picker"));
 
         window.press("tab");
-        assert!(has_focus_ring(&mut window, "start-page-model-picker"));
+        assert!(has_focus_ring(&mut window, "start-page-mode-picker"));
         assert!(!has_focus_ring(&mut window, "start-agent-session"));
+
+        window.press("tab");
+        assert!(has_focus_ring(&mut window, "start-page-model-picker"));
+        assert!(!has_focus_ring(&mut window, "start-page-mode-picker"));
 
         window.click("start-page-model-picker");
         assert!(!has_focus_ring(&mut window, "start-page-model-picker"));

@@ -2140,7 +2140,11 @@ fn option_trigger(id: &'static str, label: SharedString) -> Button {
     option_trigger_colored(id, label, Color::Default)
 }
 
-fn option_trigger_colored(id: &'static str, label: SharedString, color: Color) -> Button {
+pub(crate) fn option_trigger_colored(
+    id: &'static str,
+    label: SharedString,
+    color: Color,
+) -> Button {
     Button::new(id, label)
         .style(ButtonStyle::Transparent)
         .size(ButtonSize::Compact)
@@ -2201,7 +2205,27 @@ fn option_menu(
         .ok()
         .flatten()?;
     let thread = thread.clone();
-    Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+    let option_id = option.id.clone();
+    Some(choices_menu(
+        option,
+        move |value, cx| {
+            thread
+                .update(cx, |thread, cx| thread.set_option(&option_id, value, cx))
+                .ok();
+        },
+        window,
+        cx,
+    ))
+}
+
+/// The list of an option's choices, with the current one marked.
+pub(crate) fn choices_menu(
+    option: ThreadOption,
+    on_pick: impl Fn(SharedString, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    ContextMenu::build(window, cx, move |mut menu, _, _| {
         let mut group = None;
         for choice in option.choices {
             if choice.group.is_some() && choice.group != group {
@@ -2213,25 +2237,18 @@ fn option_menu(
                     menu = menu.header(group.clone());
                 }
             }
-            let thread = thread.clone();
-            let option_id = option.id.clone();
+            let on_pick = on_pick.clone();
             let is_current = choice.value == option.current;
             menu = menu.toggleable_entry(
                 choice.name,
                 is_current,
                 ui::IconPosition::Start,
                 None,
-                move |_, cx| {
-                    thread
-                        .update(cx, |thread, cx| {
-                            thread.set_option(&option_id, choice.value.clone(), cx)
-                        })
-                        .ok();
-                },
+                move |_, cx| on_pick(choice.value.clone(), cx),
             );
         }
         menu
-    }))
+    })
 }
 
 pub(super) fn context_ring_track(cx: &App) -> Hsla {
