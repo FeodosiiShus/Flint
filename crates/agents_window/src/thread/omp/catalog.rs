@@ -15,6 +15,8 @@ pub struct CatalogModel {
     pub context_window: Option<u64>,
     pub max_tokens: Option<u64>,
     pub reasoning: Option<bool>,
+    /// The reasoning efforts the model can be asked for, weakest first.
+    pub efforts: Vec<SharedString>,
     pub vision: Option<bool>,
     pub input_price: Option<f64>,
     pub output_price: Option<f64>,
@@ -69,6 +71,13 @@ fn parse_model(model: &Value) -> Option<CatalogModel> {
         context_window: count("contextWindow"),
         max_tokens: count("maxTokens"),
         reasoning: model.get("reasoning").and_then(Value::as_bool),
+        efforts: model
+            .get("thinking")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|effort| effort.as_str().map(|effort| effort.to_string().into()))
+            .collect(),
         vision: model
             .get("input")
             .and_then(Value::as_array)

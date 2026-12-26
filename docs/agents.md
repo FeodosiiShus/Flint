@@ -118,6 +118,8 @@ In an omp session, `/model` or `/models`, or Models… in the ⋯ menu, opens a 
 - **Main model**: the model of this session and of new ones.
 - **Subagents**: the model of the agents that omp's `task` tool starts. `Same as the main model` removes your choice. Some of omp's agents name a model of their own: the card says which, and leads to Task agents, where you can change it.
 
+On the Subagents tab, **Reasoning effort** sets how much these agents think: click it, or press `⌘E`. It offers the levels of their model, and is missing for a model without any. `Agent's default` leaves the choice to each agent. With `Same as the main model` you can still set an effort of their own: the agents then use the main model saved in omp's settings. Choosing another model keeps the effort, and omp uses the nearest level the model has. The agent that starts a task can ask for another effort for it.
+
 Type to search, move with the arrows, and press `Enter` to take the model or `Esc` to close. `←` and `→` change the provider while the search field is empty, and `Tab` switches between the two tabs.
 
 With a model name, such as `/model opus`, the command goes to omp. In sessions of the other agents, `/model` opens the model menu under the message field, unless the agent has a command of that name.

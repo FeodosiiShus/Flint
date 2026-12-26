@@ -1000,12 +1000,19 @@ const DISABLED_AGENTS_KEY: &str = "task.disabledAgents";
 pub fn split_thinking(model: &str) -> (&str, Option<&str>) {
     match model.rsplit_once(':') {
         Some((model, level))
-            if ROLE_THINKING_LEVELS.contains(&level) || level == "auto" || level == "max" =>
+            if ROLE_THINKING_LEVELS.contains(&level)
+                || matches!(level, "auto" | "max" | "persistent") =>
         {
             (model, Some(level))
         }
         _ => (model, None),
     }
+}
+
+/// Whether a role's model is omp's alias for the `default` role's model. With a
+/// `:level` it is how a role follows the main model and thinks on its own.
+pub fn follows_default(model: &str) -> bool {
+    matches!(split_thinking(model).0, "@default" | "pi/default" | "*")
 }
 
 /// One of the agents omp's `task` tool runs.
@@ -1058,13 +1065,18 @@ impl OmpConfig {
             .agent_override(&agent.name)
             .map(ToOwned::to_owned)
             .or_else(|| agent.models.first().map(ToString::to_string))?;
-        match model.strip_prefix('@') {
-            Some(role) => self
-                .role(role)
-                .or_else(|| self.role("default"))
-                .map(ToOwned::to_owned),
-            None => Some(model),
+        let Some(role) = model.strip_prefix('@') else {
+            return Some(model);
+        };
+        let value = self.role(role).or_else(|| self.role("default"))?;
+        if !follows_default(value) {
+            return Some(value.to_owned());
         }
+        let default = self.role("default")?;
+        Some(match split_thinking(value).1 {
+            Some(level) => format!("{}:{level}", split_thinking(default).0),
+            None => default.to_owned(),
+        })
     }
 }
 
