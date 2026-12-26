@@ -166,6 +166,16 @@ async fn asked(fixture: &mut GitFixture) {
         .await;
 }
 
+/// Waits for the git commands that were started so far.
+async fn git_jobs_finished(fixture: &mut GitFixture) {
+    let barrier = fixture
+        .context
+        .repository
+        .update(&mut fixture.cx, |repository, _| repository.barrier());
+    barrier.await.expect("the repository is open");
+    fixture.cx.run_until_parked();
+}
+
 async fn answer(fixture: &mut GitFixture, button: &str) {
     asked(fixture).await;
     fixture.cx.simulate_prompt_answer(button);
@@ -1054,7 +1064,7 @@ async fn restoring_a_deleted_merged_branch_brings_back_its_tip_and_upstream(
     fixture
         .wait_for("the upstream to return", |_| {
             std::fs::read_to_string(root.join(".git/config"))
-                .is_ok_and(|config| config.contains("[branch \"topic\"]"))
+                .is_ok_and(|config| config.contains("merge = refs/heads/topic"))
         })
         .await;
 
@@ -1337,6 +1347,10 @@ async fn updating_by_merge_keeps_staged_work(cx: &mut TestAppContext) {
     let (_fixture, root) = update_with_staged_work(cx, UpdateMethod::Merge).await;
 
     assert_eq!(read_file(root.join("file.txt")), LAST_LINE_CHANGED);
+    assert_eq!(
+        git(&root, &["diff", "--cached", "--name-only"]).await,
+        "file.txt"
+    );
     assert!(root.join("remote.txt").exists());
     assert_eq!(stashes(&root).await, "");
 }
@@ -1346,6 +1360,10 @@ async fn updating_by_rebase_keeps_staged_work(cx: &mut TestAppContext) {
     let (_fixture, root) = update_with_staged_work(cx, UpdateMethod::Rebase).await;
 
     assert_eq!(read_file(root.join("file.txt")), LAST_LINE_CHANGED);
+    assert_eq!(
+        git(&root, &["diff", "--cached", "--name-only"]).await,
+        "file.txt"
+    );
     assert!(root.join("remote.txt").exists());
     assert_eq!(stashes(&root).await, "");
 }
@@ -1486,6 +1504,37 @@ async fn pulling_with_rebase_replays_local_commits_on_the_chosen_remote_branch(
     assert_eq!(parent_count(&root, "HEAD").await, 1);
     assert_eq!(tip(&root, "HEAD~1").await, tip(&origin, "topic").await);
     assert_eq!(current(&root).await, "main");
+}
+
+#[gpui::test]
+async fn a_branch_can_be_updated_right_after_it_was_checked_out(cx: &mut TestAppContext) {
+    let sandbox = tracked_topic(cx).await;
+    advance_remote(&sandbox, "topic", "newer.txt").await;
+    let RemoteSandbox {
+        directory,
+        root,
+        origin,
+        ..
+    } = sandbox;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    // The repository is scanned only after the checkout has finished.
+    let checkout = fixture
+        .context
+        .repository
+        .update(&mut fixture.cx, |repository, _| {
+            repository.change_branch("topic".to_string())
+        });
+    checkout
+        .await
+        .expect("the checkout runs")
+        .expect("the branch is checked out");
+    fixture.start(|context, window, cx| {
+        integrate::update_branch(context, RefTarget::local("topic"), window, cx)
+    });
+    reported(&mut fixture, "Updated topic from origin/topic").await;
+
+    assert_eq!(tip(&root, "HEAD").await, tip(&origin, "topic").await);
 }
 
 #[gpui::test]
@@ -2054,6 +2103,10 @@ async fn pushing_without_a_remote_keeps_the_dialog_and_does_nothing(cx: &mut Tes
 
     menu(&mut fixture, MenuAction::Push, RefTarget::local("main"));
     let dialog = modal::<PushDialog>(&mut fixture).await;
+    // The dialog asks git twice, for all remotes and then for the preferred ones.
+    for _ in 0..2 {
+        git_jobs_finished(&mut fixture).await;
+    }
     submit_push(&mut fixture, &dialog);
 
     assert!(has_modal(&mut fixture));
@@ -2416,6 +2469,43 @@ async fn a_reset_is_refused_after_the_branch_changed_behind_the_prompt(cx: &mut 
 
     assert_eq!(tip(&root, "feature").await, feature);
     assert_eq!(tip(&root, "main").await, main);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_reset_keeps_a_change_saved_while_it_was_fetching(cx: &mut TestAppContext) {
+    let sandbox = remote_sandbox(cx).await;
+    advance_remote(&sandbox, "main", "remote.txt").await;
+    let RemoteSandbox {
+        directory,
+        root,
+        origin,
+        ..
+    } = sandbox;
+    // The fetch runs this script, so the file changes exactly while the fetch is running.
+    let edited = canonical(&directory).join("edited");
+    std::fs::write(&edited, FIRST_LINE_CHANGED).expect("the edit is prepared");
+    let upload_pack = canonical(&directory).join("upload-pack");
+    std::fs::write(
+        &upload_pack,
+        format!(
+            "cp '{}' '{}'\nexec git upload-pack \"$@\"\n",
+            edited.display(),
+            root.join("file.txt").display()
+        ),
+    )
+    .expect("the script is written");
+    let command = format!("sh '{}'", upload_pack.display());
+    git(&root, &["config", "remote.origin.uploadpack", &command]).await;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    fixture.start(integrate::reset_to_remote_branch);
+    answer(&mut fixture, "Reset").await;
+    reported(&mut fixture, "Reset to the Remote Branch").await;
+
+    assert_eq!(tip(&root, "HEAD").await, tip(&origin, "main").await);
+    assert_eq!(read_file(root.join("file.txt")), FIRST_LINE_CHANGED);
+    assert_eq!(stashes(&root).await, "");
 }
 
 #[gpui::test]

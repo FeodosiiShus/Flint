@@ -2,6 +2,7 @@ use anyhow::Result;
 use collections::HashMap;
 use gpui::{App, AppContext as _, Context, Entity, Task, WeakEntity};
 
+use fs::Fs;
 use futures::{FutureExt, future::Shared};
 use language::LanguageName;
 use settings::{Settings, SettingsLocation};
@@ -12,12 +13,26 @@ use std::{
 };
 use task::{Shell, ShellBuilder, ShellKind};
 use terminal::{Terminal, TerminalBuilder, TerminalMode, terminal_settings::TerminalSettings};
-use util::{command::new_std_command, get_system_shell, maybe, rel_path::RelPath};
+use util::{ResultExt as _, command::new_std_command, maybe, rel_path::RelPath};
 
-use crate::{Project, ProjectPath};
+use crate::{Event, Project, ProjectPath};
 
 pub struct Terminals {
     pub(crate) local_handles: Vec<WeakEntity<terminal::Terminal>>,
+}
+
+/// A shell that is started in a missing folder doesn't fail, it runs in the folder of Flint itself.
+async fn closest_existing_directory(fs: Arc<dyn Fs>, directory: PathBuf) -> PathBuf {
+    if fs.is_dir(&directory).await {
+        return directory;
+    }
+    for ancestor in directory.ancestors().skip(1) {
+        let is_root = ancestor.parent().is_none();
+        if !is_root && fs.is_dir(ancestor).await {
+            return ancestor.to_path_buf();
+        }
+    }
+    paths::home_dir().clone()
 }
 
 impl Project {
@@ -66,6 +81,62 @@ impl Project {
         cwd: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Terminal>>> {
+        let Some(cwd) = cwd else {
+            return self.create_terminal_shell_in(None, cx);
+        };
+        let existing_directory = self.closest_existing_directory(cwd, cx);
+        cx.spawn(async move |project, cx| {
+            let cwd = existing_directory.await;
+            project
+                .update(cx, |project, cx| {
+                    project.create_terminal_shell_in(Some(cwd), cx)
+                })?
+                .await
+        })
+    }
+
+    /// Tells the user when the terminal opens in another folder than the requested one.
+    fn closest_existing_directory(
+        &self,
+        directory: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Task<PathBuf> {
+        let fs = self.fs.clone();
+        cx.spawn(async move |project, cx| {
+            let existing_directory = cx
+                .background_spawn(closest_existing_directory(fs, directory.clone()))
+                .await;
+            if existing_directory != directory {
+                let opened_in = existing_directory.display();
+                let message = if directory.as_os_str().is_empty() {
+                    format!(
+                        "The folder of the terminal no longer exists. It opened in {opened_in}."
+                    )
+                } else {
+                    format!(
+                        "The folder {} no longer exists. The terminal opened in {opened_in}.",
+                        directory.display()
+                    )
+                };
+                project
+                    .update(cx, |_, cx| {
+                        cx.emit(Event::Toast {
+                            notification_id: format!("terminal-folder-{directory:?}").into(),
+                            message,
+                            link: None,
+                        })
+                    })
+                    .log_err();
+            }
+            existing_directory
+        })
+    }
+
+    fn create_terminal_shell_in(
+        &mut self,
+        cwd: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Terminal>>> {
         let path = cwd.map(|p| Arc::from(&*p));
 
         let mut settings_location = None;
@@ -97,12 +168,11 @@ impl Project {
             .map(|p| self.active_toolchain(p, LanguageName::new_static("Python"), cx))
             .collect::<Vec<_>>();
         let shell_program = settings.shell.program();
-        let env_shell = get_system_shell();
 
         let path_style = self.path_style(cx);
 
         // Prepare a task for resolving the environment
-        let env_task = self.resolve_directory_environment(&env_shell, path.clone(), cx);
+        let env_task = self.resolve_directory_environment(path.clone(), cx);
 
         let lang_registry = self.languages.clone();
         cx.spawn(async move |project, cx| {
@@ -181,8 +251,18 @@ impl Project {
         cx: &mut Context<'_, Project>,
         cwd: Option<PathBuf>,
     ) -> Task<Result<Entity<Terminal>>> {
-        let builder = terminal.read(cx).clone_builder(cx, cwd);
-        cx.spawn(async |project, cx| {
+        let terminal = terminal.clone();
+        let existing_directory = terminal
+            .read(cx)
+            .working_directory()
+            .or(cwd)
+            .map(|cwd| self.closest_existing_directory(cwd, cx));
+        cx.spawn(async move |project, cx| {
+            let cwd = match existing_directory {
+                Some(existing_directory) => Some(existing_directory.await),
+                None => None,
+            };
+            let builder = terminal.read_with(cx, |terminal, cx| terminal.clone_builder(cx, cwd));
             let terminal = builder.await?;
             project.update(cx, |project, cx| {
                 let terminal_handle = cx.new(|cx| terminal.subscribe(cx));
@@ -240,11 +320,8 @@ impl Project {
         let builder = ShellBuilder::new(&shell, is_windows).non_interactive();
         let (command, args) = builder.build(Some(command), &Vec::new());
 
-        let env_task = self.resolve_directory_environment(
-            &shell.program(),
-            path.as_ref().map(|p| Arc::from(&**p)),
-            cx,
-        );
+        let env_task =
+            self.resolve_directory_environment(path.as_ref().map(|p| Arc::from(&**p)), cx);
 
         cx.spawn(async move |_, _| {
             let mut env = env_task.await.unwrap_or_default();
@@ -267,14 +344,12 @@ impl Project {
 
     fn resolve_directory_environment(
         &self,
-        shell: &str,
         path: Option<Arc<Path>>,
         cx: &mut App,
     ) -> Shared<Task<Option<HashMap<String, String>>>> {
-        if let Some(path) = &path {
-            let shell = Shell::Program(shell.to_string());
+        if let Some(path) = path {
             self.environment.update(cx, |project_env, cx| {
-                project_env.local_directory_environment(&shell, path.clone(), cx)
+                project_env.local_directory_environment(path, cx)
             })
         } else {
             Task::ready(None).shared()

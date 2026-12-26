@@ -25,14 +25,14 @@ use project::{
 use settings::{ModalWidthContent, Settings, SettingsStore};
 use std::{
     borrow::Cow,
-    cmp, mem,
+    cmp,
     ops::{Range, RangeInclusive},
     path::{Component, Path, PathBuf},
     sync::{
         Arc,
         atomic::{self, AtomicBool},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use ui::{Checkbox, HighlightedLabel, ListItem, ListItemSpacing, Tooltip, prelude::*};
 use util::{
@@ -328,6 +328,11 @@ impl Render for FileFinder {
     }
 }
 
+struct WorktreeRefresh {
+    deadline: Instant,
+    _task: Task<()>,
+}
+
 pub struct FileFinderDelegate {
     file_finder: WeakEntity<FileFinder>,
     workspace: WeakEntity<Workspace>,
@@ -349,7 +354,7 @@ pub struct FileFinderDelegate {
     focus_handle: FocusHandle,
     include_ignored: Option<bool>,
     include_ignored_refresh: Task<()>,
-    debounce_next_refresh: bool,
+    worktree_refresh: Option<WorktreeRefresh>,
 }
 
 /// Use a custom ordering for file finder: the regular one
@@ -413,13 +418,16 @@ impl Match {
     fn abs_path(&self, project: &Entity<Project>, cx: &App) -> Option<PathBuf> {
         match self {
             Match::History { path, .. } => Some(path.absolute.clone()),
-            Match::Search(ProjectPanelOrdMatch(path_match)) => Some(
-                project
-                    .read(cx)
-                    .worktree_for_id(WorktreeId::from_usize(path_match.worktree_id), cx)?
-                    .read(cx)
-                    .absolutize(&path_match.path),
-            ),
+            Match::Search(ProjectPanelOrdMatch(path_match)) => {
+                let project_path = project_path_for_search_match(project, path_match, cx);
+                Some(
+                    project
+                        .read(cx)
+                        .worktree_for_id(project_path.worktree_id, cx)?
+                        .read(cx)
+                        .absolutize(&project_path.path),
+                )
+            }
             Match::CreateNew(_) => None,
         }
     }
@@ -696,8 +704,10 @@ fn matching_history_items<'a>(
             .into_iter()
             // filter matches where at least one matched position is in filename portion, to prevent directory matches, nucleo scores them higher as history items are matched against their full path
             .filter(|path_match| {
-                if let Some(filename) = path_match.path.file_name() {
-                    let filename_start = path_match.path.as_unix_str().len() - filename.len();
+                // Positions are offsets into the root name followed by the relative path.
+                let full_path = path_match.path_prefix.join(&path_match.path);
+                if let Some(filename) = full_path.file_name() {
+                    let filename_start = full_path.as_unix_str().len() - filename.len();
                     path_match
                         .positions
                         .iter()
@@ -866,6 +876,7 @@ pub fn path_candidate_sets(
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(100);
 const WORKTREE_UPDATE_REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
+const WORKTREE_UPDATE_REFRESH_MAX_DELAY: Duration = Duration::from_secs(1);
 
 pub enum Event {
     Selected(ProjectPath),
@@ -1009,7 +1020,7 @@ impl FileFinderDelegate {
             focus_handle: cx.focus_handle(),
             include_ignored: include_ignored.or(FileFinderSettings::get_global(cx).include_ignored),
             include_ignored_refresh: Task::ready(()),
-            debounce_next_refresh: false,
+            worktree_refresh: None,
         }
     }
 
@@ -1022,8 +1033,7 @@ impl FileFinderDelegate {
             match event {
                 project::Event::WorktreeUpdatedEntries(_, _) => {
                     file_finder.picker.update(cx, |picker, cx| {
-                        picker.delegate.debounce_next_refresh = true;
-                        picker.refresh(window, cx);
+                        Self::schedule_worktree_refresh(picker, window, cx);
                     })
                 }
                 project::Event::WorktreeAdded(_) | project::Event::WorktreeRemoved(_) => {
@@ -1035,6 +1045,36 @@ impl FileFinderDelegate {
             };
         })
         .detach();
+    }
+
+    /// The search that is running or waiting to start is left alone until the refresh is due:
+    /// files can change more often than a search takes, and confirming waits for the search.
+    fn schedule_worktree_refresh(
+        picker: &mut Picker<Self>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
+        let now = cx.background_executor().now();
+        let deadline = picker
+            .delegate
+            .worktree_refresh
+            .as_ref()
+            .map_or(now + WORKTREE_UPDATE_REFRESH_MAX_DELAY, |refresh| {
+                refresh.deadline
+            });
+        let delay = WORKTREE_UPDATE_REFRESH_DEBOUNCE.min(deadline.saturating_duration_since(now));
+        picker.delegate.worktree_refresh = Some(WorktreeRefresh {
+            deadline,
+            _task: cx.spawn_in(window, async move |picker, cx| {
+                cx.background_executor().timer(delay).await;
+                picker
+                    .update_in(cx, |picker, window, cx| {
+                        picker.delegate.worktree_refresh = None;
+                        picker.refresh(window, cx);
+                    })
+                    .log_err();
+            }),
+        });
     }
 
     fn prepend_selected_matches(&mut self) {
@@ -1152,18 +1192,22 @@ impl FileFinderDelegate {
                     .collect::<Vec<_>>();
                 let worktree_count = available_worktree.len();
                 let mut expect_worktree = available_worktree.first().cloned();
+                let mut query_names_worktree = false;
                 for worktree in &available_worktree {
                     let worktree_root = worktree.read(cx).root_name();
                     if worktree_count > 1 {
                         if let Ok(suffix) = query_path.strip_prefix(worktree_root) {
                             query_path = Cow::Owned(suffix.to_owned());
                             expect_worktree = Some(worktree.clone());
+                            query_names_worktree = true;
                             break;
                         }
                     }
                 }
 
-                if let Some(FoundPath { ref project, .. }) = self.currently_opened_path {
+                if !query_names_worktree
+                    && let Some(FoundPath { ref project, .. }) = self.currently_opened_path
+                {
                     let worktree_id = project.worktree_id;
                     let focused_file_in_available_worktree = available_worktree
                         .iter()
@@ -1378,6 +1422,14 @@ impl FileFinderDelegate {
             if abs_file_exists {
                 project.update(cx, |project, cx| {
                     if let Some((worktree, relative_path)) = project.find_worktree(query_path, cx) {
+                        let worktree_snapshot = worktree.read(cx);
+                        // A single-file worktree has an empty relative path, which would
+                        // leave the match without a label.
+                        let relative_path = if worktree_snapshot.is_single_file() {
+                            worktree_snapshot.root_name().into()
+                        } else {
+                            relative_path
+                        };
                         path_matches.push(ProjectPanelOrdMatch(PathMatch {
                             score: 1.0,
                             positions: Vec::new(),
@@ -1792,7 +1844,6 @@ impl PickerDelegate for FileFinderDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Task<()> {
-        let debounce_refresh = mem::take(&mut self.debounce_next_refresh);
         let raw_query = raw_query.trim();
 
         let raw_query = match &raw_query.get(0..2) {
@@ -1865,11 +1916,7 @@ impl PickerDelegate for FileFinderDelegate {
             let was_in_flight = search_in_flight.swap(true, atomic::Ordering::Relaxed);
 
             cx.spawn_in(window, async move |this, cx| {
-                if debounce_refresh {
-                    cx.background_executor()
-                        .timer(WORKTREE_UPDATE_REFRESH_DEBOUNCE)
-                        .await;
-                } else if was_in_flight {
+                if was_in_flight {
                     cx.background_executor().timer(SEARCH_DEBOUNCE).await;
                 }
                 let _ = maybe!(async move {

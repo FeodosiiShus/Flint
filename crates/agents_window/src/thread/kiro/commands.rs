@@ -8,27 +8,46 @@
 
 use std::{
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result, anyhow};
 use chrono::{DateTime, FixedOffset};
-use futures::future::BoxFuture;
-use gpui::{Context, SharedString, Task};
+use futures::future::{BoxFuture, Either};
+use gpui::{BackgroundExecutor, Context, SharedString, Task};
 use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
-use super::{FORK_METHOD, KiroTab, text};
+use super::{KiroTab, permission_presets, text};
 use crate::{
     acp::AgentCommand,
     thread::{
-        AgentThread, OptionCategory, ThreadEntry, ThreadEvent, UserMessage, sessions::PastSession,
+        AgentThread, OptionCategory, SessionChange, ThreadEntry, ThreadEvent, sessions::PastSession,
     },
 };
 
 /// What Kiro's terminal names the agent that writes workflow recipes.
 const WORKFLOW_CREATOR: &str = "wf-workflow-creator";
-const APPROVE_FOR_ME: &str = "approve-for-me";
+
+fn kiro_preset_id(presets: &[(SharedString, SharedString)], typed: &str) -> String {
+    let wanted = typed.trim().to_lowercase();
+    presets
+        .iter()
+        .find(|(id, name)| {
+            id.as_ref().to_lowercase() == wanted || name.as_ref().to_lowercase() == wanted
+        })
+        .map(|(id, _)| id.to_string())
+        .unwrap_or_else(|| typed.to_string())
+}
+
+/// How long `kiro-cli` may take: it reads and writes files, or signs a
+/// server out.
+pub(crate) const CLI_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long `git` may take with a checkpoint of a large folder.
+const GIT_TIMEOUT: Duration = Duration::from_secs(600);
+pub(in crate::thread) const APPROVE_FOR_ME: &str = "approve-for-me";
 const ASK_FOR_APPROVAL: &str = "ask-for-approval";
 const MODEL_FALLBACK_SETTING: &str = "krn:::setting/modelFallback/";
 /// How much of a message the tangent merge quotes, as the terminal does.
@@ -72,37 +91,67 @@ pub struct ProcessKiroCli {
     program: PathBuf,
     environment: Vec<(String, String)>,
     directory: PathBuf,
+    executor: BackgroundExecutor,
 }
 
 impl ProcessKiroCli {
-    pub fn new(command: &AgentCommand, directory: &Path) -> Self {
+    pub fn new(command: &AgentCommand, directory: &Path, executor: BackgroundExecutor) -> Self {
         Self {
             program: command.program.clone(),
             environment: command.environment.clone(),
             directory: directory.to_path_buf(),
+            executor,
         }
     }
-}
 
-impl KiroCli for ProcessKiroCli {
-    fn run(&self, arguments: Vec<String>) -> BoxFuture<'static, Result<CliOutput>> {
-        let program = self.program.clone();
-        let environment = self.environment.clone();
-        let directory = self.directory.clone();
+    pub fn run_within(
+        &self,
+        arguments: &[String],
+        limit: Duration,
+    ) -> BoxFuture<'static, Result<CliOutput>> {
+        let mut command = util::command::new_command(&self.program);
+        command
+            .args(arguments)
+            .envs(self.environment.iter().cloned())
+            .current_dir(&self.directory);
+        self.output_of(command, limit)
+    }
+
+    /// Runs `command` to its end, and ends it when that takes too long or no
+    /// one waits for it any more.
+    fn output_of(
+        &self,
+        mut command: util::command::Command,
+        limit: Duration,
+    ) -> BoxFuture<'static, Result<CliOutput>> {
+        let timeout = self.executor.timer(limit);
         Box::pin(async move {
-            let output = util::command::new_command(&program)
-                .args(&arguments)
-                .envs(environment)
-                .current_dir(&directory)
-                .output()
-                .await
-                .with_context(|| format!("running {}", program.display()))?;
+            let program = command.get_program().to_string_lossy().into_owned();
+            command.kill_on_drop(true);
+            let output = std::pin::pin!(command.output());
+            let output = match futures::future::select(output, timeout).await {
+                Either::Left((output, _)) => {
+                    output.with_context(|| format!("running {program}"))?
+                }
+                Either::Right(_) => {
+                    return Err(anyhow!(
+                        "{program} did not finish within {} seconds",
+                        limit.as_secs()
+                    ));
+                }
+            };
             Ok(CliOutput {
                 success: output.status.success(),
                 stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             })
         })
+    }
+}
+
+impl KiroCli for ProcessKiroCli {
+    fn run(&self, arguments: Vec<String>) -> BoxFuture<'static, Result<CliOutput>> {
+        self.run_within(&arguments, CLI_TIMEOUT)
     }
 
     fn read_file(&self, path: PathBuf) -> BoxFuture<'static, Result<String>> {
@@ -158,23 +207,15 @@ impl KiroCli for ProcessKiroCli {
     }
 
     fn git(&self, arguments: Vec<String>) -> BoxFuture<'static, Result<CliOutput>> {
-        Box::pin(async move {
-            // The shadow repository is named on the command line; git's
-            // own variables from Flint's environment would point it elsewhere.
-            let output = util::command::new_command("git")
-                .args(&arguments)
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .env_remove("GIT_INDEX_FILE")
-                .output()
-                .await
-                .context("running git")?;
-            Ok(CliOutput {
-                success: output.status.success(),
-                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            })
-        })
+        // The shadow repository is named on the command line; git's own
+        // variables from Flint's environment would point it elsewhere.
+        let mut command = util::command::new_command("git");
+        command
+            .args(&arguments)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE");
+        self.output_of(command, GIT_TIMEOUT)
     }
 
     fn checkpoint_root(&self) -> PathBuf {
@@ -188,7 +229,7 @@ impl KiroCli for ProcessKiroCli {
 pub struct FollowUp {
     pub notice: Option<String>,
     /// What the transcript shows, and what is sent.
-    pub prompt: Option<(SharedString, UserMessage)>,
+    pub prompt: Option<(SharedString, String)>,
 }
 
 /// A `/tangent merge` waiting for its summary turn to end.
@@ -763,6 +804,19 @@ pub fn memory_lines(response: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Whether the approve-for-me preset is on in a store of permissions and takes effect.
+pub fn has_approve_for_me(store: &Value) -> bool {
+    store
+        .pointer("/read/presets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|preset| {
+            text(preset, "id").as_deref() == Some(APPROVE_FOR_ME)
+                && text(preset, "status").as_deref() == Some("applies")
+        })
+}
+
 /// Whether a `_kiro/permissions/presets/stores` answer has the
 /// approve-for-me preset on in any store.
 pub fn approves_for_me(response: &Value) -> bool {
@@ -1017,6 +1071,9 @@ impl AgentThread {
             self.push_notice("Kiro cannot load sessions in this connection.", true);
             return;
         }
+        if self.shows_running_session(&id, cx) {
+            return;
+        }
         if let Some(kiro) = self.kiro.as_mut() {
             kiro.follow_up = Some(follow_up);
         }
@@ -1049,19 +1106,14 @@ impl AgentThread {
             self.push_notice(notice, false);
         }
         if let Some((display, prompt)) = follow_up.prompt {
-            self.entries.push(ThreadEntry::User { text: display });
-            self.run_turn(vec![prompt], cx);
+            self.push_user_entry(display);
+            self.run_turn(prompt.into(), cx);
         }
         cx.notify();
     }
 
     /// `/chat [new [prompt] | save [--force] <path> | load <path> | <id>]`.
-    pub(super) fn run_kiro_chat(
-        &mut self,
-        args: &str,
-        images: &mut Vec<agent_client_protocol_schema::v1::ImageContent>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn run_kiro_chat(&mut self, args: &str, cx: &mut Context<Self>) {
         let (subcommand, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
         let rest = rest.trim();
         match subcommand {
@@ -1078,13 +1130,8 @@ impl AgentThread {
                 if let Some(kiro) = self.kiro.as_mut() {
                     kiro.follow_up = Some(FollowUp {
                         notice: Some("New conversation started. Use /chat to switch back.".into()),
-                        prompt: (!rest.is_empty()).then(|| {
-                            let message = UserMessage {
-                                text: rest.to_string(),
-                                images: std::mem::take(images),
-                            };
-                            (SharedString::from(rest.to_string()), message)
-                        }),
+                        prompt: (!rest.is_empty())
+                            .then(|| (SharedString::from(rest.to_string()), rest.to_string())),
                     });
                 }
                 self.new_conversation(cx);
@@ -1225,7 +1272,7 @@ impl AgentThread {
 
     /// Every session Kiro stores for this folder, with its parent.
     fn kiro_sessions(&self, cx: &mut Context<Self>) -> Task<Result<Vec<KiroSession>>> {
-        let Some(connection) = self.connection.clone() else {
+        let Some(connection) = self.connection.as_ref().map(Rc::downgrade) else {
             return Task::ready(Err(anyhow!("the session has not started")));
         };
         let directory = self.directory.clone();
@@ -1237,7 +1284,11 @@ impl AgentThread {
                 if let Some(cursor) = &cursor {
                     params["cursor"] = json!(cursor);
                 }
-                let response: Value = connection.request("session/list", params).await?;
+                let response = connection
+                    .upgrade()
+                    .context("the agent stopped")?
+                    .request::<_, Value>("session/list", params);
+                let response = response.await?;
                 sessions.extend(parse_sessions(&response));
                 match response.get("nextCursor").and_then(Value::as_str) {
                     Some(next) if Some(next) != cursor.as_deref() => cursor = Some(next.into()),
@@ -1382,47 +1433,23 @@ impl AgentThread {
             self.push_notice("Stop the running turn before switching sessions.", true);
             return;
         }
-        let (Some(connection), Some(session_id)) =
-            (self.connection.clone(), self.session_id.clone())
-        else {
+        if !self.can_resume() || self.connection.is_none() {
+            self.push_notice("Kiro cannot load sessions in this connection.", true);
             return;
-        };
-        let directory = self.directory.clone();
-        cx.spawn(async move |this, cx| {
-            let response = connection
-                .request::<_, Value>(
-                    FORK_METHOD,
-                    json!({
-                        "sessionId": session_id.0.as_ref(),
-                        "cwd": directory,
-                        "_meta": {"kiro": {"createdReason": "tangent", "title": name}},
-                    }),
-                )
-                .await
-                .and_then(|response| {
-                    text(&response, "sessionId")
-                        .context("The engine copied the session but returned no session ID")
-                });
-            this.update(cx, |this, cx| {
-                match response {
-                    Ok(tangent) => this.switch_kiro_session(
-                        tangent,
-                        Some(name.clone().into()),
-                        FollowUp {
-                            notice: Some(format!("On tangent \"{name}\"")),
-                            prompt: None,
-                        },
-                        cx,
-                    ),
-                    Err(error) => {
-                        this.push_notice(format!("Failed to create tangent: {error:#}"), true)
-                    }
-                }
-                cx.notify();
-            })
-            .log_err();
-        })
-        .detach();
+        }
+        if let Some(kiro) = self.kiro.as_mut() {
+            kiro.follow_up = Some(FollowUp {
+                notice: Some(format!("On tangent \"{name}\"")),
+                prompt: None,
+            });
+        }
+        self.fork_kiro_session(
+            json!({"createdReason": "tangent", "title": name}),
+            name.into(),
+            SessionChange::Switched,
+            "Failed to create tangent",
+            cx,
+        );
     }
 
     fn merge_kiro_tangent(
@@ -1528,25 +1555,24 @@ impl AgentThread {
                 branch,
             });
         }
-        self.entries.push(ThreadEntry::User {
-            text: display.into(),
-        });
-        self.run_turn(vec![prompt.into()], cx);
+        self.push_user_entry(display);
+        self.run_turn(prompt.into(), cx);
     }
 
-    /// Ends a merge once its summary turn is over: the summary goes to the
-    /// destination as a prompt of its own.
     /// What Kiro's terminal does once a turn ends: keep its checkpoint and
     /// finish a tangent's merge.
     pub(in crate::thread) fn finish_kiro_turn(
         &mut self,
         outcome: TurnOutcome,
+        prompt_entry: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        self.note_kiro_turn_end(cx);
+        self.note_kiro_turn_end(prompt_entry, cx);
         self.finish_kiro_merge(outcome, cx);
     }
 
+    /// Ends a merge once its summary turn is over: the summary goes to the
+    /// destination as a prompt of its own.
     fn finish_kiro_merge(&mut self, outcome: TurnOutcome, cx: &mut Context<Self>) {
         let Some(merge) = self.kiro.as_mut().and_then(|kiro| kiro.merge.take()) else {
             return;
@@ -1591,7 +1617,7 @@ impl AgentThread {
             Some(merge.destination.title),
             FollowUp {
                 notice: None,
-                prompt: Some((display.into(), content.into())),
+                prompt: Some((display.into(), content)),
             },
             cx,
         );
@@ -2118,7 +2144,7 @@ impl AgentThread {
 
     /// Asks the view to open `path` in Flint's editor, where the terminal
     /// opens `$EDITOR`.
-    fn request_kiro_file(&mut self, path: PathBuf) {
+    pub(crate) fn request_kiro_file(&mut self, path: PathBuf) {
         if let Some(kiro) = self.kiro.as_mut() {
             kiro.requested_files.push(path);
         }
@@ -2164,7 +2190,7 @@ impl AgentThread {
                     },
                 ),
                 Some(ASK_FOR_APPROVAL) => {
-                    self.set_kiro_auto_approval(false, cx);
+                    self.set_auto_approval(false, cx);
                     self.change_kiro_preset(
                         "_kiro/permissions/presets/remove",
                         "workspace",
@@ -2177,7 +2203,8 @@ impl AgentThread {
                     );
                 }
                 Some(APPROVE_FOR_ME) => {
-                    self.set_kiro_auto_approval(true, cx);
+                    // Kiro decides now, so what it still asks about is for the user.
+                    self.set_auto_approval(false, cx);
                     self.change_kiro_preset(
                         "_kiro/permissions/presets/add",
                         "workspace",
@@ -2197,14 +2224,20 @@ impl AgentThread {
                 } else {
                     "workspace"
                 };
-                let Some(preset) = words.iter().skip(1).find(|word| !word.starts_with("--"))
-                else {
+                let preset = words
+                    .iter()
+                    .skip(1)
+                    .filter(|word| !word.starts_with("--"))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if preset.is_empty() {
                     self.push_notice(
                         format!("Usage: /permissions {subcommand} <preset> [--user]"),
                         true,
                     );
                     return true;
-                };
+                }
                 let messages = if subcommand == "add" {
                     (
                         format!("Turned on the {preset} preset for the {scope}"),
@@ -2221,11 +2254,51 @@ impl AgentThread {
                 } else {
                     "_kiro/permissions/presets/remove"
                 };
-                self.change_kiro_preset(method, scope, preset.clone(), messages, cx);
+                self.resolve_kiro_preset(preset, cx, move |this, preset_id, cx| {
+                    this.change_kiro_preset(method, scope, preset_id, messages, cx);
+                });
             }
             other => self.push_notice(format!("Unknown /permissions option: {other}"), true),
         }
         true
+    }
+
+    fn resolve_kiro_preset(
+        &mut self,
+        typed: String,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
+    ) {
+        let known = self
+            .kiro
+            .as_ref()
+            .map(|kiro| kiro.permission_presets.clone())
+            .unwrap_or_default();
+        if !known.is_empty() {
+            let preset = kiro_preset_id(&known, &typed);
+            then(self, preset, cx);
+            return;
+        }
+        let fallback = typed;
+        self.kiro_request(
+            "_kiro/permissions/presets/list",
+            json!({}),
+            cx,
+            move |this, result, cx| {
+                let preset = match result {
+                    Ok(response) => {
+                        let presets = permission_presets(&response);
+                        let resolved = kiro_preset_id(&presets, &fallback);
+                        if let Some(kiro) = this.kiro.as_mut() {
+                            kiro.permission_presets = presets;
+                        }
+                        resolved
+                    }
+                    Err(_) => fallback,
+                };
+                then(this, preset, cx);
+            },
+        );
     }
 
     fn change_kiro_preset(
@@ -2236,6 +2309,7 @@ impl AgentThread {
         (changed, unchanged): (String, String),
         cx: &mut Context<Self>,
     ) {
+        let is_approve_for_me = preset == APPROVE_FOR_ME;
         self.kiro_request(
             method,
             json!({
@@ -2253,6 +2327,9 @@ impl AgentThread {
                         .and_then(Value::as_str)
                         .map(|file| format!(" ({file})"))
                         .unwrap_or_default();
+                    if is_approve_for_me && let Some(store) = response.get("store") {
+                        this.set_approves_for_me(has_approve_for_me(store));
+                    }
                     this.push_notice(
                         format!("{}{file}", if was_changed { changed } else { unchanged }),
                         false,
@@ -2503,12 +2580,7 @@ impl AgentThread {
 
     /// `/workflow [list | run <recipe> [inputs] | new <description> |
     /// retry [id] [node] | pause|resume|status|cancel <id>]`.
-    pub(super) fn run_kiro_workflow(
-        &mut self,
-        args: &str,
-        images: &mut Vec<agent_client_protocol_schema::v1::ImageContent>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn run_kiro_workflow(&mut self, args: &str, cx: &mut Context<Self>) {
         let (subcommand, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
         let rest = rest.trim().to_string();
         match subcommand {
@@ -2517,11 +2589,8 @@ impl AgentThread {
                 self.push_notice("Usage: /workflow new <description>", true)
             }
             "new" => {
-                let message = UserMessage {
-                    text: workflow_new_prompt(&rest),
-                    images: std::mem::take(images),
-                };
-                self.send_to_agent(message, cx);
+                let message = self.message_with_images(workflow_new_prompt(&rest));
+                self.send_to_agent(message, cx)
             }
             "run" => self.run_kiro_recipe(&rest, cx),
             "retry" => {

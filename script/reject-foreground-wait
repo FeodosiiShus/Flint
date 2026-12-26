@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Claude Code hook: refuse shell commands that only wait while they block the agent.
+
+Reads the tool call from standard input. Exit status 2 refuses it and shows the reason to the agent.
+Short pauses and everything that runs in the background are allowed.
+"""
+
+import json
+import re
+import sys
+
+LONGEST_PAUSE_SECONDS = 45
+LONGEST_PAUSE_IN_LOOP_SECONDS = 2
+
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?^\s*\2\s*$", re.DOTALL | re.MULTILINE)
+SLEEP = re.compile(r"(?:^|[;&|({\n'\"]|\b(?:do|then|else|time)\s)\s*sleep\s+(\d+(?:\.\d+)?)([smhd]?)\b")
+LOOP = re.compile(r"\b(?:until|while|for)\b.*?\bdo\b(.*?)\bdone\b", re.DOTALL)
+WAIT_FOR_PROCESS = re.compile(r"\btail\s[^;|&\n]*--pid")
+UNIT_SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+
+REASON = """\
+This command blocks you while it only waits, and hides a failure until the wait ends.
+- Start the slow command itself with run_in_background: you are woken when it ends.
+- For CI use script/ci-watch checks (in the background) or script/ci-watch status (answers at once).
+- For another condition, run the waiting loop itself with run_in_background.
+If nothing else is left to do, end your turn."""
+
+
+def pauses(command):
+    return [float(amount) * UNIT_SECONDS[unit] for amount, unit in SLEEP.findall(command)]
+
+
+def only_waits(command):
+    command = HEREDOC.sub("\n", command)
+    return (
+        sum(pauses(command)) > LONGEST_PAUSE_SECONDS
+        or any(
+            pause > LONGEST_PAUSE_IN_LOOP_SECONDS
+            for body in LOOP.findall(command)
+            for pause in pauses(body)
+        )
+        or WAIT_FOR_PROCESS.search(command) is not None
+    )
+
+
+def main():
+    tool_input = json.load(sys.stdin).get("tool_input", {})
+    if not tool_input.get("run_in_background") and only_waits(tool_input.get("command", "")):
+        print(REASON, file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

@@ -12,9 +12,18 @@
 //! effort changes through its `effort` config option between turns, so the
 //! raise is made there, before the turn, and undone after it.
 
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
+
+use agent_client_protocol_schema::v1::{self as schema, SessionUpdate};
 use gpui::{Context, SharedString};
 
-use super::{AgentThread, OptionCategory, OptionSource, ThreadOption, keywords};
+use super::{
+    AgentThread, OptionCategory, OptionSource, ThreadOption, ToolFailure, keywords,
+    mentions::{mention_text, mentions},
+};
 use crate::harness::Harness;
 
 /// The effort Claude Code runs an `ultrathink` turn at.
@@ -71,6 +80,130 @@ pub fn client_meta() -> serde_json::Map<String, serde_json::Value> {
     serde_json::Map::from_iter([("terminal-auth".to_string(), serde_json::Value::Bool(true))])
 }
 
+const RESULT_ORIGIN_META: &str = "_claude/origin";
+
+#[derive(Debug, PartialEq)]
+pub(super) enum WorkSign<'a> {
+    Says,
+    Plans,
+    RunsTool(&'a schema::ToolCallId),
+    ReportsTool(&'a schema::ToolCallId),
+    Ends,
+}
+
+pub(super) fn work_sign(update: &SessionUpdate) -> Option<WorkSign<'_>> {
+    match update {
+        SessionUpdate::AgentMessageChunk(_) | SessionUpdate::AgentThoughtChunk(_) => {
+            Some(WorkSign::Says)
+        }
+        SessionUpdate::Plan(_) => Some(WorkSign::Plans),
+        SessionUpdate::ToolCall(call) => Some(WorkSign::RunsTool(&call.tool_call_id)),
+        SessionUpdate::ToolCallUpdate(update) => Some(WorkSign::ReportsTool(&update.tool_call_id)),
+        SessionUpdate::UsageUpdate(update) => update
+            .meta
+            .as_ref()
+            .is_some_and(|meta| meta.contains_key(RESULT_ORIGIN_META))
+            .then_some(WorkSign::Ends),
+        _ => None,
+    }
+}
+
+const INTERRUPTION_MARKS: [&str; 2] = [
+    "[Request interrupted by user]",
+    "[Request interrupted by user for tool use]",
+];
+const COMPACTION_SUMMARY_OPENING: &str =
+    "This session is being continued from a previous conversation";
+const CONTEXT_OPENING: &str = "<context ref=\"";
+const CONTEXT_CLOSING: &str = "</context>";
+const FILE_LINK_TARGET: &str = "](file://";
+
+#[derive(Debug, PartialEq)]
+pub(super) enum ReplayedText<'a> {
+    Typed(Cow<'a, str>),
+    Interrupted,
+    CompactionSummary,
+}
+
+pub(super) fn replayed_text<'a>(
+    text: &'a str,
+    directory: &Path,
+    typed_before: &str,
+) -> ReplayedText<'a> {
+    let trimmed = text.trim();
+    if INTERRUPTION_MARKS.contains(&trimmed) {
+        ReplayedText::Interrupted
+    } else if trimmed.starts_with(COMPACTION_SUMMARY_OPENING) {
+        ReplayedText::CompactionSummary
+    } else {
+        ReplayedText::Typed(with_mentions(
+            without_context(text),
+            directory,
+            typed_before,
+        ))
+    }
+}
+
+fn without_context(text: &str) -> &str {
+    if !text.trim_end().ends_with(CONTEXT_CLOSING) {
+        return text;
+    }
+    match text
+        .find(CONTEXT_OPENING)
+        .map(|start| text.split_at(start).0)
+    {
+        Some(before) if before.is_empty() || before.ends_with('\n') => {
+            before.trim_end_matches('\n')
+        }
+        _ => text,
+    }
+}
+
+fn with_mentions<'a>(text: &'a str, directory: &Path, typed_before: &str) -> Cow<'a, str> {
+    let mut written = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("[@") {
+        let (before, link) = rest.split_at(start);
+        written.push_str(before);
+        match file_link(link) {
+            Some((path, after)) => {
+                if !is_mentioned(typed_before, &path, directory)
+                    && !is_mentioned(&written, &path, directory)
+                {
+                    let shown = path.strip_prefix(directory).unwrap_or(&path);
+                    written.push_str(mention_text(&shown.to_string_lossy()).trim_end());
+                }
+                rest = after;
+            }
+            None => {
+                let (opening, after) = link.split_at("[@".len());
+                written.push_str(opening);
+                rest = after;
+            }
+        }
+    }
+    if rest.len() == text.len() {
+        return Cow::Borrowed(text);
+    }
+    written.push_str(rest);
+    Cow::Owned(written)
+}
+
+fn file_link(text: &str) -> Option<(PathBuf, &str)> {
+    let (name, target) = text.strip_prefix("[@")?.split_once(FILE_LINK_TARGET)?;
+    let closing = format!("/{name})");
+    let (path, after) = target.split_at(target.find(&closing)? + closing.len());
+    let uri = format!("file://{}", path.strip_suffix(')')?);
+    let path = url::Url::parse(&uri).ok()?.to_file_path().ok()?;
+    Some((path, after))
+}
+
+fn is_mentioned(text: &str, path: &Path, directory: &Path) -> bool {
+    mentions(text)
+        .iter()
+        .any(|mention| directory.join(&mention.path) == path || path.ends_with(&mention.path))
+}
+
 /// The option codex-acp offers Codex's collaboration modes as.
 const CODEX_COLLABORATION_MODE: &str = "collaboration_mode";
 
@@ -113,8 +246,8 @@ impl AgentThread {
     }
 
     /// Raises Claude Code's effort for a turn whose prompt says
-    /// `ultrathink`. Returns the request to send before the prompt.
-    pub(super) fn raise_effort_for(&mut self, text: &str) -> Option<super::OptionRequest> {
+    /// `ultrathink`. Returns the change to wait for before the prompt.
+    pub(super) fn raise_effort_for(&mut self, text: &str) -> Option<(u64, super::OptionRequest)> {
         if self.harness != Harness::ClaudeCode || !says_ultrathink(text) {
             return None;
         }
@@ -124,14 +257,14 @@ impl AgentThread {
         })?;
         let raised = ultrathink_level(option)?;
         let option_id = option.id.clone();
-        let request = self.option_request(option.source, option_id.clone(), raised.clone())?;
-        let previous = self.choose(&option_id, raised.clone())?;
+        let previous = option.current.clone();
+        let change = self.begin_option_change(&option_id, raised.clone())?;
         self.effort_raise = Some(EffortRaise {
             option_id,
             previous,
             raised,
         });
-        Some(request)
+        Some(change)
     }
 
     /// Puts back the effort an `ultrathink` turn raised, unless the user
@@ -149,11 +282,70 @@ impl AgentThread {
         }
     }
 
-    /// Forgets a raise the agent refused, showing the level it runs.
-    pub(super) fn drop_effort_raise(&mut self) {
-        if let Some(raise) = self.effort_raise.take() {
-            self.choose(&raise.option_id, raise.previous);
+    pub(crate) fn offered_effort(&self) -> Option<(SharedString, Option<ThreadOption>)> {
+        if self.effort_raise.is_some() || !self.pending_choices.is_empty() {
+            return None;
         }
+        let model = self.option(OptionCategory::Model)?.current.clone();
+        let effort = self
+            .option(OptionCategory::Thinking)
+            .filter(|option| !option.choices.is_empty())
+            .cloned();
+        Some((model, effort))
+    }
+
+    pub(crate) fn lasting_effort(&self) -> Option<SharedString> {
+        match &self.effort_raise {
+            Some(raise) => Some(raise.previous.clone()),
+            None => self
+                .option(OptionCategory::Thinking)
+                .map(|option| option.current.clone())
+                .or_else(|| self.startup_effort.clone()),
+        }
+    }
+}
+
+const BACKGROUND_NOTICE: &str = "Command running in background with ID:";
+
+/// Whether `text` tells the model that its command runs on in the background.
+pub(super) fn background_notice(text: &str) -> bool {
+    text.trim_start().starts_with(BACKGROUND_NOTICE)
+}
+
+/// The closing line of a background command that says that it failed.
+pub(crate) fn exit_failure(text: &str) -> Option<&str> {
+    let line = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    if line == "[killed]" {
+        return Some(line);
+    }
+    let code = line.strip_prefix("[exited with code ")?.strip_suffix(']')?;
+    (code != "0").then_some(line)
+}
+
+/// How Claude Code begins what it tells the model about a tool the user turned down.
+const REFUSAL: &str = "The user doesn't want to proceed with this tool use.";
+
+/// Why a tool did not run, if `text` is what Claude Code tells the model in place of its output.
+pub(super) fn refusal(text: &str) -> Option<ToolFailure> {
+    if !text.trim_start().starts_with(REFUSAL) {
+        return None;
+    }
+    Some(if text.contains("was stopped while running") {
+        ToolFailure::Cancelled
+    } else {
+        ToolFailure::Denied
+    })
+}
+
+pub(super) fn tool_failure(meta: Option<&schema::Meta>) -> Option<ToolFailure> {
+    match meta?.get("claudeCode")?.get("nonExecutionKind")?.as_str()? {
+        "cancelled" | "interrupted" => Some(ToolFailure::Cancelled),
+        "user-rejected" => Some(ToolFailure::Denied),
+        _ => None,
     }
 }
 
@@ -557,5 +749,75 @@ mod tests {
     fn claude_ext_says_rejects_non_ascii_lookalike() {
         assert!(!says_ultrathink("ultrаthink"));
         assert!(says_ultrathink("ultrathink"));
+    }
+
+    fn replayed<'a>(text: &'a str, typed_before: &str) -> ReplayedText<'a> {
+        replayed_text(text, Path::new("/code/app"), typed_before)
+    }
+
+    fn typed(text: &str) -> ReplayedText<'_> {
+        ReplayedText::Typed(text.into())
+    }
+
+    #[test]
+    fn replayed_interruption_marks_are_not_the_users_words() {
+        for text in [
+            "[Request interrupted by user]",
+            "[Request interrupted by user for tool use]",
+            "[Request interrupted by user for tool use]\n",
+        ] {
+            assert_eq!(replayed(text, ""), ReplayedText::Interrupted, "{text:?}");
+        }
+        let quoted = "why [Request interrupted by user]?";
+        assert_eq!(replayed(quoted, ""), typed(quoted));
+    }
+
+    #[test]
+    fn a_replayed_compaction_summary_is_told_apart() {
+        let summary = "This session is being continued from a previous conversation that ran \
+                       out of context. The summary below covers the earlier portion.\n\nSummary:";
+        assert_eq!(replayed(summary, ""), ReplayedText::CompactionSummary);
+    }
+
+    #[test]
+    fn a_replayed_context_block_is_left_out() {
+        let context = "\n<context ref=\"file:///code/app/a.txt\">\n</context>\n</context>";
+        assert_eq!(replayed(context, ""), typed(""));
+        assert_eq!(
+            replayed(&format!("look{context}"), ""),
+            ReplayedText::Typed("look".into())
+        );
+        let quoted = "what does <context ref=\"x\"> mean";
+        assert_eq!(replayed(quoted, ""), typed(quoted));
+    }
+
+    #[test]
+    fn a_replayed_file_link_is_shown_as_the_mention_typed() {
+        let link = "[@sum.py](file:///code/app/src/sum.py)";
+        assert_eq!(replayed(link, "fix @src/sum.py please"), typed(""));
+        assert_eq!(replayed(link, "look at "), typed("@src/sum.py"));
+        assert_eq!(
+            replayed(&format!("fix @src/sum.py{link}"), ""),
+            typed("fix @src/sum.py")
+        );
+        assert_eq!(
+            replayed("[@my%20notes.md](file:///code/app/my%20notes.md)", ""),
+            typed("@\"my notes.md\"")
+        );
+        assert_eq!(
+            replayed("[@hosts](file:///etc/hosts) too", ""),
+            typed("@/etc/hosts too")
+        );
+    }
+
+    #[test]
+    fn a_link_that_is_not_claude_codes_stays() {
+        for text in [
+            "[@octocat](https://github.com/octocat)",
+            "[@other](file:///code/app/src/sum.py)",
+            "see [@ this",
+        ] {
+            assert_eq!(replayed(text, ""), typed(text));
+        }
     }
 }

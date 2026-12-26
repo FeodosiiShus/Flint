@@ -1127,6 +1127,17 @@ mod default_look_tests {
     }
 
     #[test]
+    fn the_current_search_match_stands_out_in_eva_dark() {
+        let theme = effective_eva_dark();
+        let colors = theme.colors();
+
+        assert_ne!(
+            colors.search_active_match_background, colors.search_match_background,
+            "the current match looks different from the other ones"
+        );
+    }
+
+    #[test]
     fn default_overrides_only_target_eva_dark() {
         let settings = default_settings();
         let overrides = &settings.content.theme.theme_overrides;

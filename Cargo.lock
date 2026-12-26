@@ -126,6 +126,7 @@ dependencies = [
  "agent-client-protocol-schema",
  "anyhow",
  "askpass",
+ "async-compression",
  "async-trait",
  "base64 0.22.1",
  "chrono",
@@ -140,13 +141,20 @@ dependencies = [
  "git_ui_core",
  "gpui",
  "http_client",
+ "image",
  "language",
  "log",
  "markdown",
+ "memchr",
+ "menu",
+ "node_runtime",
  "parking_lot",
+ "paths",
  "picker",
+ "platform_title_bar",
  "project",
  "proptest",
+ "regex",
  "release_channel",
  "semver",
  "serde",
@@ -161,9 +169,11 @@ dependencies = [
  "ui",
  "url",
  "util",
+ "vte",
  "which",
  "workspace",
  "zed_actions",
+ "zstd",
 ]
 
 [[package]]
@@ -999,10 +1009,12 @@ name = "askpass"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "collections",
  "futures",
  "gpui",
  "log",
  "net",
+ "parking_lot",
  "smol",
  "tempfile",
  "util",
@@ -3261,6 +3273,7 @@ dependencies = [
  "smallvec",
  "snippet",
  "sum_tree",
+ "tempfile",
  "text",
  "theme",
  "theme_settings",
@@ -3358,6 +3371,7 @@ dependencies = [
  "gpui",
  "language",
  "picker",
+ "project",
  "ui",
  "util",
  "workspace",
@@ -3644,6 +3658,7 @@ dependencies = [
  "lsp",
  "moka",
  "node_runtime",
+ "parking_lot",
  "paths",
  "project",
  "release_channel",
@@ -3653,6 +3668,7 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2 0.10.9",
+ "snippet_provider",
  "task",
  "tempfile",
  "theme",
@@ -3673,6 +3689,8 @@ name = "extensions_ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-compression",
+ "async-tar",
  "cloud_api_types",
  "collections",
  "command_palette_hooks",
@@ -3681,9 +3699,11 @@ dependencies = [
  "editor",
  "extension",
  "extension_host",
+ "futures",
  "fuzzy",
  "git",
  "gpui",
+ "http_client",
  "language",
  "log",
  "paths",
@@ -3759,15 +3779,6 @@ dependencies = [
  "gpui",
  "inventory",
  "settings",
-]
-
-[[package]]
-name = "feature_flags_macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -4119,6 +4130,7 @@ dependencies = [
  "trash",
  "unicode-normalization",
  "util",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -4443,6 +4455,7 @@ dependencies = [
  "fuzzy",
  "fuzzy_nucleo",
  "git",
+ "git_hosting_providers",
  "git_ui_core",
  "gpui",
  "indoc",
@@ -4454,6 +4467,7 @@ dependencies = [
  "merge_diff",
  "multi_buffer",
  "notifications",
+ "paths",
  "picker",
  "pretty_assertions",
  "project",
@@ -6075,6 +6089,7 @@ dependencies = [
  "language",
  "log",
  "menu",
+ "migrator",
  "notifications",
  "paths",
  "project",
@@ -6293,6 +6308,7 @@ dependencies = [
  "fuzzy",
  "gpui",
  "language",
+ "menu",
  "open_path_prompt",
  "picker",
  "project",
@@ -6363,6 +6379,7 @@ dependencies = [
  "pretty_assertions",
  "project",
  "regex",
+ "release_channel",
  "rope",
  "semver",
  "serde",
@@ -8030,14 +8047,17 @@ version = "0.1.0"
 dependencies = [
  "editor",
  "file_icons",
+ "fs",
  "futures",
  "fuzzy",
  "gpui",
+ "menu",
  "picker",
  "project",
  "serde",
  "serde_json",
  "settings",
+ "tempfile",
  "theme",
  "theme_settings",
  "ui",
@@ -8302,22 +8322,32 @@ dependencies = [
 name = "performance_checks"
 version = "0.1.0"
 dependencies = [
+ "agents_window",
  "assets",
  "bench_metrics",
  "buffer_diff",
+ "client",
+ "db",
  "editor",
+ "fs",
  "gpui",
  "gpui_platform",
  "grammars",
  "gungraun",
+ "http_client",
  "language",
  "multi_buffer",
+ "node_runtime",
+ "paths",
  "release_channel",
  "semver",
+ "session",
  "settings",
+ "tempfile",
  "theme",
  "theme_settings",
  "tree-sitter-rust",
+ "workspace",
 ]
 
 [[package]]
@@ -9156,6 +9186,7 @@ dependencies = [
  "paths",
  "serde",
  "serde_json",
+ "tempfile",
  "util",
 ]
 
@@ -11605,6 +11636,7 @@ dependencies = [
  "release_channel",
  "schemars 1.2.3",
  "serde",
+ "serde_json",
  "settings",
  "sysinfo",
  "theme",
@@ -14597,12 +14629,14 @@ dependencies = [
  "image",
  "itertools 0.14.0",
  "language",
+ "libc",
  "log",
  "lsp",
  "markdown",
  "menu",
  "node_runtime",
  "parking_lot",
+ "paths",
  "postage",
  "pretty_assertions",
  "project",
@@ -14995,7 +15029,7 @@ dependencies = [
 
 [[package]]
 name = "zed"
-version = "1.27.0"
+version = "1.35.0"
 dependencies = [
  "agents_window",
  "anyhow",

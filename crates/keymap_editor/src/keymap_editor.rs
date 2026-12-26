@@ -521,10 +521,10 @@ fn keystroke_matches_partially(
 
     query.modifiers.is_subset_of(&candidate.modifiers)
         && key_matches
-        && query
-            .key_char
-            .as_ref()
-            .is_none_or(|key_char| key_char == &candidate.key)
+        && query.key_char.as_ref().is_none_or(|key_char| {
+            // Shift and the whitespace keys type text that differs from the name of the key.
+            key_char.to_lowercase() == candidate.key || key_char.chars().all(char::is_whitespace)
+        })
 }
 
 fn disabled_binding_matches_context(
@@ -3602,20 +3602,14 @@ async fn save_keybinding_update(
 
     let updated_keymap_contents = settings::KeymapFile::update_keybinding(
         operation,
-        keymap_contents,
+        keymap_contents.clone(),
         tab_size,
         keyboard_mapper,
         deprecated_aliases,
     )
     .map_err(|err| err.context("Could not save updated keybinding"))?;
-    fs.write(
-        paths::keymap_file().as_path(),
-        updated_keymap_contents.as_bytes(),
-    )
-    .await
-    .context("Failed to write keymap file")?;
-
-    Ok(())
+    settings::KeymapFile::write_updated_keymap_file(fs, keymap_contents, &updated_keymap_contents)
+        .await
 }
 
 async fn remove_keybinding(
@@ -3648,20 +3642,14 @@ async fn remove_keybinding(
 
     let updated_keymap_contents = settings::KeymapFile::update_keybinding(
         operation,
-        keymap_contents,
+        keymap_contents.clone(),
         tab_size,
         keyboard_mapper,
         deprecated_aliases,
     )
     .context("Failed to update keybinding")?;
-    fs.write(
-        paths::keymap_file().as_path(),
-        updated_keymap_contents.as_bytes(),
-    )
-    .await
-    .context("Failed to write keymap file")?;
-
-    Ok(())
+    settings::KeymapFile::write_updated_keymap_file(fs, keymap_contents, &updated_keymap_contents)
+        .await
 }
 
 fn collect_contexts_from_assets() -> Vec<SharedString> {
@@ -3964,6 +3952,10 @@ mod tests {
 
     async fn reload_keymap_from_file(fs: &Arc<FakeFs>, cx: &mut TestAppContext) {
         let content = fs.load(paths::keymap_file().as_path()).await.unwrap();
+        // The app loads old files the same way.
+        let content = migrator::migrate_keymap(&content)
+            .unwrap()
+            .unwrap_or(content);
         cx.update(|cx| {
             let mut key_bindings = match KeymapFile::load(&content, cx) {
                 KeymapFileLoadResult::Success { key_bindings } => key_bindings,
@@ -4144,6 +4136,53 @@ mod tests {
         keymap_editor.read_with(&cx, |editor, _| {
             assert_eq!(visible_rows_for_action(editor, "zed::OpenKeymap").len(), 2);
         });
+    }
+
+    #[gpui::test]
+    async fn test_keystroke_search_finds_shortcuts_that_type_a_character(cx: &mut TestAppContext) {
+        let keymap_content = r#"[{"bindings": {
+            "shift-g": "zed::OpenKeymap",
+            "space": "zed::OpenKeymap"
+        }}]"#;
+        let (_fs, keymap_editor, mut cx) = setup_keymap_editor(cx, keymap_content).await;
+        let workspace = keymap_editor.read_with(&cx, |editor, _| editor.workspace.clone());
+        workspace
+            .update_in(&mut cx, |workspace, window, cx| {
+                workspace.add_item_to_active_pane(
+                    Box::new(keymap_editor.clone()),
+                    None,
+                    true,
+                    window,
+                    cx,
+                );
+                window.activate_window();
+            })
+            .expect("workspace exists");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        for keystroke in ["shift-g", "space"] {
+            keymap_editor.update_in(&mut cx, |editor, window, cx| {
+                editor.toggle_keystroke_search(&ToggleKeystrokeSearch, window, cx);
+                editor.toggle_exact_keystroke_matching(&ToggleExactKeystrokeMatching, window, cx);
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_keystrokes(keystroke);
+            cx.run_until_parked();
+
+            keymap_editor.read_with(&cx, |editor, _| {
+                assert_eq!(
+                    visible_rows_for_action(editor, "zed::OpenKeymap").len(),
+                    1,
+                    "searching for {keystroke} should find its binding"
+                );
+            });
+
+            keymap_editor.update_in(&mut cx, |editor, window, cx| {
+                editor.toggle_keystroke_search(&ToggleKeystrokeSearch, window, cx);
+            });
+            cx.run_until_parked();
+        }
     }
 
     #[gpui::test]
@@ -4414,6 +4453,40 @@ mod tests {
         assert!(cmp("a", "!(!a)"));
         assert!(cmp("!(!(!a))", "!a"));
         assert!(cmp("!(!(!(!a)))", "a"));
+    }
+
+    #[gpui::test]
+    async fn test_delete_binding_from_a_keymap_in_an_old_format(cx: &mut TestAppContext) {
+        let keymap_content = r#"[
+    {
+        "bindings": {
+            "alt-cmd-shift-c": ["workspace::ActivatePaneInDirection", "Up"],
+            // Kept
+            "alt-cmd-shift-d": "zed::OpenKeymap"
+        }
+    }
+]"#;
+        let (fs, keymap_editor, mut cx) = setup_keymap_editor(cx, keymap_content).await;
+        let cx = &mut cx;
+
+        keymap_editor.update_in(cx, |editor, window, cx| {
+            let rows = visible_rows_for_action(editor, "workspace::ActivatePaneUp");
+            assert_eq!(rows.len(), 1);
+            editor.selected_index = Some(rows[0]);
+            editor.delete_binding(&DeleteBinding, window, cx);
+        });
+        cx.run_until_parked();
+
+        let content = fs.load(paths::keymap_file().as_path()).await.unwrap();
+        assert!(!content.contains("ActivatePane"), "got:\n{content}");
+        assert!(content.contains("// Kept"), "got:\n{content}");
+        assert!(content.contains("zed::OpenKeymap"), "got:\n{content}");
+        assert_eq!(
+            fs.load(paths::keymap_backup_file().as_path())
+                .await
+                .unwrap(),
+            keymap_content
+        );
     }
 
     #[test]

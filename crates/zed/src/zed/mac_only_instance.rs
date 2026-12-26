@@ -5,8 +5,6 @@ use std::{
     time::Duration,
 };
 
-use sysinfo::System;
-
 use release_channel::ReleaseChannel;
 
 const LOCALHOST: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 1);
@@ -16,6 +14,13 @@ const SEND_TIMEOUT: Duration = Duration::from_millis(20);
 const USER_BLOCK: u16 = 100;
 
 fn address() -> SocketAddr {
+    // SAFETY: `getuid` has no preconditions and always succeeds.
+    let user_id = unsafe { libc::getuid() };
+    let port = port(*release_channel::RELEASE_CHANNEL, user_id);
+    SocketAddr::V4(SocketAddrV4::new(LOCALHOST, port))
+}
+
+fn port(channel: ReleaseChannel, user_id: u32) -> u16 {
     // These port numbers are offset by the user ID to avoid conflicts between
     // different users on the same machine. In addition to that the ports for each
     // release channel are spaced out by 100 to avoid conflicts between different
@@ -28,46 +33,17 @@ fn address() -> SocketAddr {
     // 44338, 44438, and 44538 for the preview, stable, and nightly channels,
     // respectively. User 502 will use ports 44339, 44439, and 44539 for the preview,
     // stable, and nightly channels, respectively.
-    let port = match *release_channel::RELEASE_CHANNEL {
+    let port = match channel {
         ReleaseChannel::Dev => 43737,
         ReleaseChannel::Preview => 43737 + USER_BLOCK,
         ReleaseChannel::Stable => 43737 + (2 * USER_BLOCK),
         ReleaseChannel::Nightly => 43737 + (3 * USER_BLOCK),
     };
-    let mut user_port = port;
-    let mut sys = System::new_all();
-    sys.refresh_all();
-    if let Ok(current_pid) = sysinfo::get_current_pid()
-        && let Some(uid) = sys
-            .process(current_pid)
-            .and_then(|process| process.user_id())
-    {
-        let uid_u32 = get_uid_as_u32(uid);
-        // Ensure that the user ID is not too large to avoid overflow when
-        // calculating the port number. This seems unlikely but it doesn't
-        // hurt to be safe.
-        let max_port = 65535;
-        let max_uid: u32 = max_port - port as u32;
-        let wrapped_uid: u16 = (uid_u32 % max_uid) as u16;
-        user_port += wrapped_uid;
-    }
-
-    SocketAddr::V4(SocketAddrV4::new(LOCALHOST, user_port))
-}
-
-#[cfg(unix)]
-fn get_uid_as_u32(uid: &sysinfo::Uid) -> u32 {
-    *uid.clone()
-}
-
-#[cfg(windows)]
-fn get_uid_as_u32(uid: &sysinfo::Uid) -> u32 {
-    // Extract the RID which is an integer
-    uid.to_string()
-        .rsplit('-')
-        .next()
-        .and_then(|rid| rid.parse::<u32>().ok())
-        .unwrap_or(0)
+    // Ensure that the user ID is not too large to avoid overflow when
+    // calculating the port number. This seems unlikely but it doesn't
+    // hurt to be safe.
+    let max_user_id = u32::from(u16::MAX - port);
+    port + (user_id % max_user_id) as u16
 }
 
 fn instance_handshake() -> &'static str {
@@ -147,5 +123,42 @@ fn check_got_handshake() -> bool {
         }
 
         Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    /// Copies of different versions only find each other if they agree on the port.
+    #[test]
+    fn a_user_keeps_the_port_of_earlier_versions() {
+        assert_eq!(port(ReleaseChannel::Dev, 501), 44238);
+        assert_eq!(port(ReleaseChannel::Preview, 501), 44338);
+        assert_eq!(port(ReleaseChannel::Stable, 501), 44438);
+        assert_eq!(port(ReleaseChannel::Nightly, 501), 44538);
+        assert_eq!(port(ReleaseChannel::Stable, 502), 44439);
+        assert_eq!(port(ReleaseChannel::Stable, 0), 43937);
+        assert_eq!(port(ReleaseChannel::Stable, 21597), 65534);
+        assert_eq!(port(ReleaseChannel::Stable, 21598), 43937);
+        assert_eq!(port(ReleaseChannel::Stable, u32::MAX), 54550);
+    }
+
+    /// Earlier versions took the user from the list of processes.
+    #[test]
+    fn the_user_is_the_one_that_the_process_list_names() {
+        let process_id = sysinfo::get_current_pid().unwrap();
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[process_id]),
+            false,
+            ProcessRefreshKind::nothing().with_user(UpdateKind::Always),
+        );
+        let user_id = **system.process(process_id).unwrap().user_id().unwrap();
+        assert_eq!(
+            address().port(),
+            port(*release_channel::RELEASE_CHANNEL, user_id)
+        );
     }
 }

@@ -177,6 +177,10 @@ pub trait ProjectItem: 'static {
     fn entry_id(&self, cx: &App) -> Option<ProjectEntryId>;
     fn project_path(&self, cx: &App) -> Option<ProjectPath>;
     fn is_dirty(&self) -> bool;
+    /// Whether an autosave wrote the item without formatting it and nothing changed it since.
+    fn needs_format_after_autosave(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone)]
@@ -722,6 +726,8 @@ pub struct CodeAction {
     pub lsp_action: LspAction,
     /// Whether the action needs to be resolved using the language server.
     pub resolved: bool,
+    /// The open files when the action was requested, `None` for actions without edits.
+    pub open_buffer_versions: Option<OpenBufferVersions>,
 }
 
 /// An action sent back by a language server.
@@ -3255,6 +3261,7 @@ impl Project {
             new_name,
             push_to_history,
             language_server_id,
+            open_buffer_versions: OpenBufferVersions::new(self.buffer_store.read(cx), cx),
         };
         if let Some(server_id) = request.language_server_id {
             let server_is_capable = !self.is_local()
@@ -3327,14 +3334,14 @@ impl Project {
             project_search::Search::open_buffers_only(
                 self.buffer_store.clone(),
                 self.worktree_store.clone(),
-                project_search::Search::MAX_SEARCH_RESULT_FILES + 1,
+                project_search::Search::MAX_SEARCH_RESULT_FILES,
             )
         } else {
             project_search::Search::local(
                 self.fs.clone(),
                 self.buffer_store.clone(),
                 self.worktree_store.clone(),
-                project_search::Search::MAX_SEARCH_RESULT_FILES + 1,
+                project_search::Search::MAX_SEARCH_RESULT_FILES,
                 cx,
             )
         };
@@ -4717,6 +4724,10 @@ impl ProjectItem for Buffer {
 
     fn is_dirty(&self) -> bool {
         self.is_dirty()
+    }
+
+    fn needs_format_after_autosave(&self) -> bool {
+        self.needs_format_after_autosave()
     }
 }
 

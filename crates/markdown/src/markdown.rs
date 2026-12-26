@@ -2,6 +2,7 @@ pub mod html;
 pub mod parser;
 mod path_range;
 mod selection;
+mod streaming;
 
 use base64::Engine as _;
 use gpui::EdgesRefinement;
@@ -17,7 +18,7 @@ use theme_settings::ThemeSettings;
 use util::maybe;
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::BTreeMap;
 use std::mem;
 use std::ops::Range;
@@ -29,8 +30,8 @@ use std::time::Duration;
 use collections::{HashMap, HashSet};
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ClipboardItem, CursorStyle, DispatchPhase, Edges, Entity,
-    FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId, Hitbox, Hsla, Image,
-    ImageFormat, ImageSource, InputHandler, KeyContext, Length, MouseButton, MouseDownEvent,
+    FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox, Hsla,
+    Image, ImageFormat, ImageSource, InputHandler, KeyContext, Length, MouseButton, MouseDownEvent,
     MouseEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, Stateful,
     StrikethroughStyle, StyleRefinement, StyledImage, StyledText, Task, TextAlign, TextLayout,
     TextRun, TextStyle, TextStyleRefinement, UTF16Selection, WrappedLineLayout, actions, canvas,
@@ -393,7 +394,7 @@ impl AutoscrollRequest {
 }
 
 pub struct Markdown {
-    source: SharedString,
+    source: MarkdownSource,
     selection: Selection,
     pressed_link: Option<RenderedLink>,
     pressed_footnote_ref: Option<RenderedFootnoteRef>,
@@ -404,6 +405,8 @@ pub struct Markdown {
     images_by_source_offset: HashMap<usize, Arc<Image>>,
     should_reparse: bool,
     pending_parse: Option<Task<()>>,
+    /// Whether the text is still being written, so that it can end in the middle of its markup.
+    is_streaming: bool,
     focus_handle: FocusHandle,
     language_registry: Option<Arc<LanguageRegistry>>,
     fallback_code_block_language: Option<LanguageName>,
@@ -548,6 +551,44 @@ impl MarkdownEscaper {
     }
 }
 
+/// The text of a [`Markdown`]. Appended text is collected in a buffer, so a stream of small pieces
+/// copies the whole text only when somebody asks for it, which is once per parse.
+struct MarkdownSource {
+    shared: OnceCell<SharedString>,
+    /// The whole text once something was appended to it, empty before.
+    buffer: String,
+}
+
+impl MarkdownSource {
+    fn new(source: SharedString) -> Self {
+        Self {
+            shared: OnceCell::from(source),
+            buffer: String::new(),
+        }
+    }
+
+    fn append(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(shared) = self.shared.take()
+            && self.buffer.is_empty()
+        {
+            self.buffer.push_str(&shared);
+        }
+        self.buffer.push_str(text);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.buffer.is_empty() && self.shared.get().is_none_or(|shared| shared.is_empty())
+    }
+
+    fn shared(&self) -> &SharedString {
+        self.shared
+            .get_or_init(|| SharedString::new(self.buffer.as_str()))
+    }
+}
+
 impl Markdown {
     pub fn new(
         source: SharedString,
@@ -574,7 +615,7 @@ impl Markdown {
         let focus_handle = cx.focus_handle();
 
         let mut this = Self {
-            source,
+            source: MarkdownSource::new(source),
             selection: Selection::default(),
             pressed_link: None,
             pressed_footnote_ref: None,
@@ -585,6 +626,7 @@ impl Markdown {
             images_by_source_offset: Default::default(),
             parsed_markdown: ParsedMarkdown::default(),
             pending_parse: None,
+            is_streaming: false,
             focus_handle,
             language_registry,
             fallback_code_block_language,
@@ -692,11 +734,11 @@ impl Markdown {
     }
 
     pub fn source(&self) -> &SharedString {
-        &self.source
+        self.source.shared()
     }
 
     pub fn non_rendered_source_ranges(&self) -> Vec<Range<usize>> {
-        if self.source != self.parsed_markdown.source {
+        if *self.source() != self.parsed_markdown.source {
             return Vec::new();
         }
 
@@ -714,13 +756,46 @@ impl Markdown {
     }
 
     pub fn append(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.source = SharedString::new(self.source.to_string() + text);
+        self.source.append(text);
         self.parse(cx);
     }
 
     pub fn replace(&mut self, source: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.source = source.into();
+        self.source = MarkdownSource::new(source.into());
         self.parse(cx);
+    }
+
+    /// Whether more is about to be appended. While it is, markup that is not complete shows as
+    /// what it becomes instead of its characters. Without this the text is read as it is.
+    pub fn set_streaming(&mut self, is_streaming: bool, cx: &mut Context<Self>) {
+        if self.is_streaming == is_streaming {
+            return;
+        }
+        self.is_streaming = is_streaming;
+        if streaming::complete(self.source()) != self.source().as_ref() {
+            self.pending_parse = None;
+            self.parse(cx);
+        }
+    }
+
+    /// Parses the text right now when it is small and none of it shows yet, so that the view that
+    /// is about to draw it does not leave its place empty for a frame. Code whose language is not
+    /// loaded gets its colors later.
+    pub fn parse_before_first_draw(&mut self, cx: &mut Context<Self>) {
+        if self.pending_parse.is_none()
+            || !self.parsed_markdown.source.is_empty()
+            || self.source().len() > MAX_BYTES_PARSED_IN_PLACE
+        {
+            return;
+        }
+        if let Some((parsed, images)) = poll_once(self.parse_source(self.language_registry.clone()))
+        {
+            self.pending_parse = None;
+            self.finish_parse(parsed, images, cx);
+        } else if let Some((parsed, images)) = poll_once(self.parse_source(None)) {
+            self.parsed_markdown = parsed;
+            self.images_by_source_offset = images;
+        }
     }
 
     pub fn request_scroll_to_source_index_at_top(
@@ -752,7 +827,7 @@ impl Markdown {
                     self.scroll_to_heading(&slug, cx);
                 } else if let Some(request) = self.pending_autoscroll.take() {
                     self.autoscroll_request = Some(request);
-                    cx.refresh_windows();
+                    cx.notify_readers();
                 }
             }
             return;
@@ -760,7 +835,7 @@ impl Markdown {
         if !self.source.is_empty() {
             self.pending_heading_scroll = None;
         }
-        self.source = source;
+        self.source = MarkdownSource::new(source);
         self.selection = Selection::default();
         self.autoscroll_request = None;
         self.pending_autoscroll = None;
@@ -772,7 +847,6 @@ impl Markdown {
         self.parse(cx);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn parsed_markdown(&self) -> &ParsedMarkdown {
         &self.parsed_markdown
     }
@@ -803,7 +877,7 @@ impl Markdown {
         if self.selection.end <= self.selection.start {
             return None;
         }
-        self.source.get(self.selection.start..self.selection.end)
+        self.source().get(self.selection.start..self.selection.end)
     }
 
     pub fn set_search_highlights(
@@ -817,9 +891,12 @@ impl Markdown {
                 .windows(2)
                 .all(|ranges| (ranges[0].start, ranges[0].end) <= (ranges[1].start, ranges[1].end))
         );
+        let active = active.filter(|active| *active < highlights.len());
+        if *self.search_highlights == *highlights && self.active_search_highlight == active {
+            return;
+        }
         self.search_highlights = highlights.into();
-        self.active_search_highlight =
-            active.filter(|active| *active < self.search_highlights.len());
+        self.active_search_highlight = active;
         cx.notify();
     }
 
@@ -918,12 +995,11 @@ impl Markdown {
             self.pending_heading_scroll = None;
             self.pending_autoscroll = None;
             self.parsed_markdown = ParsedMarkdown {
-                source: self.source.clone(),
+                source: self.source().clone(),
                 ..Default::default()
             };
             self.images_by_source_offset.clear();
-            cx.notify();
-            cx.refresh_windows();
+            cx.notify_readers();
             return;
         }
 
@@ -936,15 +1012,59 @@ impl Markdown {
     }
 
     fn start_background_parse(&self, cx: &Context<Self>) -> Task<()> {
-        let source = self.source.clone();
+        let parsed = cx.background_spawn(self.parse_source(self.language_registry.clone()));
+        cx.spawn(async move |this, cx| {
+            let (parsed, images_by_source_offset) = parsed.await;
+            this.update(cx, |this, cx| {
+                this.pending_parse.take();
+                this.finish_parse(parsed, images_by_source_offset, cx);
+                cx.notify_readers();
+            })
+            .ok();
+        })
+    }
+
+    fn finish_parse(
+        &mut self,
+        parsed: ParsedMarkdown,
+        images_by_source_offset: HashMap<usize, Arc<Image>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.parsed_markdown = parsed;
+        self.images_by_source_offset = images_by_source_offset;
+        if self.should_reparse {
+            self.parse(cx);
+        } else if let Some(slug) = self.pending_heading_scroll.take()
+            && let Some(source_index) = self.parsed_markdown.heading_slugs.get(&slug).copied()
+        {
+            self.pending_autoscroll = None;
+            self.autoscroll_request = Some(AutoscrollRequest::reveal(source_index));
+        } else if let Some(request) = self.pending_autoscroll.take() {
+            self.autoscroll_request = Some(request);
+        }
+    }
+
+    fn parse_source(
+        &self,
+        language_registry: Option<Arc<LanguageRegistry>>,
+    ) -> impl Future<Output = (ParsedMarkdown, HashMap<usize, Arc<Image>>)> + Send + use<> {
+        let source = self.source().clone();
+        let is_streaming = self.is_streaming;
         let should_parse_links_only = self.options.parse_links_only;
         let should_parse_html = self.options.parse_html;
         let should_parse_heading_slugs = self.options.parse_heading_slugs;
         let should_parse_metadata_blocks = self.options.render_metadata_blocks;
-        let language_registry = self.language_registry.clone();
         let fallback = self.fallback_code_block_language.clone();
 
-        let parsed = cx.background_spawn(async move {
+        async move {
+            let source = if is_streaming {
+                match streaming::complete(&source) {
+                    completed if completed == source.as_ref() => source,
+                    completed => SharedString::from(completed.into_owned()),
+                }
+            } else {
+                source
+            };
             if should_parse_links_only {
                 return (
                     ParsedMarkdown {
@@ -1054,31 +1174,7 @@ impl Markdown {
             };
             parsed.code_block_highlights = Arc::new(compute_code_block_highlights(&parsed));
             (parsed, images_by_source_offset)
-        });
-
-        cx.spawn(async move |this, cx| {
-            let (parsed, images_by_source_offset) = parsed.await;
-
-            this.update(cx, |this, cx| {
-                this.parsed_markdown = parsed;
-                this.images_by_source_offset = images_by_source_offset;
-                this.pending_parse.take();
-                if this.should_reparse {
-                    this.parse(cx);
-                } else if let Some(slug) = this.pending_heading_scroll.take()
-                    && let Some(source_index) =
-                        this.parsed_markdown.heading_slugs.get(&slug).copied()
-                {
-                    this.pending_autoscroll = None;
-                    this.autoscroll_request = Some(AutoscrollRequest::reveal(source_index));
-                } else if let Some(request) = this.pending_autoscroll.take() {
-                    this.autoscroll_request = Some(request);
-                }
-                cx.notify();
-                cx.refresh_windows();
-            })
-            .ok();
-        })
+        }
     }
 }
 
@@ -1293,6 +1389,17 @@ struct PendingCodeBlock<'a> {
     texts: Vec<(Range<usize>, &'a str)>,
 }
 
+/// Parsing this much takes a small part of a frame, also with the colors of its code.
+const MAX_BYTES_PARSED_IN_PLACE: usize = 16 * 1024;
+
+fn poll_once<Output>(future: impl Future<Output = Output>) -> Option<Output> {
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    match std::pin::pin!(future).poll(&mut context) {
+        std::task::Poll::Ready(output) => Some(output),
+        std::task::Poll::Pending => None,
+    }
+}
+
 fn compute_code_block_highlights(parsed: &ParsedMarkdown) -> CodeBlockHighlights {
     let mut code_block_highlights = CodeBlockHighlights::default();
     let mut pending_block: Option<PendingCodeBlock> = None;
@@ -1388,6 +1495,7 @@ pub struct MarkdownElement {
     markdown: Entity<Markdown>,
     style: MarkdownStyle,
     code_block_renderer: CodeBlockRenderer,
+    text_highlights: Vec<(Range<usize>, HighlightStyle)>,
     input_focus_handle: Option<FocusHandle>,
     on_url_click: Option<Rc<dyn Fn(SharedString, &mut Window, &mut App)>>,
     on_url_hover: Option<UrlHoverCallback>,
@@ -1408,6 +1516,7 @@ impl MarkdownElement {
                 wrap_button_visibility: WrapButtonVisibility::Hidden,
                 border: false,
             },
+            text_highlights: Vec::new(),
             input_focus_handle: None,
             on_url_click: None,
             on_url_hover: None,
@@ -1447,6 +1556,14 @@ impl MarkdownElement {
 
     pub fn input_focus_handle(mut self, focus_handle: FocusHandle) -> Self {
         self.input_focus_handle = Some(focus_handle);
+        self
+    }
+
+    pub fn text_highlights(
+        mut self,
+        highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
+    ) -> Self {
+        self.text_highlights = highlights.into_iter().collect();
         self
     }
 
@@ -2259,6 +2376,7 @@ impl Element for MarkdownElement {
             self.style.syntax.clone(),
             highlights,
             parsed_markdown.code_block_highlights.clone(),
+            self.text_highlights.clone(),
         );
         let markdown_end = if let Some(last) = parsed_markdown.events.last() {
             last.0.end
@@ -3299,6 +3417,7 @@ struct MarkdownElementBuilder {
     text_style_stack: Vec<TextStyleRefinement>,
     code_block_stack: Vec<Option<Arc<Language>>>,
     code_block_highlights: Arc<CodeBlockHighlights>,
+    text_highlights: Vec<(Range<usize>, HighlightStyle)>,
     link_depth: usize,
     list_stack: Vec<ListStackEntry>,
     table: TableState,
@@ -3401,6 +3520,7 @@ impl MarkdownElementBuilder {
         syntax_theme: Arc<SyntaxTheme>,
         highlights: MarkdownHighlights,
         code_block_highlights: Arc<CodeBlockHighlights>,
+        text_highlights: Vec<(Range<usize>, HighlightStyle)>,
     ) -> Self {
         Self {
             div_stack: vec![{
@@ -3420,6 +3540,7 @@ impl MarkdownElementBuilder {
             text_style_stack: Vec::new(),
             code_block_stack: Vec::new(),
             code_block_highlights,
+            text_highlights,
             link_depth: 0,
             list_stack: Vec::new(),
             table: TableState::default(),
@@ -3620,6 +3741,7 @@ impl MarkdownElementBuilder {
 
         // Compute the base text style once
         let text_style = self.text_style();
+        let first_run = self.pending_line.runs.len();
 
         if let Some(language) = self.code_block_stack.last().and_then(Option::as_ref)
             && let Some(resolved) = self.code_block_highlights.get(&source_range.start)
@@ -3658,6 +3780,59 @@ impl MarkdownElementBuilder {
             }
         } else {
             self.pending_line.runs.push(text_style.to_run(text.len()));
+        }
+
+        if !self.text_highlights.is_empty() {
+            self.highlight_runs(first_run, text, &source_range, &text_style);
+        }
+    }
+
+    /// Splits the runs from `first_run` on, which are those of `text`, where a highlight begins or
+    /// ends.
+    fn highlight_runs(
+        &mut self,
+        first_run: usize,
+        text: &str,
+        source_range: &Range<usize>,
+        text_style: &TextStyle,
+    ) {
+        let highlights = self
+            .text_highlights
+            .iter()
+            .filter_map(|(range, highlight)| {
+                let start = range.start.saturating_sub(source_range.start);
+                let end = range
+                    .end
+                    .min(source_range.end)
+                    .saturating_sub(source_range.start);
+                (start < end && text.get(start..end).is_some()).then_some((start..end, *highlight))
+            })
+            .collect::<Vec<_>>();
+        if highlights.is_empty() {
+            return;
+        }
+        let mut start = 0;
+        for run in self.pending_line.runs.split_off(first_run) {
+            let run_end = start + run.len;
+            while start < run_end {
+                let highlighted = highlights.iter().find(|(range, _)| range.contains(&start));
+                let end = match highlighted {
+                    Some((range, _)) => range.end,
+                    None => highlights
+                        .iter()
+                        .map(|(range, _)| range.start)
+                        .filter(|next| *next > start)
+                        .min()
+                        .unwrap_or(run_end),
+                }
+                .min(run_end);
+                let len = end - start;
+                self.pending_line.runs.push(match highlighted {
+                    Some((_, highlight)) => text_style.clone().highlight(*highlight).to_run(len),
+                    None => TextRun { len, ..run.clone() },
+                });
+                start = end;
+            }
         }
     }
 
@@ -4814,6 +4989,248 @@ mod tests {
             .borrow()
             .clone()
             .expect("markdown should be rendered in the test view")
+    }
+
+    /// Shows a markdown entity in a view of its own, the way a transcript row or a hover does.
+    struct MarkdownPanel {
+        markdown: Option<Entity<Markdown>>,
+        /// Whether the text is only shown once it is parsed.
+        hidden_while_parsing: bool,
+        renders: Rc<Cell<usize>>,
+    }
+
+    impl Render for MarkdownPanel {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            let markdown = self
+                .markdown
+                .clone()
+                .filter(|markdown| !self.hidden_while_parsing || !markdown.read(cx).is_parsing());
+            div().size_full().children(
+                markdown.map(|markdown| MarkdownElement::new(markdown, MarkdownStyle::default())),
+            )
+        }
+    }
+
+    struct MarkdownWindow {
+        panels: Vec<Entity<MarkdownPanel>>,
+        renders: Rc<Cell<usize>>,
+    }
+
+    impl Render for MarkdownWindow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div().size_full().children(self.panels.iter().map(|panel| {
+                panel
+                    .clone()
+                    .cached(StyleRefinement::default().w_full().h(px(100.)))
+            }))
+        }
+    }
+
+    /// Opens a window with one cached panel for each of `panels`, given as what it shows and
+    /// whether it hides that while parsing. Returns how often the window and then each panel was
+    /// rendered since.
+    fn open_markdown_window(
+        panels: Vec<(Option<Entity<Markdown>>, bool)>,
+        cx: &mut TestAppContext,
+    ) -> Vec<Rc<Cell<usize>>> {
+        let window_renders = Rc::new(Cell::new(0));
+        let mut renders = vec![window_renders.clone()];
+        let panels: Vec<_> = panels
+            .into_iter()
+            .map(|(markdown, hidden_while_parsing)| {
+                let panel_renders = Rc::new(Cell::new(0));
+                renders.push(panel_renders.clone());
+                cx.new(|_| MarkdownPanel {
+                    markdown,
+                    hidden_while_parsing,
+                    renders: panel_renders,
+                })
+            })
+            .collect();
+        cx.add_window(|_, _| MarkdownWindow {
+            panels,
+            renders: window_renders,
+        });
+        cx.run_until_parked();
+        take_renders(&renders);
+        renders
+    }
+
+    fn take_renders(renders: &[Rc<Cell<usize>>]) -> Vec<usize> {
+        renders.iter().map(|renders| renders.replace(0)).collect()
+    }
+
+    #[gpui::test]
+    fn a_parse_redraws_only_the_views_that_show_the_text(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        let markdown = cx.new(|cx| Markdown::new("Hello".into(), None, None, cx));
+        let other = cx.new(|cx| Markdown::new("Other".into(), None, None, cx));
+        let hidden = cx.new(|cx| Markdown::new("Hidden".into(), None, None, cx));
+        cx.run_until_parked();
+
+        let renders = open_markdown_window(
+            vec![(Some(markdown.clone()), false), (Some(other), false)],
+            cx,
+        );
+        let editor_window = open_markdown_window(vec![(None, false)], cx);
+
+        for _ in 0..3 {
+            markdown.update(cx, |markdown, cx| markdown.append(" world", cx));
+            cx.run_until_parked();
+            assert_eq!(
+                take_renders(&renders),
+                [1, 1, 0],
+                "one frame per parse, and nothing of the views beside it"
+            );
+            assert_eq!(take_renders(&editor_window), [0, 0]);
+        }
+
+        hidden.update(cx, |markdown, cx| markdown.append(" text", cx));
+        cx.run_until_parked();
+        assert_eq!(take_renders(&renders), [0, 0, 0]);
+        assert_eq!(take_renders(&editor_window), [0, 0]);
+
+        markdown.update(cx, |markdown, cx| markdown.replace("", cx));
+        cx.run_until_parked();
+        assert_eq!(take_renders(&renders), [1, 1, 0]);
+    }
+
+    #[gpui::test]
+    fn a_parse_reaches_every_cached_view_of_the_text(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        let markdown = cx.new(|cx| Markdown::new("Hello".into(), None, None, cx));
+        cx.run_until_parked();
+        let renders = open_markdown_window(
+            vec![
+                (Some(markdown.clone()), false),
+                (Some(markdown.clone()), false),
+            ],
+            cx,
+        );
+        markdown.update(cx, |markdown, cx| markdown.append(" world", cx));
+        cx.run_until_parked();
+        assert_eq!(take_renders(&renders), [1, 1, 1]);
+    }
+
+    #[gpui::test]
+    fn a_view_that_hides_unparsed_text_is_told_when_the_parse_is_done(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        let markdown = cx.new(|cx| Markdown::new("Hello".into(), None, None, cx));
+        let panel_renders = Rc::new(Cell::new(0));
+        let (panel, cx) = cx.add_window_view(|_, _| MarkdownPanel {
+            markdown: None,
+            hidden_while_parsing: true,
+            renders: panel_renders.clone(),
+        });
+        cx.run_until_parked();
+        // Drawn in the middle of a parse, so the panel reads the text without showing it.
+        cx.update(|window, cx| {
+            markdown.update(cx, |markdown, cx| markdown.append(" world", cx));
+            panel.update(cx, |panel, cx| {
+                panel.markdown = Some(markdown.clone());
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert!(markdown.read(cx).is_parsing());
+        });
+        panel_renders.set(0);
+        cx.run_until_parked();
+        assert_eq!(panel_renders.get(), 1);
+        assert!(!markdown.read_with(cx, |markdown, _| markdown.is_parsing()));
+    }
+
+    #[gpui::test]
+    fn a_streamed_text_ends_up_as_if_it_was_never_streamed(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        for text in streaming::tests::TEXTS {
+            let whole = cx.new(|cx| Markdown::new(text.into(), None, None, cx));
+            cx.run_until_parked();
+            for (cut, _) in text.char_indices() {
+                let (beginning, rest) = text.split_at(cut);
+                let streamed = cx.new(|cx| Markdown::new(beginning.into(), None, None, cx));
+                streamed.update(cx, |markdown, cx| markdown.set_streaming(true, cx));
+                cx.run_until_parked();
+                streamed.update(cx, |markdown, cx| {
+                    assert_eq!(markdown.source().as_ref(), beginning);
+                    markdown.append(rest, cx);
+                });
+                cx.run_until_parked();
+                streamed.update(cx, |markdown, cx| markdown.set_streaming(false, cx));
+                cx.run_until_parked();
+                cx.update(|cx| {
+                    let (streamed, whole) = (streamed.read(cx), whole.read(cx));
+                    assert_eq!(streamed.source(), whole.source());
+                    assert_eq!(
+                        streamed.parsed_markdown().source(),
+                        whole.parsed_markdown().source()
+                    );
+                    assert_eq!(
+                        streamed.parsed_markdown().events(),
+                        whole.parsed_markdown().events(),
+                        "{text:?} cut at {cut}"
+                    );
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn small_text_is_there_when_it_is_drawn_first(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        let shown = |markdown: &Entity<Markdown>, cx: &mut TestAppContext| {
+            markdown.update(cx, |markdown, cx| {
+                markdown.parse_before_first_draw(cx);
+                markdown.parsed_markdown().source().to_string()
+            })
+        };
+        let small = cx.new(|cx| Markdown::new("**Hello**".into(), None, None, cx));
+        assert_eq!(shown(&small, cx), "**Hello**");
+        assert!(!small.read_with(cx, |markdown, _| markdown.is_parsing()));
+
+        small.update(cx, |markdown, cx| markdown.append(" world", cx));
+        assert_eq!(
+            shown(&small, cx),
+            "**Hello**",
+            "what shows already is parsed anew in the background"
+        );
+        cx.run_until_parked();
+        assert_eq!(shown(&small, cx), "**Hello** world");
+
+        let large = "word ".repeat(MAX_BYTES_PARSED_IN_PLACE);
+        let large = cx.new(|cx| Markdown::new(large.into(), None, None, cx));
+        assert_eq!(shown(&large, cx), "");
+    }
+
+    #[gpui::test]
+    fn appended_text_is_put_together_once_per_parse(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        let markdown = cx.new(|cx| Markdown::new("a".into(), None, None, cx));
+        cx.run_until_parked();
+        markdown.update(cx, |markdown, cx| {
+            markdown.append("b", cx);
+            assert!(
+                markdown.source.shared.get().is_some(),
+                "the parse that starts takes the text"
+            );
+            for piece in ["c", "", "d", "e"] {
+                markdown.append(piece, cx);
+                assert!(
+                    markdown.source.shared.get().is_none(),
+                    "text that waits for the next parse is not copied"
+                );
+            }
+        });
+        cx.run_until_parked();
+        markdown.update(cx, |markdown, cx| {
+            assert_eq!(markdown.source().as_ref(), "abcde");
+            assert_eq!(markdown.parsed_markdown().source().as_ref(), "abcde");
+            markdown.replace("", cx);
+            assert_eq!(markdown.source().as_ref(), "");
+            markdown.append("f", cx);
+            assert_eq!(markdown.source().as_ref(), "f");
+        });
     }
 
     #[gpui::test]

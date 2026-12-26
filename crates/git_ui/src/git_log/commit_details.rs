@@ -4,7 +4,6 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use collections::{HashMap, HashSet};
@@ -20,7 +19,7 @@ use project::git_store::{CommitDataState, Repository, RepositoryEvent};
 use release_channel::ReleaseChannel;
 use settings::Settings as _;
 use theme_settings::ThemeSettings;
-use ui::{CommonAnimationExt as _, TextSize, WithScrollbar, prelude::*};
+use ui::{LoadingGate, TextSize, WithScrollbar, prelude::*};
 use workspace::Workspace;
 
 use self::presentation::{
@@ -36,8 +35,6 @@ const KEY_CONTEXT: &str = "GitLogDetails";
 const COMMIT_DETAILS_TEXT: &str = "Commit details";
 const NO_COMMITS_SELECTED_TEXT: &str = "No commits selected";
 const ERROR_LOADING_DETAILS_TEXT: &str = "Error loading commit details";
-const LOADING_TEXT: &str = "Loading…";
-const LOADING_DELAY: Duration = Duration::from_millis(300);
 const SIDE_BORDER: Pixels = px(14.);
 const INTERNAL_BORDER: Pixels = px(10.);
 const EXTERNAL_BORDER: Pixels = px(14.);
@@ -60,14 +57,12 @@ pub(crate) struct CommitDetailsPanel {
     status_text: SharedString,
     entries: Vec<CommitEntry>,
     requested_count: usize,
-    loading: bool,
-    loading_visible: bool,
+    loading: LoadingGate,
     containing_branches: HashMap<Oid, Vec<SharedString>>,
     expanded_branches: HashSet<Oid>,
     tags: Vec<(SharedString, SharedString)>,
     content_width: Rc<Cell<Pixels>>,
     load_task: Task<()>,
-    loading_indicator_task: Task<()>,
     branches_task: Task<()>,
     tags_task: Task<()>,
     repository_subscription: Option<Subscription>,
@@ -88,14 +83,12 @@ impl CommitDetailsPanel {
             status_text: COMMIT_DETAILS_TEXT.into(),
             entries: Vec::new(),
             requested_count: 0,
-            loading: false,
-            loading_visible: false,
+            loading: LoadingGate::new(),
             containing_branches: HashMap::default(),
             expanded_branches: HashSet::default(),
             tags: Vec::new(),
             content_width: Rc::new(Cell::new(px(0.))),
             load_task: Task::ready(()),
-            loading_indicator_task: Task::ready(()),
             branches_task: Task::ready(()),
             tags_task: Task::ready(()),
             repository_subscription: None,
@@ -147,28 +140,15 @@ impl CommitDetailsPanel {
             .map(Entity::downgrade);
         let Some(repository) = repository else {
             self.load_task = Task::ready(());
-            self.loading_indicator_task = Task::ready(());
             self.branches_task = Task::ready(());
-            self.loading = false;
-            self.loading_visible = false;
+            self.loading.set_loading(false, cx);
             self.status_text = NO_COMMITS_SELECTED_TEXT.into();
             self.entries.clear();
             self.requested_count = 0;
             cx.notify();
             return;
         };
-        self.loading = true;
-        self.loading_visible = false;
-        self.loading_indicator_task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(LOADING_DELAY).await;
-            this.update(cx, |this, cx| {
-                if this.loading {
-                    this.loading_visible = true;
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
+        self.loading.set_loading(true, cx);
         let requested_count = self.commits.len();
         let commits: Vec<Oid> = self
             .commits
@@ -189,8 +169,7 @@ impl CommitDetailsPanel {
                 }
             }
             this.update(cx, |this, cx| {
-                this.loading = false;
-                this.loading_visible = false;
+                this.loading.set_loading(false, cx);
                 match failure {
                     None => {
                         let entries: Vec<CommitEntry> = loaded
@@ -516,7 +495,7 @@ impl CommitDetailsPanel {
     }
 
     fn render_status(&self) -> Option<AnyElement> {
-        (self.entries.is_empty() && !self.loading_visible).then(|| {
+        (self.entries.is_empty() && !self.loading.is_loading()).then(|| {
             v_flex()
                 .absolute()
                 .size_full()
@@ -525,25 +504,6 @@ impl CommitDetailsPanel {
                 .child(Label::new(self.status_text.clone()).color(Color::Muted))
                 .child(div().flex_1())
                 .child(div().flex_1())
-                .into_any_element()
-        })
-    }
-
-    fn render_loading(&self) -> Option<AnyElement> {
-        self.loading_visible.then(|| {
-            h_flex()
-                .absolute()
-                .size_full()
-                .justify_center()
-                .items_center()
-                .gap_1()
-                .child(
-                    Icon::new(IconName::ArrowCircle)
-                        .size(IconSize::Medium)
-                        .color(Color::Muted)
-                        .with_rotate_animation(2),
-                )
-                .child(Label::new(LOADING_TEXT).color(Color::Muted))
                 .into_any_element()
         })
     }
@@ -760,6 +720,6 @@ impl Render for CommitDetailsPanel {
                     .vertical_scrollbar_for(&self.scroll_handle, window, cx),
             )
             .children(self.render_status())
-            .children(self.render_loading())
+            .children(super::render_loading(&self.loading))
     }
 }

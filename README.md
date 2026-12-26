@@ -1,6 +1,3 @@
-> [!IMPORTANT]
-> Remove this line to confirm you've reviewed this PR before submitting.
-
 # Flint
 
 Flint is a code editor for Macs with Apple Silicon. It is a personal fork of [Zed](https://github.com/zed-industries/zed) that looks and works like WebStorm: the same shortcuts, Git tools and window layout, on Zed's fast native editor.
@@ -13,7 +10,7 @@ It is made for one person's daily work and changes often. You are welcome to use
 curl -fsSL https://raw.githubusercontent.com/FeodosiiShus/Flint/main/script/install.sh | sh
 ```
 
-This puts the latest release into `/Applications`. To update, quit Flint and run the command again.
+This puts the latest release into `/Applications`. To update, quit Flint and run the command again. The permissions you gave Flint in System Settings stay, except when you update from 1.27.0 or older: give them once more after that update.
 
 <details>
 <summary>Other ways to install</summary>

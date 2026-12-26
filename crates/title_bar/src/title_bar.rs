@@ -41,8 +41,8 @@ use toolbar_widgets::{
 };
 use ui::{
     ActivityIndicator, ActivityIndicatorKind, ChromeRegion, CloseButton, CloseButtonSize,
-    ContextMenu, ContextMenuEntry, IslandMetrics, PopoverMenu, StyledSurface as _, TintColor,
-    ToolbarWidgetColors, Tooltip, prelude::*, utils::platform_title_bar_height,
+    ContextMenu, ContextMenuEntry, IslandMetrics, LoadingGate, PopoverMenu, StyledSurface as _,
+    TintColor, ToolbarWidgetColors, Tooltip, prelude::*, utils::platform_title_bar_height,
 };
 use util::{ResultExt, paths::PathExt as _};
 use workspace::{
@@ -198,6 +198,7 @@ pub struct TitleBar {
     repository_states: HashMap<RepositoryId, RepositoryWidgetState>,
     repository_state_tasks: HashMap<RepositoryId, Task<()>>,
     head_tags: HashMap<RepositoryId, HeadTagLookup>,
+    worktree_creation: LoadingGate,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -523,11 +524,18 @@ impl TitleBar {
         };
 
         let mut subscriptions = Vec::new();
-        subscriptions.push(
-            cx.observe(&workspace.weak_handle().upgrade().unwrap(), |_, _, cx| {
+        subscriptions.push(cx.observe(
+            &workspace.weak_handle().upgrade().unwrap(),
+            |this, workspace, cx| {
+                let is_creating = workspace
+                    .read(cx)
+                    .active_worktree_creation()
+                    .label
+                    .is_some();
+                this.worktree_creation.set_loading(is_creating, cx);
                 cx.notify()
-            }),
-        );
+            },
+        ));
 
         subscriptions.push(cx.subscribe(
             &git_store,
@@ -595,6 +603,7 @@ impl TitleBar {
             repository_states: HashMap::default(),
             repository_state_tasks: HashMap::default(),
             head_tags: HashMap::default(),
+            worktree_creation: LoadingGate::new(),
             _subscriptions: subscriptions,
         };
         if let Some(multi_workspace) = multi_workspace {
@@ -1309,6 +1318,7 @@ impl TitleBar {
                 let creation = ws.read(cx).active_worktree_creation();
                 (creation.label.clone(), creation.is_switch)
             })
+            .filter(|_| self.worktree_creation.placeholder_visible())
             .unwrap_or((None, false));
         let is_creating = creation_in_progress.is_some();
 
@@ -1703,6 +1713,42 @@ mod tests {
             .expect("git directory should be created");
         fs.as_fake().set_branch_name(&dot_git, Some(branch));
         add_project_to_window(workspace, root, cx).await
+    }
+
+    #[gpui::test]
+    async fn only_a_worktree_that_takes_long_is_named_while_it_is_created(cx: &mut TestAppContext) {
+        let (workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
+        update_user_settings(cx, |settings| {
+            settings
+                .title_bar
+                .get_or_insert_default()
+                .show_worktree_name = Some(true);
+        });
+        let widget = |cx: &mut VisualTestContext| {
+            cx.debug_bounds(WORKTREE_AND_BRANCH_DEBUG_SELECTOR)
+                .expect("the worktree widget is rendered")
+        };
+        let set_creation = |label: Option<&'static str>, cx: &mut VisualTestContext| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.set_active_worktree_creation(label.map(SharedString::from), false, cx)
+            });
+            cx.run_until_parked();
+        };
+        let at_rest = widget(cx);
+
+        set_creation(Some("a-worktree-with-a-long-name"), cx);
+        assert_eq!(widget(cx), at_rest);
+        set_creation(None, cx);
+        cx.executor().advance_clock(ui::LOADING_SHOW_DELAY);
+        cx.run_until_parked();
+        assert_eq!(widget(cx), at_rest);
+
+        set_creation(Some("a-worktree-with-a-long-name"), cx);
+        cx.executor().advance_clock(ui::LOADING_SHOW_DELAY);
+        cx.run_until_parked();
+        assert!(widget(cx).size.width > at_rest.size.width);
+        set_creation(None, cx);
+        assert_eq!(widget(cx), at_rest);
     }
 
     fn activate_project(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
@@ -4209,7 +4255,16 @@ mod tests {
 
     #[test]
     fn project_tab_metrics_scale_all_dimensions_linearly() {
-        for scale in [0.5_f32, 10.0 / 14.0, 1.0, 21.0 / 14.0, 2.0, 32.0 / 14.0] {
+        for scale in [
+            0.001_f32,
+            0.5,
+            10.0 / 14.0,
+            1.0,
+            21.0 / 14.0,
+            2.0,
+            32.0 / 14.0,
+            50.0 / 14.0,
+        ] {
             let metrics = ProjectTabMetrics::scaled(scale);
             assert_eq!(metrics.close_slot, PROJECT_TAB_CLOSE_SLOT * scale);
             assert_eq!(metrics.tab_padding_x, PROJECT_TAB_PADDING_X * scale);
@@ -4357,15 +4412,3 @@ mod coverage_tests;
 #[cfg(test)]
 #[path = "title_bar_deep_tests.rs"]
 mod title_bar_deep_tests;
-
-#[cfg(test)]
-#[path = "title_bar_metrics_mass_tests.rs"]
-mod title_bar_metrics_mass_tests;
-
-#[cfg(test)]
-#[path = "title_bar_metrics_mass_tests_2.rs"]
-mod title_bar_metrics_mass_tests_2;
-
-#[cfg(test)]
-#[path = "title_bar_metrics_mass_tests_3.rs"]
-mod title_bar_metrics_mass_tests_3;

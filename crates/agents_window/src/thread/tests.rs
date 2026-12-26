@@ -106,6 +106,7 @@ fn start_harness(
                 },
                 directory: PathBuf::from("/code/app"),
                 model: model.map(SharedString::from),
+                effort: None,
                 client_version: "0.0.0".into(),
             },
             prompt.map(ToOwned::to_owned),
@@ -192,6 +193,20 @@ fn streaming_turn(message: &Value, agent: &FakeAgentHandle) {
         json!({"sessionUpdate": "session_info_update", "title": "Invoice currency"}),
     );
     agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+}
+
+#[gpui::test]
+async fn an_agent_process_is_started_in_the_background(cx: &mut TestAppContext) {
+    let launcher = agent(|message, agent| {
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let _thread = start(&launcher, None, None, cx);
+    assert!(
+        launcher.launched.lock().is_empty(),
+        "starting a thread does not make the process on the foreground"
+    );
+    cx.run_until_parked();
+    assert_eq!(launcher.launched.lock().len(), 1);
 }
 
 #[gpui::test]
@@ -302,10 +317,11 @@ async fn approvals_pause_the_turn_until_answered(cx: &mut TestAppContext) {
         let _ = message;
     });
     let thread = start(&launcher, None, None, cx);
-    thread.update(cx, |thread, _| {
-        thread.kiro.as_mut().expect("kiro state").trust_all_tools = false;
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        thread.approves_all_tools = false;
+        thread.send("run the tests".into(), cx);
     });
-    thread.update(cx, |thread, cx| thread.send("run the tests".into(), cx));
     cx.run_until_parked();
 
     let request_id = thread.read_with(cx, |thread, _| {
@@ -378,7 +394,7 @@ async fn cancelling_while_starting_closes_the_thread_without_sending(cx: &mut Te
     thread.read_with(cx, |thread, _| {
         assert!(matches!(thread.status, ThreadStatus::Closed(_)));
         assert!(thread.session_id().is_none());
-        assert!(thread.queued_messages.is_empty());
+        assert!(thread.opening_prompt.is_none());
     });
 
     if let Some(session_new) = pending_session.lock().take() {
@@ -436,11 +452,87 @@ async fn messages_sent_during_a_turn_wait_for_it(cx: &mut TestAppContext) {
         .filter(|message| method(message) == Some("session/prompt"))
         .map(|message| message["params"]["prompt"][0]["text"].clone())
         .collect::<Vec<_>>();
-    assert_eq!(prompts, [json!("first"), json!("second\n\nthird")]);
+    assert_eq!(
+        prompts,
+        [json!("first"), json!("second")],
+        "each message gets a turn of its own"
+    );
     thread.read_with(cx, |thread, _| {
+        assert_eq!(summary(thread), ["user: first", "user: second"]);
+        assert_eq!(queued_texts(thread), ["third"]);
+    });
+
+    let second_turn = pending_turn.lock().take().expect("the second turn runs");
+    launcher
+        .agent()
+        .respond(&second_turn, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/prompt").len(), 3);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.queue().is_empty());
         assert_eq!(
             summary(thread),
             ["user: first", "user: second", "user: third"]
+        );
+    });
+}
+
+#[gpui::test]
+async fn messages_sent_while_a_session_starts_keep_their_order(cx: &mut TestAppContext) {
+    let pending_session = Arc::new(Mutex::new(None::<Value>));
+    let launcher = Arc::new(FakeLauncher::new({
+        let pending_session = pending_session.clone();
+        move |message, agent| match method(message) {
+            Some("initialize") => agent.respond(
+                &message["id"],
+                json!({"protocolVersion": 1, "_meta": {"steering": {"supported": true}}}),
+            ),
+            Some("session/new") => *pending_session.lock() = Some(message["id"].clone()),
+            Some("_session/steering") => {
+                agent.respond(&message["id"], json!({"outcome": "injected"}))
+            }
+            _ => {}
+        }
+    }));
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        thread.send("one".into(), cx);
+        thread.send("two".into(), cx);
+    });
+    cx.run_until_parked();
+    let session_new = pending_session.lock().clone().expect("a session starts");
+    launcher
+        .agent()
+        .respond(&session_new, json!({"sessionId": "session-1"}));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+
+    thread.update(cx, |thread, cx| {
+        thread.send("three".into(), cx);
+        thread.send("four".into(), cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        requests(&launcher, "_session/steering").is_empty(),
+        "messages behind the waiting one do not join the turn"
+    );
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(summary(thread), ["user: one"]);
+    });
+
+    for expected in 0..4 {
+        let prompts = requests(&launcher, "session/prompt");
+        assert_eq!(prompts.len(), expected + 1);
+        launcher
+            .agent()
+            .respond(&prompts[expected]["id"], json!({"stopReason": "end_turn"}));
+        cx.run_until_parked();
+    }
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            summary(thread),
+            ["user: one", "user: two", "user: three", "user: four"]
         );
     });
 }
@@ -506,6 +598,14 @@ async fn an_agent_that_exits_closes_the_thread(cx: &mut TestAppContext) {
     });
 }
 
+pub(super) fn queued_texts(thread: &AgentThread) -> Vec<String> {
+    thread
+        .queue()
+        .iter()
+        .map(|queued| queued.message.text.to_string())
+        .collect()
+}
+
 /// Starts a turn that leaves a thought open, a subagent running, and a
 /// permission and a form waiting on the user.
 fn agent_waiting_on_everything() -> Arc<FakeLauncher> {
@@ -548,10 +648,8 @@ async fn an_agent_that_exits_drops_what_waits_on_it(cx: &mut TestAppContext) {
         assert_eq!(thread.status, ThreadStatus::NeedsApproval);
         assert_eq!(thread.permissions.len(), 1);
         assert_eq!(thread.elicitations.len(), 1);
-        assert_eq!(
-            thread.queued_messages,
-            [UserMessage::from("and then this".to_string())]
-        );
+        assert_eq!(queued_texts(thread), ["and then this"]);
+        assert!(!thread.queue().is_paused());
         let child = thread
             .children
             .get("child-1")
@@ -575,7 +673,8 @@ async fn an_agent_that_exits_drops_what_waits_on_it(cx: &mut TestAppContext) {
         );
         assert!(thread.permissions.is_empty());
         assert!(thread.elicitations.is_empty());
-        assert!(thread.queued_messages.is_empty());
+        assert_eq!(queued_texts(thread), ["and then this"], "it was not sent");
+        assert!(thread.queue().is_paused());
         let child = thread
             .children
             .get("child-1")
@@ -642,24 +741,11 @@ fn omp_agent(
     Arc::new(FakeLauncher::new(move |message, agent| {
         let id = &message["id"];
         match method(message) {
-            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
-            Some("session/new") => agent.respond(
+            Some("initialize") => agent.respond(
                 id,
-                json!({
-                    "sessionId": "session-1",
-                    "configOptions": [{
-                        "id": "model",
-                        "name": "Model",
-                        "category": "model",
-                        "type": "select",
-                        "currentValue": "openai-codex/gpt-6.3-astra",
-                        "options": [
-                            {"value": "openai-codex/gpt-6.3-astra", "name": "GPT-6.3 Astra"},
-                            {"value": "anthropic/claude-opus-4-5", "name": "Claude Opus 4.5"},
-                        ],
-                    }],
-                }),
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
             ),
+            Some("session/new" | "session/load") => agent.respond(id, omp_session()),
             Some("_omp/usage") => agent.respond(
                 id,
                 json!({"reports": [{
@@ -675,6 +761,183 @@ fn omp_agent(
             _ => {}
         }
     }))
+}
+
+fn omp_session() -> Value {
+    json!({
+        "sessionId": "session-1",
+        "configOptions": [{
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": "openai-codex/gpt-6.3-astra",
+            "options": [
+                {"value": "openai-codex/gpt-6.3-astra", "name": "GPT-6.3 Astra"},
+                {"value": "anthropic/claude-opus-4-5", "name": "Claude Opus 4.5"},
+            ],
+        }],
+    })
+}
+
+#[gpui::test]
+async fn edits_sent_as_excerpts_add_up_instead_of_being_compared(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start(&launcher, None, None, cx);
+    cx.run_until_parked();
+    let path = "/code/app/long.txt";
+    for (tool, old_text, new_text) in [
+        ("edit-1", "line 5\n", "five\n"),
+        ("edit-2", "line 50\n", "fifty\n"),
+    ] {
+        launcher.agent().update(
+            "session-1",
+            diff_update(tool, "completed", path, Some(old_text), new_text),
+        );
+        cx.run_until_parked();
+    }
+    for (tool, status, path) in [
+        ("edit-3", "pending", path),
+        ("plan", "completed", "/home/me/.claude/plans/fix.md"),
+    ] {
+        launcher.agent().update(
+            "session-1",
+            diff_update(tool, status, path, Some("old\n"), "new\nnew\n"),
+        );
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.changed_file_count(),
+            1,
+            "Claude's own plan is no change of the project"
+        );
+        let changed = &thread.changed_diffs()[0];
+        assert_eq!(changed.state, DiffState::Ready);
+        assert_eq!(
+            (changed.added, changed.removed),
+            (2, 2),
+            "an edit that waits for an answer has changed nothing yet"
+        );
+        let texts = changed
+            .lines
+            .iter()
+            .filter_map(|line| match line {
+                DiffLine::Added(text) => Some(format!("+{text}")),
+                DiffLine::Removed(text) => Some(format!("-{text}")),
+                DiffLine::Hunk(_) | DiffLine::Context(_) => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["-line 5", "+five", "-line 50", "+fifty"]);
+    });
+}
+
+#[test]
+fn excerpts_combined_one_by_one_come_to_the_same_as_all_at_once() {
+    let edits = [
+        (Some("one\n"), "1\n"),
+        (Some("two\n"), "2\n2b\n"),
+        (Some("2b\n"), "two b\n"),
+        (Some("not there\n"), "x\n"),
+        (Some("0\n1\n"), "zero\n1\n"),
+        (Some("two b\n"), ""),
+        (None, "new\n"),
+        (Some("new\nmore\n"), "newer\n"),
+        (Some("x\n"), "y\ny\n"),
+        (Some("y\n"), "z\n"),
+    ]
+    .map(|(old_text, new_text)| {
+        ComputedDiff::new(FileDiff {
+            path: "/code/app/main.rs".into(),
+            old_text: old_text.map(str::to_owned),
+            new_text: new_text.to_owned(),
+        })
+    });
+    let edits = edits.iter().collect::<Vec<_>>();
+    for known in 1..=edits.len() {
+        let source = ChangedFileSource {
+            edits: edits[..known]
+                .iter()
+                .map(|edit| edit.file.clone())
+                .collect(),
+            writes: known,
+            waits_for_edits: false,
+            excerpts: combined_excerpts(&edits[..known], None)
+                .into_iter()
+                .map(|(edit, file)| SourceExcerpt {
+                    edit,
+                    combined: file.map(|file| ComputedDiff::new(Arc::unwrap_or_clone(file))),
+                    shown: None,
+                })
+                .collect(),
+        };
+        for all in known..=edits.len() {
+            let whole = combined_excerpts(&edits[..all], None);
+            assert!(whole.iter().any(|(_, file)| file.is_some()) || all < 3);
+            assert_eq!(
+                combined_excerpts(&edits[..all], Some(&source)),
+                whole,
+                "{all} edits, going on after {known}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_fence_around_a_whole_output_is_left_out() {
+    assert_eq!(without_code_fence("```\none\ntwo\n```"), "one\ntwo");
+    assert_eq!(without_code_fence("```rust\nfn a() {}\n```\n"), "fn a() {}");
+    assert_eq!(without_code_fence("```\n```"), "");
+    for text in [
+        "plain",
+        "```",
+        "a\n```\nb\n```",
+        "```\na\n```\nb\n```\nc\n```",
+    ] {
+        assert_eq!(without_code_fence(text), text);
+    }
+}
+
+#[gpui::test]
+async fn files_omp_writes_count_as_changed(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        for (id, path, resolved) in [
+            ("one", "notes.md", "/code/app/notes.md"),
+            ("two", "local://plan.md", "/home/.omp/plan.md"),
+        ] {
+            agent.update(
+                "session-1",
+                json!({"sessionUpdate": "tool_call", "toolCallId": id, "name": "write",
+                    "title": "Write", "kind": "edit", "status": "pending",
+                    "rawInput": {"path": path, "content": "one\ntwo\n"}}),
+            );
+            agent.update(
+                "session-1",
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
+                    "status": "completed",
+                    "rawOutput": {"content": [{"type": "text", "text": "Successfully wrote"}],
+                        "details": {"resolvedPath": resolved, "flintBefore": null}}}),
+            );
+        }
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let thread = start_harness(Harness::Omp, &launcher, Some("write notes"), None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let changed = thread
+            .changed_files()
+            .iter()
+            .map(|file| (file.path.clone(), file.new_text.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            changed,
+            [(
+                PathBuf::from("/code/app/notes.md"),
+                "one\ntwo\n".to_string()
+            )],
+            "omp's own notes are no files of the project"
+        );
+    });
 }
 
 #[gpui::test]
@@ -738,6 +1001,85 @@ async fn omp_reports_cost_turn_usage_and_subscription(cx: &mut TestAppContext) {
         methods.iter().any(|method| method == "_omp/usage"),
         "{methods:?}"
     );
+
+    let restored_launcher = omp_agent(|message, agent| {
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "usage_update", "used": 21000, "size": 272000,
+                "cost": {"amount": 0.21, "currency": "USD"}}),
+        );
+        agent.respond(
+            &message["id"],
+            json!({"stopReason": "end_turn", "usage": {
+                "inputTokens": 18000, "outputTokens": 70, "cachedReadTokens": 18000,
+                "totalTokens": 18070,
+            }}),
+        );
+    });
+    let restored = cx.new(|cx| {
+        AgentThread::restore(
+            StartOptions {
+                harness: Harness::Omp,
+                command: AgentCommand {
+                    program: PathBuf::from("omp"),
+                    arguments: vec!["acp".to_string()],
+                    environment: Vec::new(),
+                },
+                directory: PathBuf::from("/code/app"),
+                model: None,
+                effort: None,
+                client_version: "0.0.0".into(),
+            },
+            PastSession {
+                id: "session-1".into(),
+                cwd: PathBuf::from("/code/app"),
+                title: Some("explore".into()),
+                updated_at: None,
+            },
+            restored_launcher.clone(),
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    restored.update(cx, |thread, cx| thread.send("explore again".into(), cx));
+    cx.run_until_parked();
+    restored.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.cost,
+            Some(SessionCost {
+                amount: 0.21,
+                currency: "USD".into(),
+            })
+        );
+        let turn = thread.last_turn.clone().expect("the turn's numbers");
+        assert_eq!(turn.input_tokens, Some(18000));
+        assert_eq!(turn.cost, None);
+    });
+}
+
+#[gpui::test]
+async fn an_omp_loop_pauses_after_a_failed_turn(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) == Some("session/prompt") {
+            agent.fail(&message["id"], "overloaded");
+        }
+    });
+    let thread = start_harness(Harness::Omp, &launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("/loop 2 go".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.omp.scheduling.loop_paused);
+        assert_eq!(
+            thread.omp.scheduling.loop_status().as_deref(),
+            Some("Loop paused · 2 of 2 iterations remaining")
+        );
+    });
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
 }
 
 #[gpui::test]
@@ -834,6 +1176,11 @@ fn finished_subagents_take_their_results() {
                     "output": "", "aborted": true, "tokens": 0, "durationMs": 10},
             ],
         }})),
+        failure: None,
+        background: false,
+        line: None,
+        images: Vec::new(),
+        readings: Default::default(),
     };
     let subagents = tool.subagents();
     assert_eq!(
@@ -906,7 +1253,7 @@ async fn an_empty_todo_list_clears_the_plan(cx: &mut TestAppContext) {
 
 /// An agent whose `initialize` and `session/new` answers are given, and that
 /// hands every other request to `on_request`.
-fn scripted_agent(
+pub(super) fn scripted_agent(
     initialize: Value,
     session: Value,
     on_request: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static,
@@ -943,7 +1290,7 @@ fn command_names(thread: &AgentThread) -> Vec<String> {
 #[gpui::test]
 async fn flint_offers_to_show_notices(cx: &mut TestAppContext) {
     let launcher = agent(|_, _| {});
-    start(&launcher, None, None, cx);
+    let _thread = start(&launcher, None, None, cx);
     cx.run_until_parked();
     let initialize = requests(&launcher, "initialize");
     let capabilities = &initialize[0]["params"]["clientCapabilities"];
@@ -954,6 +1301,72 @@ async fn flint_offers_to_show_notices(cx: &mut TestAppContext) {
             .get("terminal")
             .is_none_or(|terminal| terminal == false)
     );
+}
+
+#[gpui::test]
+async fn tool_output_streams_from_terminal_meta_once(cx: &mut TestAppContext) {
+    let launcher = scripted_agent(
+        json!({"protocolVersion": 1}),
+        json!({"sessionId": "session-1"}),
+        |message, agent| {
+            if method(message) == Some("session/prompt") {
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "tool_call", "toolCallId": "cmd", "title": "Run",
+                        "kind": "execute", "status": "in_progress"}),
+                );
+                for delta in ["one\n", "two\n"] {
+                    agent.update(
+                        "session-1",
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "cmd",
+                            "_meta": {"terminal_output_delta": {"data": delta, "terminal_id": "cmd"}}}),
+                    );
+                }
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": "cmd",
+                        "status": "completed",
+                        "content": [{"type": "content",
+                            "content": {"type": "text", "text": "one\ntwo\n"}}],
+                        "_meta": {"terminal_exit": {"exit_code": 0, "signal": null, "terminal_id": "cmd"}}}),
+                );
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "tool_call", "toolCallId": "snap", "title": "Snap",
+                        "kind": "execute", "status": "in_progress"}),
+                );
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": "snap",
+                        "_meta": {"terminal_output": {"data": "hello\n", "terminal_id": "snap"}}}),
+                );
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": "snap",
+                        "_meta": {"terminal_output_delta": {"data": "world\n", "terminal_id": "snap"}}}),
+                );
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": "snap",
+                        "status": "completed",
+                        "content": [{"type": "terminal", "terminalId": "snap"}]}),
+                );
+                agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+            }
+        },
+    );
+    let thread = start_harness(Harness::ClaudeCode, &launcher, Some("run"), None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.tool("cmd").and_then(|tool| tool.output.as_deref()),
+            Some("one\ntwo\n")
+        );
+        assert_eq!(
+            thread.tool("snap").and_then(|tool| tool.output.as_deref()),
+            Some("hello\nworld\n")
+        );
+    });
 }
 
 #[gpui::test]
@@ -972,7 +1385,7 @@ async fn omp_models_are_grouped_by_provider(cx: &mut TestAppContext) {
                 .iter()
                 .map(|choice| choice.group.as_deref())
                 .collect::<Vec<_>>(),
-            [Some("openai-codex"), Some("anthropic")]
+            [Some("OpenAI (ChatGPT)"), Some("Anthropic")]
         );
     });
 }
@@ -1337,6 +1750,46 @@ async fn messages_during_a_turn_join_it_when_the_agent_steers(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn a_slow_steered_message_is_not_sent_again(cx: &mut TestAppContext) {
+    let pending_turn = Arc::new(Mutex::new(None));
+    let pending_steer = Arc::new(Mutex::new(None));
+    let launcher = steering_agent(
+        {
+            let pending_steer = pending_steer.clone();
+            move |message, _| *pending_steer.lock() = Some(message["id"].clone())
+        },
+        pending_turn.clone(),
+    );
+    let thread = start_harness(Harness::ClaudeCode, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("second".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "_session/steering").len(), 1);
+
+    cx.executor().advance_clock(Duration::from_secs(61));
+    cx.run_until_parked();
+    let steer = pending_steer.lock().clone().expect("the steer waits");
+    launcher
+        .agent()
+        .respond(&steer, json!({"outcome": "injected"}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(summary(thread), ["user: first", "user: second"]);
+        assert!(thread.queue().is_empty());
+    });
+
+    let first_turn = pending_turn.lock().clone().expect("the first turn runs");
+    launcher
+        .agent()
+        .respond(&first_turn, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(summary(thread), ["user: first", "user: second"]);
+    });
+}
+
+#[gpui::test]
 async fn a_steer_the_agent_turns_down_gets_its_own_turn(cx: &mut TestAppContext) {
     let pending_turn = Arc::new(Mutex::new(None));
     let launcher = steering_agent(
@@ -1389,16 +1842,22 @@ async fn a_failing_steer_falls_back_to_waiting(cx: &mut TestAppContext) {
         .respond(&first_turn, json!({"stopReason": "end_turn"}));
     cx.run_until_parked();
     let prompts = requests(&launcher, "session/prompt");
-    assert_eq!(prompts.len(), 2);
-    assert_eq!(prompts[1]["params"]["prompt"][0]["text"], "second\n\nthird");
+    let texts = prompts
+        .iter()
+        .map(|prompt| &prompt["params"]["prompt"][0]["text"])
+        .collect::<Vec<_>>();
+    assert_eq!(texts, ["first", "second", "third"]);
 }
 
 fn send_with_image(thread: &Entity<AgentThread>, text: &str, data: &str, cx: &mut TestAppContext) {
-    let message = UserMessage {
-        text: text.to_string(),
-        images: vec![schema::ImageContent::new(data, "image/png")],
-    };
-    thread.update(cx, |thread, cx| thread.send_user_message(message, cx));
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .expect("base64");
+    let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes));
+    thread.update(cx, |thread, cx| {
+        thread.attach_images(vec![image]);
+        thread.send(text.to_string(), cx);
+    });
     cx.run_until_parked();
 }
 
@@ -1505,18 +1964,14 @@ async fn queued_messages_keep_their_own_images(cx: &mut TestAppContext) {
         prompt_blocks_sent(&launcher, "session/prompt"),
         [
             json!([text_block("first")]),
-            json!([
-                text_block("the header"),
-                image_block("b25l"),
-                text_block("the footer"),
-                image_block("dHdv")
-            ])
+            json!([text_block("the header"), image_block("b25l")]),
+            json!([text_block("the footer"), image_block("dHdv")]),
         ]
     );
 }
 
 #[gpui::test]
-async fn cancelling_drops_a_queued_message_with_its_image(cx: &mut TestAppContext) {
+async fn stopping_keeps_a_queued_message_and_its_image_unsent(cx: &mut TestAppContext) {
     let pending_turn = Arc::new(Mutex::new(None));
     let launcher = steering_agent(
         |message, agent| agent.fail(&message["id"], "Method not found"),
@@ -1528,16 +1983,22 @@ async fn cancelling_drops_a_queued_message_with_its_image(cx: &mut TestAppContex
     send_with_image(&thread, "never mind", "c2hvdA==", cx);
     thread.update(cx, |thread, cx| thread.cancel(cx));
     end_turn(&launcher, &pending_turn, cx);
-    thread.update(cx, |thread, cx| thread.send("unrelated".into(), cx));
-    cx.run_until_parked();
 
     assert_eq!(
         prompt_blocks_sent(&launcher, "session/prompt"),
-        [
-            json!([text_block("first")]),
-            json!([text_block("unrelated")])
-        ]
+        [json!([text_block("first")])]
     );
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.queue().is_paused());
+        assert_eq!(
+            thread
+                .queue()
+                .iter()
+                .map(|queued| queued.message.images.len())
+                .collect::<Vec<_>>(),
+            [1]
+        );
+    });
 }
 
 #[gpui::test]
@@ -1662,6 +2123,539 @@ fn tool_diff(thread: &AgentThread, tool: &str) -> ComputedDiff {
         .tool(tool)
         .and_then(|tool| tool.diffs.first().cloned())
         .expect("the tool's diff")
+}
+
+#[gpui::test]
+async fn a_line_edited_twice_is_counted_once(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let edits = [
+        ("edit-1", "a\nline 5\nb\n", "a\nFIVE\nb\n"),
+        ("edit-2", "x\nline 50\ny\n", "x\nFIFTY\ny\n"),
+        ("edit-3", "a\nFIVE\nb\n", "a\nV\nb\n"),
+    ];
+    for (tool, old_text, new_text) in edits {
+        launcher.agent().update(
+            "session-1",
+            diff_update(
+                tool,
+                "completed",
+                "/code/app/a.ts",
+                Some(old_text),
+                new_text,
+            ),
+        );
+        cx.run_until_parked();
+    }
+    thread.read_with(cx, |thread, _| {
+        let [diff] = thread.changed_diffs() else {
+            panic!("one file changed");
+        };
+        assert_eq!((diff.added, diff.removed), (2, 2));
+        assert_eq!(diff.state, DiffState::Ready);
+        let added = diff
+            .lines
+            .iter()
+            .filter_map(|line| match line {
+                DiffLine::Added(text) => Some(text.as_str()),
+                DiffLine::Hunk(_) | DiffLine::Context(_) | DiffLine::Removed(_) => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(added, ["V", "FIFTY"]);
+    });
+}
+
+#[gpui::test]
+async fn a_larger_edit_takes_in_the_one_it_changes(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start(&launcher, None, None, cx);
+    cx.run_until_parked();
+    let edits = [
+        ("edit-1", "first\n", "first\nsecond\n"),
+        ("edit-2", "x\n", "x\ny\n"),
+        (
+            "edit-3",
+            "head\nfirst\nsecond\ntail\n",
+            "head\nfirst\nthird\ntail\n",
+        ),
+    ];
+    for (tool, old_text, new_text) in edits {
+        launcher.agent().update(
+            "session-1",
+            diff_update(
+                tool,
+                "completed",
+                "/code/app/a.ts",
+                Some(old_text),
+                new_text,
+            ),
+        );
+        cx.run_until_parked();
+    }
+    thread.read_with(cx, |thread, _| {
+        let [diff] = thread.changed_diffs() else {
+            panic!("one file changed");
+        };
+        assert_eq!((diff.added, diff.removed), (2, 0));
+    });
+}
+
+/// The lines of the only changed file, as a diff prints them, without the hunk headers.
+fn changed_lines(thread: &AgentThread) -> Vec<String> {
+    let [diff] = thread.changed_diffs() else {
+        panic!("one file changed");
+    };
+    assert_eq!(diff.state, DiffState::Ready);
+    diff.lines
+        .iter()
+        .filter_map(|line| match line {
+            DiffLine::Hunk(_) => None,
+            DiffLine::Context(text) => Some(format!(" {text}")),
+            DiffLine::Added(text) => Some(format!("+{text}")),
+            DiffLine::Removed(text) => Some(format!("-{text}")),
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn edits_that_overlap_become_one_hunk(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let excerpt = |lines: Range<usize>, changed: &[(usize, &str)]| {
+        lines
+            .map(|number| {
+                changed
+                    .iter()
+                    .find(|(changed, _)| *changed == number)
+                    .map_or_else(|| format!("line {number}"), |(_, text)| text.to_string())
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    // Claude Code sends three lines around each change and no line break at the end.
+    let edits = [
+        (excerpt(7..14, &[]), excerpt(7..14, &[(10, "TEN")])),
+        (excerpt(21..28, &[]), excerpt(21..28, &[(24, "LAST")])),
+        (
+            excerpt(9..16, &[(10, "TEN")]),
+            excerpt(9..16, &[(10, "X"), (12, "Y")]),
+        ),
+        (
+            excerpt(19..26, &[(24, "LAST")]),
+            excerpt(19..26, &[(22, "Z"), (24, "LAST")]),
+        ),
+    ];
+    for (index, (old_text, new_text)) in edits.iter().enumerate() {
+        launcher.agent().update(
+            "session-1",
+            diff_update(
+                &format!("edit-{index}"),
+                "completed",
+                "/code/app/a.ts",
+                Some(old_text),
+                new_text,
+            ),
+        );
+        cx.run_until_parked();
+    }
+    thread.read_with(cx, |thread, _| {
+        let diff = &thread.changed_diffs()[0];
+        assert_eq!((diff.added, diff.removed), (4, 4));
+        assert_eq!(
+            changed_lines(thread),
+            [
+                " line 7", " line 8", " line 9", "-line 10", "+X", " line 11", "-line 12", "+Y",
+                " line 13", " line 14", " line 15", " line 19", " line 20", " line 21", "-line 22",
+                "+Z", " line 23", "-line 24", "+LAST", " line 25", " line 26", " line 27",
+            ]
+        );
+    });
+}
+
+proptest::proptest! {
+    #[test]
+    fn excerpts_add_up_to_the_difference_of_the_whole_file(
+        changes in proptest::collection::vec((0usize..60, 0usize..4, 0usize..4), 1..12),
+    ) {
+        let first = (0..60).map(|number| format!("line {number}")).collect::<Vec<_>>();
+        let mut lines = first.clone();
+        let mut edits = Vec::new();
+        for (index, (start, removed, added)) in changes.into_iter().enumerate() {
+            let start = start.min(lines.len());
+            let end = (start + removed).min(lines.len());
+            let shown = |lines: &[String], end: usize| {
+                lines[start.saturating_sub(3)..(end + 3).min(lines.len())].join("\n")
+            };
+            let old_text = shown(&lines, end);
+            lines.splice(start..end, (0..added).map(|line| format!("edit {index} line {line}")));
+            let new_text = shown(&lines, start + added);
+            if old_text != new_text {
+                edits.push(ComputedDiff::new(file_diff(Some(&old_text), &new_text)));
+            }
+        }
+        let combined = combined_excerpts(&edits.iter().collect::<Vec<_>>(), None);
+        let counts = combined
+            .iter()
+            .map(|(edit, file)| match file {
+                Some(file) => file.line_counts(),
+                None => edits[*edit].file.line_counts(),
+            })
+            .fold((0, 0), |total, counts| (total.0 + counts.0, total.1 + counts.1));
+        let whole = file_diff(Some(&first.join("\n")), &lines.join("\n"));
+        proptest::prop_assert_eq!(counts, whole.line_counts());
+        let shown = combined
+            .iter()
+            .flat_map(|(edit, file)| match file {
+                Some(file) => file.new_text.lines(),
+                None => edits[*edit].file.new_text.lines(),
+            });
+        for line in shown {
+            proptest::prop_assert!(lines.iter().any(|present| present == line), "{} is gone", line);
+        }
+    }
+}
+
+#[test]
+fn only_an_edit_whose_text_is_the_commit_is_committed() {
+    let path = PathBuf::from("/code/app/a.rs");
+    let file = |old_text: Option<&str>, new_text: &str| UncommittedFile {
+        path: path.clone(),
+        edits: vec![Arc::new(FileDiff {
+            path: path.clone(),
+            old_text: old_text.map(str::to_string),
+            new_text: new_text.to_string(),
+        })],
+        written: Vec::new(),
+        taken_back_after: None,
+    };
+    assert!(
+        file(None, "one\n").committed_in("one\ntwo\n").is_none(),
+        "a shorter whole file is not the commit"
+    );
+    assert!(file(None, "one\n").committed_in("one\n").is_some());
+    assert!(
+        file(None, "\tone\n").committed_in("  one\n").is_some(),
+        "the form Claude Code shows counts as well"
+    );
+    assert!(
+        file(Some(""), "one\n").committed_in("one\n").is_none(),
+        "an empty old text says nothing about what is committed"
+    );
+}
+
+#[gpui::test]
+async fn a_file_written_again_shows_only_its_last_text(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    // A conversation that was loaded again has no old text of a written file.
+    for (tool, old_text, new_text, expected) in [
+        ("write-1", None, "a\nb\n", ["+a", "+b"].as_slice()),
+        ("write-2", None, "a\nc\n", ["+a", "+c"].as_slice()),
+        ("edit", Some("c\n"), "d\ne\n", ["+a", "+d", "+e"].as_slice()),
+        ("write-3", None, "f\n", ["+f"].as_slice()),
+    ] {
+        launcher.agent().update(
+            "session-1",
+            diff_update(tool, "completed", "/code/app/a.ts", old_text, new_text),
+        );
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            assert_eq!(changed_lines(thread), expected, "after {tool}");
+        });
+    }
+}
+
+#[gpui::test]
+async fn a_file_that_is_as_it_was_leaves_the_changes(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::Codex, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let update = |tool: &str, path: &str, old_text: Option<&str>, new_text: &str| {
+        launcher.agent().update(
+            "session-1",
+            diff_update(tool, "completed", path, old_text, new_text),
+        );
+    };
+    let paths = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            thread
+                .changed_files()
+                .into_iter()
+                .map(|file| file.path.display().to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    let (whole, excerpts, empty) = ("/code/app/whole", "/code/app/excerpts", "/code/app/empty");
+
+    update("whole-1", whole, Some("a\nb\n"), "a\nc\n");
+    update("excerpt-1", excerpts, Some("b\n"), "c\n");
+    update("excerpt-2", excerpts, Some("one\ntwo\n"), "one\n2\n");
+    update("empty", empty, None, "");
+    assert_eq!(paths(cx), [whole, excerpts, empty]);
+
+    update("whole-2", whole, Some("a\nc\n"), "a\nb\n");
+    update("excerpt-3", excerpts, Some("c\n"), "b\n");
+    assert_eq!(paths(cx), [excerpts, empty]);
+    thread.read_with(cx, |thread, _| {
+        let diff = &thread.changed_diffs()[0];
+        assert_eq!((diff.added, diff.removed), (1, 1));
+    });
+
+    update("excerpt-4", excerpts, Some("2\n"), "two\n");
+    assert_eq!(paths(cx), [empty], "an empty file is new all the same");
+
+    update("whole-3", whole, Some("a\nb\n"), "a\nd\n");
+    assert_eq!(paths(cx), [whole, empty]);
+}
+
+#[gpui::test]
+async fn a_relative_path_is_in_the_folder_of_the_session(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    for (tool, path, old_text, new_text) in [
+        ("edit-1", "src/a.ts", "one\n", "two\n"),
+        ("edit-2", "/code/app/src/a.ts", "two\n", "three\n"),
+        ("edit-3", "../lib/b.ts", "one\n", "two\n"),
+        ("edit-4", "file:///code/app/c.ts", "one\n", "two\n"),
+    ] {
+        launcher.agent().update(
+            "session-1",
+            diff_update(tool, "completed", path, Some(old_text), new_text),
+        );
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let files = thread
+            .changed_files()
+            .into_iter()
+            .map(|file| (file.path.display().to_string(), file.new_text))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            files,
+            [
+                ("/code/app/src/a.ts".to_string(), "three\n".to_string()),
+                ("/code/lib/b.ts".to_string(), "two\n".to_string()),
+                ("/code/app/c.ts".to_string(), "two\n".to_string()),
+            ]
+        );
+    });
+}
+
+fn hunk_headers(thread: &AgentThread, tool: &str) -> Vec<String> {
+    tool_diff(thread, tool)
+        .lines
+        .iter()
+        .filter_map(|line| match line {
+            DiffLine::Hunk(header) => Some(header.clone()),
+            DiffLine::Context(_) | DiffLine::Added(_) | DiffLine::Removed(_) => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn an_excerpt_is_numbered_by_its_place_in_the_file(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::Codex, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let text = (1..=40)
+        .map(|number| match number {
+            35 => "LINE 35\n".to_string(),
+            38 | 39 => "same\n".to_string(),
+            _ => format!("line {number}\n"),
+        })
+        .collect::<String>();
+    let fs = fs::FakeFs::new(cx.executor());
+    fs.insert_tree("/code/app", json!({"long.txt": text})).await;
+    thread.update(cx, |thread, _| thread.fs = Some(fs));
+    let edits = [
+        (
+            "written",
+            Some("line 34\nline 35\nline 36\n"),
+            "line 34\nLINE 35\nline 36\n",
+        ),
+        ("waiting", Some("line 10\nline 11\n"), "line 10\nELEVEN\n"),
+        ("gone", Some("lost\n"), "found\n"),
+        ("twice", Some("was\n"), "same\n"),
+        ("created", None, "new\n"),
+    ];
+    for (tool, old_text, new_text) in edits {
+        launcher.agent().update(
+            "session-1",
+            diff_update(tool, "pending", "/code/app/long.txt", old_text, new_text),
+        );
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(hunk_headers(thread, "written"), ["@@ -34,3 +34,3 @@"]);
+        assert_eq!(hunk_headers(thread, "waiting"), ["@@ -10,2 +10,2 @@"]);
+        assert_eq!(hunk_headers(thread, "gone"), ["@@"]);
+        assert_eq!(hunk_headers(thread, "twice"), ["@@"]);
+        assert_eq!(hunk_headers(thread, "created"), ["@@ -0,0 +1,1 @@"]);
+    });
+}
+
+/// Claude Code shows a tab before a line as two spaces, and CRLF as LF.
+#[gpui::test]
+async fn a_claude_excerpt_is_found_in_a_file_with_tabs(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let text = (1..=40)
+        .map(|number| match number {
+            10 | 20 => "\treturn\n".to_string(),
+            35 => "\t\tLINE 35\n".to_string(),
+            _ => format!("\tline {number}\n"),
+        })
+        .collect::<String>();
+    let fs = fs::FakeFs::new(cx.executor());
+    fs.insert_tree(
+        "/code/app",
+        json!({"tabs.go": text, "crlf.txt": "one\r\nTWO\r\nthree\r\n"}),
+    )
+    .await;
+    thread.update(cx, |thread, _| thread.fs = Some(fs));
+    let hunk = |path: &str, old_text: &str, new_text: &str| json!({"type": "diff", "path": path, "oldText": old_text, "newText": new_text});
+    let update = |tool: &str, content: Value, lines: &[usize]| {
+        let locations = lines
+            .iter()
+            .map(|line| json!({"path": "/code/app/tabs.go", "line": line}))
+            .collect::<Vec<_>>();
+        launcher.agent().update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": tool,
+                "status": "completed", "content": content, "locations": locations}),
+        );
+    };
+    let tabs = "/code/app/tabs.go";
+    update(
+        "found",
+        json!([hunk(
+            tabs,
+            "  line 34\n  line 35\n  line 36",
+            "  line 34\n    LINE 35\n  line 36"
+        )]),
+        &[],
+    );
+    update(
+        "crlf",
+        json!([hunk(
+            "/code/app/crlf.txt",
+            "one\ntwo\nthree",
+            "one\nTWO\nthree"
+        )]),
+        &[],
+    );
+    update(
+        "twice",
+        json!([
+            hunk(tabs, "  goto", "  return"),
+            hunk(tabs, "  goto", "  return")
+        ]),
+        &[10, 20],
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(hunk_headers(thread, "found"), ["@@ -34,3 +34,3 @@"]);
+        assert_eq!(hunk_headers(thread, "crlf"), ["@@ -1,3 +1,3 @@"]);
+        let headers = thread
+            .tool("twice")
+            .expect("the tool")
+            .diffs
+            .iter()
+            .map(|diff| diff.lines[0].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            headers,
+            ["@@ -10,1 +10,1 @@", "@@ -20,1 +20,1 @@"]
+                .map(|header| DiffLine::Hunk(header.to_string())),
+            "the agent says where a text is that is there twice"
+        );
+    });
+}
+
+#[gpui::test]
+async fn an_edit_of_a_new_file_with_tabs_is_part_of_it(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    for (tool, old_text, new_text) in [
+        ("write", None, "func a() {\r\n\tone()\r\n\ttwo()\r\n}\r\n"),
+        (
+            "edit",
+            Some("func a() {\n  one()\n  two()\n}"),
+            "func a() {\n  one()\n  2()\n  three()\n}",
+        ),
+    ] {
+        launcher.agent().update(
+            "session-1",
+            diff_update(tool, "completed", "/code/app/a.go", old_text, new_text),
+        );
+        cx.run_until_parked();
+    }
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            changed_lines(thread),
+            ["+func a() {", "+  one()", "+  2()", "+  three()", "+}"]
+        );
+    });
+}
+
+#[gpui::test]
+async fn the_hunks_of_a_file_stand_in_the_order_of_their_places(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let text = (1..=60)
+        .map(|number| match number {
+            5 | 27 | 50 => format!("LINE {number}\n"),
+            _ => format!("line {number}\n"),
+        })
+        .collect::<String>();
+    let fs = fs::FakeFs::new(cx.executor());
+    fs.insert_tree("/code/app", json!({"long.txt": text})).await;
+    thread.update(cx, |thread, _| thread.fs = Some(fs));
+    for (tool, old_text, new_text) in [
+        ("gone", "lost\n", "found\n"),
+        ("fifth", "line 5\n", "LINE 5\n"),
+        ("fiftieth", "line 50\n", "LINE 50\n"),
+        ("middle", "line 27\n", "LINE 27\n"),
+    ] {
+        launcher.agent().update(
+            "session-1",
+            diff_update(
+                tool,
+                "completed",
+                "/code/app/long.txt",
+                Some(old_text),
+                new_text,
+            ),
+        );
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let headers = thread.changed_diffs()[0]
+            .lines
+            .iter()
+            .filter_map(|line| match line {
+                DiffLine::Hunk(header) => Some(header.as_str()),
+                DiffLine::Context(_) | DiffLine::Added(_) | DiffLine::Removed(_) => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            headers,
+            [
+                "@@ -5,1 +5,1 @@",
+                "@@ -27,1 +27,1 @@",
+                "@@ -50,1 +50,1 @@",
+                "@@",
+            ]
+        );
+    });
 }
 
 #[gpui::test]
@@ -1856,7 +2850,7 @@ async fn commands_without_names_are_left_out(cx: &mut TestAppContext) {
     thread.read_with(cx, |thread, _| {
         assert_eq!(
             command_names(thread),
-            ["review", "$frontend-design", "new", "diff"]
+            ["review", "$frontend-design", "clear", "new", "diff"]
         );
         assert_eq!(thread.commands[0].hint, None, "a blank hint is no hint");
         assert_eq!(thread.commands[0].invocation(), "/review");
@@ -1868,7 +2862,11 @@ async fn commands_without_names_are_left_out(cx: &mut TestAppContext) {
     );
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
-        assert_eq!(command_names(thread), ["new", "diff"], "Flint's own stay")
+        assert_eq!(
+            command_names(thread),
+            ["clear", "new", "diff"],
+            "Flint's own stay"
+        )
     });
 }
 
@@ -1951,6 +2949,11 @@ fn subagents_say_which_model_they_ran_on() {
                     "resolvedModelIsFallback": false},
             ],
         }})),
+        failure: None,
+        background: false,
+        line: None,
+        images: Vec::new(),
+        readings: Default::default(),
     };
     let subagents = tool.subagents();
     assert_eq!(
@@ -2099,13 +3102,15 @@ async fn probing_reads_the_models_without_opening_a_session(cx: &mut TestAppCont
         Harness::KiroCli,
         probe_command(),
         PathBuf::from("/code/app"),
+        None,
         "0.0.0".into(),
         launcher.clone(),
         &cx.executor(),
     )
     .await
     .expect("the probe answers")
-    .expect("the models are listed");
+    .expect("the models are listed")
+    .models;
     assert_eq!(option.source, OptionSource::ConfigOption);
     assert_eq!(option.current, "auto");
     assert_eq!(
@@ -2124,19 +3129,70 @@ async fn probing_reads_the_models_without_opening_a_session(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn probing_cleans_up_its_session_when_the_agent_can(cx: &mut TestAppContext) {
+    for (capabilities, cleanup) in [
+        (json!({"delete": {}}), "session/delete"),
+        (json!({"close": {}}), "session/close"),
+    ] {
+        let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(
+                    id,
+                    json!({"protocolVersion": 1, "agentCapabilities": {
+                        "loadSession": true,
+                        "sessionCapabilities": capabilities.clone()}}),
+                ),
+                Some("session/new") => agent.respond(
+                    id,
+                    json!({"sessionId": "session-1", "configOptions": [{
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "type": "select",
+                        "currentValue": "auto",
+                        "options": [{"value": "auto", "name": "Auto"}],
+                    }]}),
+                ),
+                Some("session/delete" | "session/close") => agent.respond(id, json!({})),
+                _ => {}
+            }
+        }));
+        probe_model_option(
+            Harness::Codex,
+            probe_command(),
+            PathBuf::from("/code/app"),
+            None,
+            "0.0.0".into(),
+            launcher.clone(),
+            &cx.executor(),
+        )
+        .await
+        .expect("the probe answers")
+        .expect("the models are listed");
+        assert_eq!(
+            launcher.agent().received_methods(),
+            ["initialize", "session/new", cleanup]
+        );
+    }
+}
+
+#[gpui::test]
 async fn probing_reads_kiro_legacy_models(cx: &mut TestAppContext) {
     let launcher = kiro_agent(|_, _| {});
     let option = probe_model_option(
         Harness::KiroCli,
         probe_command(),
         PathBuf::from("/code/app"),
+        None,
         "0.0.0".into(),
         launcher.clone(),
         &cx.executor(),
     )
     .await
     .expect("the probe answers")
-    .expect("the models are listed");
+    .expect("the models are listed")
+    .models;
     assert_eq!(option.source, OptionSource::LegacyModel);
     assert_eq!(option.current, "auto");
     assert_eq!(
@@ -2188,13 +3244,15 @@ async fn probing_decorates_kiro_models_with_their_rates(cx: &mut TestAppContext)
         Harness::KiroCli,
         probe_command(),
         PathBuf::from("/code/app"),
+        None,
         "0.0.0".into(),
         launcher.clone(),
         &cx.executor(),
     )
     .await
     .expect("the probe answers")
-    .expect("the models are listed");
+    .expect("the models are listed")
+    .models;
     assert_eq!(
         option.choices[0].description.as_deref(),
         Some("Picks one · 2× credits")
@@ -2219,6 +3277,7 @@ async fn a_failed_probe_reports_the_error(cx: &mut TestAppContext) {
         Harness::Codex,
         probe_command(),
         PathBuf::from("/code/app"),
+        None,
         "0.0.0".into(),
         launcher.clone(),
         &cx.executor(),
@@ -2411,6 +3470,19 @@ fn tokens_per_second_need_output_and_time() {
 }
 
 #[test]
+fn tokens_per_second_divide_by_the_generating_time() {
+    let stats = |generating: Duration| TurnStats {
+        duration: Duration::from_secs(60),
+        output_tokens: Some(100),
+        generating: Some(generating),
+        ..TurnStats::default()
+    };
+    assert_eq!(stats(Duration::from_secs(2)).tokens_per_second(), Some(50.));
+    assert_eq!(stats(Duration::from_millis(100)).tokens_per_second(), None);
+    assert_eq!(stats(Duration::ZERO).tokens_per_second(), None);
+}
+
+#[test]
 fn running_statuses_are_the_ones_that_still_change() {
     assert!(ThreadStatus::Starting.is_running());
     assert!(
@@ -2512,6 +3584,11 @@ fn task_tool(details: Value) -> ToolEntry {
         raw_output: Some(json!({"details": details})),
         raw_input: None,
         tool_name: Some("task".into()),
+        failure: None,
+        background: false,
+        line: None,
+        images: Vec::new(),
+        readings: Default::default(),
     }
 }
 
@@ -2962,6 +4039,7 @@ fn tool_diffs_are_worked_out_from_diff_content() {
     assert_eq!(
         diffs
             .iter()
+            .map(|diff| ComputedDiff::computed(diff.file.clone()))
             .map(|diff| (diff.path().to_path_buf(), diff.added, diff.removed))
             .collect::<Vec<_>>(),
         [
@@ -2983,7 +4061,8 @@ fn unchanged_tool_diffs_reuse_the_lines_worked_out_before() {
         json!([{"type": "diff", "path": "/a.rs", "oldText": "a\n", "newText": "c\n"}]),
     );
     let redone = diffs_of(&changed, &first);
-    assert!(!Arc::ptr_eq(&first[0].lines, &redone[0].lines));
+    assert!(!Arc::ptr_eq(&first[0].file, &redone[0].file));
+    assert_eq!(redone[0].state, DiffState::Pending);
     let moved = tool_content(
         json!([{"type": "diff", "path": "/other.rs", "oldText": "a\n", "newText": "b\n"}]),
     );
@@ -2995,6 +4074,199 @@ fn unchanged_tool_diffs_reuse_the_lines_worked_out_before() {
 
 fn tool_update(value: Value) -> schema::ToolCallUpdate {
     serde_json::from_value(value).unwrap()
+}
+
+#[gpui::test]
+async fn streamed_output_reads_as_a_terminal_leaves_it(cx: &mut TestAppContext) {
+    let launcher = scripted_agent(
+        json!({"protocolVersion": 1}),
+        json!({"sessionId": "session-1"}),
+        |message, agent| {
+            if method(message) == Some("session/prompt") {
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "tool_call", "toolCallId": "cmd", "title": "Run",
+                        "kind": "execute", "status": "in_progress"}),
+                );
+                for delta in ["\u{1b}[3", "1mred\u{1b}[0m\n10%\r20%\n"] {
+                    agent.update(
+                        "session-1",
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "cmd",
+                            "_meta": {"terminal_output_delta": {"data": delta, "terminal_id": "cmd"}}}),
+                    );
+                }
+                agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+            }
+        },
+    );
+    let thread = start_harness(Harness::Codex, &launcher, Some("run"), None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.tool("cmd").and_then(|tool| tool.output.as_deref()),
+            Some("red\n20%\n")
+        );
+    });
+}
+
+#[test]
+fn tool_output_reads_the_same_however_it_is_split() {
+    let cases = [
+        (
+            "progress bar",
+            "[1/3]\r[2/3]\r[3/3] done\nnext",
+            "[3/3] done\nnext",
+        ),
+        (
+            "bar that ends each frame with a return",
+            "10%\r20%\r",
+            "20%",
+        ),
+        (
+            "erased line",
+            "installing\r\u{1b}[Kadded 3 packages\nold\u{1b}[2K\u{1b}[1Gnew",
+            "added 3 packages\nnew",
+        ),
+        ("stray return", "file.cpp\r|\nnext", "|ile.cpp\nnext"),
+        ("trailing backspace", "[....]\u{8}\nnext", "[....]\nnext"),
+        (
+            "bar that moves within its line",
+            "[   ] 1/2\u{1b}[8D=\u{1b}[4C2\u{1b}[2G==",
+            "[== ] 2/2",
+        ),
+        (
+            "right-aligned status",
+            "test\u{1b}[8Gok\u{1b}[2Cend",
+            "test   ok  end",
+        ),
+        ("spinner cleared at the end", "⠋ working\r\u{1b}[K", ""),
+        (
+            "spinner that backs up",
+            "10%\u{8}\u{8}\u{8}20%\u{8}\u{8}\u{8}30%",
+            "30%",
+        ),
+        ("wide letters redrawn", "żółw\rkot\n", "kotw\n"),
+        ("CRLF", "one\r\ntwo\r\n", "one\ntwo\n"),
+        (
+            "title, link and mode sequences",
+            "a\u{1b}]0;title\u{7}b\u{1b}]8;;http://x\u{1b}\\c\u{1b}[?25l\u{1b}(Bd",
+            "abcd",
+        ),
+        ("title with a return inside", "a\u{1b}]0;x\ry\u{7}b", "ab"),
+        ("unterminated title", "ok\u{1b}]0;title\nafter", "ok\nafter"),
+        ("interrupted escape", "a\u{1b}[1;\u{1b}[32mb\u{1b}[0m", "ab"),
+        (
+            "redraw inside a cut-off escape",
+            "50%\u{1b}[1\r\u{1b}]0;zsh\u{7}\u{1b}[K100%\n",
+            "100%\n",
+        ),
+        (
+            "cursor movement between rows",
+            "a: 10%\n\u{1b}[1A\u{1b}[2Ka: 90%\n",
+            "a: 10%\na: 90%\n",
+        ),
+        (
+            "letters in the 8-bit control range",
+            "0 Bo\u{9e}ena\n1 \u{1b}[1mAnna\u{1b}[0m c\u{9c}ur\n",
+            "0 Bo\u{9e}ena\n1 Anna c\u{9c}ur\n",
+        ),
+        ("tabs and plain text", "a\tb\n  c\n", "a\tb\n  c\n"),
+    ];
+    let shown = |tool: &ToolEntry| tool.output.as_deref().unwrap_or_default().to_string();
+    let streamed = |deltas: &[&str]| {
+        let mut tool = new_tool(&tool_update(json!({"toolCallId": "cmd"})));
+        for delta in deltas {
+            tool.append_streamed_output(delta);
+        }
+        shown(&tool)
+    };
+    for (name, printed, expected) in cases {
+        let mut whole = new_tool(&tool_update(json!({"toolCallId": "cmd"})));
+        whole.replace_streamed_output(printed);
+        assert_eq!(shown(&whole), expected, "{name}, sent as a whole");
+        let characters = printed
+            .split_inclusive(|_: char| true)
+            .collect::<Vec<&str>>();
+        assert_eq!(streamed(&characters), expected, "{name}, one by one");
+        for (cut, _) in printed.char_indices() {
+            let (first, rest) = printed.split_at(cut);
+            assert_eq!(streamed(&[first, rest]), expected, "{name}, cut at {cut}");
+        }
+    }
+}
+
+#[test]
+fn streamed_output_is_assembled_only_when_it_is_read() {
+    let mut tool = new_tool(&tool_update(json!({"toolCallId": "cmd"})));
+    for _ in 0..1_000 {
+        tool.append_streamed_output("a line of output\n");
+    }
+    let assemblies = |tool: &ToolEntry| {
+        tool.output
+            .as_ref()
+            .expect("the output has lines")
+            .assemblies()
+    };
+    assert_eq!(
+        assemblies(&tool),
+        0,
+        "pieces are appended without assembling the output"
+    );
+    assert_eq!(
+        tool.output.as_deref().unwrap_or_default().lines().count(),
+        1_000
+    );
+    assert_eq!(assemblies(&tool), 1);
+    tool.append_streamed_output("one more\n");
+    assert_eq!(
+        tool.output.as_deref().unwrap_or_default().lines().last(),
+        Some("one more")
+    );
+    assert_eq!(assemblies(&tool), 2);
+}
+
+#[test]
+fn output_that_goes_on_after_a_whole_one_keeps_its_place() {
+    let mut tool = new_tool(&tool_update(json!({"toolCallId": "cmd"})));
+    tool.replace_streamed_output("one\n50%\u{1b}[3");
+    assert_eq!(tool.output.as_deref(), Some("one\n50%"));
+    tool.append_streamed_output("2m\r100%\u{1b}[0m\n");
+    assert_eq!(tool.output.as_deref(), Some("one\n100%\n"));
+}
+
+#[test]
+fn a_tools_picture_is_kept_once() {
+    let picture = "iVBORw0KGgoA".repeat(20);
+    let block = json!({"type": "content",
+        "content": {"type": "image", "data": &picture, "mimeType": "image/png"}});
+    let raw_text = |tool: &ToolEntry| {
+        tool.raw_output
+            .as_ref()
+            .expect("the rest of the raw output stays")
+            .to_string()
+    };
+    let call = tool_from_call(
+        tool_call(json!({
+            "toolCallId": "shot", "title": "Take a screenshot", "status": "completed",
+            "content": [&block],
+            "rawOutput": [{"type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": &picture}}],
+        })),
+        None,
+    );
+    assert!(!raw_text(&call).contains(&picture));
+    assert!(raw_text(&call).contains("image/png"));
+
+    let mut generated = new_tool(&tool_update(json!({"toolCallId": "image"})));
+    update_tool(
+        &mut generated,
+        &tool_update(
+            json!({"toolCallId": "image", "status": "completed", "content": [&block],
+            "rawOutput": {"status": "completed", "result": &picture}}),
+        ),
+    );
+    assert!(!raw_text(&generated).contains(&picture));
+    assert!(raw_text(&generated).contains("completed"));
 }
 
 #[test]
@@ -3060,6 +4332,44 @@ fn tool_updates_replace_content_and_raw_data() {
         &tool_update(json!({"toolCallId": "t", "content": []})),
     );
     assert_eq!(tool.output, None, "new content replaces the old");
+}
+
+#[test]
+fn an_update_repeating_raw_data_does_not_copy_it_again() {
+    let update = || {
+        tool_update(json!({
+            "toolCallId": "t",
+            "rawInput": {"command": "run"},
+            "rawOutput": {"details": {"text": "x".repeat(2_048)}},
+        }))
+    };
+    let mut tool = new_tool(&update());
+    update_tool(&mut tool, &update());
+    let input = tool.raw_input.as_ref().unwrap()["command"]
+        .as_str()
+        .unwrap()
+        .as_ptr();
+    let output = tool.raw_output.as_ref().unwrap()["details"]["text"]
+        .as_str()
+        .unwrap()
+        .as_ptr();
+    update_tool(&mut tool, &update());
+    assert_eq!(
+        tool.raw_input.as_ref().unwrap()["command"]
+            .as_str()
+            .unwrap()
+            .as_ptr(),
+        input,
+        "the raw input is kept when the update repeats it"
+    );
+    assert_eq!(
+        tool.raw_output.as_ref().unwrap()["details"]["text"]
+            .as_str()
+            .unwrap()
+            .as_ptr(),
+        output,
+        "the raw output is kept when the update repeats it"
+    );
 }
 
 #[test]
@@ -3232,7 +4542,7 @@ async fn listing_sessions_left_unanswered_does_not_keep_the_agent_running(cx: &m
 }
 
 fn thread_ext_rate(milliseconds: u64, chars: u64) -> Option<f64> {
-    live_token_rate(Duration::from_millis(milliseconds), chars)
+    live_token_rate(Duration::from_millis(milliseconds), chars as f64 / 4.)
 }
 
 macro_rules! thread_ext_rate_case {
@@ -3476,6 +4786,8 @@ fn thread_ext_turn_stats_ignores_other_token_counts() {
         total_tokens: Some(999),
         cost: Some(1.0),
         credits: None,
+        generating: None,
+        estimated_output_tokens: None,
     };
     assert_eq!(stats.tokens_per_second(), Some(2.5));
 }
@@ -3653,35 +4965,24 @@ fn thread_ext_subagents_result_with_zero_index_overrides_progress() {
 }
 
 #[test]
-fn thread_ext_computed_diff_deferred_small_matches_new() {
-    let file = file_diff(Some("a\n"), "b\nc\n");
-    let deferred = ComputedDiff::deferred(file.clone());
-    let immediate = ComputedDiff::new(file);
-    assert_eq!(deferred.state, DiffState::Ready);
-    assert_eq!(deferred.added, immediate.added);
-    assert_eq!(deferred.removed, immediate.removed);
-    assert_eq!(deferred.lines, immediate.lines);
+fn thread_ext_computed_diff_deferred_shows_the_lines_it_replaces() {
+    let previous = ComputedDiff::new(file_diff(Some("a\n"), "b\nc\n"));
+    let deferred =
+        ComputedDiff::deferred(file_diff(Some("a\n"), "b\nd\n")).replacing(Some(&previous));
+    assert_eq!(deferred.state, DiffState::Pending);
+    assert_eq!(deferred.added, previous.added);
+    assert_eq!(deferred.removed, previous.removed);
+    assert_eq!(deferred.lines, previous.lines);
+    assert_eq!(deferred.file.new_text, "b\nd\n");
     assert_eq!(deferred.path(), Path::new("/code/a.rs"));
 }
 
 #[test]
-fn thread_ext_computed_diff_deferred_boundary_is_ready() {
+fn thread_ext_computed_diff_deferred_is_pending() {
     let file = FileDiff {
         path: PathBuf::from("/code/big.txt"),
         old_text: None,
-        new_text: "a".repeat(IMMEDIATE_DIFF_BYTES),
-    };
-    let computed = ComputedDiff::deferred(file);
-    assert_eq!(computed.state, DiffState::Ready);
-    assert!(computed.added >= 1);
-}
-
-#[test]
-fn thread_ext_computed_diff_deferred_over_boundary_is_pending() {
-    let file = FileDiff {
-        path: PathBuf::from("/code/big.txt"),
-        old_text: None,
-        new_text: "a".repeat(IMMEDIATE_DIFF_BYTES + 1),
+        new_text: "a".into(),
     };
     let computed = ComputedDiff::deferred(file);
     assert_eq!(computed.state, DiffState::Pending);
@@ -3694,8 +4995,8 @@ fn thread_ext_computed_diff_deferred_over_boundary_is_pending() {
 
 #[test]
 fn thread_ext_computed_diff_deferred_counts_old_and_new_text() {
-    let old = "a".repeat(IMMEDIATE_DIFF_BYTES / 2 + 1);
-    let new = "b".repeat(IMMEDIATE_DIFF_BYTES / 2);
+    let old = "a".repeat(MAX_DIFF_BYTES / 2);
+    let new = "b".repeat(MAX_DIFF_BYTES / 2);
     let file = FileDiff {
         path: PathBuf::from("/code/big.txt"),
         old_text: Some(old.clone()),
@@ -3827,7 +5128,11 @@ fn thread_ext_legacy_models_trim_current_model_id() {
 }
 
 fn ask_to_run_tests(launcher: &FakeLauncher) {
-    launcher.agent().ask(
+    ask_agent_to_run_tests(&launcher.agent());
+}
+
+fn ask_agent_to_run_tests(agent: &FakeAgentHandle) {
+    agent.ask(
         "permission-1",
         "session/request_permission",
         json!({
@@ -3871,14 +5176,87 @@ async fn answering_a_request_does_not_restart_the_turn_timer(cx: &mut TestAppCon
     let launcher = agent(|_, _| {});
     let thread = start_harness(Harness::Codex, &launcher, Some("go"), None, cx);
     cx.run_until_parked();
-    let working = thread.read_with(cx, |thread, _| thread.status.clone());
-    assert!(matches!(working, ThreadStatus::Working { .. }));
+    let ThreadStatus::Working { since: before } =
+        thread.read_with(cx, |thread, _| thread.status.clone())
+    else {
+        panic!("the turn runs");
+    };
 
     ask_to_run_tests(&launcher);
     cx.run_until_parked();
     allow_the_request(&thread, cx);
 
-    thread.read_with(cx, |thread, _| assert_eq!(thread.status, working));
+    thread.read_with(cx, |thread, _| {
+        let ThreadStatus::Working { since } = &thread.status else {
+            panic!("the turn runs again");
+        };
+        assert!(
+            *since >= before,
+            "the time waiting for the user is left out of the turn's time"
+        );
+        assert!(
+            since.duration_since(before) < Duration::from_secs(1),
+            "answering the request does not restart the turn timer"
+        );
+    });
+}
+
+#[gpui::test]
+async fn user_waiting_is_left_out_of_turn_time_and_rate(cx: &mut TestAppContext) {
+    let pending_prompt = Arc::new(Mutex::new(None::<Value>));
+    let launcher = Arc::new(FakeLauncher::new({
+        let pending_prompt = pending_prompt.clone();
+        move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+                Some("session/prompt") => *pending_prompt.lock() = Some(id.clone()),
+                _ => {}
+            }
+        }
+    }));
+    let thread = start_harness(Harness::Codex, &launcher, Some("go"), None, cx);
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(4));
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "x".repeat(400)}}),
+    );
+    ask_agent_to_run_tests(&launcher.agent());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(6));
+    thread.update(cx, |thread, _| {
+        let turn = thread.turn.as_mut().expect("the turn runs");
+        turn.started = Instant::now() - Duration::from_secs(10);
+        turn.waiting_since = Some(Instant::now() - Duration::from_secs(6));
+    });
+    allow_the_request(&thread, cx);
+
+    thread.read_with(cx, |thread, _| {
+        assert!(matches!(thread.status, ThreadStatus::Working { .. }));
+        let rate = thread.live_tokens_per_second().expect("a live rate");
+        assert!((20.0..30.0).contains(&rate), "{rate}");
+    });
+
+    let prompt = pending_prompt.lock().clone().expect("a prompt waits");
+    launcher.agent().respond(
+        &prompt,
+        json!({"stopReason": "end_turn",
+            "usage": {"inputTokens": 10, "outputTokens": 50, "totalTokens": 60}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let stats = thread.last_turn.clone().expect("the turn's numbers");
+        assert!(
+            stats.duration >= Duration::from_secs(3) && stats.duration < Duration::from_secs(5),
+            "{:?}",
+            stats.duration
+        );
+        let rate = stats.tokens_per_second().expect("a turn rate");
+        assert!((10.0..15.0).contains(&rate), "{rate}");
+    });
 }
 
 #[gpui::test]
@@ -3984,6 +5362,356 @@ async fn a_failed_model_change_keeps_a_newer_choice(cx: &mut TestAppContext) {
                 .option(OptionCategory::Model)
                 .map(|model| model.current.as_ref()),
             Some("claude-opus")
+        );
+        assert!(matches!(
+            thread.entries.last(),
+            Some(ThreadEntry::Notice { text, is_error: true }) if text.contains("not available")
+        ));
+    });
+}
+
+fn quota_agent(
+    on_request: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static,
+) -> Arc<FakeLauncher> {
+    scripted_agent(
+        json!({"protocolVersion": 1, "agentCapabilities": {"quota": {}}}),
+        json!({"sessionId": "session-1"}),
+        on_request,
+    )
+}
+
+fn footer_limits(thread: &AgentThread) -> Option<Vec<(String, f32)>> {
+    let report = crate::usage::agent_usage(&thread.agent_quota.as_ref()?.pools);
+    Some(
+        report
+            .windows
+            .iter()
+            .map(|window| (window.label.to_string(), window.used_percent))
+            .collect(),
+    )
+}
+
+#[gpui::test]
+async fn an_agent_that_tells_its_limits_is_asked_for_them(cx: &mut TestAppContext) {
+    let launcher = quota_agent(|message, agent| {
+        if method(message) == Some("quota/status") {
+            agent.respond(&message["id"], json!({"pools": []}));
+        }
+    });
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "quota/status").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.features.quota, Some(true));
+        assert_eq!(footer_limits(thread), Some(Vec::new()));
+    });
+
+    launcher
+        .agent()
+        .send(json!({"jsonrpc": "2.0", "method": "quota/status_update",
+        "params": {"pools": crate::usage::tests::claude_pools()}}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            footer_limits(thread),
+            Some(vec![("5h".to_string(), 2.), ("Weekly".to_string(), 69.)])
+        );
+    });
+}
+
+#[gpui::test]
+async fn limits_an_agent_cannot_tell_keep_the_last_numbers(cx: &mut TestAppContext) {
+    let launcher = quota_agent(|message, agent| match method(message) {
+        Some("quota/status") => agent.fail(&message["id"], "no account"),
+        Some("session/prompt") => agent.respond(&message["id"], json!({"stopReason": "end_turn"})),
+        _ => {}
+    });
+    let thread = start_harness(Harness::Codex, &launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(footer_limits(thread), Some(Vec::new()));
+    });
+    launcher
+        .agent()
+        .send(json!({"jsonrpc": "2.0", "method": "quota/status_update",
+        "params": {"pools": crate::usage::tests::claude_pools()}}));
+    thread.update(cx, |thread, cx| thread.send("go".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(requests(&launcher, "quota/status").len(), 2);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(footer_limits(thread).map(|limits| limits.len()), Some(2));
+        assert!(
+            !thread.agent_quota.as_ref().unwrap().is_stale,
+            "one failure does not make the numbers old"
+        );
+    });
+
+    cx.executor().advance_clock(QUOTA_REFRESH_INTERVAL);
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.agent_quota.as_ref().unwrap().is_stale);
+    });
+    for _ in 0..2 {
+        cx.executor().advance_clock(QUOTA_REFRESH_INTERVAL);
+        cx.run_until_parked();
+    }
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(footer_limits(thread).map(|limits| limits.len()), Some(2));
+        assert!(thread.agent_quota.as_ref().unwrap().is_stale);
+    });
+}
+
+#[gpui::test]
+async fn the_plan_follows_the_sign_in_of_the_agent(cx: &mut TestAppContext) {
+    let launcher = quota_agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let sign_in = |identity: Value, cx: &mut TestAppContext| {
+        launcher
+            .agent()
+            .send(json!({"jsonrpc": "2.0", "method": "_auth/status_update",
+            "params": {"authStatus": identity}}));
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| thread.agent_plan.clone())
+    };
+    let max = json!({"kind": "account", "label": "Claude Max", "account": {"plan": "max"}});
+    assert_eq!(sign_in(max, cx).as_deref(), Some("Max"));
+    let signed_out = json!({"kind": "none", "label": "Not logged in"});
+    assert_eq!(sign_in(signed_out, cx), None);
+}
+
+#[gpui::test]
+async fn limits_that_did_not_change_draw_nothing_again(cx: &mut TestAppContext) {
+    let launcher = quota_agent(|message, agent| {
+        if method(message) == Some("quota/status") {
+            agent.respond(
+                &message["id"],
+                json!({"pools": crate::usage::tests::claude_pools()}),
+            );
+        }
+    });
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    let notified = Rc::new(std::cell::Cell::new(0));
+    let _observation = cx.update(|cx| {
+        let notified = notified.clone();
+        cx.observe(&thread, move |_, _| notified.set(notified.get() + 1))
+    });
+    let push = |pools: Value| {
+        launcher
+            .agent()
+            .send(json!({"jsonrpc": "2.0", "method": "quota/status_update",
+            "params": {"pools": pools}}))
+    };
+    push(crate::usage::tests::claude_pools());
+    cx.run_until_parked();
+    assert_eq!(notified.get(), 0);
+
+    let mut pools = crate::usage::tests::claude_pools();
+    pools[0]["meters"][0]["usedPercent"] = json!(3);
+    push(pools);
+    cx.run_until_parked();
+    assert_eq!(notified.get(), 1);
+}
+
+#[gpui::test]
+async fn an_older_agent_is_not_asked_for_its_limits(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| {});
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    thread.read_with(cx, |thread, _| assert_eq!(thread.features.quota, None));
+    cx.run_until_parked();
+    assert!(requests(&launcher, "quota/status").is_empty());
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.features.quota, Some(false));
+        assert_eq!(thread.agent_quota, None);
+    });
+}
+
+#[gpui::test]
+async fn a_turn_that_hits_the_limit_says_so_in_plain_words(cx: &mut TestAppContext) {
+    let launcher = quota_agent(|message, agent| match method(message) {
+        Some("quota/status") => agent.respond(
+            &message["id"],
+            json!({"pools": crate::usage::tests::claude_pools()}),
+        ),
+        Some("session/prompt") => agent.send(json!({
+            "jsonrpc": "2.0", "id": message["id"], "error": {
+                "code": -32003, "message": "Quota exceeded", "data": {
+                    "poolId": "plan", "meterId": "five_hour",
+                    "resetsAt": "2099-12-25T05:50:00.000Z", "errorKind": "rate_limit",
+                    "rateLimit": {"status": "rejected", "rateLimitType": "five_hour"}}}})),
+        _ => {}
+    });
+    let thread = start_harness(Harness::ClaudeCode, &launcher, None, None, cx);
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.send("go".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let Some(ThreadEntry::Notice { text, is_error }) = thread.entries.last() else {
+            panic!("no notice: {:?}", summary(thread));
+        };
+        assert!(*is_error);
+        assert!(
+            text.starts_with("Claude Code reached its usage limit (5h). It resets on "),
+            "{text}"
+        );
+        assert!(
+            !text.contains("32003") && !text.contains("rejected"),
+            "{text}"
+        );
+    });
+}
+
+/// What omp 19.8.14 answers without an account.
+#[gpui::test]
+async fn omp_without_an_account_is_set_up_in_a_terminal(cx: &mut TestAppContext) {
+    let set_up = Arc::new(Mutex::new(false));
+    let launcher = Arc::new(FakeLauncher::new({
+        let set_up = set_up.clone();
+        move |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(
+                    id,
+                    json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
+                        "authMethods": [
+                            {"id": "agent", "name": "Use existing local credentials"},
+                            {"type": "terminal", "id": "terminal", "name": "Set up omp in terminal",
+                                "description": "Launch the omp TUI to add provider keys.",
+                                "args": ["--acp-terminal-auth"]}]}),
+                ),
+                Some("session/new") if *set_up.lock() => agent.respond(id, omp_session()),
+                Some("session/new") => agent.respond(
+                    id,
+                    json!({"sessionId": "session-0", "configOptions": [
+                        {"id": "thinking", "name": "Thinking", "category": "thought_level",
+                            "type": "select", "currentValue": "off",
+                            "options": [{"value": "off", "name": "Off"}]}]}),
+                ),
+                Some("session/prompt") if *set_up.lock() => {
+                    agent.respond(id, json!({"stopReason": "end_turn"}))
+                }
+                Some("session/prompt") => agent.send(json!({
+                    "jsonrpc": "2.0", "id": id, "error": {
+                        "code": -32603, "message": "Internal error", "data": {
+                            "details": "No model selected.\n\nUse /login, set an API key \
+                                environment variable, or create \
+                                /home/dev/.omp/agent/agent.db\n\nThen use /model to select a \
+                                model."}}})),
+                _ => {}
+            }
+        }
+    }));
+    let thread = start_harness(Harness::Omp, &launcher, Some("hello"), None, cx);
+    cx.run_until_parked();
+    assert_eq!(
+        requests(&launcher, "initialize")[0]["params"]["clientCapabilities"]["auth"]["terminal"],
+        json!(true)
+    );
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.needs_sign_in(), "{:?}", thread.status);
+        assert_eq!(
+            thread
+                .features
+                .auth_methods
+                .iter()
+                .map(|sign_in| (sign_in.id.as_ref(), sign_in.terminal_command.as_deref()))
+                .collect::<Vec<_>>(),
+            [("terminal", Some("kiro-cli --acp-terminal-auth"))]
+        );
+    });
+
+    *set_up.lock() = true;
+    thread.update(cx, |thread, cx| thread.sign_in("terminal".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        launcher.agents.lock().len(),
+        2,
+        "omp finds the account when it starts"
+    );
+    assert!(requests(&launcher, "authenticate").is_empty());
+    let prompts = requests(&launcher, "session/prompt");
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["params"]["sessionId"], json!("session-1"));
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert_eq!(
+            summary(thread)
+                .iter()
+                .filter(|entry| entry.as_str() == "user: hello")
+                .count(),
+            1
+        );
+    });
+}
+
+#[gpui::test]
+async fn omp_keeps_the_conversation_when_its_account_is_gone(cx: &mut TestAppContext) {
+    let has_account = Arc::new(Mutex::new(true));
+    let launcher = Arc::new(FakeLauncher::new({
+        let has_account = has_account.clone();
+        move |message, agent| {
+            let id = &message["id"];
+            let say = |kind: &str, text: &str| {
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}),
+                )
+            };
+            match method(message) {
+                Some("initialize") => agent.respond(
+                    id,
+                    json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
+                        "authMethods": [{"type": "terminal", "id": "terminal",
+                            "name": "Set up omp in terminal", "args": ["--acp-terminal-auth"]}]}),
+                ),
+                Some("session/new") => agent.respond(id, omp_session()),
+                Some("session/load") => {
+                    say("user_message_chunk", "first");
+                    say("agent_message_chunk", "one");
+                    agent.respond(id, omp_session());
+                }
+                Some("session/prompt") if *has_account.lock() => {
+                    say("agent_message_chunk", "one");
+                    agent.respond(id, json!({"stopReason": "end_turn"}));
+                }
+                Some("session/prompt") => agent.send(json!({
+                    "jsonrpc": "2.0", "id": id, "error": {
+                        "code": -32603, "message": "Internal error", "data": {
+                            "details": "No API key found for anthropic.\n\nUse /login, set an \
+                                API key environment variable, or create \
+                                /home/dev/.omp/agent/agent.db"}}})),
+                _ => {}
+            }
+        }
+    }));
+    let thread = start_harness(Harness::Omp, &launcher, Some("first"), None, cx);
+    cx.run_until_parked();
+    *has_account.lock() = false;
+    thread.update(cx, |thread, cx| thread.send("second".into(), cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.needs_sign_in(), "{:?}", thread.status)
+    });
+
+    *has_account.lock() = true;
+    thread.update(cx, |thread, cx| thread.sign_in("terminal".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(launcher.agents.lock().len(), 2);
+    assert!(requests(&launcher, "session/new").is_empty());
+    let loads = requests(&launcher, "session/load");
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0]["params"]["sessionId"], json!("session-1"));
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(thread.queue.is_empty());
+        assert_eq!(
+            summary(thread)
+                .into_iter()
+                .filter(|entry| entry.starts_with("user: ") || entry.starts_with("agent: "))
+                .collect::<Vec<_>>(),
+            ["user: first", "agent: one", "user: second", "agent: one"]
         );
     });
 }

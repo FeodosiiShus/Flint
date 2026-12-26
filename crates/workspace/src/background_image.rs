@@ -254,14 +254,8 @@ impl Workspace {
             .cloned()
             .unwrap_or_default();
         let images = self.background_image.window_images(&published);
-        if published == images {
-            return;
-        }
-        BackgroundImageLayers::set_window(window_id, images, cx);
-        for image in published_background_images(published) {
-            drop_unshared_background_image(image, Some(&mut *window), cx);
-        }
-        window.refresh();
+        drop(published);
+        replace_background_images(images, window, cx);
     }
 
     pub(crate) fn release_background_images(&mut self, cx: &mut App) {
@@ -468,6 +462,47 @@ fn background_image_notification_id(target: BackgroundImageTarget) -> Notificati
             NotificationId::composite::<BackgroundImageState>("empty-frame")
         }
     }
+}
+
+pub const PICTURE_STRENGTH_UNDER_TEXT: f32 = 0.7;
+
+pub fn show_background_images_of(source: WindowId, window: &mut Window, cx: &mut App) {
+    let mut images = BackgroundImageLayers::window(source, cx)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(picture) = &mut images.editor_and_tools {
+        picture.image = picture.blurred.clone();
+        picture.opacity *= PICTURE_STRENGTH_UNDER_TEXT;
+    }
+    replace_background_images(images, window, cx);
+}
+
+pub fn release_background_images_of(window_id: WindowId, cx: &mut App) {
+    let Some(published) = BackgroundImageLayers::remove_window(window_id, cx) else {
+        return;
+    };
+    for image in published_background_images(published) {
+        drop_unshared_background_image(image, None, cx);
+    }
+}
+
+fn replace_background_images(
+    images: ui::WindowBackgroundImages,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let window_id = window.window_handle().window_id();
+    let published = BackgroundImageLayers::window(window_id, cx)
+        .cloned()
+        .unwrap_or_default();
+    if published == images {
+        return;
+    }
+    BackgroundImageLayers::set_window(window_id, images, cx);
+    for image in published_background_images(published) {
+        drop_unshared_background_image(image, Some(&mut *window), cx);
+    }
+    window.refresh();
 }
 
 fn holds_any_image(

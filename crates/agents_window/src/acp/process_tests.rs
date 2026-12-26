@@ -1,4 +1,5 @@
 use super::*;
+use crate::thread::kiro::commands::{CLI_TIMEOUT, KiroCli as _, ProcessKiroCli};
 use crate::thread::omp::{OMP_CLI_TIMEOUT, OmpCli as _, ProcessOmpCli};
 use gpui::TestAppContext;
 
@@ -27,15 +28,12 @@ fn launch(
     cx: &TestAppContext,
 ) -> AgentTransport {
     cx.executor().allow_parking();
-    ProcessLauncher::new(processes)
+    ProcessLauncher::new(processes, None)
         .launch(command, directory, &cx.executor())
         .expect("sh starts")
 }
 
-fn connect_to_script(
-    script: &str,
-    cx: &TestAppContext,
-) -> (Rc<AcpConnection>, mpsc::UnboundedReceiver<AgentEvent>) {
+fn connect_to_script(script: &str, cx: &TestAppContext) -> (Rc<AcpConnection>, AgentEvents) {
     let transport = launch(
         &shell(script, &[]),
         Path::new("/"),
@@ -268,13 +266,28 @@ async fn a_missing_program_fails_to_start_with_its_name(cx: &mut TestAppContext)
         arguments: Vec::new(),
         environment: Vec::new(),
     };
-    let error = ProcessLauncher::new(AgentProcesses::default())
+    let error = ProcessLauncher::new(AgentProcesses::default(), None)
         .launch(&command, Path::new("/"), &cx.executor())
         .err()
         .expect("a missing program does not start");
     assert!(
         format!("{error:#}").starts_with("starting /nonexistent/flint-test-agent"),
         "{error:#}"
+    );
+}
+
+#[gpui::test]
+async fn a_deleted_folder_is_named_when_the_agent_cannot_run_there(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let deleted = folder.path().join("deleted");
+    let error = ProcessLauncher::new(AgentProcesses::default(), None)
+        .launch(&shell("true", &[]), &deleted, &cx.executor())
+        .err()
+        .expect("there is no folder to run in");
+    let error = format!("{error:#}");
+    assert!(
+        error.starts_with(&format!("{} is gone", deleted.display())),
+        "{error}"
     );
 }
 
@@ -317,6 +330,37 @@ async fn quitting_stops_the_agents_still_running(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn quitting_saves_a_code_window_within_the_time_it_has(cx: &mut TestAppContext) {
+    let app_state = cx.update(|cx| {
+        let app_state = workspace::AppState::test(cx);
+        cx.set_global(db::AppDatabase::test_new());
+        editor::init(cx);
+        workspace::init(app_state.clone(), cx);
+        app_state
+    });
+    let project = project::Project::test(app_state.fs.clone(), [], cx).await;
+    let window =
+        cx.add_window(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+    cx.run_until_parked();
+    cx.executor().allow_parking();
+    cx.executor().set_block_on_ticks(usize::MAX..=usize::MAX);
+
+    let saves = window
+        .update(cx, |multi_workspace, window, cx| {
+            multi_workspace.flush_pending_serialization(window, cx)
+        })
+        .expect("the code window is open");
+    let saved = cx
+        .foreground_executor()
+        .block_with_timeout(gpui::SHUTDOWN_TIMEOUT, futures::future::join_all(saves));
+
+    assert!(
+        saved.is_ok(),
+        "quitting waits for these while the app runs nothing of its own"
+    );
+}
+
+#[gpui::test]
 async fn an_omp_command_that_hangs_is_stopped_after_its_timeout(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let folder = tempfile::tempdir().unwrap();
@@ -342,6 +386,34 @@ async fn an_omp_command_that_hangs_is_stopped_after_its_timeout(cx: &mut TestApp
         "/bin/sh did not finish within 30 seconds"
     );
     assert_stops(cx, pids[0], "omp").await;
+}
+
+#[gpui::test]
+async fn a_kiro_command_that_hangs_is_stopped_after_its_timeout(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let folder = tempfile::tempdir().unwrap();
+    let pid_file = folder.path().join("pid");
+    let command = AgentCommand {
+        program: PathBuf::from("/bin/sh"),
+        arguments: Vec::new(),
+        environment: Vec::new(),
+    };
+    let cli = ProcessKiroCli::new(&command, folder.path(), cx.executor());
+    let run = cx.executor().spawn(cli.run(vec![
+        "-c".into(),
+        r#"echo "$$" > "$1.tmp" && mv "$1.tmp" "$1"; exec sleep 1000"#.into(),
+        "kiro-cli".into(),
+        pid_file.to_string_lossy().into_owned(),
+    ]));
+    let pids = read_pids(cx, &pid_file).await;
+
+    cx.executor().advance_clock(CLI_TIMEOUT);
+    let error = within_five_seconds(cx, run).await.unwrap_err();
+    assert_eq!(
+        format!("{error:#}"),
+        "/bin/sh did not finish within 120 seconds"
+    );
+    assert_stops(cx, pids[0], "kiro-cli").await;
 }
 
 #[test]

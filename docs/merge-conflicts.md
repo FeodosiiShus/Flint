@@ -17,9 +17,11 @@ During a rebase, "Yours" is still your own commit, although Git itself swaps the
 - **Resolve All Simple Conflicts** (the wand) resolves whatever needs no decision, in every file.
 - **Revert Conflict Resolution** in the right-click menu brings the conflict back.
 
+If you already edited a conflicted file yourself, Flint asks before any of this replaces your edits. One question covers all the files: `Enter` discards the edits, `Esc` keeps them. The banner's Merge Revisions window asks as well. Files that aren't text are replaced without this question.
+
 Files that aren't text can only be accepted from one side.
 
-Accepting a side writes the file at once. The files are staged when the dialog closes.
+Accepting a side writes the file at once. The files are staged when the dialog closes. If you edit a resolved file before that, your version is kept and staged.
 
 ## Close the dialog
 
@@ -32,6 +34,8 @@ Accepting a side writes the file at once. The files are staged when the dialog c
 | Cherry-pick, revert                         | The commit window opens with the message filled in                               |
 | Stash, restoring changes after a checkout   | Nothing more to do                                                               |
 | Opened with `merge tool: resolve conflicts` | The files are only staged. Commit the merge or continue the rebase yourself      |
+
+If you were writing a commit message before a cherry-pick or revert, it comes back when that commit window closes.
 
 **Close** stages the resolved files. If a file is only partly resolved, Flint asks first and then puts the original conflict back. `Esc`, `⌘W` and the window's close button don't ask, and leave the partial result you saved in the file.
 

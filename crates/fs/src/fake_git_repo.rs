@@ -1584,12 +1584,7 @@ impl FakeGitRepository {
     async fn tracked_worktree_contents(&self) -> Result<Vec<(RepoPath, Option<Vec<u8>>)>> {
         let tracked_paths = self
             .with_state_async(false, |state| {
-                Ok(state
-                    .head_contents
-                    .keys()
-                    .chain(state.index_contents.keys())
-                    .cloned()
-                    .collect::<HashSet<_>>())
+                Ok(state.index_contents.keys().cloned().collect::<Vec<_>>())
             })
             .await?;
         let working_directory = self.fake_working_directory();
@@ -1948,6 +1943,18 @@ impl GitRepository for FakeGitRepository {
             let restored = self
                 .with_state_async(true, move |state| {
                     let mut restored = Vec::new();
+                    if let Some(path) = paths
+                        .iter()
+                        .find(|path| !state.head_contents.contains_key(path))
+                    {
+                        return Err(git_failure(
+                            GitFailureKind::RevisionNotFound,
+                            format!(
+                                "error: pathspec '{}' did not match any file(s) known to git",
+                                path.as_unix_str()
+                            ),
+                        ));
+                    }
                     for path in paths {
                         if let Some(contents) = state.head_contents.get(&path).cloned() {
                             state.index_contents.insert(path.clone(), contents.clone());
@@ -2075,7 +2082,7 @@ impl GitRepository for FakeGitRepository {
                     }),
                     (_, Some(_), None, None) => FileStatus::Tracked(TrackedStatus {
                         index_status: StatusCode::Deleted,
-                        worktree_status: StatusCode::Deleted,
+                        worktree_status: StatusCode::Unmodified,
                     }),
                     (_, None, Some(index), Some((fs, _))) => FileStatus::Tracked(TrackedStatus {
                         index_status: StatusCode::Added,
@@ -2557,6 +2564,13 @@ impl GitRepository for FakeGitRepository {
     fn change_branch(&self, name: String) -> BoxFuture<'_, Result<()>> {
         self.with_state_async(true, |state| {
             simulated_failure(state, FakeGitOperation::Checkout)?;
+            if local_branch_key(state, &name).is_none() && remote_branch_key(state, &name).is_none()
+            {
+                return Err(git_failure(
+                    GitFailureKind::RevisionNotFound,
+                    format!("fatal: invalid reference: {name}"),
+                ));
+            }
             note_checkout(state, Some(&name));
             if let Some(tip) = state.refs.get(&format!("refs/heads/{name}")).cloned() {
                 state.refs.insert("HEAD".into(), tip);
@@ -2569,21 +2583,36 @@ impl GitRepository for FakeGitRepository {
     fn create_branch(
         &self,
         name: String,
-        _base_branch: Option<String>,
+        base_branch: Option<String>,
     ) -> BoxFuture<'_, Result<()>> {
         self.with_state_async(true, move |state| {
-            if let Some((remote, _)) = name.split_once('/')
-                && !state.remotes.contains_key(remote)
-            {
-                state.remotes.insert(remote.to_owned(), "".to_owned());
+            if name.contains(char::is_whitespace) || name.starts_with('-') {
+                bail!("fatal: '{name}' is not a valid branch name");
             }
-            state.branches.insert(name);
+            if local_branch_key(state, &name).is_some() {
+                bail!("fatal: a branch named '{name}' already exists");
+            }
+            if let Some(base_branch) = base_branch {
+                let base_sha = revision_sha(state, &base_branch)
+                    .with_context(|| format!("fatal: invalid reference: {base_branch}"))?;
+                state.refs.insert("HEAD".into(), base_sha);
+            }
+            if let Some(tip) = state.refs.get("HEAD").cloned() {
+                state.refs.insert(format!("refs/heads/{name}"), tip);
+            }
+            state.branches.insert(local_branch_storage_key(&name));
+            // Like `git switch --create`, which the real repository runs.
+            note_checkout(state, Some(&name));
+            state.current_branch_name = Some(name);
             Ok(())
         })
     }
 
     fn rename_branch(&self, branch: String, new_name: String) -> BoxFuture<'_, Result<()>> {
         self.with_state_async(true, move |state| {
+            if local_branch_key(state, &new_name).is_some() && new_name != branch {
+                bail!("fatal: a branch named '{new_name}' already exists");
+            }
             let key = if state.branches.contains(&branch) {
                 Some(branch.clone())
             } else {
@@ -2627,7 +2656,19 @@ impl GitRepository for FakeGitRepository {
         name: String,
         force: bool,
     ) -> BoxFuture<'_, Result<()>> {
+        let working_directory = self.fake_working_directory();
         self.with_state_async(true, move |state| {
+            if !is_remote && state.current_branch_name.as_ref() == Some(&name) {
+                return Err(git_failure(
+                    GitFailureKind::BranchCheckedOutInWorktree {
+                        path: working_directory.display().to_string(),
+                    },
+                    format!(
+                        "error: cannot delete branch '{name}' used by worktree at '{}'",
+                        working_directory.display()
+                    ),
+                ));
+            }
             if !force && state.branches_requiring_force_delete.contains(&name) {
                 return Err(git_failure(
                     GitFailureKind::BranchNotFullyMerged,
@@ -2784,7 +2825,7 @@ impl GitRepository for FakeGitRepository {
                 detach_head_at(state, &name, sha);
             } else {
                 return Err(git_failure(
-                    GitFailureKind::Other,
+                    GitFailureKind::RevisionNotFound,
                     format!("error: pathspec '{name}' did not match any file(s) known to git"),
                 ));
             }
@@ -2816,7 +2857,7 @@ impl GitRepository for FakeGitRepository {
             }
             let Some(start_sha) = revision_sha(state, &start_point) else {
                 return Err(git_failure(
-                    GitFailureKind::Other,
+                    GitFailureKind::RevisionNotFound,
                     format!("fatal: not a valid object name: '{start_point}'"),
                 ));
             };
@@ -3111,7 +3152,7 @@ impl GitRepository for FakeGitRepository {
             simulated_failure(state, FakeGitOperation::CheckoutIgnoringOtherWorktrees)?;
             let Some(start_sha) = revision_sha(state, &start_point) else {
                 return Err(git_failure(
-                    GitFailureKind::Other,
+                    GitFailureKind::RevisionNotFound,
                     format!("fatal: not a valid object name: '{start_point}'"),
                 ));
             };
@@ -3150,7 +3191,7 @@ impl GitRepository for FakeGitRepository {
             }
             if local_branch_key(state, &name).is_none() {
                 return Err(git_failure(
-                    GitFailureKind::Other,
+                    GitFailureKind::RevisionNotFound,
                     format!("error: pathspec '{name}' did not match any file(s) known to git"),
                 ));
             }
@@ -3866,18 +3907,17 @@ impl GitRepository for FakeGitRepository {
             }
             self.with_state_async(true, move |state| {
                 simulated_failure(state, FakeGitOperation::Commit)?;
+                let mut index_contents = state.index_contents.clone();
                 for (path, content) in tracked_contents {
                     match content {
-                        Some(content) => state.index_contents.insert(path, content),
-                        None => state.index_contents.remove(&path),
+                        Some(content) => index_contents.insert(path, content),
+                        None => index_contents.remove(&path),
                     };
                 }
-                if !options.allow_empty
-                    && !options.amend
-                    && state.index_contents == state.head_contents
-                {
+                if !options.allow_empty && !options.amend && index_contents == state.head_contents {
                     return Err(git::repository::EmptyCommit.into());
                 }
+                state.index_contents = index_contents;
 
                 let old_sha = state.refs.get("HEAD").cloned().unwrap_or_default();
                 state.commit_history.push(FakeCommitSnapshot {
@@ -4074,7 +4114,10 @@ impl GitRepository for FakeGitRepository {
                     continue;
                 }
                 let old_file = old_files.get(path);
-                let new_file = new_files.get(path);
+                // Git compares only tracked files: one that left the index counts as deleted.
+                let new_file = new_files
+                    .get(path)
+                    .filter(|_| state.index_contents.contains_key(path));
                 match (old_file, new_file) {
                     (Some(old), Some(new)) if old != new => {
                         entries.push((

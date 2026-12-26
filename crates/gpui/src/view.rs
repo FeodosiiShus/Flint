@@ -13,6 +13,7 @@ use std::{
     any::{TypeId, type_name},
     fmt,
     ops::Range,
+    rc::Rc,
     sync::Arc,
 };
 
@@ -297,7 +298,7 @@ struct ViewElementState {
     prepaint_range: Range<PrepaintStateIndex>,
     paint_range: Range<PaintIndex>,
     cache_key: ViewElementCacheKey,
-    accessed_entities: FxHashSet<EntityId>,
+    accessed_entities: Rc<FxHashSet<EntityId>>,
 }
 
 struct ViewElementCacheKey {
@@ -504,6 +505,10 @@ fn prepaint_view(
                     window.reuse_prepaint(element_state.prepaint_range.clone());
                     cx.entities
                         .extend_accessed(&element_state.accessed_entities);
+                    window
+                        .next_frame
+                        .cached_view_reads
+                        .push((entity_id, element_state.accessed_entities.clone()));
                     let prepaint_end = window.prepaint_index();
                     element_state.prepaint_range = prepaint_start..prepaint_end;
 
@@ -519,6 +524,12 @@ fn prepaint_view(
                     element.prepaint_at(bounds.origin, window, cx);
                     element
                 });
+
+                let accessed_entities = Rc::new(accessed_entities);
+                window
+                    .next_frame
+                    .cached_view_reads
+                    .push((entity_id, accessed_entities.clone()));
 
                 let prepaint_end = window.prepaint_index();
                 window.refreshing = refreshing;
@@ -606,4 +617,131 @@ fn paint_component(
     window.with_id(ElementId::Name(name.into()), |window| {
         element.as_mut().unwrap().paint(window, cx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        AppContext as _, ParentElement as _, Styled as _, TestAppContext, WindowHandle, div, px,
+    };
+    use std::cell::Cell;
+
+    /// Reads an entity without painting it as a view of its own.
+    struct Reader {
+        value: Option<Entity<u32>>,
+        renders: Rc<Cell<usize>>,
+    }
+
+    impl Render for Reader {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            if let Some(value) = &self.value {
+                value.read(cx);
+            }
+            div().size_full()
+        }
+    }
+
+    struct Host {
+        readers: Vec<Entity<Reader>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .children(self.readers.iter().map(|reader| {
+                    reader
+                        .clone()
+                        .cached(StyleRefinement::default().size(px(20.)))
+                }))
+        }
+    }
+
+    /// A window with one cached view for each value, and how often each of them was rendered.
+    fn window_reading(
+        values: Vec<Option<Entity<u32>>>,
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<Host>, Vec<Rc<Cell<usize>>>) {
+        let renders: Vec<_> = values.iter().map(|_| Rc::new(Cell::new(0))).collect();
+        let window = cx.add_window({
+            let renders = renders.clone();
+            move |_, cx| Host {
+                readers: values
+                    .into_iter()
+                    .zip(renders)
+                    .map(|(value, renders)| cx.new(|_| Reader { value, renders }))
+                    .collect(),
+            }
+        });
+        cx.run_until_parked();
+        for renders in &renders {
+            renders.set(0);
+        }
+        (window, renders)
+    }
+
+    fn counts(renders: &[Rc<Cell<usize>>]) -> Vec<usize> {
+        renders.iter().map(|renders| renders.get()).collect()
+    }
+
+    #[gpui::test]
+    fn notifying_readers_redraws_every_cached_view_that_read_the_entity(cx: &mut TestAppContext) {
+        let value = cx.new(|_| 0);
+        let (_window, renders) =
+            window_reading(vec![Some(value.clone()), None, Some(value.clone())], cx);
+        let (_other_window, other_renders) = window_reading(vec![None], cx);
+
+        cx.update(|cx| cx.notify(value.entity_id()));
+        cx.run_until_parked();
+        assert_eq!(
+            counts(&renders),
+            [0, 0, 0],
+            "a plain notification does not reach a cached view that only reads"
+        );
+
+        for round in 1..=3 {
+            cx.update(|cx| {
+                cx.notify_readers(value.entity_id());
+                cx.notify_readers(value.entity_id());
+            });
+            cx.run_until_parked();
+            assert_eq!(counts(&renders), [round, 0, round]);
+            assert_eq!(counts(&other_renders), [0]);
+        }
+    }
+
+    #[gpui::test]
+    fn notifying_readers_works_from_inside_an_update_of_their_window(cx: &mut TestAppContext) {
+        let value = cx.new(|_| 0);
+        let (window, renders) = window_reading(vec![Some(value.clone())], cx);
+        window
+            .update(cx, |_, _, cx| {
+                value.update(cx, |_, cx| cx.notify_readers());
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(counts(&renders), [1]);
+    }
+
+    #[gpui::test]
+    fn notifying_readers_leaves_views_alone_that_stopped_reading(cx: &mut TestAppContext) {
+        let value = cx.new(|_| 0);
+        let (window, renders) = window_reading(vec![Some(value.clone())], cx);
+        window
+            .update(cx, |host, _, cx| {
+                host.readers[0].update(cx, |reader, cx| {
+                    reader.value = None;
+                    cx.notify();
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(counts(&renders), [1]);
+
+        cx.update(|cx| cx.notify_readers(value.entity_id()));
+        cx.run_until_parked();
+        assert_eq!(counts(&renders), [1]);
+    }
 }

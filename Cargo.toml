@@ -26,7 +26,6 @@ members = [
     "crates/extension_host",
     "crates/extensions_ui",
     "crates/feature_flags",
-    "crates/feature_flags_macros",
     "crates/file_content",
     "crates/file_finder",
     "crates/file_icons",
@@ -481,6 +480,7 @@ lru = "0.19"
 lsp-types = { git = "https://github.com/zed-industries/lsp-types", rev = "f1783e63a7f4eb4397bf51d4148b4895a1f7ab16" }
 mach2 = "0.6"
 markup5ever_rcdom = "0.40"
+memchr = "2.8"
 metal = "0.33"
 moka = { version = "0.12.10", features = ["sync"] }
 nix = "0.30"
@@ -698,6 +698,7 @@ wax = "0.7"
 web-time = "1.1.0"
 webpki-roots = "1.0.8"
 which = "8"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 notify-rust = "4"
 zeroize = "1.8"
 zstd = "0.14"
@@ -733,7 +734,6 @@ debug = "full"
 # proc-macros start
 gpui_macros = { opt-level = 3 }
 derive_refineable = { opt-level = 3 }
-feature_flags_macros = { opt-level = 3 }
 settings_macros = { opt-level = 3 }
 sqlez_macros = { opt-level = 3, codegen-units = 1 }
 ui_macros = { opt-level = 3 }

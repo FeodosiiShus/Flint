@@ -5,24 +5,29 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, DismissEvent, SharedString, Task, WeakEntity, Window,
     actions,
 };
 use picker::{Picker, PickerDelegate};
-use ui::{ListItem, ListItemSpacing, PopoverMenu, Tooltip, prelude::*};
+use ui::{ListItem, ListItemSpacing, LoadingGate, PopoverMenu, Tooltip, prelude::*};
 
-use super::ThreadView;
+use super::{
+    composer::{ComposerArea, ComposerEvent},
+    named,
+};
 use crate::{
     composer_card,
     harness::Harness,
+    open_in_editor,
     thread::{
         AgentThread,
         sessions::{FlintCommand, PastSession},
     },
 };
-use workspace::AppState;
+
+const LOADING_SESSIONS_TEXT: &str = "Loading past conversations…";
 
 actions!(
     agents_window,
@@ -33,7 +38,7 @@ actions!(
     ]
 );
 
-impl ThreadView {
+impl ComposerArea {
     pub(super) fn cycle_mode(&mut self, _: &CycleMode, _: &mut Window, cx: &mut Context<Self>) {
         self.thread.update(cx, |thread, cx| thread.cycle_mode(cx));
     }
@@ -54,19 +59,10 @@ impl ThreadView {
                 self.thread
                     .update(cx, |thread, cx| thread.new_conversation(cx));
             }
-            FlintCommand::ShowChanges => self.show_panel(window, cx),
+            FlintCommand::ShowChanges => cx.emit(ComposerEvent::ShowChanges(None)),
             FlintCommand::OpenFile(file) => {
                 let path = self.thread.read(cx).directory.join(file.path());
-                match AppState::try_global(cx) {
-                    Some(app_state) => workspace::open_paths(
-                        &[path],
-                        app_state,
-                        workspace::OpenOptions::default(),
-                        cx,
-                    )
-                    .detach_and_log_err(cx),
-                    None => log::error!("no app state to open {}", path.display()),
-                }
+                open_in_editor::show_in_editor(path, window, cx);
             }
         }
         true
@@ -89,28 +85,26 @@ impl ThreadView {
             "New conversation"
         };
         let weak_thread = self.thread.downgrade();
-        Some(
-            PopoverMenu::new("thread-history")
-                .with_handle(self.history_menu.clone())
-                .menu(move |window, cx| {
-                    let delegate = SessionPickerDelegate::new(weak_thread.clone(), cx);
-                    Some(cx.new(|cx| {
-                        Picker::list(delegate, window, cx)
-                            .popover()
-                            .initial_width(rems(26.))
-                            .max_height(rems(24.))
-                    }))
-                })
-                .trigger_with_tooltip(
-                    IconButton::new("thread-history-trigger", IconName::HistoryRerun)
-                        .icon_size(IconSize::Small)
-                        .icon_color(Color::Muted)
-                        .disabled(thread.status.is_running()),
-                    Tooltip::text(tooltip),
-                )
-                .anchor(gpui::Anchor::BottomLeft)
-                .into_any_element(),
-        )
+        let menu = PopoverMenu::new("thread-history")
+            .with_handle(self.history_menu.clone())
+            .menu(move |window, cx| {
+                let delegate = SessionPickerDelegate::new(weak_thread.clone(), cx);
+                Some(cx.new(|cx| {
+                    Picker::list(delegate, window, cx)
+                        .popover()
+                        .initial_width(rems(26.))
+                        .max_height(rems(24.))
+                }))
+            })
+            .trigger_with_tooltip(
+                IconButton::new("thread-history-trigger", IconName::HistoryRerun)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .disabled(thread.status.is_running()),
+                Tooltip::text(tooltip),
+            )
+            .anchor(gpui::Anchor::BottomLeft);
+        Some(named("thread-history", menu).into_any_element())
     }
 
     /// The agent's ways to sign in, when the session failed for want of a
@@ -140,27 +134,37 @@ impl ThreadView {
                     // A terminal sign-in runs the agent's own login, which
                     // asks in the terminal; Flint opens one with the command
                     // to paste, then starts the session again.
-                    Some(command) => Button::new(("sign-in-method", index), method.name.clone())
-                        .style(ButtonStyle::Filled)
-                        .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
-                        .tooltip(Tooltip::text(format!(
-                            "Opens a terminal and copies the sign-in command: {command}"
-                        )))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(command.to_string()));
-                            this.open_terminal(window, cx);
-                        })),
+                    Some(command) => named(
+                        format!("sign-in-method-{index}"),
+                        Button::new(("sign-in-method", index), method.name.clone())
+                            .style(ButtonStyle::Filled)
+                            .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
+                            .tooltip(Tooltip::text(format!(
+                                "Opens a terminal and copies the sign-in command: {command}"
+                            )))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    command.to_string(),
+                                ));
+                                cx.emit(ComposerEvent::OpenTerminal);
+                            })),
+                    ),
                     None => {
                         let weak_thread = self.thread.downgrade();
                         let method_id = method.id.clone();
-                        Button::new(("sign-in-method", index), method.name.clone())
-                            .style(ButtonStyle::Filled)
-                            .tooltip(Tooltip::text(tooltip))
-                            .on_click(move |_, _, cx| {
-                                weak_thread
-                                    .update(cx, |thread, cx| thread.sign_in(method_id.clone(), cx))
-                                    .ok();
-                            })
+                        named(
+                            format!("sign-in-method-{index}"),
+                            Button::new(("sign-in-method", index), method.name.clone())
+                                .style(ButtonStyle::Filled)
+                                .tooltip(Tooltip::text(tooltip))
+                                .on_click(move |_, _, cx| {
+                                    weak_thread
+                                        .update(cx, |thread, cx| {
+                                            thread.sign_in(method_id.clone(), cx)
+                                        })
+                                        .ok();
+                                }),
+                        )
                     }
                 }
             });
@@ -182,7 +186,8 @@ impl ThreadView {
                     terminal_sign_in,
                     |this, method_id| {
                         let weak_thread = self.thread.downgrade();
-                        this.child(
+                        this.child(named(
+                            "sign-in-done",
                             Button::new("sign-in-done", "I've signed in")
                                 .style(ButtonStyle::Subtle)
                                 .tooltip(Tooltip::text("Start the session again"))
@@ -193,7 +198,7 @@ impl ThreadView {
                                         })
                                         .ok();
                                 }),
-                        )
+                        ))
                     },
                 ))
                 .into_any_element(),
@@ -215,6 +220,7 @@ pub(crate) struct SessionPickerDelegate {
     pub(crate) rows: Vec<SessionRow>,
     query: String,
     selected_index: usize,
+    loading: LoadingGate,
     _load: Task<()>,
 }
 
@@ -230,6 +236,7 @@ impl SessionPickerDelegate {
             rows: vec![SessionRow::NewConversation],
             query: String::new(),
             selected_index: 0,
+            loading: LoadingGate::new(),
             _load: Task::ready(()),
         }
     }
@@ -264,11 +271,25 @@ impl SessionPickerDelegate {
     }
 }
 
-/// A session's title, or the start of its id when the agent gave none.
+/// A session's title, or else its time, or the start of its id when the agent
+/// gave neither.
 pub(crate) fn session_title(session: &PastSession) -> SharedString {
     session.title.clone().unwrap_or_else(|| {
-        let short = session.id.get(..8).unwrap_or(&session.id);
-        format!("Session {short}").into()
+        let updated_at = session
+            .updated_at
+            .as_deref()
+            .and_then(|updated_at| DateTime::parse_from_rfc3339(updated_at).ok());
+        match updated_at {
+            Some(updated_at) => format!(
+                "Session of {}",
+                updated_at.with_timezone(&Local).format("%b %-d, %H:%M")
+            )
+            .into(),
+            None => {
+                let short = session.id.get(..8).unwrap_or(&session.id);
+                format!("Session {short}").into()
+            }
+        }
     })
 }
 
@@ -321,7 +342,8 @@ impl PickerDelegate for SessionPickerDelegate {
 
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
         Some(match &self.sessions {
-            None => "Loading past conversations…".into(),
+            None if self.loading.placeholder_visible() => LOADING_SESSIONS_TEXT.into(),
+            None => return None,
             Some(Err(error)) => error.clone(),
             Some(Ok(_)) => "No matches".into(),
         })
@@ -341,16 +363,17 @@ impl PickerDelegate for SessionPickerDelegate {
             else {
                 return Task::ready(());
             };
+            self.loading.set_loading(true, cx);
             // Stored on the delegate, so typing doesn't cancel the listing.
             self._load = cx.spawn_in(window, async move |picker, cx| {
                 let sessions = list.await.map_err(|error| {
                     SharedString::from(format!("Could not list past conversations: {error:#}"))
                 });
                 picker
-                    .update(cx, |picker, cx| {
+                    .update_in(cx, |picker, window, cx| {
                         picker.delegate.sessions = Some(sessions);
-                        picker.delegate.filter();
-                        cx.notify();
+                        picker.delegate.loading.set_loading(false, cx);
+                        picker.refresh(window, cx);
                     })
                     .ok();
             });
@@ -358,6 +381,29 @@ impl PickerDelegate for SessionPickerDelegate {
         self.filter();
         cx.notify();
         Task::ready(())
+    }
+
+    fn render_footer(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let (selector, text): (_, SharedString) = match &self.sessions {
+            None if self.loading.placeholder_visible() => {
+                ("session-list-loading", LOADING_SESSIONS_TEXT.into())
+            }
+            Some(Err(error)) => ("session-list-error", error.clone()),
+            None | Some(Ok(_)) => return None,
+        };
+        Some(
+            named(selector, Label::new(text).color(Color::Muted))
+                .px_3()
+                .pb_2()
+                .into_any_element(),
+        )
     }
 
     fn confirm(&mut self, _secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
@@ -414,26 +460,24 @@ impl PickerDelegate for SessionPickerDelegate {
                     )
                 }
             };
-        Some(
-            ListItem::new(index)
-                .inset(true)
-                .spacing(ListItemSpacing::Sparse)
-                .toggle_state(selected)
-                .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().child(Label::new(title).truncate()))
-                        .children(detail.map(|detail| {
-                            Label::new(detail)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                        })),
-                )
-                .into_any_element(),
-        )
+        let item = ListItem::new(index)
+            .inset(true)
+            .spacing(ListItemSpacing::Sparse)
+            .toggle_state(selected)
+            .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Label::new(title).truncate()))
+                    .children(detail.map(|detail| {
+                        Label::new(detail)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                    })),
+            );
+        Some(named(format!("session-row-{index}"), item).into_any_element())
     }
 }
 
@@ -491,6 +535,7 @@ mod tests {
             rows: Vec::new(),
             query: query.to_string(),
             selected_index: 0,
+            loading: LoadingGate::new(),
             _load: Task::ready(()),
         };
         delegate.filter();
@@ -919,6 +964,20 @@ mod tests {
         assert_eq!(
             session_title(&past("abcdefghij", None)).as_ref(),
             "Session abcdefgh"
+        );
+    }
+
+    #[test]
+    fn an_untitled_session_is_named_by_its_time() {
+        let mut session = past("abcdefghij", None);
+        session.updated_at = Some("2026-05-10T12:00:00Z".into());
+        let time = chrono::DateTime::parse_from_rfc3339("2026-05-10T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%b %-d, %H:%M");
+        assert_eq!(
+            session_title(&session).as_ref(),
+            format!("Session of {time}")
         );
     }
 

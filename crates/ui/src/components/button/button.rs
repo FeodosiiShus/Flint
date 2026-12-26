@@ -261,8 +261,13 @@ impl Button {
         self
     }
 
-    pub(crate) fn corner_radius(mut self, radius: Pixels) -> Self {
+    pub fn corner_radius(mut self, radius: Pixels) -> Self {
         self.base = self.base.corner_radius(radius);
+        self
+    }
+
+    pub fn focus_ring(mut self) -> Self {
+        self.base = self.base.focus_ring();
         self
     }
 }
@@ -514,11 +519,7 @@ impl RenderOnce for Button {
                             Icon::new(IconName::LoadCircle)
                                 .size(loading_icon_size)
                                 .color(Color::Muted)
-                                .with_keyed_rotate_animation_at_fps(
-                                    loading_icon_id,
-                                    2,
-                                    crate::SPINNER_MAX_FPS,
-                                ),
+                                .with_keyed_rotate_animation(loading_icon_id, 2),
                         )
                     },
                     |this| {

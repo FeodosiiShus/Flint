@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::*;
 use gpui::TestAppContext;
 
@@ -8,6 +10,7 @@ type Script = dyn Fn(&Value, &FakeAgentHandle) + Send + Sync;
 pub(crate) struct FakeAgentHandle {
     to_client: mpsc::UnboundedSender<String>,
     pub(crate) received: Arc<Mutex<Vec<Value>>>,
+    alive: Arc<AtomicBool>,
 }
 
 impl FakeAgentHandle {
@@ -50,6 +53,18 @@ impl FakeAgentHandle {
             .map(ToOwned::to_owned)
             .collect()
     }
+
+    pub(crate) fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+}
+
+struct AliveGuard(Arc<AtomicBool>);
+
+impl Drop for AliveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 /// Starts agents that run a script in memory instead of a process.
@@ -59,6 +74,8 @@ pub(crate) struct FakeLauncher {
     pub(crate) agents: Mutex<Vec<FakeAgentHandle>>,
     pub(crate) stderr: Vec<String>,
     pub(crate) home: PathBuf,
+    /// Answers the commands of the agent's program, by their arguments.
+    pub(crate) cli: Option<Box<dyn Fn(&[String]) -> CliOutput + Send + Sync>>,
 }
 
 impl FakeLauncher {
@@ -69,6 +86,7 @@ impl FakeLauncher {
             agents: Mutex::new(Vec::new()),
             stderr: Vec::new(),
             home: PathBuf::from("/nonexistent/agents-window-test-home"),
+            cli: None,
         }
     }
 
@@ -86,6 +104,21 @@ impl AgentLauncher for FakeLauncher {
         self.home.clone()
     }
 
+    fn run(
+        &self,
+        command: &AgentCommand,
+        _directory: &Path,
+        _limit: std::time::Duration,
+        _executor: &BackgroundExecutor,
+    ) -> futures::future::BoxFuture<'static, Result<CliOutput>> {
+        let output = self
+            .cli
+            .as_ref()
+            .map(|cli| cli(&command.arguments))
+            .context("this agent has no commands");
+        futures::future::ready(output).boxed()
+    }
+
     fn launch(
         &self,
         command: &AgentCommand,
@@ -97,21 +130,22 @@ impl AgentLauncher for FakeLauncher {
             .push((command.clone(), directory.to_path_buf()));
         let (to_client, incoming) = mpsc::unbounded::<String>();
         let (outgoing, mut from_client) = mpsc::unbounded::<String>();
+        let alive = Arc::new(AtomicBool::new(true));
         let handle = FakeAgentHandle {
             to_client,
             received: Arc::new(Mutex::new(Vec::new())),
+            alive: alive.clone(),
         };
         self.agents.lock().push(handle.clone());
         let script = self.script.clone();
-        let agent = executor.spawn({
-            async move {
-                while let Some(line) = from_client.next().await {
-                    let Ok(message) = serde_json::from_str::<Value>(&line) else {
-                        continue;
-                    };
-                    handle.received.lock().push(message.clone());
-                    script(&message, &handle);
-                }
+        let agent = executor.spawn(async move {
+            let _alive = AliveGuard(alive);
+            while let Some(line) = from_client.next().await {
+                let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                handle.received.lock().push(message.clone());
+                script(&message, &handle);
             }
         });
         Ok(AgentTransport {
@@ -127,10 +161,7 @@ pub(crate) fn method(message: &Value) -> Option<&str> {
     message.get("method").and_then(Value::as_str)
 }
 
-fn connect(
-    launcher: &FakeLauncher,
-    cx: &mut TestAppContext,
-) -> (Rc<AcpConnection>, mpsc::UnboundedReceiver<AgentEvent>) {
+fn connect(launcher: &FakeLauncher, cx: &mut TestAppContext) -> (Rc<AcpConnection>, AgentEvents) {
     let command = AgentCommand {
         program: PathBuf::from("agent"),
         arguments: Vec::new(),
@@ -157,7 +188,10 @@ async fn requests_get_their_own_responses(cx: &mut TestAppContext) {
     });
     let (connection, _events) = connect(&launcher, cx);
 
-    let initialize = connection.initialize("1.2.3".into(), None).await.unwrap();
+    let initialize = connection
+        .initialize("1.2.3".into(), None, false)
+        .await
+        .unwrap();
     ensure_supported_protocol(&initialize).unwrap();
     assert!(initialize.agent_capabilities.prompt_capabilities.image);
     let sent = launcher.agent().received.lock()[0].clone();
@@ -412,11 +446,13 @@ fn rpc_errors_show_their_code() {
     let error = RpcError {
         code: -32601,
         message: "nope".into(),
+        quota_exceeded: None,
     };
     assert_eq!(error.to_string(), "nope (-32601)");
     let empty = RpcError {
         code: 0,
         message: String::new(),
+        quota_exceeded: None,
     };
     assert_eq!(empty.to_string(), " (0)");
 }
@@ -464,14 +500,14 @@ struct Routing {
     pending: Mutex<PendingResponses>,
     outgoing: mpsc::UnboundedSender<String>,
     sent: mpsc::UnboundedReceiver<String>,
-    events_sender: mpsc::UnboundedSender<AgentEvent>,
-    events: mpsc::UnboundedReceiver<AgentEvent>,
+    events_sender: EventSender,
+    events: AgentEvents,
 }
 
 impl Routing {
     fn new() -> Self {
         let (outgoing, sent) = mpsc::unbounded();
-        let (events_sender, events) = mpsc::unbounded();
+        let (events_sender, events) = event_channel();
         Self {
             pending: Mutex::new(PendingResponses::default()),
             outgoing,
@@ -501,7 +537,7 @@ impl Routing {
 
     fn events(&mut self) -> Vec<AgentEvent> {
         let mut events = Vec::new();
-        while let Ok(event) = self.events.try_recv() {
+        while let Ok(event) = self.events.events.try_recv() {
             events.push(event);
         }
         events
@@ -538,21 +574,24 @@ fn error_responses_keep_their_code_or_read_as_internal() {
         coded.try_recv().unwrap(),
         Some(Err(RpcError {
             code: -32000,
-            message: "Authentication required".into()
+            message: "Authentication required".into(),
+            quota_exceeded: None,
         }))
     );
     assert_eq!(
         uncoded.try_recv().unwrap(),
         Some(Err(RpcError {
             code: -32603,
-            message: "no code".into()
+            message: "no code".into(),
+            quota_exceeded: None,
         }))
     );
     assert_eq!(
         odd_code.try_recv().unwrap(),
         Some(Err(RpcError {
             code: -32603,
-            message: "string code".into()
+            message: "string code".into(),
+            quota_exceeded: None,
         }))
     );
 }
@@ -691,7 +730,7 @@ fn notifications_reach_the_window_or_are_skipped() {
 #[test]
 fn a_closed_window_does_not_stop_routing() {
     let mut routing = Routing::new();
-    routing.events.close();
+    routing.events.events.close();
     routing.handle(json!({"id": 1, "method": "elicitation/create", "params": {}}));
     routing.handle(json!({"method": "_omp/x", "params": {}}));
     let mut waiting = routing.wait_for(2);
@@ -799,19 +838,23 @@ fn a_response_that_quotes_its_id_reaches_its_request() {
 }
 
 #[test]
-fn only_starting_listing_and_loading_sessions_have_a_time_limit() {
+fn every_request_but_a_prompt_has_a_time_limit() {
     let limits = [
         "initialize",
         "session/new",
         "session/load",
         "session/resume",
         "session/list",
+        "session/delete",
+        "session/set_title",
+        "_kiro/session/rename",
         "_omp/usage",
         "session/prompt",
         "session/set_mode",
         "session/close",
         "authenticate",
         "_session/steering",
+        "_session/steer",
     ]
     .map(|method| (method, request_timeout(method).map(|limit| limit.as_secs())));
     assert_eq!(
@@ -822,12 +865,16 @@ fn only_starting_listing_and_loading_sessions_have_a_time_limit() {
             ("session/load", Some(120)),
             ("session/resume", Some(120)),
             ("session/list", Some(20)),
+            ("session/delete", Some(20)),
+            ("session/set_title", Some(20)),
+            ("_kiro/session/rename", Some(20)),
             ("_omp/usage", Some(20)),
             ("session/prompt", None),
-            ("session/set_mode", None),
-            ("session/close", None),
-            ("authenticate", None),
+            ("session/set_mode", Some(20)),
+            ("session/close", Some(60)),
+            ("authenticate", Some(600)),
             ("_session/steering", None),
+            ("_session/steer", None),
         ]
     );
 }
@@ -889,20 +936,22 @@ acp_ext_timeout!(acp_ext_timeout_session_resume, "session/resume", Some(120));
 acp_ext_timeout!(acp_ext_timeout_session_list, "session/list", Some(20));
 acp_ext_timeout!(acp_ext_timeout_omp_usage, "_omp/usage", Some(20));
 acp_ext_timeout!(acp_ext_timeout_prompt, "session/prompt", None);
-acp_ext_timeout!(acp_ext_timeout_cancel, "session/cancel", None);
-acp_ext_timeout!(acp_ext_timeout_set_mode, "session/set_mode", None);
-acp_ext_timeout!(acp_ext_timeout_set_model, "session/set_model", None);
+acp_ext_timeout!(acp_ext_timeout_steering, "_session/steering", None);
+acp_ext_timeout!(acp_ext_timeout_steer, "_session/steer", None);
+acp_ext_timeout!(acp_ext_timeout_compact, "_kiro/session/compact", Some(600));
+acp_ext_timeout!(acp_ext_timeout_set_mode, "session/set_mode", Some(20));
+acp_ext_timeout!(acp_ext_timeout_set_model, "session/set_model", Some(20));
 acp_ext_timeout!(
     acp_ext_timeout_set_config_option,
     "session/set_config_option",
-    None
+    Some(20)
 );
-acp_ext_timeout!(acp_ext_timeout_session_close, "session/close", None);
-acp_ext_timeout!(acp_ext_timeout_authenticate, "authenticate", None);
-acp_ext_timeout!(acp_ext_timeout_empty, "", None);
-acp_ext_timeout!(acp_ext_timeout_unknown, "session/fork", None);
-acp_ext_timeout!(acp_ext_timeout_uppercase, "INITIALIZE", None);
-acp_ext_timeout!(acp_ext_timeout_prefix, "_omp/usage/more", None);
+acp_ext_timeout!(acp_ext_timeout_session_close, "session/close", Some(60));
+acp_ext_timeout!(acp_ext_timeout_authenticate, "authenticate", Some(600));
+acp_ext_timeout!(acp_ext_timeout_empty, "", Some(60));
+acp_ext_timeout!(acp_ext_timeout_fork, "session/fork", Some(120));
+acp_ext_timeout!(acp_ext_timeout_uppercase, "INITIALIZE", Some(60));
+acp_ext_timeout!(acp_ext_timeout_prefix, "_omp/usage/more", Some(60));
 
 macro_rules! acp_ext_error_message {
     ($name:ident, $error:expr, $expected:expr) => {
@@ -1084,7 +1133,8 @@ fn acp_ext_routing_error_with_null_fails_request() {
         waiting.try_recv().unwrap(),
         Some(Err(RpcError {
             code: -32603,
-            message: "the agent reported an error".into()
+            message: "the agent reported an error".into(),
+            quota_exceeded: None,
         }))
     );
 }
@@ -1102,14 +1152,16 @@ fn acp_ext_routing_positive_and_large_error_codes_are_kept() {
         positive.try_recv().unwrap(),
         Some(Err(RpcError {
             code: 500,
-            message: "server".into()
+            message: "server".into(),
+            quota_exceeded: None,
         }))
     );
     assert_eq!(
         large.try_recv().unwrap(),
         Some(Err(RpcError {
             code: i64::MAX,
-            message: "big".into()
+            message: "big".into(),
+            quota_exceeded: None,
         }))
     );
 }
@@ -1206,6 +1258,38 @@ fn acp_ext_routing_empty_method_is_refused() {
 }
 
 #[test]
+fn a_streamed_chunk_is_moved_into_its_event() {
+    let mut routing = Routing::new();
+    let text = "word ".repeat(1_000);
+    let pointer = text.as_ptr();
+    let mut message = json!({
+        "jsonrpc": "2.0", "method": "session/update",
+        "params": {
+            "sessionId": "session-1",
+            "update": {"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": ""}},
+        },
+    });
+    message["params"]["update"]["content"]["text"] = Value::String(text);
+    routing.handle(message);
+    let events = routing.events();
+    let AgentEvent::Update(notification) = &events[0] else {
+        panic!("expected an update");
+    };
+    let schema::SessionUpdate::AgentMessageChunk(chunk) = &notification.update else {
+        panic!("expected a message chunk");
+    };
+    let schema::ContentBlock::Text(text) = &chunk.content else {
+        panic!("expected text");
+    };
+    assert_eq!(
+        text.text.as_ptr(),
+        pointer,
+        "the chunk is moved out of the raw JSON, not copied"
+    );
+}
+
+#[test]
 fn acp_ext_routing_valid_session_update_reaches_window() {
     let mut routing = Routing::new();
     routing.handle(json!({
@@ -1241,7 +1325,8 @@ fn acp_ext_routing_error_code_missing_uses_internal() {
         waiting.try_recv().unwrap(),
         Some(Err(RpcError {
             code: -32603,
-            message: "boom".into()
+            message: "boom".into(),
+            quota_exceeded: None,
         }))
     );
 }
@@ -1257,33 +1342,33 @@ async fn acp_ext_initialize_sends_client_meta(cx: &mut TestAppContext) {
     let mut meta = serde_json::Map::new();
     meta.insert("custom".into(), json!({"flag": true}));
     connection
-        .initialize("9.9.9".into(), Some(meta))
+        .initialize("9.9.9".into(), Some(meta), false)
         .await
         .unwrap();
     let sent = launcher.agent().received.lock()[0].clone();
     assert_eq!(
         sent["params"]["clientCapabilities"]["_meta"],
-        json!({"custom": {"flag": true}})
+        json!({"custom": {"flag": true}, "terminal_output_delta": true})
     );
     assert_eq!(sent["params"]["clientInfo"]["title"], "Flint");
 }
 
 #[gpui::test]
-async fn acp_ext_initialize_without_meta_has_no_meta(cx: &mut TestAppContext) {
+async fn acp_ext_initialize_advertises_terminal_output_delta(cx: &mut TestAppContext) {
     let launcher = FakeLauncher::new(|message, agent| {
         if method(message) == Some("initialize") {
             agent.respond(&message["id"], json!({"protocolVersion": 1}));
         }
     });
     let (connection, _events) = connect(&launcher, cx);
-    connection.initialize("1.0.0".into(), None).await.unwrap();
+    connection
+        .initialize("1.0.0".into(), None, false)
+        .await
+        .unwrap();
     let sent = launcher.agent().received.lock()[0].clone();
-    let capability = &sent["params"]["clientCapabilities"];
-    assert!(
-        capability
-            .get("_meta")
-            .map(|meta| meta.is_null())
-            .unwrap_or(true)
+    assert_eq!(
+        sent["params"]["clientCapabilities"]["_meta"],
+        json!({"terminal_output_delta": true})
     );
 }
 
@@ -1332,4 +1417,77 @@ async fn acp_ext_notify_and_respond_serialize_jsonrpc(cx: &mut TestAppContext) {
         json!({"code": -32602, "message": "invalid"})
     );
     assert!(received.iter().all(|message| message["jsonrpc"] == "2.0"));
+}
+
+#[test]
+fn a_response_waits_until_the_events_before_it_are_applied() {
+    let mut routing = Routing::new();
+    let notice =
+        |text: &str| json!({"jsonrpc": "2.0", "method": "_test/notice", "params": {"text": text}});
+    let mut early = routing.wait_for(1);
+    routing.handle(notice("a"));
+    routing.handle(json!({"id": 1, "result": "early"}));
+    assert_eq!(
+        early.try_recv().unwrap(),
+        Some(Ok(json!("early"))),
+        "nobody applies the events"
+    );
+
+    let (_, unused) = event_channel();
+    let mut batches = std::mem::replace(&mut routing.events, unused).into_batches(2);
+    let mut late = routing.wait_for(2);
+    routing.handle(notice("b"));
+    routing.handle(notice("c"));
+    routing.handle(json!({"id": 2, "result": "late"}));
+    let mut last = routing.wait_for(3);
+    routing.handle(notice("d"));
+    routing.handle(json!({"id": 3, "result": "last"}));
+    let mut next = || futures::executor::block_on(batches.next()).unwrap().len();
+    assert_eq!(next(), 2, "a and b");
+    assert_eq!(next(), 2, "c and d");
+    assert_eq!(late.try_recv().unwrap(), None, "c is not applied yet");
+    routing.handle(notice("e"));
+    assert_eq!(next(), 1, "e");
+    assert_eq!(late.try_recv().unwrap(), Some(Ok(json!("late"))));
+    assert_eq!(last.try_recv().unwrap(), Some(Ok(json!("last"))));
+
+    let mut never = routing.wait_for(4);
+    routing.handle(json!({"id": 4, "result": "never"}));
+    assert_eq!(never.try_recv().unwrap(), None);
+    drop(batches);
+    assert_eq!(never.try_recv().unwrap(), Some(Ok(json!("never"))));
+}
+
+#[test]
+fn only_a_missing_login_reads_as_one_among_kiros_model_errors() {
+    let read = |error_type: &str, message: &str| {
+        let error = json!({"code": -32000, "message": message,
+            "data": {"errorType": error_type, "retryErrorType": "CLIENT_ERROR"}});
+        RpcError {
+            code: error_code(&error),
+            message: error_message(&error),
+            quota_exceeded: None,
+        }
+        .to_string()
+    };
+    let signed_out = read(
+        "ModelRegistryUnauthenticatedError",
+        "Could not load the models.",
+    );
+    assert!(
+        crate::thread::sessions::is_auth_error(&signed_out),
+        "{signed_out}"
+    );
+    let refused = read(
+        "ModelRegistryUnavailableError",
+        "You are not authorized to use this model.",
+    );
+    assert!(
+        !crate::thread::sessions::is_auth_error(&refused),
+        "{refused}"
+    );
+    assert_eq!(
+        error_code(&json!({"code": -32000, "message": "Authentication required"})),
+        -32000
+    );
 }

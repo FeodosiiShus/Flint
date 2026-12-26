@@ -4,20 +4,48 @@ The editor is set up to feel like WebStorm: the JetBrains keymap is the default,
 
 ## Saving
 
-There is no need to press `⌘S`. Flint saves all modified files of the project when you switch to another app, when you move to the terminal, and after 15 seconds without a key press or click. These saves also format the file. Flint saves before commits and branch operations too, but without formatting. Closing a tab saves that file.
+There is no need to press `⌘S`. Flint saves a file half a second after your last edit. If you switch to another app or move to the terminal sooner, it saves all modified files right away. Flint saves before commits and branch operations too. Closing a tab saves that file.
+
+A tab has no mark for unsaved changes while its file is about to be saved like this. The mark appears when the file isn't saved by itself: it has no name yet, was deleted or changed by another program, couldn't be saved, or saving takes longer than two seconds.
+
+Files aren't formatted while you type. Flint formats the open files you edited when you switch to another app, when you move to the terminal, and after 15 seconds without a key press or click. It leaves files alone that you didn't edit or that another program changed after they were saved. `⌘S` saves and formats right away. If you close a tab before any of that, the file stays as it was last saved.
 
 Untitled, conflicted, deleted and read-only files are left alone.
 
+If another program, such as an agent, changed a file while you have unsaved edits in it, Flint doesn't overwrite the file. Your text stays in the editor, and `⌘S` asks which version to keep. A program that writes the same text again doesn't cause that question.
+
+A file that another program empties is shown as empty after a second, because many commands empty a file just before they write it.
+
 If a file's encoding can't hold a character you typed, Flint doesn't save the file and names the character. Your text stays in the editor. Run `encoding selector: toggle` from the command palette, choose an encoding that can hold it, such as UTF-8, and save again.
+
+If another program rewrites an open file in another encoding, Flint reads it in the new one.
 
 ```json
 {
-  "autosave": "on_window_change",
+  "autosave": { "after_delay": { "milliseconds": 500 } },
   "autosave_when_idle": { "enabled": true, "seconds": 15 }
 }
 ```
 
-`autosave` can also be `"off"`, `"on_focus_change"` or `{ "after_delay": { "milliseconds": 500 } }`. The idle save is separate and takes 1 to 300 seconds.
+Change `milliseconds` for a shorter or longer pause. `autosave` can also be:
+
+- `"on_window_change"`: save only when you switch to another app or to the terminal.
+- `"on_focus_change"`: the same, and also when you leave a file.
+- `"off"`: don't save after edits or when you switch.
+
+Formatting follows `format_on_save`. The idle save is separate and takes 1 to 300 seconds.
+
+## Quitting and restarting
+
+Flint reopens the windows, projects and tabs you had open, and keeps unsaved edits and untitled files without asking. It asks only about files it couldn't show you again:
+
+- untitled files in a window without a project, if you close just that window or set `restore_on_startup` to something other than `"last_session"`
+- unsaved files in a window whose project is also open in another window, if you close just that window
+- all unsaved files, if Flint can't open the file it stores them in
+
+If a file changed on disk while Flint was closed, your unsaved edits come back and `⌘S` asks which version to keep. If the file can't be opened any more, your edits come back in a tab named after it, and a message says why. `⌘S` then asks where to save them. If you leave them there, they return to the file as soon as Flint starts and can open it again.
+
+If the file where Flint keeps your unsaved edits is damaged, Flint starts a new one and tells you where it put the old one.
 
 ## Find usages
 

@@ -1081,7 +1081,7 @@ async fn panel_workspace(
 fn visible_selections(panel: &ProjectPanel) -> Vec<SelectedEntry> {
     let mut selections = Vec::new();
     for visible in &panel.state.visible_entries {
-        for entry in &visible.entries {
+        for entry in visible.entries.iter() {
             selections.push(SelectedEntry {
                 worktree_id: visible.worktree_id,
                 entry_id: entry.id,
@@ -1151,11 +1151,26 @@ async fn project_panel_default_size_comes_from_settings(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-async fn project_panel_default_size_is_240_pixels(cx: &mut TestAppContext) {
+async fn project_panel_default_size_is_300_pixels(cx: &mut TestAppContext) {
     let (panel, _workspace, cx) = panel_workspace(cx).await;
     _workspace.update_in(cx, |_workspace, window, cx| {
-        assert_eq!(panel.read(cx).default_size(window, cx), px(240.));
+        assert_eq!(panel.read(cx).default_size(window, cx), px(300.));
     });
+}
+
+#[gpui::test]
+async fn new_project_panel_opens_300_pixels_wide(cx: &mut TestAppContext) {
+    let (_panel, workspace, cx) = panel_workspace(cx).await;
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_panel::<ProjectPanel>(window, cx);
+    });
+    cx.run_until_parked();
+
+    let island = cx
+        .debug_bounds("tool_window_left")
+        .expect("the project panel is open in the left dock");
+    let column_gap = cx.update(|_, cx| ui::IslandMetrics::current(cx).half_column_gap() * 2.);
+    assert_eq!(island.size.width + column_gap, px(300.));
 }
 
 #[gpui::test]
@@ -1681,7 +1696,7 @@ async fn project_panel_entry_details_report_depth_and_relative_path(cx: &mut Tes
             .expect("worktree exists");
         let worktree = worktree.read(cx);
         let entry = worktree.entry_for_id(file_id).expect("file exists");
-        let visible_paths = HashSet::default();
+        let visible_paths = HashMap::default();
         let (depth, difference) =
             ProjectPanel::calculate_depth_and_difference(entry, &visible_paths);
         assert_eq!(depth, 0);

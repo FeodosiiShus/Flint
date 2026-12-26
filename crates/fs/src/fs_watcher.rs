@@ -1755,7 +1755,7 @@ mod tests {
         assert_eq!(native_backend.watch_calls, &[first_path.to_path_buf()]);
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn removed_or_renamed_path_is_rewatched_once() {
         let dir = PathBuf::from("/Repo/Dir");
@@ -2111,32 +2111,6 @@ mod tests {
                 "/repo/b".to_owned(),
             ]
         );
-    }
-
-    #[test]
-    #[cfg(target_os = "windows")]
-    fn event_dispatches_when_reported_path_has_verbatim_prefix() {
-        // `notify` (and Windows APIs generally) can report a changed path using the
-        // verbatim `\\?\` long-path form even when the directory was registered
-        // without it.
-        let backend = Arc::new(Mutex::new(FakeWatchBackend::default()));
-        let watcher = test_os_watcher(OsWatcherKind::Native, Some(backend));
-        let fired = Arc::new(Mutex::new(Vec::new()));
-        {
-            let fired = fired.clone();
-            watcher
-                .add(
-                    Arc::<Path>::from(Path::new("C:\\repo\\src")),
-                    false,
-                    move |_| fired.lock().push(()),
-                )
-                .expect("add watch")
-                .expect("watch registered");
-        }
-
-        watcher.dispatch(Ok(modify_event("\\\\?\\C:\\repo\\src\\main.rs")));
-
-        assert_eq!(fired.lock().len(), 1);
     }
 
     #[test]

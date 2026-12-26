@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 use serde_json::json;
 
 pub(crate) struct FakeCommands {
-    outputs: HashMap<String, Result<String, String>>,
+    outputs: Mutex<HashMap<String, Result<String, String>>>,
     calls: Mutex<Vec<String>>,
 }
 
@@ -15,10 +15,12 @@ impl FakeCommands {
         outputs: impl IntoIterator<Item = (&'static str, Result<String, String>)>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            outputs: outputs
-                .into_iter()
-                .map(|(program, output)| (program.to_string(), output))
-                .collect(),
+            outputs: Mutex::new(
+                outputs
+                    .into_iter()
+                    .map(|(program, output)| (program.to_string(), output))
+                    .collect(),
+            ),
             calls: Mutex::new(Vec::new()),
         })
     }
@@ -30,7 +32,7 @@ impl CommandRunner for FakeCommands {
         self.calls
             .lock()
             .push(format!("{program} {}", arguments.join(" ")));
-        match self.outputs.get(program) {
+        match self.outputs.lock().get(program) {
             Some(Ok(output)) => Ok(output.clone()),
             Some(Err(error)) => Err(anyhow!("{error}")),
             None => Err(anyhow!("{program} is not installed")),
@@ -372,8 +374,66 @@ async fn claude_usage_is_fetched_with_the_stored_token(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn an_expired_claude_sign_in_is_read_again_on_the_timer(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    let credentials = |expires_at: i64| {
+        json!({"claudeAiOauth": {"accessToken": "token", "expiresAt": expires_at}}).to_string()
+    };
+    fs.insert_tree(
+        "/home/dev/.claude",
+        json!({".credentials.json": credentials(1_000_000_000_000)}),
+    )
+    .await;
+    let http_client = FakeHttpClient::create(|_| async {
+        Ok(http_client::Response::builder()
+            .status(200)
+            .body(AsyncBody::from(
+                json!({"five_hour": {"utilization": 7, "resets_at": null}}).to_string(),
+            ))
+            .unwrap())
+    });
+    let sources = UsageSources::new(
+        http_client,
+        fs.clone(),
+        FakeCommands::new([]),
+        environment(false),
+    );
+    let monitor = cx.new(|cx| UsageMonitor::new(sources, cx));
+    monitor.update(cx, |monitor, cx| {
+        monitor.read_from_sign_in(Harness::ClaudeCode, cx);
+        monitor.watch_harnesses(vec![Harness::ClaudeCode], cx)
+    });
+    cx.run_until_parked();
+    monitor.read_with(cx, |monitor, _| match monitor.state(Harness::ClaudeCode) {
+        UsageState::Unavailable(reason) => assert!(reason.contains("expired"), "{reason}"),
+        other => panic!("an expired sign-in has no numbers: {other:?}"),
+    });
+
+    fs.insert_file(
+        "/home/dev/.claude/.credentials.json",
+        credentials(4_000_000_000_000).into_bytes(),
+    )
+    .await;
+    cx.executor().advance_clock(REFRESH_INTERVAL);
+    cx.run_until_parked();
+
+    monitor.read_with(cx, |monitor, _| {
+        assert!(
+            matches!(monitor.state(Harness::ClaudeCode), UsageState::Ready(_)),
+            "{:?}",
+            monitor.state(Harness::ClaudeCode)
+        );
+    });
+}
+
+#[gpui::test]
 async fn refused_sign_ins_wait_for_the_user(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.executor());
+    let kiro_database = kiro_database(&environment(true));
+    fs.create_dir(kiro_database.parent().unwrap())
+        .await
+        .unwrap();
+    fs.insert_file(kiro_database, Vec::new()).await;
     fs.insert_tree(
         "/home/dev/.codex",
         json!({"auth.json": json!({"tokens": {"access_token": "stale", "account_id": "acct"}}).to_string()}),
@@ -385,8 +445,14 @@ async fn refused_sign_ins_wait_for_the_user(cx: &mut TestAppContext) {
             .body(AsyncBody::empty())
             .unwrap())
     });
-    let commands =
-        FakeCommands::new([("/usr/bin/security", Err("user denied access".to_string()))]);
+    let kiro_sign_in = json!([kiro_token(
+        "kirocli:odic:token",
+        json!({"access_token": "stale"})
+    )]);
+    let commands = FakeCommands::new([
+        ("/usr/bin/security", Err("user denied access".to_string())),
+        ("sqlite3", Ok(kiro_sign_in.to_string())),
+    ]);
     let sources = UsageSources::new(http_client, fs, commands.clone(), environment(true));
 
     let codex = fetch_usage(Harness::Codex, &sources, current_time()).await;
@@ -403,7 +469,10 @@ async fn refused_sign_ins_wait_for_the_user(cx: &mut TestAppContext) {
     );
 
     let kiro = fetch_usage(Harness::KiroCli, &sources, current_time()).await;
-    assert!(matches!(kiro, Err(UsageError::NeedsUser(_))), "{kiro:?}");
+    assert!(
+        matches!(&kiro, Err(UsageError::NeedsUser(message)) if message.contains("refused")),
+        "{kiro:?}"
+    );
     let omp = fetch_usage(Harness::Omp, &sources, current_time()).await;
     assert!(
         matches!(omp, Err(UsageError::Failed(_))),
@@ -433,6 +502,8 @@ async fn the_monitor_stops_polling_harnesses_that_need_the_user(cx: &mut TestApp
         "nothing is read before the window says which harnesses are installed"
     );
     monitor.update(cx, |monitor, cx| {
+        monitor.read_from_sign_in(Harness::ClaudeCode, cx);
+        monitor.read_from_sign_in(Harness::Codex, cx);
         monitor.watch_harnesses(Harness::ALL.to_vec(), cx)
     });
     cx.run_until_parked();
@@ -519,7 +590,7 @@ async fn the_claude_token_is_kept_until_it_is_refused(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_harness_is_asked_again_after_its_session_ends(cx: &mut TestAppContext) {
+async fn a_harness_is_asked_again_on_request(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.executor());
     let commands = FakeCommands::new([("/usr/bin/security", Err("denied".to_string()))]);
     let sources = UsageSources::new(
@@ -539,6 +610,7 @@ async fn a_harness_is_asked_again_after_its_session_ends(cx: &mut TestAppContext
     );
 
     monitor.update(cx, |monitor, cx| {
+        monitor.read_from_sign_in(Harness::ClaudeCode, cx);
         monitor.watch_harnesses(vec![Harness::ClaudeCode], cx)
     });
     cx.run_until_parked();
@@ -550,6 +622,57 @@ async fn a_harness_is_asked_again_after_its_session_ends(cx: &mut TestAppContext
     monitor.update(cx, |monitor, cx| monitor.retry(Harness::ClaudeCode, cx));
     cx.run_until_parked();
     assert_eq!(commands.calls.lock().len(), 2);
+}
+
+#[gpui::test]
+async fn a_failed_poll_keeps_the_last_numbers(cx: &mut TestAppContext) {
+    let commands = FakeCommands::new([(
+        "omp",
+        Ok(json!({"reports": [{"provider": "anthropic", "limits": [
+            {"window": {"label": "5h"}, "amount": {"usedFraction": 0.25}}]}]})
+        .to_string()),
+    )]);
+    let sources = UsageSources::new(
+        FakeHttpClient::with_404_response(),
+        FakeFs::new(cx.executor()),
+        commands.clone(),
+        environment(true),
+    );
+    let monitor = cx.new(|cx| UsageMonitor::new(sources, cx));
+    monitor.update(cx, |monitor, cx| {
+        monitor.watch_harnesses(vec![Harness::Omp], cx)
+    });
+    cx.run_until_parked();
+    let good = monitor.read_with(cx, |monitor, _| monitor.state(Harness::Omp).clone());
+    let UsageState::Ready(good) = good else {
+        panic!("omp usage not ready: {good:?}");
+    };
+
+    let answer = commands
+        .outputs
+        .lock()
+        .insert("omp".into(), Err("omp is busy".into()));
+    cx.executor().advance_clock(REFRESH_INTERVAL);
+    cx.run_until_parked();
+    monitor.read_with(cx, |monitor, _| {
+        assert_eq!(
+            monitor.state(Harness::Omp),
+            &UsageState::Stale {
+                report: good.clone(),
+                reason: "omp is busy".into()
+            }
+        )
+    });
+
+    commands
+        .outputs
+        .lock()
+        .insert("omp".into(), answer.expect("omp's first answer"));
+    cx.executor().advance_clock(REFRESH_INTERVAL);
+    cx.run_until_parked();
+    monitor.read_with(cx, |monitor, _| {
+        assert_eq!(monitor.state(Harness::Omp), &UsageState::Ready(good))
+    });
 }
 
 fn omp_reports(now_ms: i64) -> Value {
@@ -2432,4 +2555,161 @@ fn quota_text_counts_named_five_hour_windows_in_minutes() {
         resets_at: Some(now + chrono::Duration::minutes(20)),
     };
     assert_eq!(quota_text(&window, now), "codex_other 5h 20% (20m)");
+}
+
+/// What claude-agent-acp 0.119.2 sent after a turn.
+pub(crate) fn claude_pools() -> Value {
+    json!([
+        {"poolId": "plan", "label": "Plan usage", "url": "https://claude.ai/settings/usage",
+            "state": "available", "meters": [
+                {"meterId": "five_hour", "label": "5-hour limit", "usedPercent": 2, "window": "PT5H",
+                    "resetsAt": "2026-12-25T05:50:00.000Z", "status": "ok"},
+                {"meterId": "seven_day", "label": "Weekly limit", "usedPercent": 69, "window": "P7D",
+                    "resetsAt": "2026-12-28T02:00:00.000Z", "status": "ok"}]},
+        {"poolId": "extra_usage", "label": "Extra usage",
+            "description": "Disabled by your organization", "state": "unavailable", "meters": []},
+    ])
+}
+
+fn pools(pools: Value) -> Vec<schema::QuotaPool> {
+    serde_json::from_value(pools).unwrap()
+}
+
+#[test]
+fn limits_an_agent_reports_read_like_those_of_its_sign_in() {
+    let report = agent_usage(&pools(claude_pools()));
+    assert_eq!(
+        percent(&report),
+        [("5h".to_string(), 2.), ("Weekly".to_string(), 69.)]
+    );
+    assert_eq!(report.windows[0].resets_at, at("2026-12-25T05:50:00Z"));
+    assert_eq!(report.credits, None);
+
+    let report = agent_usage(&pools(json!([
+        {"poolId": "seven_day_opus", "label": "Opus weekly", "meters": [
+            {"meterId": "seven_day", "label": "Weekly limit", "usedPercent": 30, "window": "P7D"}]},
+        {"poolId": "codex", "label": "Codex", "meters": [
+            {"meterId": "primary", "usedPercent": 10, "window": "PT5H"}]},
+        {"poolId": "other", "label": "Reviews", "meters": [
+            {"meterId": "primary", "usedPercent": 20, "window": "P1D"}]},
+        {"poolId": "credits", "label": "Credits", "state": "available", "meters": [
+            {"meterId": "balance", "unit": "credits", "remaining": 41.6},
+            {"meterId": "spend_cap", "window": "P1M", "used": 5, "limit": 20}]},
+    ])));
+    assert_eq!(
+        percent(&report),
+        [
+            ("Weekly Opus".to_string(), 30.),
+            ("5h".to_string(), 10.),
+            ("Reviews 1d".to_string(), 20.),
+            ("Credits Monthly".to_string(), 25.),
+        ]
+    );
+    assert_eq!(report.credits.as_deref(), Some("42 credits left"));
+    assert_eq!(agent_usage(&[]), UsageReport::default());
+
+    let report = agent_usage(&pools(json!([
+        {"poolId": "extra_usage", "label": "Extra usage", "state": "available", "meters": [
+            {"meterId": "monthly_cap", "label": "Monthly spend limit", "usedPercent": 24.8,
+                "used": 12.4, "limit": 50, "unit": "USD"}]},
+    ])));
+    assert!(report.windows.is_empty());
+    assert_eq!(
+        report.credits.as_deref(),
+        Some("Extra usage 12.40 of 50.00 USD")
+    );
+}
+
+#[test]
+fn the_plan_comes_from_the_identity_an_agent_pushes() {
+    let plan = |kind: &str, plan: &str| {
+        plan_of_identity(&json!({"authStatus": {"kind": kind, "label": "A label",
+            "account": {"plan": plan, "email": "someone@example.com"}}}))
+    };
+    assert_eq!(plan("account", "max").as_deref(), Some("Max"));
+    assert_eq!(plan("account", "Claude Ultra").as_deref(), Some("Ultra"));
+    assert_eq!(plan("account", "plus").as_deref(), Some("Plus"));
+    assert_eq!(plan("account", "Claude subscription"), None);
+    assert_eq!(plan("account", "unknown"), None);
+    assert_eq!(plan("api_key", "max"), None);
+    // What codex-acp 2.18.0 sends without a login.
+    assert_eq!(
+        plan_of_identity(&json!({"authStatus": {"kind": "none", "label": "Not logged in"}})),
+        None
+    );
+}
+
+#[test]
+fn a_used_up_limit_says_when_it_resets_on_the_users_clock() {
+    let pools = pools(claude_pools());
+    let zone = chrono::FixedOffset::east_opt(3 * 3600).unwrap();
+    let now = at("2026-12-25T01:00:00Z").unwrap().with_timezone(&zone);
+    let text = |data: Value| {
+        limit_reached_text(
+            "Claude Code",
+            "You've hit your limit",
+            &serde_json::from_value(data).unwrap(),
+            &pools,
+            now,
+        )
+    };
+    assert_eq!(
+        text(json!({"poolId": "plan", "meterId": "five_hour",
+            "resetsAt": "2026-12-25T05:50:00.000Z", "errorKind": "rate_limit",
+            "rateLimit": {"status": "rejected"}})),
+        "Claude Code reached its usage limit (5h). It resets at 08:50."
+    );
+    assert_eq!(
+        text(json!({"poolId": "plan", "meterId": "seven_day",
+            "resetsAt": "2026-12-27T23:30:00Z"})),
+        "Claude Code reached its usage limit (Weekly). It resets on Mon, Dec 28 at 02:30."
+    );
+    assert_eq!(
+        text(json!({})),
+        "Claude Code reached its usage limit. You've hit your limit"
+    );
+}
+
+#[gpui::test]
+async fn sign_ins_are_left_alone_until_an_agent_does_not_tell_its_limits(cx: &mut TestAppContext) {
+    let commands = FakeCommands::new([("/usr/bin/security", Err("denied".to_string()))]);
+    let sources = UsageSources::new(
+        FakeHttpClient::with_404_response(),
+        FakeFs::new(cx.executor()),
+        commands.clone(),
+        environment(true),
+    );
+    let monitor = cx.new(|cx| UsageMonitor::new(sources, cx));
+    monitor.update(cx, |monitor, cx| {
+        monitor.watch_harnesses(vec![Harness::ClaudeCode, Harness::Codex], cx);
+        monitor.retry(Harness::ClaudeCode, cx);
+    });
+    cx.executor().advance_clock(REFRESH_INTERVAL);
+    cx.run_until_parked();
+    assert!(commands.calls.lock().is_empty());
+    monitor.read_with(cx, |monitor, _| {
+        assert_eq!(monitor.state(Harness::ClaudeCode), &UsageState::Loading);
+        assert_eq!(monitor.state(Harness::Codex), &UsageState::Loading);
+    });
+
+    monitor.update(cx, |monitor, cx| {
+        monitor.read_from_sign_in(Harness::ClaudeCode, cx);
+        monitor.read_from_sign_in(Harness::ClaudeCode, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(commands.calls.lock().len(), 1);
+}
+
+#[test]
+fn old_limits_say_from_when_they_are() {
+    let zone = chrono::FixedOffset::east_opt(3 * 3600).unwrap();
+    let now = at("2026-12-25T12:00:00Z").unwrap().with_timezone(&zone);
+    assert_eq!(
+        stale_text(at("2026-12-25T11:05:00Z"), now),
+        "Not up to date, from 14:05"
+    );
+    assert_eq!(
+        stale_text(at("2026-12-24T11:05:00Z"), now),
+        "Not up to date, from Dec 24, 14:05"
+    );
 }

@@ -1,7 +1,7 @@
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
-use anyhow::{Ok, Result};
+use anyhow::Result;
 use client::proto;
-use fancy_regex::{Captures, Regex, RegexBuilder};
+use fancy_regex::{Captures, Regex, RegexBuilder, RegexInput, RuntimeError};
 use gpui::Entity;
 use itertools::Itertools as _;
 use language::{Buffer, BufferSnapshot, CharKind};
@@ -10,11 +10,16 @@ use std::{
     borrow::Cow,
     collections::BTreeSet,
     io::{self, Read},
+    iter,
     ops::Range,
-    sync::{Arc, LazyLock},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use text::Anchor;
 use util::{
+    ResultExt as _,
     paths::{PathMatcher, PathStyle},
     rel_path::RelPath,
 };
@@ -44,6 +49,7 @@ pub struct SearchInputs {
     files_to_exclude: PathMatcher,
     match_full_paths: bool,
     buffers: Option<Vec<Entity<Buffer>>>,
+    gave_up: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,12 +100,6 @@ pub enum SearchQuery {
     },
 }
 
-static WORD_MATCH_TEST: LazyLock<Regex> = LazyLock::new(|| {
-    RegexBuilder::new(r"\B")
-        .build()
-        .expect("Failed to create WORD_MATCH_TEST")
-});
-
 impl SearchQuery {
     /// Create a text query
     ///
@@ -141,6 +141,7 @@ impl SearchQuery {
             files_to_include,
             match_full_paths,
             buffers,
+            gave_up: Arc::default(),
         };
         Ok(Self::Text {
             search,
@@ -175,6 +176,7 @@ impl SearchQuery {
             files_to_exclude,
             match_full_paths,
             buffers,
+            gave_up: Arc::default(),
         };
         Self::build_regex(
             query,
@@ -210,6 +212,7 @@ impl SearchQuery {
             files_to_exclude,
             match_full_paths,
             buffers,
+            gave_up: Arc::default(),
         };
         Self::build_regex(
             regex::escape(&query),
@@ -239,26 +242,13 @@ impl SearchQuery {
         }
 
         if whole_word {
-            let mut word_pattern = String::new();
-            if let Some(first) = pattern.get(0..1)
-                && WORD_MATCH_TEST.is_match(first).is_ok_and(|x| !x)
-            {
-                word_pattern.push_str("\\b");
-            }
-            word_pattern.push_str(&pattern);
-            if let Some(last) = pattern.get(pattern.len() - 1..)
-                && WORD_MATCH_TEST.is_match(last).is_ok_and(|x| !x)
-            {
-                word_pattern.push_str("\\b");
-            }
-            pattern = word_pattern
+            // Rejects a match edge only when the characters on both sides of it are word
+            // characters, whichever alternative of the pattern matched.
+            const EDGE: &str = r"(?:\b{start-half}|\b{end-half})";
+            pattern = format!("{EDGE}(?:{pattern}){EDGE}");
         }
 
-        let regex = RegexBuilder::new(&pattern)
-            .case_insensitive(!case_sensitive)
-            .multi_line(true)
-            .crlf(true)
-            .build()?;
+        let regex = compile_regex(&pattern, case_sensitive, DEFAULT_BACKTRACK_LIMIT)?;
         Ok(Self::Regex {
             regex,
             replacement: None,
@@ -399,6 +389,16 @@ impl SearchQuery {
         &self,
         reader: &mut (dyn Read + Send),
     ) -> Result<Option<MatchPositionHint>> {
+        self.detect_with_buffers(reader, &mut DetectBuffers::default())
+            .await
+    }
+
+    /// Like [`Self::detect`], but without allocating and clearing memory again for every file.
+    pub(crate) async fn detect_with_buffers(
+        &self,
+        reader: &mut (dyn Read + Send),
+        buffers: &mut DetectBuffers,
+    ) -> Result<Option<MatchPositionHint>> {
         let query_str = self.as_str();
         if query_str.is_empty() {
             return Ok(None);
@@ -406,7 +406,7 @@ impl SearchQuery {
 
         match self {
             Self::Text { search, .. } if !query_str.contains('\n') => {
-                detect_single_line(search, reader).await
+                detect_single_line(search, reader, buffers).await
             }
             Self::Text { search, .. } => {
                 let mut text = read_to_string(reader).await?;
@@ -417,10 +417,24 @@ impl SearchQuery {
                     Ok(None)
                 }
             }
-            Self::Regex { regex, .. } => {
+            Self::Regex {
+                regex,
+                case_sensitive,
+                ..
+            } => {
                 let mut text = read_to_string(reader).await?;
                 text::LineEnding::normalize(&mut text);
-                if let Some(m) = regex.find(&text)? {
+                let found = match regex.find(&text) {
+                    Err(error) if is_backtrack_limit_error(&error) => {
+                        raise_backtrack_limit(regex, *case_sensitive, text.len())?
+                            .find(&text)
+                            .inspect_err(|error| {
+                                self.give_up("Skipped a file in a regex search", error)
+                            })
+                    }
+                    result => result,
+                };
+                if let Some(m) = found? {
                     Ok(Some(MatchPositionHint::ByteOffset(m.start())))
                 } else {
                     Ok(None)
@@ -436,47 +450,49 @@ impl SearchQuery {
             }
         }
     }
-    /// Expands `hit` against its line so lookaround assertions retain context.
-    pub fn replacement_for<'a>(&self, line: &'a str, hit: Range<usize>) -> Option<Cow<'a, str>> {
+    /// Returns what replaces `hit` in `text`, or `None` if `hit` is not a match.
+    ///
+    /// When [`Self::replacement_requires_context`] is true, `text` has to be the whole buffer,
+    /// because the pattern can depend on what surrounds the match.
+    pub fn replacement_for(&self, text: &str, hit: Range<usize>) -> Option<String> {
+        let hit_text = text.get(hit.clone())?;
         match self {
-            SearchQuery::Text { replacement, .. }
-            | SearchQuery::Regex {
+            SearchQuery::Text {
+                search,
                 replacement,
-                escaped: true,
                 ..
-            } => replacement.clone().map(Cow::from),
+            } => {
+                let found = search.find(hit_text)?;
+                if found.range() == (0..hit_text.len()) {
+                    replacement.clone()
+                } else {
+                    None
+                }
+            }
 
             SearchQuery::Regex {
                 regex,
                 replacement: Some(replacement),
-                escaped: false,
+                escaped,
                 ..
             } => {
-                static TEXT_REPLACEMENT_SPECIAL_CHARACTERS_REGEX: LazyLock<Regex> =
-                    LazyLock::new(|| Regex::new(r"\\\\|\\n|\\t").unwrap());
-                let replacement = TEXT_REPLACEMENT_SPECIAL_CHARACTERS_REGEX.replace_all(
-                    replacement,
-                    |c: &Captures<str>| match c.get(0).unwrap().as_str() {
-                        r"\\" => "\\",
-                        r"\n" => "\n",
-                        r"\t" => "\t",
-                        x => unreachable!("Unexpected escape sequence: {}", x),
-                    },
-                );
-                let captures = regex
-                    .captures_from_pos(line, hit.start)
-                    .ok()
-                    .flatten()
-                    .filter(|captures| captures.get(0).is_some_and(|m| m.range() == hit));
-                let Some(captures) = captures else {
-                    // The pattern is not guaranteed to match the whole line, for instance when
-                    // searching within a selection that starts or ends mid-line, so fall back to
-                    // matching the hit on its own.
-                    return Some(regex.replace(line.get(hit)?, replacement));
-                };
-                let mut replaced = String::new();
-                captures.expand(&replacement, &mut replaced);
-                Some(Cow::Owned(replaced))
+                let input = RegexInput::new(text);
+                // A search within a selection ends its last match at the end of the selection,
+                // where the pattern alone would go on.
+                let captures = [input.clone(), input.range(hit.clone())]
+                    .into_iter()
+                    .find_map(|input| {
+                        regex
+                            .captures_input(input.from_pos(hit.start).anchored(true))
+                            .log_err()
+                            .flatten()
+                            .filter(|captures| captures.get(0).is_some_and(|m| m.range() == hit))
+                    })?;
+                if *escaped {
+                    Some(replacement.clone())
+                } else {
+                    Some(expand_replacement(replacement, regex, &captures))
+                }
             }
 
             SearchQuery::Regex {
@@ -496,12 +512,9 @@ impl SearchQuery {
             return Default::default();
         }
 
-        let range_offset = subrange.as_ref().map(|r| r.start).unwrap_or(0);
-        let rope = if let Some(range) = subrange {
-            buffer.as_rope().slice(range)
-        } else {
-            buffer.as_rope().clone()
-        };
+        let range = subrange.unwrap_or(0..buffer.len());
+        let range_offset = range.start;
+        let rope = buffer.as_rope().slice(range.clone());
 
         let mut matches = Vec::new();
         match self {
@@ -518,17 +531,18 @@ impl SearchQuery {
 
                     let mat = mat.unwrap();
                     if *whole_word {
-                        let classifier = buffer.char_classifier_at(range_offset + mat.start());
+                        let start = range_offset + mat.start();
+                        let end = range_offset + mat.end();
+                        let classifier = buffer.char_classifier_at(start);
+                        let text = buffer.as_rope();
 
-                        let prev_kind = rope
-                            .reversed_chars_at(mat.start())
+                        let prev_kind = text
+                            .reversed_chars_at(start)
                             .next()
                             .map(|c| classifier.kind(c));
-                        let start_kind =
-                            classifier.kind(rope.chars_at(mat.start()).next().unwrap());
-                        let end_kind =
-                            classifier.kind(rope.reversed_chars_at(mat.end()).next().unwrap());
-                        let next_kind = rope.chars_at(mat.end()).next().map(|c| classifier.kind(c));
+                        let start_kind = classifier.kind(text.chars_at(start).next().unwrap());
+                        let end_kind = classifier.kind(text.reversed_chars_at(end).next().unwrap());
+                        let next_kind = text.chars_at(end).next().map(|c| classifier.kind(c));
                         if (Some(start_kind) == prev_kind && start_kind == CharKind::Word)
                             || (Some(end_kind) == next_kind && end_kind == CharKind::Word)
                         {
@@ -542,16 +556,31 @@ impl SearchQuery {
             Self::Regex {
                 regex,
                 one_match_per_line,
+                case_sensitive,
                 ..
             } => {
-                let text = rope.to_string();
+                // The whole buffer is the haystack so that anchors, word boundaries and
+                // lookarounds see the text around the searched range.
+                let text = buffer.as_rope().to_string();
                 let mut seen_lines = BTreeSet::default();
-                for (ix, mat) in regex.find_iter(&text).enumerate() {
-                    if (ix + 1) % YIELD_INTERVAL == 0 {
-                        yield_now().await;
-                    }
+                let input = RegexInput::new(text.as_str())
+                    .range(range.clone())
+                    .from_pos(range.start);
+                let mut regex = Cow::Borrowed(regex);
+                loop {
+                    let mut failure = None;
+                    for (ix, mat) in regex.find_iter_input(input.clone()).enumerate() {
+                        if (ix + 1) % YIELD_INTERVAL == 0 {
+                            yield_now().await;
+                        }
 
-                    if let std::result::Result::Ok(mat) = mat {
+                        let mat = match mat {
+                            Ok(mat) => mat,
+                            Err(error) => {
+                                failure = Some(error);
+                                break;
+                            }
+                        };
                         let should_push = if *one_match_per_line {
                             // ensure that only one match per line is returned.
                             let pos = buffer.offset_to_point(mat.start());
@@ -560,14 +589,41 @@ impl SearchQuery {
                             true
                         };
                         if should_push {
-                            matches.push(mat.start()..mat.end());
+                            matches.push(mat.start() - range_offset..mat.end() - range_offset);
                         }
+                    }
+
+                    let Some(error) = failure else {
+                        break;
+                    };
+                    if matches!(regex, Cow::Borrowed(_))
+                        && is_backtrack_limit_error(&error)
+                        && let Some(raised) =
+                            raise_backtrack_limit(&regex, *case_sensitive, text.len()).log_err()
+                    {
+                        regex = Cow::Owned(raised);
+                        matches.clear();
+                        seen_lines.clear();
+                    } else {
+                        self.give_up("A regex search ended early", &error);
+                        break;
                     }
                 }
             }
         }
 
         matches
+    }
+
+    fn give_up(&self, message: &str, error: &fancy_regex::Error) {
+        log::error!("{message}: {error}");
+        self.as_inner().gave_up.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether a search with this query or a clone of it ended before the end of a text, because
+    /// the pattern needed too much backtracking. Matches can be missing then.
+    pub fn gave_up(&self) -> bool {
+        self.as_inner().gave_up.load(Ordering::Relaxed)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -639,16 +695,15 @@ impl SearchQuery {
     /// Check match full paths to determine whether you're required to pass a fully qualified
     /// project path (starts with a project root).
     pub fn match_path(&self, file_path: &RelPath) -> bool {
+        let mut is_included = self.files_to_include().sources().next().is_none();
         let mut path = file_path.to_rel_path_buf();
         loop {
             if self.files_to_exclude().is_match(&path) {
                 return false;
-            } else if self.files_to_include().sources().next().is_none()
-                || self.files_to_include().is_match(&path)
-            {
-                return true;
-            } else if !path.pop() {
-                return false;
+            }
+            is_included = is_included || self.files_to_include().is_match(&path);
+            if !path.pop() || path.is_empty() {
+                return is_included;
             }
         }
     }
@@ -693,15 +748,140 @@ impl SearchQuery {
     }
 }
 
+const DEFAULT_BACKTRACK_LIMIT: usize = 1_000_000;
+
+fn compile_regex(pattern: &str, case_sensitive: bool, backtrack_limit: usize) -> Result<Regex> {
+    Ok(RegexBuilder::new(pattern)
+        .case_insensitive(!case_sensitive)
+        .multi_line(true)
+        .crlf(true)
+        .backtrack_limit(backtrack_limit)
+        .build()?)
+}
+
+fn is_backtrack_limit_error(error: &fancy_regex::Error) -> bool {
+    matches!(
+        error,
+        fancy_regex::Error::RuntimeError(RuntimeError::BacktrackLimitExceeded)
+    )
+}
+
+/// Patterns with lookarounds, backreferences or whole-word edges backtrack a few times at every
+/// position without a match, so the default limit ends the search of a large file early. A limit
+/// that grows with the text lets it finish and still stops patterns that never would.
+fn raise_backtrack_limit(regex: &Regex, case_sensitive: bool, text_len: usize) -> Result<Regex> {
+    const BACKTRACKS_PER_BYTE: usize = 32;
+    compile_regex(
+        regex.as_str(),
+        case_sensitive,
+        DEFAULT_BACKTRACK_LIMIT.saturating_add(text_len.saturating_mul(BACKTRACKS_PER_BYTE)),
+    )
+}
+
+/// Expands `\\`, `\n`, `\t`, `$$` and the references to capture groups.
+///
+/// References to groups that the pattern doesn't have stay as they were typed, so that replacing
+/// with text such as `$name` or `$5` doesn't delete the match.
+fn expand_replacement(replacement: &str, regex: &Regex, captures: &Captures<str>) -> String {
+    let mut expanded = String::new();
+    let mut rest = replacement;
+    while let Some(index) = rest.find(['\\', '$']) {
+        let (literal, sequence) = rest.split_at(index);
+        expanded.push_str(literal);
+        let (value, sequence_len) = if sequence.starts_with(r"\\") {
+            ("\\", 2)
+        } else if sequence.starts_with(r"\n") {
+            ("\n", 2)
+        } else if sequence.starts_with(r"\t") {
+            ("\t", 2)
+        } else if sequence.starts_with("$$") {
+            ("$", 2)
+        } else if let Some(reference) = expand_group_reference(sequence, regex, captures) {
+            reference
+        } else {
+            (&sequence[..1], 1)
+        };
+        expanded.push_str(value);
+        rest = &sequence[sequence_len..];
+    }
+    expanded.push_str(rest);
+    expanded
+}
+
+/// Returns the text of the group that `sequence` starts with a reference to, and the length of
+/// that reference.
+fn expand_group_reference<'a>(
+    sequence: &str,
+    regex: &Regex,
+    captures: &'a Captures<str>,
+) -> Option<(&'a str, usize)> {
+    let group_text = |name: &str| {
+        let group = if name.bytes().all(|byte| byte.is_ascii_digit()) {
+            let index = name.parse::<usize>().ok()?;
+            if index >= regex.captures_len() {
+                return None;
+            }
+            captures.get(index)
+        } else {
+            if !regex.capture_names().flatten().any(|group| group == name) {
+                return None;
+            }
+            captures.name(name)
+        };
+        Some(group.map_or("", |group| group.as_str()))
+    };
+
+    let reference = sequence.strip_prefix('$')?;
+    if let Some(braced) = reference.strip_prefix('{') {
+        let (name, _) = braced.split_once('}')?;
+        return Some((group_text(name)?, name.len() + "${}".len()));
+    }
+    let name_len = reference
+        .find(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .unwrap_or(reference.len());
+    let digit_count = reference
+        .bytes()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    // In `$1rem` and `$10` the reference ends where the pattern has a group for it.
+    iter::once(name_len)
+        .chain((1..=digit_count).rev())
+        .find_map(|len| Some((group_text(&reference[..len])?, len + "$".len())))
+}
+
+const DETECT_BLOCK_BYTES: usize = 64 * 1024;
+
+#[derive(Default)]
+pub(crate) struct DetectBuffers {
+    block: Vec<u8>,
+    window: Vec<u8>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many blocks of [`DETECT_BLOCK_BYTES`] were allocated and cleared.
+    pub(crate) static CLEARED_BLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 async fn detect_single_line(
     search: &AhoCorasick,
     reader: &mut (dyn Read + Send),
+    buffers: &mut DetectBuffers,
 ) -> Result<Option<MatchPositionHint>> {
-    const BLOCK_BYTES: usize = 64 * 1024;
+    const BLOCK_BYTES: usize = DETECT_BLOCK_BYTES;
     let batch_size = search.max_pattern_len().max(BLOCK_BYTES);
     let carry_len = search.max_pattern_len().saturating_sub(1).max(3);
-    let mut block = vec![0; BLOCK_BYTES];
-    let mut window = TextSearchWindow::default();
+    let DetectBuffers {
+        block,
+        window: window_bytes,
+    } = buffers;
+    #[cfg(test)]
+    if block.is_empty() {
+        CLEARED_BLOCKS.with(|count| count.set(count.get() + 1));
+    }
+    block.resize(BLOCK_BYTES, 0);
+    window_bytes.clear();
+    let mut window = TextSearchWindow::new(window_bytes);
     loop {
         let batch_end = window.batch_start
             + if window.first_match.is_some() {
@@ -741,16 +921,25 @@ async fn detect_single_line(
     }
 }
 
-#[derive(Default)]
-struct TextSearchWindow {
-    bytes: Vec<u8>,
+struct TextSearchWindow<'a> {
+    bytes: &'a mut Vec<u8>,
     batch_start: usize,
     validated_len: usize,
     lines_before_window: usize,
     first_match: Option<MatchPositionHint>,
 }
 
-impl TextSearchWindow {
+impl<'a> TextSearchWindow<'a> {
+    fn new(bytes: &'a mut Vec<u8>) -> Self {
+        Self {
+            bytes,
+            batch_start: 0,
+            validated_len: 0,
+            lines_before_window: 0,
+            first_match: None,
+        }
+    }
+
     fn extend(&mut self, bytes: &[u8], max_capacity: usize) -> Result<()> {
         if self.bytes.len() + bytes.len() > self.bytes.capacity() {
             let capacity = self
@@ -769,7 +958,7 @@ impl TextSearchWindow {
         let start = if self.first_match.is_some() {
             self.batch_start
         } else {
-            let found = search.find(&self.bytes)?;
+            let found = search.find(self.bytes.as_slice())?;
             let line = self.lines_before_window + count_newlines(&self.bytes[..found.start()]);
             self.first_match = Some(MatchPositionHint::Line(
                 u32::try_from(line).unwrap_or(u32::MAX),
@@ -828,7 +1017,14 @@ async fn read_to_string(reader: &mut (dyn Read + Send)) -> Result<String> {
 }
 
 fn count_newlines(bytes: &[u8]) -> usize {
-    bytes.iter().filter(|&&byte| byte == b'\n').count()
+    // A block whose count fits into one byte is counted many bytes at a time.
+    bytes
+        .chunks(u8::MAX as usize)
+        .map(|block| {
+            let count: u8 = block.iter().map(|&byte| u8::from(byte == b'\n')).sum();
+            usize::from(count)
+        })
+        .sum()
 }
 
 fn invalid_data() -> anyhow::Error {

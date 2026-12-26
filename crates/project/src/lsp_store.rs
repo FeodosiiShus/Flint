@@ -20,6 +20,7 @@ mod inlay_hints;
 pub mod json_language_server_ext;
 pub mod log_store;
 pub mod lsp_ext_command;
+mod pause;
 pub mod rust_analyzer_ext;
 mod semantic_tokens;
 pub(crate) mod server_activation;
@@ -106,6 +107,7 @@ use lsp::{
 };
 use node_runtime::read_package_installed_version;
 use parking_lot::Mutex;
+pub use pause::{PauseScope, StaleDiagnostics};
 use postage::{mpsc, sink::Sink, stream::Stream, watch};
 use rand::prelude::*;
 use rpc::{
@@ -139,7 +141,7 @@ use std::{
     vec,
 };
 use sum_tree::Dimensions;
-use text::{Anchor, BufferId, LineEnding, OffsetRangeExt, ToPoint as _};
+use text::{Anchor, BufferId, LineEnding, OffsetRangeExt, Point, ToPoint as _};
 
 use util::{
     ConnectionResult, ResultExt as _, debug_panic, defer, maybe, merge_json_value_into,
@@ -352,6 +354,9 @@ pub struct LocalLspStore {
         >,
     >,
     buffer_snapshots: HashMap<BufferId, HashMap<LanguageServerId, Vec<LspBufferSnapshot>>>, // buffer_id -> server_id -> vec of snapshots
+    /// What the paused servers were sent. They get their IDs back, so the versions go on from here:
+    /// an edit from before the pause would otherwise be applied to another text of the same version.
+    paused_buffer_snapshots: HashMap<BufferId, HashMap<LanguageServerId, Vec<LspBufferSnapshot>>>,
     _subscription: gpui::Subscription,
     _binary_status_task: Task<()>,
     lsp_tree: LanguageServerTree,
@@ -375,6 +380,11 @@ pub struct LocalLspStore {
     >,
     restricted_worktrees_tasks: HashMap<WorktreeId, (Subscription, watch::Receiver<bool>)>,
     all_language_servers_stopped: bool,
+    /// Set while the project's tab is in the background: nothing starts a server then.
+    language_servers_paused: bool,
+    /// The IDs that the paused servers get back, so that what they report replaces the
+    /// diagnostics that were kept for them.
+    paused_server_ids: HashMap<LanguageServerSeed, LanguageServerId>,
     stopped_language_servers: HashSet<LanguageServerName>,
 
     buffers_to_refresh_hash_set: HashSet<BufferId>,
@@ -481,11 +491,12 @@ impl LocalLspStore {
     }
 
     /// A server that another folder of the project window started and that can serve this
-    /// folder too, so the window runs one ESLint, one tsgo, one Biome for all its folders the
-    /// way IntelliJ runs one per project: the folder becomes one more workspace folder of it.
+    /// folder too, so the window runs one tsgo or one Biome for all its folders the way IntelliJ
+    /// runs one per project: the folder becomes one more workspace folder of it.
     ///
-    /// Folders whose server settings or toolchain differ keep a server of their own, and so
-    /// does a folder that is not trusted yet, whose server must wait for the trust prompt.
+    /// Folders whose server settings, toolchain or installation differ keep a server of their
+    /// own, and so does a folder that is not trusted yet, whose server must wait for the trust
+    /// prompt. ESLint's installation names its folder, so it is never shared.
     fn shareable_language_server(
         &self,
         key: &LanguageServerSeed,
@@ -597,7 +608,11 @@ impl LocalLspStore {
 
         let stderr_capture = Arc::new(Mutex::new(Some(String::new())));
 
-        let server_id = self.languages.next_language_server_id();
+        let server_id = self
+            .paused_server_ids
+            .remove(&key)
+            .filter(|server_id| !self.language_servers.contains_key(server_id))
+            .unwrap_or_else(|| self.languages.next_language_server_id());
         log::trace!(
             "attempting to start language server {:?}, path: {worktree_abs_path:?}, id: {server_id}",
             adapter.name.0
@@ -1076,26 +1091,7 @@ impl LocalLspStore {
                         this.update(cx, |this, cx| {
                             adapter.process_diagnostics(&mut params, server_id);
 
-                            this.merge_lsp_diagnostics(
-                                DiagnosticSourceKind::Pushed,
-                                vec![DocumentDiagnosticsUpdate {
-                                    server_id,
-                                    diagnostics: params,
-                                    result_id: None,
-                                    disk_based_sources: Cow::Borrowed(
-                                        &adapter.disk_based_diagnostic_sources,
-                                    ),
-                                    registration_id: None,
-                                }],
-                                |_, diagnostic, _cx| match diagnostic.source_kind {
-                                    DiagnosticSourceKind::Other | DiagnosticSourceKind::Pushed => {
-                                        adapter.retain_old_diagnostic(diagnostic)
-                                    }
-                                    DiagnosticSourceKind::Pulled => true,
-                                },
-                                cx,
-                            )
-                            .log_err();
+                            this.receive_published_diagnostics(server_id, adapter, params, cx);
                         });
                     }
                 }
@@ -3042,10 +3038,11 @@ impl LocalLspStore {
             .spawn()?;
 
         let stdin = child.stdin.as_mut().context("failed to acquire stdin")?;
-        let text = buffer
-            .handle
-            .read_with(cx, |buffer, _| buffer.as_rope().clone());
-        for chunk in text.chunks() {
+        // Formatters keep the line endings that they read.
+        let (text, line_ending) = buffer.handle.read_with(cx, |buffer, _| {
+            (buffer.as_rope().clone(), buffer.line_ending())
+        });
+        for chunk in text::chunks_with_line_ending(&text, line_ending) {
             stdin.write_all(chunk.as_bytes()).await?;
         }
         stdin.flush().await?;
@@ -3367,7 +3364,7 @@ impl LocalLspStore {
         only_register_servers: HashSet<LanguageServerSelector>,
         cx: &mut Context<LspStore>,
     ) {
-        if self.all_language_servers_stopped {
+        if self.all_language_servers_stopped || self.language_servers_paused {
             return;
         }
         let buffer = buffer_handle.read(cx);
@@ -3507,11 +3504,6 @@ impl LocalLspStore {
                 );
             });
 
-            let snapshot = LspBufferSnapshot {
-                version: 0,
-                snapshot: initial_snapshot.clone(),
-            };
-
             let mut registered = false;
             self.buffer_snapshots
                 .entry(buffer_id)
@@ -3519,14 +3511,19 @@ impl LocalLspStore {
                 .entry(server.server_id())
                 .or_insert_with(|| {
                     registered = true;
+                    let (version, snapshots) = snapshots_for_opened_buffer(
+                        &mut self.paused_buffer_snapshots,
+                        buffer_id,
+                        server.server_id(),
+                        initial_snapshot.clone(),
+                    );
                     server.register_buffer(
                         uri.clone(),
                         adapter.language_id(&language.name()),
-                        0,
+                        version,
                         initial_snapshot.text_with_line_endings(),
                     );
-
-                    vec![snapshot]
+                    snapshots
                 });
 
             self.buffers_opened_in_servers
@@ -3635,6 +3632,7 @@ impl LocalLspStore {
         buffer.update(cx, |buffer, cx| {
             let buffer_id = buffer.remote_id();
             let mut snapshots = self.buffer_snapshots.remove(&buffer_id);
+            self.paused_buffer_snapshots.remove(&buffer_id);
 
             let mut detached_servers = Vec::new();
             for (_, language_server) in self.language_servers_for_buffer(buffer, cx) {
@@ -3719,6 +3717,7 @@ impl LocalLspStore {
                 let request = GetCodeActions {
                     range: text::Anchor::min_max_range_for_buffer(buffer.read(cx).remote_id()),
                     kinds: Some(code_action_kinds),
+                    open_buffer_versions: OpenBufferVersions::new(this.buffer_store.read(cx), cx),
                 };
                 let server = LanguageServerToQuery::Other(language_server_id);
                 this.request_lsp(buffer.clone(), server, request, cx)
@@ -4819,6 +4818,19 @@ pub struct LspStore {
     _maintain_buffer_languages: Task<()>,
     diagnostic_summaries:
         HashMap<WorktreeId, HashMap<Arc<RelPath>, HashMap<LanguageServerId, DiagnosticSummary>>>,
+    /// Files whose diagnostics were kept when their server was paused and that the server has
+    /// not reported since.
+    stale_diagnostic_paths: HashMap<LanguageServerId, HashSet<ProjectPath>>,
+    /// What a server published for such files before it had loaded the project.
+    held_diagnostics: HashMap<LanguageServerId, HashMap<lsp::Uri, pause::HeldDiagnostics>>,
+    /// Servers of such files that failed or have not finished for a long time.
+    unanswering_servers: HashSet<LanguageServerId>,
+    /// Resumed servers with such files that have not been idle yet.
+    loading_servers: HashSet<LanguageServerId>,
+    files_changed_at: Option<Instant>,
+    /// Since when files that change keep the servers from being paused.
+    pause_postponed_at: Option<Instant>,
+    _confirm_stale_diagnostics: Task<()>,
     pub lsp_server_capabilities: HashMap<LanguageServerId, lsp::ServerCapabilities>,
     lsp_server_initial_capabilities: HashMap<LanguageServerId, lsp::ServerCapabilities>,
     lsp_server_text_document_registrations:
@@ -5031,6 +5043,50 @@ fn should_log_lsp_response_error(error: &anyhow::Error) -> bool {
         .is_none_or(|response_error| !response_error.is_request_denied())
 }
 
+struct DiagnosticsPull {
+    server_id: LanguageServerId,
+    registration_id: Option<SharedString>,
+    identifier: Option<SharedString>,
+    only_on_save: bool,
+}
+
+struct DiagnosticsResponse {
+    buffer_version: clock::Global,
+    /// The version of the document that the server was last sent before the request.
+    document_version: Option<i32>,
+    response: Task<Result<Vec<LspPullDiagnostics>>>,
+}
+
+const DENIED_REQUEST_RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_millis(200),
+    Duration::from_millis(400),
+    Duration::from_millis(800),
+    Duration::from_millis(1600),
+];
+
+fn is_denied_lsp_request(error: &anyhow::Error) -> bool {
+    !should_log_lsp_response_error(error) || !should_log_lsp_request_failure(&format!("{error:#}"))
+}
+
+/// Returns the responses, and the last error if a server refused to answer for now.
+async fn collect_lsp_responses<R: std::fmt::Debug, Response>(
+    request: R,
+    mut results: FuturesUnordered<impl Future<Output = (LanguageServerId, Result<Response>)>>,
+) -> (Vec<(LanguageServerId, Response)>, Option<anyhow::Error>) {
+    let mut responses = Vec::with_capacity(results.len());
+    let mut denied = None;
+    while let Some((server_id, result)) = results.next().await {
+        match result {
+            Ok(response) => responses.push((server_id, response)),
+            Err(error) if is_denied_lsp_request(&error) => denied = Some(error),
+            Err(error) => {
+                log::error!("Error handling response for request {request:?}: {error:#}")
+            }
+        }
+    }
+    (responses, denied)
+}
+
 fn lsp_pull_cancelled_with_retrigger(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<lsp::ResponseError>()
@@ -5177,6 +5233,7 @@ impl LspStore {
                 _background_diagnostics_worker: Task::ready(()).shared(),
                 diagnostics_pulls_after_disk_changes: HashMap::default(),
                 buffer_snapshots: Default::default(),
+                paused_buffer_snapshots: Default::default(),
                 prettier_store,
                 environment,
                 http_client,
@@ -5207,6 +5264,8 @@ impl LspStore {
                 workspace_pull_diagnostics_result_ids: HashMap::default(),
                 restricted_worktrees_tasks: HashMap::default(),
                 all_language_servers_stopped: false,
+                language_servers_paused: false,
+                paused_server_ids: HashMap::default(),
                 stopped_language_servers: HashSet::default(),
                 watched_manifest_filenames: ManifestProvidersStore::global(cx)
                     .manifest_file_names(),
@@ -5219,6 +5278,13 @@ impl LspStore {
             language_server_statuses: Default::default(),
             nonce: StdRng::from_os_rng().random(),
             diagnostic_summaries: HashMap::default(),
+            stale_diagnostic_paths: HashMap::default(),
+            held_diagnostics: HashMap::default(),
+            unanswering_servers: HashSet::default(),
+            loading_servers: HashSet::default(),
+            files_changed_at: None,
+            pause_postponed_at: None,
+            _confirm_stale_diagnostics: Task::ready(()),
             lsp_server_capabilities: HashMap::default(),
             lsp_server_initial_capabilities: HashMap::default(),
             lsp_server_text_document_registrations: HashMap::default(),
@@ -5332,6 +5398,7 @@ impl LspStore {
             WorktreeStoreEvent::WorktreeUpdatedEntries(worktree_id, changes) => {
                 self.invalidate_diagnostic_summaries_for_removed_entries(*worktree_id, changes, cx);
                 self.refresh_server_activation(*worktree_id, changes, cx);
+                self.note_file_changes(*worktree_id, changes, cx);
             }
             WorktreeStoreEvent::WorktreeReleased(..)
             | WorktreeStoreEvent::WorktreeOrderChanged
@@ -6751,7 +6818,7 @@ impl LspStore {
         let Some(local) = self.as_local_mut() else {
             return;
         };
-        if local.all_language_servers_stopped {
+        if local.all_language_servers_stopped || local.language_servers_paused {
             return;
         }
         let stopped_language_servers = local.stopped_language_servers.clone();
@@ -6958,7 +7025,8 @@ impl LspStore {
                     .await
             })
         } else {
-            let can_resolve = self.can_resolve_lsp_action_for_buffer(&buffer_handle, &action, cx);
+            let mut can_resolve =
+                self.can_resolve_lsp_action_for_buffer(&buffer_handle, &action, cx);
             let Some((_, lang_server, request_timeout)) = buffer_handle.update(cx, |buffer, cx| {
                 let request_timeout = ProjectSettings::get_global(cx)
                     .global_lsp_settings
@@ -6968,6 +7036,23 @@ impl LspStore {
             }) else {
                 return Task::ready(Ok(ProjectTransaction::default()));
             };
+
+            // The server may have been restarted since it offered the action, or the file changed.
+            // What the server knows about the action is outdated then, but not edits that it sent.
+            let open_buffer_versions = action.open_buffer_versions.clone();
+            if let Some(versions) = &open_buffer_versions
+                && let Err(error) = versions.ensure_buffer_unchanged(&buffer_handle, cx)
+            {
+                let is_incomplete = !action.resolved
+                    && matches!(
+                        &action.lsp_action,
+                        LspAction::Action(action) if action.data.is_some() && action.edit.is_none()
+                    );
+                if can_resolve && is_incomplete {
+                    return Task::ready(Err(error));
+                }
+                can_resolve = false;
+            }
 
             cx.spawn(async move |this, cx| {
                 LocalLspStore::try_resolve_code_action(
@@ -6981,6 +7066,9 @@ impl LspStore {
                 if let Some(edit) = action.lsp_action.edit()
                     && (edit.changes.is_some() || edit.document_changes.is_some())
                 {
+                    if let Some(versions) = &open_buffer_versions {
+                        cx.update(|cx| versions.ensure_unchanged(edit, cx))?;
+                    }
                     return LocalLspStore::deserialize_workspace_edit(
                         this.upgrade().context("no app present")?,
                         edit.clone(),
@@ -7478,6 +7566,7 @@ impl LspStore {
                             trigger,
                             options,
                             push_to_history,
+                            buffer_version: buffer.read(cx).version(),
                         },
                         cx,
                     )
@@ -8016,10 +8105,12 @@ impl LspStore {
         kinds: Option<Vec<CodeActionKind>>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Option<Vec<CodeAction>>>> {
+        let open_buffer_versions = OpenBufferVersions::new(self.buffer_store.read(cx), cx);
         if let Some((upstream_client, project_id)) = self.upstream_client() {
             let request = GetCodeActions {
                 range: range.clone(),
                 kinds: kinds.clone(),
+                open_buffer_versions: open_buffer_versions.clone(),
             };
             if !self.is_capable_for_proto_request(buffer, &request, cx) {
                 return Task::ready(Ok(None));
@@ -8046,6 +8137,7 @@ impl LspStore {
                     GetCodeActions {
                         range: range.clone(),
                         kinds: kinds.clone(),
+                        open_buffer_versions: open_buffer_versions.clone(),
                     }
                     .response_from_proto(
                         response.response,
@@ -8069,7 +8161,11 @@ impl LspStore {
             let all_actions_task = self.request_multiple_lsp_locally(
                 buffer,
                 Some(range.start),
-                GetCodeActions { range, kinds },
+                GetCodeActions {
+                    range,
+                    kinds,
+                    open_buffer_versions,
+                },
                 cx,
             );
             cx.background_spawn(async move {
@@ -8827,132 +8923,71 @@ impl LspStore {
         }
     }
 
-    pub fn pull_diagnostics(
+    /// The requests that bring the buffer's diagnostics up to date, one for each server and
+    /// registration.
+    fn diagnostics_pulls(
         &mut self,
-        buffer: Entity<Buffer>,
+        buffer: &Entity<Buffer>,
         cx: &mut Context<Self>,
-    ) -> Task<Result<Option<Vec<LspPullDiagnostics>>>> {
-        let buffer_id = buffer.read(cx).remote_id();
-
-        if let Some((client, upstream_project_id)) = self.upstream_client() {
-            // We don't really care which caps are passed into the request, as they're ignored by RPC anyways.
-            let request = GetDocumentDiagnostics {
-                previous_result_id: None,
-                identifier: None,
-                registration_id: None,
-            };
-            if !self.is_capable_for_proto_request(&buffer, &request, cx) {
-                return Task::ready(Ok(None));
-            }
-            let request_timeout = ProjectSettings::get_global(cx)
-                .global_lsp_settings
-                .get_request_timeout();
-            let request_task = client.request_lsp(
-                upstream_project_id,
-                None,
-                request_timeout,
-                cx.background_executor().clone(),
-                request.to_proto(upstream_project_id, buffer.read(cx)),
-            );
-            cx.background_spawn(async move {
-                // Proto requests cause the diagnostics to be pulled from language server(s) on the local side
-                // and then, buffer state updated with the diagnostics received, which will be later propagated to the client.
-                // Do not attempt to further process the dummy responses here.
-                let _response = request_task.await?;
-                Ok(None)
-            })
-        } else {
-            let servers = buffer.update(cx, |buffer, cx| {
-                let mut servers = self
-                    .running_language_servers_for_local_buffer(buffer, cx)
-                    .map(|(adapter, server)| (adapter.clone(), server.clone()))
-                    .collect::<Vec<_>>();
-                if buffer.is_dirty() {
-                    servers.retain(|(adapter, _)| {
-                        !server_pulls_diagnostics_only_on_save(adapter, buffer, cx)
-                    });
-                }
-                servers
-            });
-            let servers = self.servers_ready_for_diagnostics_pull(&buffer, servers, cx);
-
-            let pull_diagnostics = servers
-                .into_iter()
-                .flat_map(|(adapter, server)| {
-                    let result = maybe!({
-                        let local = self.as_local()?;
-                        let server_id = server.server_id();
-                        let mut providers_with_identifiers = Vec::new();
-                        if let Some(provider) = local
-                            .initial_server_capabilities
-                            .get(&server_id)
-                            .and_then(|capabilities| capabilities.diagnostic_provider.clone())
-                        {
-                            providers_with_identifiers.push((None, provider));
-                        }
-                        if let Some(diagnostic_registrations) = local
-                            .language_server_dynamic_registrations
-                            .get(&server_id)
-                            .and_then(|registrations| {
-                                registrations.text_documents.get("textDocument/diagnostic")
-                            })
-                        {
-                            for (registration_id, registration) in diagnostic_registrations {
-                                if !dynamic_text_document_registration_allows_buffer(
-                                    registration,
-                                    buffer.read(cx),
-                                    &adapter,
-                                ) {
-                                    continue;
-                                }
-                                let Some(provider) =
-                                    registration.server_capabilities.diagnostic_provider.clone()
-                                else {
-                                    continue;
-                                };
-                                providers_with_identifiers
-                                    .push((Some(registration_id.clone()), provider));
-                            }
-                        }
-                        Some(
-                            providers_with_identifiers
-                                .into_iter()
-                                .map(|(registration_id, dynamic_caps)| {
-                                    let identifier = buffer_diagnostic_identifier(&dynamic_caps);
-                                    let registration_id = registration_id.map(SharedString::from);
-                                    let result_id = self.result_id_for_buffer_pull(
-                                        server_id,
-                                        buffer_id,
-                                        &registration_id,
-                                        cx,
-                                    );
-                                    self.request_lsp(
-                                        buffer.clone(),
-                                        LanguageServerToQuery::Other(server_id),
-                                        GetDocumentDiagnostics {
-                                            previous_result_id: result_id,
-                                            registration_id,
-                                            identifier,
-                                        },
-                                        cx,
-                                    )
-                                })
-                                .collect::<Vec<_>>(),
-                        )
-                    });
-
-                    result.unwrap_or_default()
-                })
+    ) -> Vec<DiagnosticsPull> {
+        let servers = buffer.update(cx, |buffer, cx| {
+            let mut servers = self
+                .running_language_servers_for_local_buffer(buffer, cx)
+                .map(|(adapter, server)| (adapter.clone(), server.clone()))
                 .collect::<Vec<_>>();
+            if buffer.is_dirty() {
+                servers.retain(|(adapter, _)| {
+                    !server_pulls_diagnostics_only_on_save(adapter, buffer, cx)
+                });
+            }
+            servers
+        });
+        let servers = self.servers_ready_for_diagnostics_pull(buffer, servers, cx);
+        let Some(local) = self.as_local() else {
+            return Vec::new();
+        };
 
-            cx.background_spawn(async move {
-                let mut responses = Vec::new();
-                for diagnostics in join_all(pull_diagnostics).await {
-                    responses.extend(diagnostics?);
-                }
-                Ok(Some(responses))
-            })
+        let mut pulls = Vec::new();
+        for (adapter, server) in servers {
+            let server_id = server.server_id();
+            let only_on_save = server_pulls_diagnostics_only_on_save(&adapter, buffer.read(cx), cx);
+            let static_provider = local
+                .initial_server_capabilities
+                .get(&server_id)
+                .and_then(|capabilities| capabilities.diagnostic_provider.as_ref())
+                .map(|provider| (None, provider));
+            let registered_providers = local
+                .language_server_dynamic_registrations
+                .get(&server_id)
+                .and_then(|registrations| {
+                    registrations.text_documents.get("textDocument/diagnostic")
+                })
+                .into_iter()
+                .flatten()
+                .filter(|(_, registration)| {
+                    dynamic_text_document_registration_allows_buffer(
+                        registration,
+                        buffer.read(cx),
+                        &adapter,
+                    )
+                })
+                .filter_map(|(registration_id, registration)| {
+                    let provider = registration
+                        .server_capabilities
+                        .diagnostic_provider
+                        .as_ref()?;
+                    Some((Some(SharedString::from(registration_id.clone())), provider))
+                });
+            pulls.extend(static_provider.into_iter().chain(registered_providers).map(
+                |(registration_id, provider)| DiagnosticsPull {
+                    server_id,
+                    registration_id,
+                    identifier: buffer_diagnostic_identifier(provider),
+                    only_on_save,
+                },
+            ));
         }
+        pulls
     }
 
     /// Leaves out the servers that pull diagnostics only after a pause in typing while the buffer
@@ -9288,17 +9323,12 @@ impl LspStore {
                 Ok(inlay_hints)
             })
         } else {
-            let inlay_hints_task = self.request_filtered_lsp_locally(
-                buffer,
-                None::<usize>,
-                request,
-                for_servers.as_ref(),
-                cx,
-            );
+            let inlay_hints_task =
+                self.request_decorations_locally(buffer, request, for_servers.as_ref(), cx);
             let buffer_snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
             cx.background_spawn(async move {
                 Ok(inlay_hints_task
-                    .await
+                    .await?
                     .into_iter()
                     .map(|(server_id, new_hints)| {
                         (
@@ -9334,127 +9364,300 @@ impl LspStore {
         }
     }
 
+    /// Pulls the buffer's diagnostics from all its servers. Every server's answer is shown as soon
+    /// as it arrives, so a slow or failing server doesn't hold back the others.
     pub fn pull_diagnostics_for_buffer(
         &mut self,
         buffer: Entity<Buffer>,
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<()>> {
-        let mut diagnostics_task = self.pull_diagnostics(buffer.clone(), cx);
-        cx.spawn(async move |lsp_store, cx| {
-            let mut retriggers_left = DOCUMENT_DIAGNOSTICS_RETRIGGER_LIMIT;
-            let diagnostics = loop {
-                match diagnostics_task.await {
-                    Ok(Some(diagnostics)) => break diagnostics,
-                    Ok(None) => return Ok(()),
-                    Err(error)
-                        if retriggers_left > 0 && lsp_pull_cancelled_with_retrigger(&error) =>
-                    {
-                        retriggers_left -= 1;
-                        cx.background_executor()
-                            .timer(DOCUMENT_DIAGNOSTICS_RETRIGGER_DELAY)
-                            .await;
-                        diagnostics_task = lsp_store.update(cx, |lsp_store, cx| {
-                            lsp_store.pull_diagnostics(buffer.clone(), cx)
-                        })?;
-                    }
-                    Err(error)
-                        if should_log_lsp_response_error(&error)
-                            && should_log_lsp_request_failure(&format!("{error:#}")) =>
-                    {
-                        return Err(error).context("pulling diagnostics");
-                    }
-                    Err(_) => return Ok(()),
-                }
+        if let Some((client, upstream_project_id)) = self.upstream_client() {
+            // We don't really care which caps are passed into the request, as they're ignored by RPC anyways.
+            let request = GetDocumentDiagnostics {
+                previous_result_id: None,
+                identifier: None,
+                registration_id: None,
             };
-            lsp_store.update(cx, |lsp_store, cx| {
-                if lsp_store.as_local().is_none() {
-                    return;
-                }
+            if !self.is_capable_for_proto_request(&buffer, &request, cx) {
+                return Task::ready(Ok(()));
+            }
+            let request_timeout = ProjectSettings::get_global(cx)
+                .global_lsp_settings
+                .get_request_timeout();
+            let request_task = client.request_lsp(
+                upstream_project_id,
+                None,
+                request_timeout,
+                cx.background_executor().clone(),
+                request.to_proto(upstream_project_id, buffer.read(cx)),
+            );
+            return cx.background_spawn(async move {
+                // Proto requests cause the diagnostics to be pulled from language server(s) on the local side
+                // and then, buffer state updated with the diagnostics received, which will be later propagated to the client.
+                // Do not attempt to further process the dummy responses here.
+                request_task.await?;
+                Ok(())
+            });
+        }
 
-                let mut unchanged_buffers = HashMap::default();
-                let server_diagnostics_updates = diagnostics
-                    .into_iter()
-                    .filter_map(|diagnostics_set| match diagnostics_set {
-                        LspPullDiagnostics::Response {
-                            server_id,
-                            uri,
-                            diagnostics,
-                            registration_id,
-                        } => Some((server_id, uri, diagnostics, registration_id)),
-                        LspPullDiagnostics::Default => None,
-                    })
-                    .filter(|(server_id, _, _, registration_id)| {
-                        lsp_store.diagnostic_registration_exists(*server_id, registration_id)
-                    })
-                    .fold(
-                        HashMap::default(),
-                        |mut acc, (server_id, uri, diagnostics, new_registration_id)| {
-                            let (result_id, diagnostics) = match diagnostics {
-                                PulledDiagnostics::Unchanged { result_id } => {
-                                    unchanged_buffers
-                                        .entry(new_registration_id.clone())
-                                        .or_insert_with(HashSet::default)
-                                        .insert(uri.clone());
-                                    (Some(result_id), Vec::new())
-                                }
-                                PulledDiagnostics::Changed {
-                                    result_id,
-                                    diagnostics,
-                                } => (result_id, diagnostics),
-                            };
-                            let disk_based_sources = Cow::Owned(
-                                lsp_store
-                                    .language_server_adapter_for_id(server_id)
-                                    .as_ref()
-                                    .map(|adapter| adapter.disk_based_diagnostic_sources.as_slice())
-                                    .unwrap_or(&[])
-                                    .to_vec(),
-                            );
-                            acc.entry(server_id)
-                                .or_insert_with(HashMap::default)
-                                .entry(new_registration_id.clone())
-                                .or_insert_with(Vec::new)
-                                .push(DocumentDiagnosticsUpdate {
-                                    server_id,
-                                    diagnostics: lsp::PublishDiagnosticsParams {
-                                        uri,
-                                        diagnostics,
-                                        version: None,
-                                    },
-                                    result_id: result_id.map(SharedString::new),
-                                    disk_based_sources,
-                                    registration_id: new_registration_id,
-                                });
-                            acc
-                        },
-                    );
-
-                for diagnostic_updates in server_diagnostics_updates.into_values() {
-                    for (registration_id, diagnostic_updates) in diagnostic_updates {
-                        lsp_store
-                            .merge_lsp_diagnostics(
-                                DiagnosticSourceKind::Pulled,
-                                diagnostic_updates,
-                                |document_uri, old_diagnostic, _| match old_diagnostic.source_kind {
-                                    DiagnosticSourceKind::Pulled => {
-                                        old_diagnostic.registration_id != registration_id
-                                            || unchanged_buffers
-                                                .get(&old_diagnostic.registration_id)
-                                                .is_some_and(|unchanged_buffers| {
-                                                    unchanged_buffers.contains(&document_uri)
-                                                })
-                                    }
-                                    DiagnosticSourceKind::Other | DiagnosticSourceKind::Pushed => {
-                                        true
-                                    }
-                                },
-                                cx,
-                            )
-                            .log_err();
-                    }
-                }
+        let pulls = self
+            .diagnostics_pulls(&buffer, cx)
+            .into_iter()
+            .map(|pull| {
+                let first_response = self.request_diagnostics(&buffer, &pull, cx);
+                (pull, first_response)
             })
+            .collect::<Vec<_>>();
+        cx.spawn(async move |lsp_store, cx| {
+            // Not separate tasks: dropping this one, as the next edit does, cancels all requests.
+            let results = join_all(pulls.into_iter().map(|(pull, first_response)| {
+                let lsp_store = lsp_store.clone();
+                let buffer = buffer.clone();
+                let mut cx = cx.clone();
+                async move {
+                    Self::pull_and_apply_diagnostics(
+                        lsp_store,
+                        buffer,
+                        pull,
+                        first_response,
+                        &mut cx,
+                    )
+                    .await
+                }
+            }))
+            .await;
+            results.into_iter().collect()
         })
+    }
+
+    fn request_diagnostics(
+        &mut self,
+        buffer: &Entity<Buffer>,
+        pull: &DiagnosticsPull,
+        cx: &mut Context<Self>,
+    ) -> DiagnosticsResponse {
+        let buffer_id = buffer.read(cx).remote_id();
+        let previous_result_id =
+            self.result_id_for_buffer_pull(pull.server_id, buffer_id, &pull.registration_id, cx);
+        DiagnosticsResponse {
+            buffer_version: buffer.read(cx).version(),
+            document_version: self
+                .as_local()
+                .and_then(|local| local.buffer_snapshots.get(&buffer_id)?.get(&pull.server_id))
+                .and_then(|snapshots| Some(snapshots.last()?.version)),
+            response: self.request_lsp(
+                buffer.clone(),
+                LanguageServerToQuery::Other(pull.server_id),
+                GetDocumentDiagnostics {
+                    previous_result_id,
+                    registration_id: pull.registration_id.clone(),
+                    identifier: pull.identifier.clone(),
+                },
+                cx,
+            ),
+        }
+    }
+
+    async fn pull_and_apply_diagnostics(
+        lsp_store: WeakEntity<Self>,
+        buffer: Entity<Buffer>,
+        pull: DiagnosticsPull,
+        mut request: DiagnosticsResponse,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let mut retriggers_left = DOCUMENT_DIAGNOSTICS_RETRIGGER_LIMIT;
+        let diagnostics = loop {
+            match request.response.await {
+                Ok(diagnostics) => break diagnostics,
+                Err(error) if retriggers_left > 0 && lsp_pull_cancelled_with_retrigger(&error) => {
+                    retriggers_left -= 1;
+                    cx.background_executor()
+                        .timer(DOCUMENT_DIAGNOSTICS_RETRIGGER_DELAY)
+                        .await;
+                    request = lsp_store.update(cx, |lsp_store, cx| {
+                        lsp_store.request_diagnostics(&buffer, &pull, cx)
+                    })?;
+                }
+                Err(error)
+                    if should_log_lsp_response_error(&error)
+                        && should_log_lsp_request_failure(&format!("{error:#}")) =>
+                {
+                    return Err(error).context("pulling diagnostics");
+                }
+                Err(_) => return Ok(()),
+            }
+        };
+        let changed_since_request = buffer.read_with(cx, |buffer, _| {
+            buffer.version().changed_since(&request.buffer_version)
+        });
+        let document_version = if !changed_since_request {
+            None
+        } else if pull.only_on_save {
+            // Nobody asks this server again before the next save, so its answer is moved along
+            // with the edits made since.
+            request.document_version
+        } else {
+            // The edit asks this server again.
+            return Ok(());
+        };
+        lsp_store.update(cx, |lsp_store, cx| {
+            let diagnostics = match document_version {
+                Some(version) => lsp_store.move_diagnostics_to_current_text(
+                    &buffer,
+                    pull.server_id,
+                    version,
+                    diagnostics,
+                    cx,
+                ),
+                None => diagnostics,
+            };
+            if !lsp_store.answers_too_early(pull.server_id, &buffer, cx) {
+                lsp_store.apply_pulled_diagnostics(diagnostics, cx);
+            }
+        })
+    }
+
+    /// Moves the problems that were found when the document had `version` to where their lines are
+    /// now. Those on lines that were edited since are left out: they may be fixed already, and
+    /// would mark text that the server has never seen.
+    fn move_diagnostics_to_current_text(
+        &self,
+        buffer: &Entity<Buffer>,
+        server_id: LanguageServerId,
+        version: i32,
+        mut diagnostics: Vec<LspPullDiagnostics>,
+        cx: &App,
+    ) -> Vec<LspPullDiagnostics> {
+        let buffer = buffer.read(cx);
+        let checked_text = self
+            .as_local()
+            .and_then(|local| {
+                local
+                    .buffer_snapshots
+                    .get(&buffer.remote_id())?
+                    .get(&server_id)
+            })
+            .and_then(|snapshots| {
+                snapshots
+                    .iter()
+                    .find(|snapshot| snapshot.version == version)
+            })
+            .map(|snapshot| &snapshot.snapshot);
+        let buffer_uri = File::from_dyn(buffer.file())
+            .and_then(|file| file_path_to_lsp_url(&file.as_local()?.abs_path(cx)).log_err());
+        let (Some(checked_text), Some(buffer_uri)) = (checked_text, buffer_uri) else {
+            return diagnostics;
+        };
+        let current_text = buffer.text_snapshot();
+        for response in &mut diagnostics {
+            if let LspPullDiagnostics::Response {
+                uri,
+                diagnostics: PulledDiagnostics::Changed { diagnostics, .. },
+                ..
+            } = response
+                && *uri == buffer_uri
+            {
+                diagnostics.retain_mut(|diagnostic| {
+                    let range = &mut diagnostic.range;
+                    let Some(new_row) = new_row_of_unchanged_lines(
+                        checked_text,
+                        &current_text,
+                        range.start.line..range.end.line,
+                    ) else {
+                        return false;
+                    };
+                    range.end.line = new_row + range.end.line.saturating_sub(range.start.line);
+                    range.start.line = new_row;
+                    true
+                });
+            }
+        }
+        diagnostics
+    }
+
+    fn apply_pulled_diagnostics(
+        &mut self,
+        diagnostics: Vec<LspPullDiagnostics>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut unchanged_buffers = HashMap::default();
+        let server_diagnostics_updates = diagnostics
+            .into_iter()
+            .filter_map(|diagnostics_set| match diagnostics_set {
+                LspPullDiagnostics::Response {
+                    server_id,
+                    uri,
+                    diagnostics,
+                    registration_id,
+                } => Some((server_id, uri, diagnostics, registration_id)),
+                LspPullDiagnostics::Default => None,
+            })
+            .filter(|(server_id, _, _, registration_id)| {
+                self.diagnostic_registration_exists(*server_id, registration_id)
+            })
+            .fold(
+                HashMap::default(),
+                |mut acc, (server_id, uri, diagnostics, new_registration_id)| {
+                    let (result_id, diagnostics) = match diagnostics {
+                        PulledDiagnostics::Unchanged { result_id } => {
+                            unchanged_buffers
+                                .entry(new_registration_id.clone())
+                                .or_insert_with(HashSet::default)
+                                .insert(uri.clone());
+                            (Some(result_id), Vec::new())
+                        }
+                        PulledDiagnostics::Changed {
+                            result_id,
+                            diagnostics,
+                        } => (result_id, diagnostics),
+                    };
+                    let disk_based_sources = Cow::Owned(
+                        self.language_server_adapter_for_id(server_id)
+                            .as_ref()
+                            .map(|adapter| adapter.disk_based_diagnostic_sources.as_slice())
+                            .unwrap_or(&[])
+                            .to_vec(),
+                    );
+                    acc.entry(server_id)
+                        .or_insert_with(HashMap::default)
+                        .entry(new_registration_id.clone())
+                        .or_insert_with(Vec::new)
+                        .push(DocumentDiagnosticsUpdate {
+                            server_id,
+                            diagnostics: lsp::PublishDiagnosticsParams {
+                                uri,
+                                diagnostics,
+                                version: None,
+                            },
+                            result_id: result_id.map(SharedString::new),
+                            disk_based_sources,
+                            registration_id: new_registration_id,
+                        });
+                    acc
+                },
+            );
+
+        for diagnostic_updates in server_diagnostics_updates.into_values() {
+            for (registration_id, diagnostic_updates) in diagnostic_updates {
+                self.merge_lsp_diagnostics(
+                    DiagnosticSourceKind::Pulled,
+                    diagnostic_updates,
+                    |document_uri, old_diagnostic, _| match old_diagnostic.source_kind {
+                        DiagnosticSourceKind::Pulled => {
+                            old_diagnostic.registration_id != registration_id
+                                || unchanged_buffers
+                                    .get(&old_diagnostic.registration_id)
+                                    .is_some_and(|unchanged_buffers| {
+                                        unchanged_buffers.contains(&document_uri)
+                                    })
+                        }
+                        DiagnosticSourceKind::Other | DiagnosticSourceKind::Pushed => true,
+                    },
+                    cx,
+                )
+                .log_err();
+            }
+        }
     }
 
     pub fn signature_help<T: ToPointUtf16>(
@@ -10557,6 +10760,7 @@ impl LspStore {
                 worktree_id,
                 path: relative_path,
             };
+            self.confirm_diagnostics(server_id, &project_path, cx);
 
             let document_uri = lsp::Uri::from_file_path(abs_path)
                 .map_err(|()| anyhow!("Failed to convert buffer path {abs_path:?} to lsp Uri"))?;
@@ -10963,35 +11167,132 @@ impl LspStore {
         <R::LspRequest as lsp::request::Request>::Result: Send,
         <R::LspRequest as lsp::request::Request>::Params: Send,
     {
-        self.request_filtered_lsp_locally(buffer, position, request, None, cx)
+        let server_ids = self.servers_for_local_request(buffer, position, &request, None, cx);
+        let response_results = server_ids
+            .into_iter()
+            .map(|server_id| {
+                let task = self.request_lsp(
+                    buffer.clone(),
+                    LanguageServerToQuery::Other(server_id),
+                    request.clone(),
+                    cx,
+                );
+                async move { (server_id, task.await) }
+            })
+            .collect::<FuturesUnordered<_>>();
+        let responses = collect_lsp_responses(request, response_results);
+        cx.background_spawn(async move { responses.await.0 })
     }
 
-    fn request_filtered_lsp_locally<P, R>(
+    /// Requests data that is shown all the time, such as hints or lenses. A server that can't
+    /// answer right now is asked again. If none has answered in the end, that is an error and
+    /// not an empty result, so that what is shown stays.
+    fn request_decorations_locally<R>(
         &mut self,
         buffer: &Entity<Buffer>,
-        position: Option<P>,
         request: R,
         only_servers: Option<&HashSet<LanguageServerId>>,
         cx: &mut Context<Self>,
-    ) -> Task<Vec<(LanguageServerId, R::Response)>>
+    ) -> Task<Result<Vec<(LanguageServerId, R::Response)>>>
     where
-        P: ToOffset,
         R: LspCommand + Clone,
         <R::LspRequest as lsp::request::Request>::Result: Send,
         <R::LspRequest as lsp::request::Request>::Params: Send,
     {
+        let server_ids =
+            self.servers_for_local_request(buffer, None::<usize>, &request, only_servers, cx);
+        let response_results = server_ids
+            .into_iter()
+            .map(|server_id| {
+                let task = self.request_lsp_retrying_denied(
+                    buffer.clone(),
+                    server_id,
+                    request.clone(),
+                    cx,
+                );
+                async move { (server_id, task.await) }
+            })
+            .collect::<FuturesUnordered<_>>();
+        let responses = collect_lsp_responses(request, response_results);
+        cx.background_spawn(async move {
+            match responses.await {
+                (responses, Some(denied)) if responses.is_empty() => Err(denied),
+                (responses, _) => Ok(responses),
+            }
+        })
+    }
+
+    /// Servers refuse requests while they load or when the text changed under them. Ask again a
+    /// few times, for as long as the buffer stays the same: an edit sends its own requests.
+    fn request_lsp_retrying_denied<R>(
+        &mut self,
+        buffer: Entity<Buffer>,
+        server_id: LanguageServerId,
+        request: R,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<R::Response>>
+    where
+        R: LspCommand + Clone,
+        <R::LspRequest as lsp::request::Request>::Result: Send,
+        <R::LspRequest as lsp::request::Request>::Params: Send,
+    {
+        let version = buffer.read(cx).version();
+        let first_attempt = self.request_lsp(
+            buffer.clone(),
+            LanguageServerToQuery::Other(server_id),
+            request.clone(),
+            cx,
+        );
+        cx.spawn(async move |lsp_store, cx| {
+            let mut response = first_attempt.await;
+            for delay in DENIED_REQUEST_RETRY_DELAYS {
+                if !response.as_ref().is_err_and(is_denied_lsp_request) {
+                    break;
+                }
+                cx.background_executor().timer(delay).await;
+                let next_attempt = lsp_store.update(cx, |lsp_store, cx| {
+                    (buffer.read(cx).version() == version).then(|| {
+                        lsp_store.request_lsp(
+                            buffer.clone(),
+                            LanguageServerToQuery::Other(server_id),
+                            request.clone(),
+                            cx,
+                        )
+                    })
+                })?;
+                let Some(next_attempt) = next_attempt else {
+                    break;
+                };
+                response = next_attempt.await;
+            }
+            response
+        })
+    }
+
+    fn servers_for_local_request<P, R>(
+        &mut self,
+        buffer: &Entity<Buffer>,
+        position: Option<P>,
+        request: &R,
+        only_servers: Option<&HashSet<LanguageServerId>>,
+        cx: &mut Context<Self>,
+    ) -> Vec<LanguageServerId>
+    where
+        P: ToOffset,
+        R: LspCommand,
+    {
         let Some(local) = self.as_local() else {
-            return Task::ready(Vec::new());
+            return Vec::new();
         };
 
         let snapshot = buffer.read(cx).snapshot();
         let scope = position.and_then(|position| snapshot.language_scope_at(position));
 
-        let server_ids = buffer.update(cx, |buffer, cx| {
+        buffer.update(cx, |buffer, cx| {
             local
                 .language_servers_for_buffer(buffer, cx)
                 .filter(|(adapter, server)| {
-                    lsp_command_allowed_for_buffer(local, &request, buffer, adapter, server)
+                    lsp_command_allowed_for_buffer(local, request, buffer, adapter, server)
                 })
                 .filter(|(adapter, _)| {
                     scope
@@ -11012,34 +11313,6 @@ impl LspStore {
                     })
                 })
                 .collect::<Vec<_>>()
-        });
-
-        let mut response_results = server_ids
-            .into_iter()
-            .map(|server_id| {
-                let task = self.request_lsp(
-                    buffer.clone(),
-                    LanguageServerToQuery::Other(server_id),
-                    request.clone(),
-                    cx,
-                );
-                async move { (server_id, task.await) }
-            })
-            .collect::<FuturesUnordered<_>>();
-
-        cx.background_spawn(async move {
-            let mut responses = Vec::with_capacity(response_results.len());
-            while let Some((server_id, response_result)) = response_results.next().await {
-                match response_result {
-                    Ok(response) => responses.push((server_id, response)),
-                    // rust-analyzer likes to error with this when its still loading up
-                    Err(e)
-                        if !should_log_lsp_response_error(&e)
-                            || !should_log_lsp_request_failure(&format!("{e:#}")) => {}
-                    Err(e) => log::error!("Error handling response for request {request:?}: {e:#}"),
-                }
-            }
-            responses
         })
     }
 
@@ -12931,6 +13204,7 @@ impl LspStore {
         let logger = zlog::scoped!("format");
         if self.as_local().is_some() {
             zlog::trace!(logger => "Formatting locally");
+            let servers_ready = self.wake_language_servers(cx);
             let logger = zlog::scoped!(logger => "local");
             let buffers = buffers
                 .into_iter()
@@ -12944,6 +13218,7 @@ impl LspStore {
                 .collect::<Vec<_>>();
 
             cx.spawn(async move |lsp_store, cx| {
+                servers_ready.await;
                 let mut formattable_buffers = Vec::with_capacity(buffers.len());
 
                 for (handle, abs_path, id) in buffers {
@@ -13242,31 +13517,10 @@ impl LspStore {
                 }
             });
         }
-        local.language_server_watched_paths.remove(&server_id);
-        local
-            .diagnostics_pulls_after_disk_changes
-            .remove(&server_id);
-        local
-            .language_server_paths_watched_for_rename
-            .remove(&server_id);
-        local
-            .language_server_dynamic_registrations
-            .remove(&server_id);
-        local.initial_server_capabilities.remove(&server_id);
+        self.stale_diagnostic_paths.remove(&server_id);
+        self.held_diagnostics.remove(&server_id);
 
-        let server_state = local.language_servers.remove(&server_id);
-        self.cleanup_lsp_data(server_id);
-        let name = self
-            .language_server_statuses
-            .remove(&server_id)
-            .map(|status| status.name)
-            .or_else(|| {
-                if let Some(LanguageServerState::Running { adapter, .. }) = server_state.as_ref() {
-                    Some(adapter.name())
-                } else {
-                    None
-                }
-            });
+        let (server_state, name) = self.take_local_language_server(server_id);
 
         if let Some(name) = name {
             log::info!("stopping language server {name}");
@@ -13293,6 +13547,40 @@ impl LspStore {
             cx.emit(LspStoreEvent::LanguageServerRemoved(server_id));
         }
         Task::ready(())
+    }
+
+    /// Forgets everything about a server except for its diagnostics.
+    fn take_local_language_server(
+        &mut self,
+        server_id: LanguageServerId,
+    ) -> (Option<LanguageServerState>, Option<LanguageServerName>) {
+        let local = &mut self.local;
+        local.language_server_watched_paths.remove(&server_id);
+        local
+            .diagnostics_pulls_after_disk_changes
+            .remove(&server_id);
+        local
+            .language_server_paths_watched_for_rename
+            .remove(&server_id);
+        local
+            .language_server_dynamic_registrations
+            .remove(&server_id);
+        local.initial_server_capabilities.remove(&server_id);
+
+        let server_state = local.language_servers.remove(&server_id);
+        self.cleanup_lsp_data(server_id);
+        let name = self
+            .language_server_statuses
+            .remove(&server_id)
+            .map(|status| status.name)
+            .or_else(|| {
+                if let Some(LanguageServerState::Running { adapter, .. }) = server_state.as_ref() {
+                    Some(adapter.name())
+                } else {
+                    None
+                }
+            });
+        (server_state, name)
     }
 
     pub fn stop_all_language_servers(&mut self, cx: &mut Context<Self>) {
@@ -13336,6 +13624,7 @@ impl LspStore {
     pub fn restart_all_language_servers(&mut self, cx: &mut Context<Self>) {
         if let Some(local) = self.as_local_mut() {
             local.all_language_servers_stopped = false;
+            local.language_servers_paused = false;
         }
         // `restart_language_servers_for_buffers` with empty selectors and `clear_stopped`
         // clears `stopped_language_servers` for us.
@@ -13381,6 +13670,7 @@ impl LspStore {
             });
             cx.background_spawn(request).detach_and_log_err(cx);
         } else {
+            self.drop_diagnostics_of_failed_servers(cx);
             let (stopped_names, stop_task) = if only_restart_servers.is_empty() {
                 self.stop_local_language_servers_for_buffers(&buffers, HashSet::default(), cx)
             } else {
@@ -13568,6 +13858,33 @@ impl LspStore {
             |_, _, _| false,
             cx,
         )
+    }
+
+    fn apply_published_diagnostics(
+        &mut self,
+        server_id: LanguageServerId,
+        adapter: &CachedLspAdapter,
+        diagnostics: lsp::PublishDiagnosticsParams,
+        cx: &mut Context<Self>,
+    ) {
+        self.merge_lsp_diagnostics(
+            DiagnosticSourceKind::Pushed,
+            vec![DocumentDiagnosticsUpdate {
+                server_id,
+                diagnostics,
+                result_id: None,
+                disk_based_sources: Cow::Borrowed(&adapter.disk_based_diagnostic_sources),
+                registration_id: None,
+            }],
+            |_, diagnostic, _cx| match diagnostic.source_kind {
+                DiagnosticSourceKind::Other | DiagnosticSourceKind::Pushed => {
+                    adapter.retain_old_diagnostic(diagnostic)
+                }
+                DiagnosticSourceKind::Pulled => true,
+            },
+            cx,
+        )
+        .log_err();
     }
 
     pub fn merge_lsp_diagnostics(
@@ -13980,10 +14297,13 @@ impl LspStore {
                         )
                         })
                         .or_insert_with(|| {
-                            vec![LspBufferSnapshot {
-                                version: 0,
-                                snapshot: buffer.text_snapshot(),
-                            }]
+                            let (_, snapshots) = snapshots_for_opened_buffer(
+                                &mut local.paused_buffer_snapshots,
+                                buffer_id,
+                                server_id,
+                                buffer.text_snapshot(),
+                            );
+                            snapshots
                         });
 
                     let snapshot = versions.last().unwrap();
@@ -14614,6 +14934,7 @@ impl LspStore {
             range: start..end,
             resolved: action.resolved,
             lsp_action,
+            open_buffer_versions: None,
         })
     }
 
@@ -16435,6 +16756,26 @@ struct LspBufferSnapshot {
     snapshot: TextBufferSnapshot,
 }
 
+/// The version under which a server opens `text`, and the snapshots of the buffer including it.
+/// They start at version 0, or after those that the server was sent before it was paused.
+fn snapshots_for_opened_buffer(
+    paused_snapshots: &mut HashMap<BufferId, HashMap<LanguageServerId, Vec<LspBufferSnapshot>>>,
+    buffer_id: BufferId,
+    server_id: LanguageServerId,
+    text: TextBufferSnapshot,
+) -> (i32, Vec<LspBufferSnapshot>) {
+    let mut snapshots = paused_snapshots
+        .get_mut(&buffer_id)
+        .and_then(|snapshots| snapshots.remove(&server_id))
+        .unwrap_or_default();
+    let version = snapshots.last().map_or(0, |last| last.version + 1);
+    snapshots.push(LspBufferSnapshot {
+        version,
+        snapshot: text,
+    });
+    (version, snapshots)
+}
+
 /// A prompt requested by LSP server.
 #[derive(Clone, Debug)]
 pub struct LanguageServerPromptRequest {
@@ -17383,6 +17724,31 @@ fn has_dotnet_root(env: &HashMap<String, String>) -> bool {
 
 fn user_dotnet_root(home_dir: &Path) -> PathBuf {
     home_dir.join(".dotnet")
+}
+
+/// Where the lines from the first to the last row start in the new snapshot of a buffer, `None` if
+/// their text is different there.
+fn new_row_of_unchanged_lines(
+    old_text: &TextBufferSnapshot,
+    new_text: &TextBufferSnapshot,
+    rows: Range<u32>,
+) -> Option<u32> {
+    let last_row = old_text.max_point().row;
+    let end_row = rows.end.min(last_row);
+    let start = Point::new(rows.start.min(end_row), 0);
+    let end = Point::new(end_row, old_text.line_len(end_row));
+    let new_start_row = old_text.anchor_after(start).to_point(new_text).row;
+    let new_end_row = old_text.anchor_before(end).to_point(new_text).row;
+    if new_start_row > new_end_row {
+        return None;
+    }
+    let new_start = Point::new(new_start_row, 0);
+    let new_end = Point::new(new_end_row, new_text.line_len(new_end_row));
+    let is_unchanged = old_text.text_for_range(start..end).collect::<String>()
+        == new_text
+            .text_for_range(new_start..new_end)
+            .collect::<String>();
+    is_unchanged.then_some(new_start_row)
 }
 
 fn server_pulls_diagnostics_only_on_save(

@@ -7,7 +7,7 @@ use gpui::{
     AnyView, DismissEvent, Entity, EntityId, FocusHandle, ManagedView, MouseButton, Subscription,
     Task,
 };
-use ui::prelude::*;
+use ui::{SurfaceMotion, SurfacePresence, prelude::*};
 use zed_actions::toast;
 
 use crate::Workspace;
@@ -88,6 +88,15 @@ pub struct ActiveToast {
     action: Option<ToastAction>,
     _subscriptions: [Subscription; 1],
     focus_handle: FocusHandle,
+    /// Takes the toast away. Its balloon brings it in by itself.
+    presence: SurfacePresence,
+}
+
+/// A dismissed toast while it fades out.
+struct LeavingToast {
+    id: EntityId,
+    view: AnyView,
+    presence: SurfacePresence,
 }
 
 struct DismissTimer {
@@ -97,6 +106,7 @@ struct DismissTimer {
 
 pub struct ToastLayer {
     active_toast: Option<ActiveToast>,
+    leaving_toast: Option<LeavingToast>,
     duration_remaining: Option<Duration>,
     dismiss_timer: Option<DismissTimer>,
 }
@@ -111,6 +121,7 @@ impl ToastLayer {
     pub fn new() -> Self {
         Self {
             active_toast: None,
+            leaving_toast: None,
             duration_remaining: None,
             dismiss_timer: None,
         }
@@ -138,6 +149,11 @@ impl ToastLayer {
         let auto_dismiss = new_toast.read(cx).auto_dismiss();
         let focus_handle = cx.focus_handle();
 
+        let mut presence = SurfacePresence::new();
+        presence.show_at_once();
+
+        // Toasts replace each other in place.
+        self.leaving_toast = None;
         self.active_toast = Some(ActiveToast {
             _subscriptions: [cx.subscribe(&new_toast, |this, _, _: &DismissEvent, cx| {
                 this.hide_toast(cx);
@@ -146,6 +162,7 @@ impl ToastLayer {
             toast: Box::new(new_toast),
             action,
             focus_handle,
+            presence,
         });
 
         if auto_dismiss {
@@ -156,7 +173,14 @@ impl ToastLayer {
     }
 
     pub fn hide_toast(&mut self, cx: &mut Context<Self>) {
-        self.active_toast.take();
+        if let Some(mut active_toast) = self.active_toast.take() {
+            active_toast.presence.hide(SurfaceMotion::BALLOON, cx);
+            self.leaving_toast = Some(LeavingToast {
+                id: active_toast.id,
+                view: active_toast.toast.view(),
+                presence: active_toast.presence,
+            });
+        }
         cx.notify();
     }
 
@@ -170,6 +194,15 @@ impl ToastLayer {
 
     pub fn has_active_toast(&self) -> bool {
         self.active_toast.is_some()
+    }
+
+    /// Whether a toast is on screen, shown or fading out.
+    pub(crate) fn is_toast_mounted(&self) -> bool {
+        self.active_toast.is_some()
+            || self
+                .leaving_toast
+                .as_ref()
+                .is_some_and(|toast| toast.presence.is_mounted())
     }
 
     fn pause_dismiss_timer(&mut self) {
@@ -225,39 +258,67 @@ impl ToastLayer {
 
 impl Render for ToastLayer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.leaving_toast
+            .take_if(|toast| !toast.presence.is_mounted());
+
         let Some(active_toast) = &self.active_toast else {
-            return div();
+            return div().children(self.leaving_toast.as_ref().map(|toast| {
+                render_toast(
+                    toast.id,
+                    &toast.presence,
+                    h_flex()
+                        .id("active-toast-container")
+                        .child(toast.view.clone()),
+                    None,
+                    cx,
+                )
+            }));
         };
 
         // The workspace stacks the toast with the notification balloons at the bottom right.
-        div().child(
-            v_flex()
-                .id(("toast-layer-container", active_toast.id))
-                .items_end()
-                .track_focus(&active_toast.focus_handle)
-                .child(
-                    h_flex()
-                        .id("active-toast-container")
-                        .occlude()
-                        .on_hover(cx.listener(|this, hover_start, _window, cx| {
-                            if *hover_start {
-                                this.pause_dismiss_timer();
-                            } else {
-                                this.restart_dismiss_timer(cx);
-                            }
-                            cx.stop_propagation();
-                        }))
-                        .on_click(|_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .on_mouse_down(
-                            MouseButton::Middle,
-                            cx.listener(|this, _, _, cx| {
-                                this.hide_toast(cx);
-                            }),
-                        )
-                        .child(active_toast.toast.view()),
-                ),
-        )
+        let toast = h_flex()
+            .id("active-toast-container")
+            .occlude()
+            .on_hover(cx.listener(|this, hover_start, _window, cx| {
+                if *hover_start {
+                    this.pause_dismiss_timer();
+                } else {
+                    this.restart_dismiss_timer(cx);
+                }
+                cx.stop_propagation();
+            }))
+            .on_click(|_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    this.hide_toast(cx);
+                }),
+            )
+            .child(active_toast.toast.view());
+        div().child(render_toast(
+            active_toast.id,
+            &active_toast.presence,
+            toast,
+            Some(&active_toast.focus_handle),
+            cx,
+        ))
     }
+}
+
+fn render_toast(
+    id: EntityId,
+    presence: &SurfacePresence,
+    toast: impl IntoElement,
+    focus_handle: Option<&FocusHandle>,
+    cx: &App,
+) -> impl IntoElement {
+    v_flex()
+        .id(("toast-layer-container", id))
+        .items_end()
+        .when_some(focus_handle, |this, focus_handle| {
+            this.track_focus(focus_handle)
+        })
+        .child(presence.present("toast", SurfaceMotion::BALLOON, true, toast, cx))
 }

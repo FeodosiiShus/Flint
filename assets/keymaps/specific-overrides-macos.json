@@ -7,6 +7,13 @@
 // keymaps, giving it the highest precedence of all the bindings set by us.
 [
   {
+    "context": "AgentsWindow > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "f2": "agents_window::RenameSelectedSession",
+    },
+  },
+  {
     "context": "Picker > Editor",
     "use_key_equivalents": true,
     "bindings": {

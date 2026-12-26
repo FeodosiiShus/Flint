@@ -694,6 +694,7 @@ impl Editor {
                     .flat_map(|response| response.completions),
             );
 
+            let mut replaces_menu = false;
             let menu = if completions.is_empty() {
                 None
             } else {
@@ -757,6 +758,7 @@ impl Editor {
                     if let Some(CodeContextMenu::Completions(prev_menu)) =
                         editor.context_menu.borrow_mut().take()
                     {
+                        replaces_menu = true;
                         let position_matches =
                             if prev_menu.initial_position == menu.initial_position {
                                 true
@@ -768,6 +770,7 @@ impl Editor {
                         if position_matches {
                             // Preserve markdown cache before `set_filter_results` because it will
                             // try to populate the documentation cache.
+                            menu.preserve_documentation(&prev_menu);
                             menu.preserve_markdown_cache(prev_menu);
                         }
                     };
@@ -782,6 +785,11 @@ impl Editor {
 
             editor
                 .update_in(cx, |editor, window, cx| {
+                    // The answer can arrive after the cursor left the word it was requested for.
+                    // Confirming it then would change the text at the old place.
+                    let menu = menu.filter(|menu| {
+                        editor.is_completions_menu_for_cursor(menu, is_showing_snippet_choices, cx)
+                    });
                     if editor.focus_handle.is_focused(window)
                         && let Some(menu) = menu
                     {
@@ -795,13 +803,36 @@ impl Editor {
 
                     if editor.completion_tasks.len() <= 1 {
                         // If there are no more completion tasks and the last menu was empty, we should hide it.
-                        editor.hide_context_menu(window, cx);
+                        // Without a menu this must not draw the editor once more for every character.
+                        if replaces_menu || editor.context_menu.borrow().is_some() {
+                            editor.hide_context_menu(window, cx);
+                        } else {
+                            editor.completion_tasks.clear();
+                        }
                     }
                 })
                 .ok();
         });
 
         self.completion_tasks.push((id, task));
+    }
+
+    fn is_completions_menu_for_cursor(
+        &self,
+        menu: &CompletionsMenu,
+        is_showing_snippet_choices: bool,
+        cx: &App,
+    ) -> bool {
+        let snapshot = self.buffer.read(cx).read(cx);
+        let selection = self.selections.newest_anchor();
+        let position = if is_showing_snippet_choices {
+            selection.start
+        } else {
+            selection.head()
+        };
+        menu.initial_position.to_offset(&snapshot) == position.to_offset(&snapshot)
+            && Self::completion_query(&snapshot, menu.initial_position)
+                == menu.initial_query.as_deref().cloned()
     }
 
     pub(super) fn with_completions_menu_matching_id<R>(
@@ -1029,6 +1060,7 @@ impl Editor {
                     range: language::Anchor::min_min_range_for_buffer(buffer.remote_id()),
                     lsp_action: LspAction::Command(lsp_command.clone()),
                     resolved: false,
+                    open_buffer_versions: None,
                 })
             } else {
                 None
@@ -1057,8 +1089,28 @@ impl Editor {
         self.buffer
             .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
 
+        // Undoing the completion also takes back what it still waits for, such as an import. Those
+        // edits could not be undone any more, because the transaction they belong to is gone.
+        let (undone_tx, undone_rx) = futures::channel::oneshot::channel::<()>();
+        let mut undone_tx = Some(undone_tx);
+        let undo_subscription = cx.subscribe(&self.buffer, move |_, _, event, _| {
+            if let multi_buffer::Event::TransactionUndone { transaction_id } = event
+                && Some(*transaction_id) == tx_id
+                && let Some(undone_tx) = undone_tx.take()
+            {
+                undone_tx.send(()).ok();
+            }
+        });
+
         Some(cx.spawn_in(window, async move |editor, cx| {
-            let additional_edits_tx = apply_edits.await?;
+            let additional_edits_tx = {
+                let _undo_subscription = undo_subscription;
+                match future::select(undone_rx, apply_edits).await {
+                    future::Either::Left((Ok(()), _)) => return Ok(()),
+                    future::Either::Left((Err(_), apply_edits)) => apply_edits.await?,
+                    future::Either::Right((additional_edits_tx, _)) => additional_edits_tx?,
+                }
+            };
 
             if let Some((lsp_store, command)) = lsp_store.zip(command) {
                 let title = command.lsp_action.title().to_owned();

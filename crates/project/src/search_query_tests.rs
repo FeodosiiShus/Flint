@@ -4,16 +4,21 @@ use std::{
 };
 
 use client::proto;
+use fs::FakeFs;
 use gpui::TestAppContext;
 use language::Buffer;
+use serde_json::json;
+use settings::SettingsStore;
 use text::Rope;
 use util::{
+    path,
     paths::{PathMatcher, PathStyle},
     rel_path::RelPath,
 };
 
 use crate::{
-    search::{MatchPositionHint, SearchQuery},
+    Project,
+    search::{CLEARED_BLOCKS, DetectBuffers, MatchPositionHint, SearchQuery, SearchResult},
     search_history::{QueryInsertionBehavior, SearchHistory, SearchHistoryCursor},
 };
 
@@ -709,11 +714,18 @@ match_path_case!(
     false
 );
 match_path_case!(
-    match_path_exclude_middle_component_not_matched,
+    match_path_exclude_middle_component,
     &[],
     &["target"],
     "src/target/debug/app",
-    true
+    false
+);
+match_path_case!(
+    match_path_exclude_middle_component_wins_over_include,
+    &["*.rs"],
+    &["target"],
+    "src/target/debug/app.rs",
+    false
 );
 match_path_case!(
     match_path_exclude_ending_component,
@@ -1055,12 +1067,18 @@ fn escaped_regex_replacement_does_not_require_context() {
 }
 
 #[test]
-fn text_replacement_for_returns_replacement_for_any_hit() {
-    let query = text("foo", false, true, false).with_replacement("X".to_string());
-    assert_eq!(
-        query.replacement_for("hello world", 6..11).as_deref(),
-        Some("X")
-    );
+fn replacement_for_skips_text_that_is_not_a_match() {
+    for query in [
+        text("foo", false, true, false),
+        escaped("foo", false, true),
+        regex("foo", false, true, false, false),
+    ] {
+        let query = query.with_replacement("X".to_string());
+        assert_eq!(query.replacement_for("a foo", 2..5).as_deref(), Some("X"));
+        assert_eq!(query.replacement_for("hello world", 6..11), None);
+        assert_eq!(query.replacement_for("a food", 2..6), None);
+        assert_eq!(query.replacement_for("a foo", 2..2), None);
+    }
 }
 
 #[test]
@@ -1170,6 +1188,43 @@ async fn buffer_search_empty_query_returns_nothing(cx: &mut TestAppContext) {
     let query = text("", false, true, false);
     assert!(
         search_in_buffer(cx, "anything", &query, None)
+            .await
+            .is_empty()
+    );
+}
+
+#[gpui::test]
+async fn regex_with_context_finds_matches_in_large_files(cx: &mut TestAppContext) {
+    let filler = "lorem ipsum dolor sit amet\n".repeat(60_000);
+    let content = format!("{filler}xfoo foo\n");
+    let end = filler.len();
+
+    for (query, expected) in [
+        (regex("foo", true, true, false, false), end + 5..end + 8),
+        (escaped("foo", true, false), end + 5..end + 8),
+        (
+            regex("(?<=x)foo", false, true, false, false),
+            end + 1..end + 4,
+        ),
+    ] {
+        assert_eq!(
+            query.detect(&mut Cursor::new(&content)).await.unwrap(),
+            Some(MatchPositionHint::ByteOffset(expected.start))
+        );
+        assert_eq!(
+            search_in_buffer(cx, &content, &query, None).await,
+            vec![expected]
+        );
+    }
+}
+
+#[gpui::test]
+async fn regex_with_endless_backtracking_gives_up(cx: &mut TestAppContext) {
+    let query = regex("(?:a|a)+(?=b)c", false, true, false, false);
+    let content = "a".repeat(64);
+    assert!(query.detect(&mut Cursor::new(&content)).await.is_err());
+    assert!(
+        search_in_buffer(cx, &content, &query, None)
             .await
             .is_empty()
     );
@@ -1773,4 +1828,102 @@ fn history_cursor_default_equality_and_reset() {
     assert_eq!(cursor, initial);
     cursor.reset();
     assert_eq!(cursor, initial);
+}
+
+#[test]
+fn whole_word_non_ascii_case_insensitive_rejects_partial_words() {
+    let query = text("мир", true, false, false);
+    assert_eq!(query.search_str("мирный эмир МИР"), vec![22..28]);
+}
+
+#[test]
+fn whole_word_applies_to_every_regex_alternative() {
+    let query = regex("foo|bar", true, true, false, false);
+    assert_eq!(
+        query.search_str("food crowbar foo bar"),
+        vec![13..16, 17..20]
+    );
+}
+
+#[test]
+fn whole_word_checks_the_edges_of_each_match_rather_than_of_the_pattern() {
+    let query = regex("foo|@bar", true, true, false, false);
+    assert_eq!(query.search_str("foo @bar"), vec![0..3, 4..8]);
+
+    let query = regex("foo|bar[0-9]", true, true, false, false);
+    assert_eq!(query.search_str("food bar1x"), Vec::<Range<usize>>::new());
+}
+
+#[gpui::test]
+async fn whole_word_text_search_in_selection_sees_surrounding_text(cx: &mut TestAppContext) {
+    let query = text("foo", true, true, false);
+    assert_eq!(
+        search_in_buffer(cx, "barfoo foo foobar", &query, Some(3..14)).await,
+        vec![4..7]
+    );
+}
+
+#[gpui::test]
+async fn regex_search_in_selection_sees_surrounding_text(cx: &mut TestAppContext) {
+    let query = regex("^foo|foo$", false, true, false, false);
+    assert_eq!(
+        search_in_buffer(cx, "barfoo foobar", &query, Some(3..10)).await,
+        Vec::<Range<usize>>::new()
+    );
+}
+
+#[test]
+fn detect_forgets_the_last_file() {
+    let filler = "lorem ipsum\n".repeat(20_000);
+    let inputs = [
+        format!("{filler}needle\n").into_bytes(),
+        b"nee".to_vec(),
+        b"dle\n".to_vec(),
+        b"\n\nneedle".to_vec(),
+        Vec::new(),
+        b"needle \xff\n".to_vec(),
+        filler.into_bytes(),
+        b"one\ntwo needle\n".to_vec(),
+    ];
+    let query = text("needle", false, true, false);
+    let mut buffers = DetectBuffers::default();
+    for (index, input) in inputs.iter().enumerate() {
+        let reused =
+            smol::block_on(query.detect_with_buffers(&mut Cursor::new(input), &mut buffers));
+        assert_eq!(reused.ok(), detect(&query, input).ok(), "input {index}");
+    }
+}
+
+#[gpui::test]
+async fn project_search_clears_memory_once_for_each_worker(cx: &mut TestAppContext) {
+    const FILES: usize = 100;
+    cx.update(|cx| {
+        let settings_store = SettingsStore::test(cx);
+        cx.set_global(settings_store);
+    });
+    let fs = FakeFs::new(cx.executor());
+    let files = (0..FILES)
+        .map(|index| (format!("{index}.txt"), json!(format!("needle {index}\n"))))
+        .collect::<serde_json::Map<_, _>>();
+    fs.insert_tree(path!("/root"), files.into()).await;
+    let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+
+    CLEARED_BLOCKS.set(0);
+    let search = project.update(cx, |project, cx| {
+        project.search(text("needle", false, true, false), cx)
+    });
+    let mut found_files = 0;
+    while let Ok(result) = search.rx.recv().await {
+        if let SearchResult::Buffer { ranges, .. } = result {
+            assert_eq!(ranges.len(), 1);
+            found_files += 1;
+        }
+    }
+    assert_eq!(found_files, FILES);
+
+    let cleared = CLEARED_BLOCKS.get();
+    assert!(
+        (1..=cx.executor().num_cpus()).contains(&cleared),
+        "cleared {cleared} blocks for {FILES} files"
+    );
 }

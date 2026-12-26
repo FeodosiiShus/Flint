@@ -24,7 +24,7 @@ pub use settings::{
 use smallvec::SmallVec;
 use std::{
     any::{Any, TypeId},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -199,6 +199,11 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
         self.tab_content_text(0, cx)
     }
 
+    /// The folder that saving this item under a new name starts in, if it is not the usual one.
+    fn suggested_folder(&self, _cx: &App) -> Option<PathBuf> {
+        None
+    }
+
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
         None
     }
@@ -302,6 +307,10 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
         false
     }
     fn can_save_as(&self, _: &App) -> bool {
+        false
+    }
+    /// Whether the item is being written to disk right now.
+    fn is_saving(&self, _: &App) -> bool {
         false
     }
     /// Whether a save the user didn't ask for, such as the idle autosave, has to leave this item
@@ -504,6 +513,7 @@ pub trait ItemHandle: 'static + Send {
     fn tab_content(&self, params: TabContentParams, window: &Window, cx: &App) -> AnyElement;
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString;
     fn suggested_filename(&self, cx: &App) -> SharedString;
+    fn suggested_folder(&self, cx: &App) -> Option<PathBuf>;
     fn tab_icon(&self, window: &Window, cx: &App) -> Option<Icon>;
     fn tab_activity(&self, cx: &App) -> Option<ActivityIndicatorKind>;
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString>;
@@ -552,6 +562,7 @@ pub trait ItemHandle: 'static + Send {
     fn has_conflict(&self, cx: &App) -> bool;
     fn can_save(&self, cx: &App) -> bool;
     fn can_save_as(&self, cx: &App) -> bool;
+    fn is_saving(&self, cx: &App) -> bool;
     fn vetoes_implicit_save(&self, cx: &App) -> bool;
     fn save(
         &self,
@@ -609,6 +620,15 @@ pub trait ItemHandle: 'static + Send {
         let is_deleted = self.project_entry_ids(cx).is_empty();
         self.is_dirty(cx) && !self.has_conflict(cx) && self.can_save(cx) && !is_deleted
     }
+    /// Whether autosaves wrote this item without formatting it, and it can be formatted now.
+    fn can_format_after_autosave(&self, cx: &App) -> bool {
+        let mut needs_format = false;
+        self.for_each_project_item(cx, &mut |_, item| {
+            needs_format |= item.needs_format_after_autosave();
+        });
+        let is_deleted = self.project_entry_ids(cx).is_empty();
+        needs_format && !self.has_conflict(cx) && self.can_save(cx) && !is_deleted
+    }
 }
 
 pub trait WeakItemHandle: Send + Sync {
@@ -653,6 +673,10 @@ impl<T: Item> ItemHandle for Entity<T> {
 
     fn suggested_filename(&self, cx: &App) -> SharedString {
         self.read(cx).suggested_filename(cx)
+    }
+
+    fn suggested_folder(&self, cx: &App) -> Option<PathBuf> {
+        self.read(cx).suggested_folder(cx)
     }
 
     fn tab_icon(&self, window: &Window, cx: &App) -> Option<Icon> {
@@ -898,13 +922,26 @@ impl<T: Item> ItemHandle for Entity<T> {
 
                             if let AutosaveSetting::AfterDelay { milliseconds } = autosave {
                                 let delay = Duration::from_millis(milliseconds.0);
+                                let scheduled =
+                                    workspace.autosave_scheduled(item, delay, window, cx);
                                 let item = item.clone();
                                 pending_autosave.fire_new(
                                     delay,
                                     window,
                                     cx,
                                     move |workspace, window, cx| {
-                                        workspace.autosave_item_reporting_failure(&item, window, cx)
+                                        let save = workspace
+                                            .autosave_item_reporting_failure(&item, window, cx);
+                                        cx.spawn_in(window, async move |workspace, cx| {
+                                            save.await;
+                                            workspace
+                                                .update_in(cx, |workspace, window, cx| {
+                                                    workspace.autosave_finished(
+                                                        &item, scheduled, window, cx,
+                                                    )
+                                                })
+                                                .ok();
+                                        })
                                     },
                                 );
                             }
@@ -1017,6 +1054,10 @@ impl<T: Item> ItemHandle for Entity<T> {
 
     fn can_save_as(&self, cx: &App) -> bool {
         self.read(cx).can_save_as(cx)
+    }
+
+    fn is_saving(&self, cx: &App) -> bool {
+        self.read(cx).is_saving(cx)
     }
 
     fn vetoes_implicit_save(&self, cx: &App) -> bool {
@@ -1407,6 +1448,7 @@ pub mod test {
         pub entry_id: Option<ProjectEntryId>,
         pub project_path: Option<ProjectPath>,
         pub is_dirty: bool,
+        pub needs_format_after_autosave: bool,
     }
 
     pub struct TestItem {
@@ -1414,6 +1456,7 @@ pub mod test {
         pub state: String,
         pub label: String,
         pub save_count: usize,
+        pub formatted_save_count: usize,
         pub save_as_count: usize,
         pub reload_count: usize,
         pub is_dirty: bool,
@@ -1452,6 +1495,10 @@ pub mod test {
         fn is_dirty(&self) -> bool {
             self.is_dirty
         }
+
+        fn needs_format_after_autosave(&self) -> bool {
+            self.needs_format_after_autosave
+        }
     }
 
     pub enum TestItemEvent {
@@ -1478,6 +1525,7 @@ pub mod test {
                 entry_id,
                 project_path,
                 is_dirty: false,
+                needs_format_after_autosave: false,
             })
         }
 
@@ -1486,6 +1534,7 @@ pub mod test {
                 project_path: None,
                 entry_id: None,
                 is_dirty: false,
+                needs_format_after_autosave: false,
             })
         }
 
@@ -1499,6 +1548,7 @@ pub mod test {
                 entry_id,
                 project_path,
                 is_dirty: true,
+                needs_format_after_autosave: false,
             })
         }
     }
@@ -1509,6 +1559,7 @@ pub mod test {
                 state: String::new(),
                 label: String::new(),
                 save_count: 0,
+                formatted_save_count: 0,
                 save_as_count: 0,
                 reload_count: 0,
                 is_dirty: false,
@@ -1711,6 +1762,7 @@ pub mod test {
                     state: self.state.clone(),
                     label: self.label.clone(),
                     save_count: self.save_count,
+                    formatted_save_count: self.formatted_save_count,
                     save_as_count: self.save_as_count,
                     reload_count: self.reload_count,
                     is_dirty: self.is_dirty,
@@ -1771,7 +1823,7 @@ pub mod test {
 
         fn save(
             &mut self,
-            _: SaveOptions,
+            options: SaveOptions,
             _: Entity<Project>,
             _window: &mut Window,
             cx: &mut Context<Self>,
@@ -1780,9 +1832,13 @@ pub mod test {
                 return Task::ready(Err(anyhow::anyhow!("{error}")));
             }
             self.save_count += 1;
+            if options.format {
+                self.formatted_save_count += 1;
+            }
             self.is_dirty = false;
             for item in &self.project_items {
                 item.update(cx, |item, _| {
+                    item.needs_format_after_autosave = false;
                     if item.is_dirty {
                         item.is_dirty = false;
                     }

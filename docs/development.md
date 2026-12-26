@@ -23,9 +23,41 @@ cargo run -p zed
 
 The first build also downloads and compiles FFmpeg, which takes a few minutes. On Linux this needs `nasm`, `libclang` and the ALSA headers (`nasm`, `libclang-dev` and `libasound2-dev` on Ubuntu).
 
-`target/` grows quickly. If [cargo-sweep](https://github.com/holmgr/cargo-sweep) is installed, the test script keeps it under 100 GB; `cargo sweep --maxsize 100GB .` does the same by hand.
+### Limit the disk space
+
+Cargo never deletes old build files, so they can take hundreds of gigabytes. To set a hard limit, keep them on a volume of their own with a quota. It shares the free space of the disk and takes only what is stored on it:
+
+```sh
+diskutil apfs addVolume "$(diskutil info -plist / | plutil -extract APFSContainerReference raw -)" APFS RustBuild -quota 60g
+```
+
+Then add this to `~/.cargo/config.toml`:
+
+```toml
+[build]
+build-dir = "/Volumes/RustBuild/{workspace-path-hash}"
+incremental = false
+```
+
+It applies to every Rust project on the Mac. Finished programs and the DMG are still in `target/`.
+
+Most of the space goes to incremental compilation. Without it, compiling a crate again after a change takes longer. `script/local-ci-tests` never uses it.
+
+When the volume is full, builds stop with "No space left on device". `cargo clean` deletes the build files of the repository it runs in.
 
 ## Test
+
+The tests run in GitHub Actions for every pull request, so there is no need to run them on your own machine. After pushing, wait for the result with:
+
+```sh
+script/ci-watch checks
+```
+
+It stops at the first failed job and prints the reason. The last lines name the commit, the run and what to do next. `replaced` means that the branch has a newer commit, so the result doesn't count.
+
+`script/ci-watch status` shows the newest checks and macOS build of the current branch without waiting, and whether they belong to its latest commit. Add `--ref <branch>` for another branch.
+
+To debug a test by hand:
 
 | What                                                          | Command                                                       |
 | ------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -35,6 +67,9 @@ The first build also downloads and compiles FFmpeg, which takes a few minutes. O
 | The same, compared with a branch                              | `bash script/local-ci-tests --affected --base origin/main`    |
 | Tests that need macOS, for crates changed since `origin/main` | `bash script/local-ci-tests --macos`                          |
 | All tests that need macOS                                     | `bash script/local-ci-tests --macos --all`                    |
+| The tests that open windows and take the focus                | `bash script/local-ci-tests -p gpui_macos --test window_activation -- --ignored` |
+| The app in a finished DMG                                     | `script/test-mac-app <path to the DMG>`                       |
+| The scripts in `script/`                                      | `python3 -m unittest discover -s script/tests`                |
 
 `bash script/check-static` runs the checks that build nothing: formatting, typos, shell scripts, keymaps, licenses, protobuf files and unused dependencies. It needs `typos`, `shellcheck`, `pnpm`, `buf` and `cargo-shear`. To run it before every commit, save this as `.git/hooks/pre-commit` and make the file executable:
 
@@ -50,26 +85,47 @@ exec bash script/check-static
 | Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
 | [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
-| [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests and the app                                                                                             |
+| [`mutants.yml`](../.github/workflows/mutants.yml)         | On pull requests that change Rust code                             | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
+| [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests, the app, and a test of that app, on one Mac runner                                                     |
 | [`warm-cache.yml`](../.github/workflows/warm-cache.yml)   | Twice a week, and when dependencies or toolchains change on `main` | Fills the build caches that pull requests use                                                                           |
 
-Pushes to `main` and to branches without a pull request are not checked. [`script/ci-plan`](../script/ci-plan) decides which crates a pull request affects and splits their tests into at most 10 parallel jobs.
+Pushes to `main` and to branches without a pull request are not checked.
+
+[`script/ci-plan`](../script/ci-plan) decides what a pull request has to run and splits the tests into at most 5 parallel jobs. A check is skipped when nothing it depends on differs from `main`, or when it already passed for the same code earlier in the same pull request:
+
+- A change to a crate runs its tests and those of the crates built on it. A change that is only in tests runs just that crate.
+- After a failure, the next push repeats what failed and what the push changed.
+- A new version number, or one updated dependency, only affects the crates that use it.
+- Changes to the checks themselves, to the toolchain or to build profiles run everything. So does starting the workflow by hand.
 
 Tests that need macOS are listed in the `macos` profile of [`.config/nextest.toml`](../.config/nextest.toml). They run with the macOS build, not on pull requests.
 
+Some of them open real windows, take the focus and switch to full screen. Outside GitHub Actions these are skipped, so that they don't get in the way of your work. Run them by hand after changing how windows open, switch or go full screen, and don't touch the Mac until they finish.
+
 ### Performance and memory
 
-The "Performance and memory" job opens, edits and scrolls large files and large diffs, using the scenarios in [`crates/performance_checks`](../crates/performance_checks). It fails when:
+Pull requests open, edit and scroll large files and large diffs, and stream, edit, type, scroll and switch sessions in the Agents window, using the scenarios in [`crates/performance_checks`](../crates/performance_checks). The checks fail when:
 
 - the interface thread needs over 10% more processor instructions for one of them than on the base branch;
-- opening and closing an editor again and again keeps more and more memory.
+- one of them draws the window more or less often than the numbers in [`tests/frames.rs`](../crates/performance_checks/tests/frames.rs) say;
+- opening and closing an editor or an agent session again and again keeps more and more memory.
 
-Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of every scenario are in the summary of the run. When a change is slower on purpose, say why in the pull request.
+These checks are steps of the job "Memory and performance". The numbers of the base branch usually come from the pull request that was merged last. They are measured again when there are none for the same code, scenarios, build settings, libraries and processor features. Both versions run the scenarios of the pull request, unless those don't compile on the base branch; then a warning says so.
 
-Valgrind doesn't run on Apple Silicon, so on a Mac only the memory check works:
+Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of each scenario are in the summary of the job, and every scenario that got slower has its own error. When a change is slower on purpose, say why in the pull request.
+
+Frames are counted because one more redraw can cost less than 10%. The count is the same on every machine. When a change draws more or less often on purpose:
+
+1. Take the new number from the error of the check, "typing in a file takes 48 frames, not 36".
+2. Put it into `tests/frames.rs`.
+3. Say in the pull request what the additional frames are for, or which ones are gone.
+
+The scenarios run with reduced motion, so the cost of animations is not checked. How many frames the caret moves for after a typed character has its own test in `crates/editor/src/cursor_animation.rs`.
+
+Valgrind doesn't run on Apple Silicon, so on a Mac only the checks of memory and frames work:
 
 ```sh
-cargo test -p performance_checks --features bench-support --profile release-fast --test memory
+cargo test -p performance_checks --features bench-support --profile release-fast --test memory --test frames
 ```
 
 Tests also fail on CI when something still holds a GPUI entity after the app has closed. To see where such a handle was created, run the test with:
@@ -77,6 +133,58 @@ Tests also fail on CI when something still holds a GPUI entity after the app has
 ```sh
 GPUI_LEAK_DETECTION=1 LEAK_BACKTRACE=1 bash script/local-ci-tests -p <crate> <test name>
 ```
+
+### Find weak tests
+
+"Mutants" breaks the lines that a pull request changes in small ways, one at a time: it turns `<` into `<=`, removes a `!`, or lets a function return an empty value. Then it runs the tests. If they still pass, nothing checks that line, and the change "survived". The work is done by [cargo-mutants](https://mutants.rs).
+
+It is a report, not a requirement. A survivor doesn't fail the pull request, and merging doesn't have to wait for it. A red job means that the tool itself didn't work or that the tests fail without any change.
+
+The report is in the summary of the run, under "Mutants report":
+
+- Each row has the place, the change that survived, and the kind of check that is missing. Add a test that fails with that change.
+- Some survivors make no real difference, for example in code that only draws or logs. Ignore those.
+- "Also used in …" means that crates which use the function, and might test it, were too expensive to run.
+- The list at the end says what was not tested. The run takes about 15 minutes, on three machines or on one while other pull requests are being checked, so a large change only gets a sample. Small crates go first, and of a large one, such as `editor`, often only a few changes are tried or none.
+
+After another push, results of crates that are still the same are kept and the time goes to changes that were not tried yet.
+
+[`script/ci-mutants`](../script/ci-mutants) chooses the changes. It leaves out code that is only for tests or for one operating system, because the tests run on Linux and the app on macOS.
+
+To try one crate by hand, install `cargo-nextest` and `cargo-mutants` and commit or `git add` new files first:
+
+```sh
+cargo install --locked cargo-nextest cargo-mutants
+script/ci-mutants local <crate>
+script/ci-mutants local <crate> --file 'crates/<crate>/src/<file>.rs' --limit 20
+```
+
+The first form takes the lines that differ from `origin/main`, the second a whole file. Both work in a temporary copy, so you can go on editing. A small crate needs some seconds for each change, a large one a minute or more.
+
+### Check the tests of a crate
+
+Green tests can still be wrong: they check something else than their name says, or a situation that never happens. To go through the tests of one crate:
+
+1. Run `script/weak-tests <crate>` (for the app: `script/weak-tests zed --bin flint`). It needs `cargo-mutants`, builds the crate a few times and runs its tests a few times more. It lists tests that
+   - pass whichever of the functions they call is broken;
+   - are ignored, so nothing runs them;
+   - differ from many others only in their values and can be one table.
+2. Read the tests and ask of each one:
+   - Can the input happen? Keys come from [`parse_keystroke`](../crates/gpui_macos/src/events.rs), and a fake must answer like the real thing.
+   - Does it expect what its name and the documentation say, or just what the code does today?
+   - Would it fail? Look for state that was right before the action, assertions that are never reached, and background work that nobody waits for.
+   - Does the app use the code?
+3. Prove each suspicion before you change the test: break the code that the test is about, and see it pass. Then fix the test and see it fail with the same break.
+
+A test on the list is only a suspicion. Some check that nothing happens or that something compiles, and are fine.
+
+Three checks run with the ordinary tests and need no reading:
+
+- `simulate_keystrokes` refuses keys that a Mac never sends, such as `cmd-shift-]`, which arrives as `cmd-}`. The shipped keymaps are checked in the same way.
+- [`fake_fs_contract_tests.rs`](../crates/fs/tests/integration/fake_fs_contract_tests.rs) does the same things to the fake and to a real file system and compares the results.
+- [`fake_git_contract_tests.rs`](../crates/fs/tests/integration/fake_git_contract_tests.rs) does it with the fake repository and Git. The fake doesn't move files when it stashes or resets, so test those with a real repository.
+
+When you teach a fake something new, add it to these tests.
 
 ## Publish a build
 
@@ -86,9 +194,20 @@ On a Mac with `gh auth login` done and write access to the repository:
 script/publish-mac
 ```
 
-This takes the newest `main`, runs all macOS tests, builds the app and publishes it as the latest release, `vX.Y.Z`. The number is `version` in `crates/zed/Cargo.toml`, and the tag is created with the release. If a test fails, nothing is published. The build happens in a separate git worktree, `/Users/Shared/Flint-publish`, so your own checkout and its uncommitted changes don't matter. Set `FLINT_PUBLISH_WORKTREE` to use another folder outside your home directory.
+This takes the newest `main` and:
 
-`script/publish-mac --build-only` stops before publishing and prints where the DMG is.
+1. runs the tests that need macOS, except the ones that open windows and take the focus;
+2. builds the app once and packs it into a DMG;
+3. tests the app from that DMG: its signature, the programs inside it, and a [UI script](#check-the-interface-with-a-script) in the running app;
+4. publishes the same DMG as the latest release, `vX.Y.Z`.
+
+The number is `version` in `crates/zed/Cargo.toml`, and the tag is created with the release. If a test fails, nothing is published. If only the upload fails, run the script again: it publishes the DMG that was already tested, without another build.
+
+The tests in step 1 have their own debug build, because Rust compiles unit tests into separate programs. They can't run inside the released app.
+
+The build happens in a separate git worktree, `/Users/Shared/Flint-publish`, so your own checkout and its uncommitted changes don't matter. Set `FLINT_PUBLISH_WORKTREE` to use another folder outside your home directory.
+
+`script/publish-mac --build-only` stops before publishing and prints where the DMG is. Running `script/publish-mac` afterwards publishes that DMG.
 
 Each version is published once. Before the next release, raise `version` in `crates/zed/Cargo.toml`, update `Cargo.lock` and get both files into `main`:
 
@@ -96,7 +215,27 @@ Each version is published once. Before the next release, raise `version` in `cra
 cargo update --workspace --offline
 ```
 
-Without a Mac, open Actions → Build macOS → Run workflow. Run from `main` it publishes the same release as `script/publish-mac`. From any other branch, take the `flint-macos-aarch64` artifact from the run.
+Without a Mac, build in GitHub Actions:
+
+```sh
+script/ci-watch build
+```
+
+It starts the "Build macOS" workflow on `main`, waits for it, and starts it again when GitHub has no Mac runner. The workflow takes the same steps as `script/publish-mac` and publishes the same release. You can also start it under Actions → Build macOS → Run workflow.
+
+`script/ci-watch build --ref <branch>` builds another branch without publishing it. Take the app from the `flint-macos-aarch64` artifact of the run, and the screenshots from `flint-macos-screenshots`. A branch gets both even when one of the macOS tests fails; from `main` nothing is published then.
+
+### The signing certificate
+
+macOS ties the permissions you give an app, such as App Management or access to folders, to the app's signature. Every Flint release is signed with the same self-signed certificate, "Flint Release Signing", so an update keeps them. An app signed without it (ad hoc) loses them each time it is replaced.
+
+The certificate is not from Apple. It only proves that two builds come from the same place, and it does not have to be trusted on the Mac.
+
+- GitHub Actions reads it from the repository secrets `FLINT_SIGNING_CERTIFICATE` (the `.p12` file in base64) and `FLINT_SIGNING_CERTIFICATE_PASSWORD`.
+- On a Mac, `script/publish-mac` and `script/bundle-mac` take it from the keychain. To move it to another Mac, export "Flint Release Signing" from Keychain Access as a `.p12` file and open that file there.
+- `script/bundle-mac` without the certificate signs ad hoc; with `-s` it stops instead.
+
+Keep a copy of the certificate. A new one means a new value for `release_certificate_sha1` in `script/bundle-mac`, and everyone has to give the permissions again.
 
 ## Check the interface with a script
 

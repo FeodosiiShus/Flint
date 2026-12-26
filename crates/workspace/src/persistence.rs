@@ -19,7 +19,7 @@ use db::{
     sqlez::{connection::Connection, domain::Domain},
     sqlez_macros::sql,
 };
-use gpui::{Axis, Bounds, Task, WindowBounds, WindowId, point, size};
+use gpui::{AsyncApp, Axis, Bounds, Task, WindowBounds, WindowId, point, size};
 use project::{
     ProjectGroupKey,
     bookmark_store::SerializedBookmark,
@@ -40,7 +40,7 @@ use util::{ResultExt, maybe, rel_path::RelPath};
 use uuid::Uuid;
 
 use crate::{
-    WorkspaceId,
+    AppState, WorkspaceId,
     path_list::{PathList, SerializedPathList},
 };
 
@@ -370,6 +370,61 @@ pub fn read_serialized_multi_workspaces(
             })
         })
         .collect()
+}
+
+/// Stores the workspaces that are about to be restored under the current session, so that the next
+/// launch restores the ones that this one didn't get to before it ended.
+pub async fn move_to_current_session(
+    multi_workspaces: &[model::SerializedMultiWorkspace],
+    app_state: &AppState,
+    cx: &mut AsyncApp,
+) {
+    let (session_id, db, kvp) = cx.update(|cx| {
+        (
+            app_state.session.read(cx).id().to_string(),
+            WorkspaceDb::global(cx),
+            KeyValueStore::global(cx),
+        )
+    });
+    for multi_workspace in multi_workspaces {
+        let window_id = unopened_window_id(multi_workspace);
+        let mut state = multi_workspace.state.clone();
+        state.active_workspace_id = Some(multi_workspace.active_workspace.workspace_id);
+        write_multi_workspace_state(&kvp, window_id, state).await;
+        for workspace in multi_workspace.workspaces() {
+            db.set_session_binding(
+                workspace.workspace_id,
+                Some(session_id.clone()),
+                Some(window_id.as_u64()),
+            )
+            .await
+            .log_err();
+        }
+    }
+}
+
+/// Removes what [`move_to_current_session`] stored for a window that is open now.
+pub(crate) async fn forget_unopened_window(
+    multi_workspace: &model::SerializedMultiWorkspace,
+    cx: &mut AsyncApp,
+) {
+    let kvp = cx.update(|cx| KeyValueStore::global(cx));
+    kvp.scoped("multi_workspace_state")
+        .delete(unopened_window_id(multi_workspace).as_u64().to_string())
+        .await
+        .log_err();
+}
+
+/// The IDs from here on belong to windows that aren't open yet.
+const FIRST_UNOPENED_WINDOW: u64 = 1 << 62;
+
+/// An ID for a window that isn't open yet. The one it had in the last session can't be used,
+/// because every launch counts its windows from the same number.
+fn unopened_window_id(multi_workspace: &model::SerializedMultiWorkspace) -> WindowId {
+    // The lowest bit of the upper half is always set in a window's ID.
+    const WINDOW_VERSION: u64 = 1 << 32;
+    let WorkspaceId(workspace_id) = multi_workspace.active_workspace.workspace_id;
+    WindowId::from(FIRST_UNOPENED_WINDOW | WINDOW_VERSION | workspace_id as u64)
 }
 
 const DEFAULT_DOCK_STATE_KEY: &str = "default_dock_state";
@@ -1082,12 +1137,20 @@ impl Domain for WorkspaceDb {
 db::static_connection!(WorkspaceDb, []);
 
 impl WorkspaceDb {
-    /// Returns a serialized workspace for the given worktree_roots. If the passed array
-    /// is empty, the most recent workspace is returned instead. If no workspace for the
-    /// passed roots is stored, returns none.
+    #[cfg(test)]
     pub(crate) fn workspace_for_roots<P: AsRef<Path>>(
         &self,
         worktree_roots: &[P],
+    ) -> Option<SerializedWorkspace> {
+        self.workspace_for_roots_except(worktree_roots, &HashSet::default())
+    }
+
+    /// Returns the last used workspace for the given worktree_roots that is not one of
+    /// `excluded_workspaces`. If there is none, or no roots are passed, returns none.
+    pub(crate) fn workspace_for_roots_except<P: AsRef<Path>>(
+        &self,
+        worktree_roots: &[P],
+        excluded_workspaces: &HashSet<WorkspaceId>,
     ) -> Option<SerializedWorkspace> {
         // paths are sorted before db interactions to ensure that the order of the paths
         // doesn't affect the workspace selection for existing workspaces
@@ -1099,97 +1162,22 @@ impl WorkspaceDb {
             return None;
         }
 
-        // Note that we re-assign the workspace_id here in case it's empty
-        // and we've grabbed the most recent workspace
-        let (
-            workspace_id,
-            paths,
-            paths_order,
-            identity_paths,
-            identity_paths_order,
-            window_bounds,
-            display,
-            centered_layout,
-            docks,
-            window_id,
-        ): (
-            WorkspaceId,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<SerializedWindowBounds>,
-            Option<Uuid>,
-            Option<bool>,
-            DockStructure,
-            Option<u64>,
-        ) = self
-            .select_row_bound(sql! {
-                SELECT
-                    workspace_id,
-                    paths,
-                    paths_order,
-                    identity_paths,
-                    identity_paths_order,
-                    window_state,
-                    window_x,
-                    window_y,
-                    window_width,
-                    window_height,
-                    display,
-                    centered_layout,
-                    left_dock_visible,
-                    left_dock_active_panel,
-                    left_dock_zoom,
-                    right_dock_visible,
-                    right_dock_active_panel,
-                    right_dock_zoom,
-                    bottom_dock_visible,
-                    bottom_dock_active_panel,
-                    bottom_dock_zoom,
-                    window_id
+        let workspace_ids = self
+            .select_bound::<String, WorkspaceId>(sql! {
+                SELECT workspace_id
                 FROM workspaces
                 WHERE
                     paths IS ? AND
                     remote_connection_id IS NULL
-                LIMIT 1
+                ORDER BY timestamp DESC, workspace_id DESC
             })
             .and_then(|mut prepared_statement| (prepared_statement)(root_paths.serialize().paths))
             .context("No workspaces found")
-            .warn_on_err()
-            .flatten()?;
-
-        let paths = PathList::deserialize(&SerializedPathList {
-            paths,
-            order: paths_order,
-        });
-        let identity_paths = identity_paths.map(|paths| {
-            PathList::deserialize(&SerializedPathList {
-                paths,
-                order: identity_paths_order.unwrap_or_default(),
-            })
-        });
-
-        Some(SerializedWorkspace {
-            id: workspace_id,
-            location: SerializedWorkspaceLocation::Local,
-            paths,
-            identity_paths,
-            center_group: self
-                .get_center_pane_group(workspace_id)
-                .context("Getting center group")
-                .log_err()?,
-            window_bounds,
-            centered_layout: centered_layout.unwrap_or(false),
-            display,
-            docks,
-            session_id: None,
-            bookmarks: self.bookmarks(workspace_id),
-            breakpoints: self.breakpoints(workspace_id),
-            window_id,
-            user_toolchains: self.user_toolchains(workspace_id),
-            recent_navigation_history: self.recent_navigation_history(workspace_id),
-        })
+            .warn_on_err()?;
+        let workspace_id = workspace_ids
+            .into_iter()
+            .find(|workspace_id| !excluded_workspaces.contains(workspace_id))?;
+        self.workspace_for_id(workspace_id)
     }
 
     /// Returns the workspace with the given ID, loading all associated data.
@@ -1532,6 +1520,8 @@ impl WorkspaceDb {
                 // Clear out old workspaces with the same paths.
                 // Skip this for empty workspaces - they are identified by workspace_id, not paths.
                 // Multiple empty workspaces with different content should coexist.
+                // So should the windows of one session that show the same project: deleting the
+                // workspace of another window deletes its unsaved files too.
                 if !paths.paths.is_empty() {
                     conn.exec_bound(sql!(
                         DELETE
@@ -1539,13 +1529,32 @@ impl WorkspaceDb {
                         WHERE
                             workspace_id != ?1 AND
                             paths IS ?2 AND
-                            remote_connection_id IS NULL
+                            remote_connection_id IS NULL AND
+                            (session_id IS NULL OR session_id != ?3)
                     ))?((
                         workspace.id,
                         paths.paths.clone(),
+                        workspace.session_id.clone(),
                     ))
                     .context("clearing out old locations")?;
                 }
+
+                // The first saved workspace of a restored window takes along the ones that the window
+                // is still going to open.
+                conn.exec_bound(sql!(
+                    UPDATE workspaces
+                    SET window_id = ?1
+                    WHERE
+                        session_id = ?2 AND
+                        window_id >= ?3 AND
+                        window_id = (SELECT window_id FROM workspaces WHERE workspace_id = ?4)
+                ))?((
+                    workspace.window_id,
+                    workspace.session_id.clone(),
+                    FIRST_UNOPENED_WINDOW,
+                    workspace.id,
+                ))
+                .context("moving the workspaces of a restored window")?;
 
                 // Upsert
                 let query = sql!(
@@ -1734,6 +1743,26 @@ impl WorkspaceDb {
         }
     }
 
+    /// The workspaces with a tab whose edits are only stored here.
+    fn workspaces_with_unsaved_files(&self) -> Result<HashSet<WorkspaceId>> {
+        // The table belongs to the editor, which not every user of this database has.
+        let has_editors =
+            self.select_row::<i64>("SELECT 1 FROM sqlite_master WHERE name = 'editors'")?()?
+                .is_some();
+        if !has_editors {
+            return Ok(HashSet::default());
+        }
+        let workspace_ids = self.select::<WorkspaceId>(
+            "SELECT DISTINCT editors.workspace_id
+             FROM editors
+             JOIN items ON
+                items.item_id = editors.item_id AND
+                items.workspace_id = editors.workspace_id
+             WHERE items.kind = 'Editor' AND editors.contents IS NOT NULL",
+        )?()?;
+        Ok(workspace_ids.into_iter().collect())
+    }
+
     async fn all_paths_exist_with_a_directory(paths: &[PathBuf], fs: &dyn Fs) -> bool {
         let mut any_dir = false;
         for path in paths {
@@ -1823,6 +1852,7 @@ impl WorkspaceDb {
         last_session_id: Option<&str>,
     ) -> Result<()> {
         let now = Utc::now();
+        let workspaces_with_unsaved_files = self.workspaces_with_unsaved_files()?;
         let mut workspaces_to_delete = Vec::new();
         for (id, paths, _identity_paths_hint, session_id, timestamp) in self.recent_workspaces()? {
             if let Some(session_id) = session_id.as_deref() {
@@ -1831,7 +1861,8 @@ impl WorkspaceDb {
                 }
             }
 
-            if !Self::all_paths_exist_with_a_directory(paths.paths(), fs).await
+            if !workspaces_with_unsaved_files.contains(&id)
+                && !Self::all_paths_exist_with_a_directory(paths.paths(), fs).await
                 && now - timestamp >= chrono::Duration::days(7)
             {
                 workspaces_to_delete.push(id);
@@ -1861,6 +1892,10 @@ impl WorkspaceDb {
         last_session_window_stack: Option<Vec<WindowId>>,
         fs: &dyn Fs,
     ) -> Result<Vec<SessionWorkspace>> {
+        let workspaces_with_unsaved_files = self
+            .workspaces_with_unsaved_files()
+            .log_err()
+            .unwrap_or_default();
         let mut workspaces = Vec::new();
 
         for (workspace_id, paths, window_id) in
@@ -1868,7 +1903,11 @@ impl WorkspaceDb {
         {
             let window_id = window_id.map(WindowId::from);
 
-            if paths.is_empty() || Self::all_paths_exist_with_a_directory(paths.paths(), fs).await {
+            // A folder can be gone or not mounted, but the edits of its files are still here.
+            if paths.is_empty()
+                || workspaces_with_unsaved_files.contains(&workspace_id)
+                || Self::all_paths_exist_with_a_directory(paths.paths(), fs).await
+            {
                 workspaces.push(SessionWorkspace {
                     workspace_id,
                     location: SerializedWorkspaceLocation::Local,
@@ -2064,6 +2103,14 @@ impl WorkspaceDb {
         ))?(pane_id)
     }
 
+    /// The IDs of all items that the stored panes of a workspace name.
+    pub(crate) fn stored_item_ids(&self, workspace_id: WorkspaceId) -> Result<HashSet<ItemId>> {
+        let item_ids = self.select_bound(sql!(
+            SELECT item_id FROM items WHERE workspace_id = ?
+        ))?(workspace_id)?;
+        Ok(item_ids.into_iter().collect())
+    }
+
     fn save_items(
         conn: &Connection,
         workspace_id: WorkspaceId,
@@ -2132,6 +2179,15 @@ impl WorkspaceDb {
             UPDATE workspaces
             SET session_id = ?2, window_id = ?3
             WHERE workspace_id = ?1
+        }
+    }
+
+    query! {
+        // Leaves a workspace that is already in the session in its window.
+        pub(crate) async fn move_to_session(workspace_id: WorkspaceId, session_id: Option<String>, window_id: Option<u64>) -> Result<()> {
+            UPDATE workspaces
+            SET session_id = ?2, window_id = ?3
+            WHERE workspace_id = ?1 AND session_id IS NOT ?2
         }
     }
 
@@ -2405,8 +2461,13 @@ pub fn delete_unloaded_items(
             .collect::<Vec<&str>>()
             .join(", ");
 
+        // The stored panes can still name other items, if storing the new panes failed.
         let query = format!(
-            "DELETE FROM {table} WHERE workspace_id = ? AND item_id NOT IN ({placeholders})"
+            "DELETE FROM {table}
+             WHERE
+                workspace_id = ?1 AND
+                item_id NOT IN ({placeholders}) AND
+                item_id NOT IN (SELECT item_id FROM items WHERE workspace_id = ?1)"
         );
 
         db.write(move |conn| {
@@ -2427,6 +2488,7 @@ mod tests {
     use crate::PathList;
     use crate::ProjectGroupKey;
     use crate::RemovalIntent;
+    use crate::item::{Item, SerializableItem};
     use crate::{
         multi_workspace::MultiWorkspace,
         persistence::{
@@ -2437,9 +2499,10 @@ mod tests {
             read_multi_workspace_state,
         },
     };
-    use gpui::TaskExt;
-
-    use gpui::AppContext as _;
+    use gpui::{
+        AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
+        IntoElement, Render, TaskExt, WeakEntity, Window,
+    };
     use pretty_assertions::assert_eq;
     use project::Project;
     use serde_json::json;
@@ -3367,6 +3430,181 @@ mod tests {
             user_toolchains: Default::default(),
             recent_navigation_history: Default::default(),
         }
+    }
+
+    /// Stands in for the table with the texts of an item, and hands out prepared items so that a
+    /// test decides which IDs restored items get.
+    #[derive(Default)]
+    struct StoredTexts {
+        texts: HashMap<ItemId, String>,
+        prepared_items: Vec<Entity<StoredTextItem>>,
+    }
+
+    impl Global for StoredTexts {}
+
+    struct StoredTextItem {
+        text: String,
+        focus_handle: FocusHandle,
+    }
+
+    impl StoredTextItem {
+        fn new(cx: &mut Context<Self>) -> Self {
+            Self {
+                text: String::new(),
+                focus_handle: cx.focus_handle(),
+            }
+        }
+    }
+
+    impl EventEmitter<()> for StoredTextItem {}
+
+    impl Focusable for StoredTextItem {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for StoredTextItem {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::Empty
+        }
+    }
+
+    impl Item for StoredTextItem {
+        type Event = ();
+
+        fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+            self.text.clone().into()
+        }
+    }
+
+    impl SerializableItem for StoredTextItem {
+        fn serialized_item_kind() -> &'static str {
+            "StoredTextItem"
+        }
+
+        fn cleanup(
+            workspace_id: WorkspaceId,
+            alive_items: Vec<ItemId>,
+            _: &mut Window,
+            cx: &mut App,
+        ) -> Task<Result<()>> {
+            let stored_items = stored_item_ids(workspace_id, cx);
+            cx.global_mut::<StoredTexts>()
+                .texts
+                .retain(|id, _| alive_items.contains(id) || stored_items.contains(id));
+            Task::ready(Ok(()))
+        }
+
+        fn deserialize(
+            _: Entity<Project>,
+            _: WeakEntity<crate::Workspace>,
+            _: WorkspaceId,
+            item_id: ItemId,
+            _: &mut Window,
+            cx: &mut App,
+        ) -> Task<Result<Entity<Self>>> {
+            let stored = cx.global_mut::<StoredTexts>();
+            let Some(text) = stored.texts.get(&item_id).cloned() else {
+                return Task::ready(Err(anyhow::anyhow!("no text for {item_id}")));
+            };
+            let item = stored.prepared_items.pop();
+            let item = item.unwrap_or_else(|| cx.new(Self::new));
+            item.update(cx, |item, _| item.text = text);
+            Task::ready(Ok(item))
+        }
+
+        fn serialize(
+            &mut self,
+            _: &mut crate::Workspace,
+            item_id: ItemId,
+            _: bool,
+            cx: &mut Context<Self>,
+        ) -> Option<Task<Result<()>>> {
+            let text = self.text.clone();
+            Some(cx.spawn(async move |_, cx| {
+                cx.update(|cx| {
+                    cx.global_mut::<StoredTexts>().texts.insert(item_id, text);
+                });
+                Ok(())
+            }))
+        }
+
+        fn should_serialize(&self, _: &()) -> bool {
+            false
+        }
+    }
+
+    fn stored_item_ids(workspace_id: WorkspaceId, cx: &App) -> Vec<ItemId> {
+        WorkspaceDb::global(cx)
+            .select_bound::<WorkspaceId, ItemId>(
+                "SELECT item_id FROM items WHERE workspace_id = ? ORDER BY position",
+            )
+            .unwrap()(workspace_id)
+        .unwrap()
+    }
+
+    #[gpui::test(iterations = 5)]
+    async fn test_restored_items_with_ids_of_stored_ones_do_not_replace_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        crate::tests::init_test(cx);
+        let app_state = cx.update(|cx| {
+            cx.set_global(db::AppDatabase::test_new());
+            cx.set_global(StoredTexts::default());
+            crate::register_serializable_item::<StoredTextItem>(cx);
+            AppState::test(cx)
+        });
+        let db = cx.update(|cx| WorkspaceDb::global(cx));
+        let workspace_id = db.next_id().await.unwrap();
+
+        // Each item is restored with the ID that the other one is stored under.
+        let first = cx.new(StoredTextItem::new);
+        let second = cx.new(StoredTextItem::new);
+        let first_id = first.entity_id().as_u64();
+        let second_id = second.entity_id().as_u64();
+        cx.update(|cx| {
+            let stored = cx.global_mut::<StoredTexts>();
+            stored.texts.insert(first_id, "first".to_string());
+            stored.texts.insert(second_id, "second".to_string());
+            stored.prepared_items = vec![first, second];
+        });
+        let mut workspace = default_workspace::<&Path>(
+            &[],
+            &SerializedPaneGroup::Pane(SerializedPane::new(
+                vec![
+                    SerializedItem::new("StoredTextItem", first_id, true, false),
+                    SerializedItem::new("StoredTextItem", second_id, false, false),
+                ],
+                true,
+                0,
+            )),
+        );
+        workspace.id = workspace_id;
+        db.save_workspace(workspace).await;
+
+        let stored_texts = |cx: &mut gpui::TestAppContext| {
+            cx.read(|cx| {
+                stored_item_ids(workspace_id, cx)
+                    .into_iter()
+                    .map(|id| cx.global::<StoredTexts>().texts.get(&id).cloned())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let expected = [Some("first".to_string()), Some("second".to_string())];
+        assert_eq!(stored_texts(cx), expected);
+
+        let restore =
+            cx.update(|cx| crate::open_workspace_by_id(workspace_id, app_state, None, cx));
+        while cx.executor().tick() {
+            assert_eq!(
+                stored_texts(cx),
+                expected,
+                "a crash now would mix up the tabs"
+            );
+        }
+        assert!(restore.is_ready());
+        assert_eq!(stored_texts(cx), expected);
     }
 
     #[gpui::test]
@@ -4790,6 +5028,66 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_a_hidden_window_is_restored_in_the_place_it_shares(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        crate::tests::init_test(cx);
+
+        let fs = fs::FakeFs::new(cx.executor());
+        let dir = tempfile::TempDir::with_prefix("hidden_window_test").unwrap();
+        fs.insert_tree(dir.path(), json!({})).await;
+        let project = Project::test(fs.clone(), [dir.path()], cx).await;
+        let window =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let db = cx.update(|cx| WorkspaceDb::global(cx));
+        let workspace_id = db.next_id().await.unwrap();
+        let session_id = window
+            .update(cx, |multi_workspace, _, cx| {
+                multi_workspace.workspace().update(cx, |workspace, _| {
+                    workspace.set_database_id(workspace_id);
+                    workspace.session_id()
+                })
+            })
+            .unwrap()
+            .unwrap();
+
+        let front_window: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::EmptyView).into();
+        front_window
+            .update(cx, |_, front_window, _| {
+                front_window.take_place_of(window.into())
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let moved_bounds = gpui::Bounds::new(point(px(70.), px(90.)), size(px(900.), px(640.)));
+        cx.simulate_window_move(front_window, moved_bounds);
+        assert!(!cx.is_window_on_screen(window.into()));
+        assert_ne!(cx.window_bounds(window.into()), moved_bounds);
+
+        cx.update(|cx| crate::flush_windows_serialization_on_quit(cx))
+            .await;
+
+        let restored = db
+            .last_session_workspace_locations(&session_id, None, fs.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(
+            restored
+                .iter()
+                .map(|workspace| workspace.workspace_id)
+                .collect::<Vec<_>>(),
+            [workspace_id],
+            "a hidden window is not a closed one"
+        );
+        let saved = db
+            .workspace_for_id(workspace_id)
+            .expect("the workspace was saved");
+        assert_eq!(
+            saved.window_bounds,
+            Some(SerializedWindowBounds(WindowBounds::Windowed(moved_bounds)))
+        );
+    }
+
+    #[gpui::test]
     async fn test_empty_window_without_items_stays_in_session(cx: &mut gpui::TestAppContext) {
         crate::tests::init_test(cx);
 
@@ -5433,12 +5731,14 @@ mod tests {
         let app_state =
             multi_workspace.read_with(cx, |mw, cx| mw.workspace().read(cx).app_state().clone());
 
+        // The window of the last session is gone when the next launch restores it.
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+
         let serialized_mw = multi_workspaces.into_iter().next().unwrap();
         let restored_handle: gpui::WindowHandle<MultiWorkspace> = cx
-            .update(|_, cx| {
-                cx.spawn(async move |mut cx| {
-                    crate::restore_multiworkspace(serialized_mw, app_state, &mut cx).await
-                })
+            .spawn(async move |mut cx| {
+                crate::restore_multiworkspace(serialized_mw, app_state, &mut cx).await
             })
             .await
             .expect("restore_multiworkspace should succeed");

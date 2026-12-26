@@ -863,7 +863,7 @@
     // Delay in milliseconds before tooltips appear for project panel titles.
     "title_tooltip_delay": "default",
     // Default width of the project panel.
-    "default_width": 240,
+    "default_width": 300,
     // Where to dock the project panel. Can be 'left' or 'right'.
     "dock": "left",
     // Spacing between worktree entries in the project panel. Can be 'comfortable' or 'standard'.
@@ -1091,18 +1091,21 @@
   // 1. Never automatically save:
   //     "autosave": "off",
   // 2. Save all edited buffers when switching to another application or to
-  //    the built-in terminal, like IntelliJ (default):
+  //    the built-in terminal, like IntelliJ:
   //     "autosave": "on_window_change",
   // 3. Like 2, and also save a buffer when focus leaves it:
   //     "autosave": "on_focus_change",
-  // 4. Save each buffer a fixed time after its last edit, without formatting it:
+  // 4. Save each buffer a fixed time after its last edit, without formatting it.
+  //    Switching like in 2 saves right away and then formats the buffers that
+  //    were saved this way (default):
   //     "autosave": { "after_delay": {"milliseconds": 500} },
-  "autosave": "on_window_change",
+  "autosave": { "after_delay": { "milliseconds": 500 } },
   // Save all edited buffers once nothing has been typed or clicked for a while,
   // like IntelliJ's "Save files if the IDE is idle". Key presses, mouse clicks,
   // focus and window changes count as input; moving or scrolling the mouse
   // doesn't. Works independently of `autosave`, also when it is "off". Buffers
-  // showing a completion menu are saved in the next idle period.
+  // showing a completion menu are saved in the next idle period. Also formats
+  // the buffers that `"autosave": {"after_delay": ...}` saved.
   "autosave_when_idle": {
     // Whether to save edited buffers when idle.
     "enabled": true,
@@ -1272,7 +1275,8 @@
   //     when no git diff is available or the language server lacks range formatting
   //   "modifications_if_available" — same, but falls back to formatting the whole
   //     buffer when range formatting cannot be used
-  // Autosaves format too, except the ones of `"autosave": {"after_delay": ...}`.
+  // Autosaves format too. With `"autosave": {"after_delay": ...}` that happens
+  // when switching to another application or the built-in terminal, or when idle.
   "format_on_save": "on",
   // How to perform a buffer format. This setting can take multiple values:
   //
@@ -1653,6 +1657,7 @@
     "open_links_in_mouse_mode": true,
     // Whether to show the terminal button in the tool window bar
     "button": true,
+    "default_app": "built_in",
     // Any key-value pairs added to this list will be added to the terminal's
     // environment. Use `:` to separate multiple values.
     "env": {
@@ -2314,6 +2319,17 @@
     //
     // Default: 20000
     "max_buffer_line_length": 20000,
+    // How many minutes the language servers of a project keep running after its tab goes to the
+    // background. They start again when the tab is shown. A value of 0 keeps them running.
+    //
+    // Default: 10
+    "stop_in_background_after_minutes": 10,
+    // How many servers that take long to load a project (rust-analyzer, jdtls, Roslyn) may run in
+    // background projects at the same time. Those of the projects that were not shown for longest
+    // are stopped first, but none before `stop_in_background_after_minutes`.
+    //
+    // Default: 2
+    "max_slow_servers_in_background": 2,
     "notifications": {
       // Timeout in milliseconds for automatically dismissing language server notifications.
       // Set to 0 to disable auto-dismiss.

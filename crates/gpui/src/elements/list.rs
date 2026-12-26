@@ -1329,7 +1329,7 @@ impl StateInner {
                                 item_ix,
                                 offset_in_item,
                             });
-                        } else if autoscroll_bounds.bottom() > bounds.bottom() {
+                        } else if autoscroll_bounds.bottom() > bounds.bottom() - padding.bottom {
                             let mut cursor = self.items.cursor::<Count>(());
                             cursor.seek(&Count(item.index), Bias::Right);
                             let mut height = bounds.size.height - padding.top - padding.bottom;
@@ -1570,6 +1570,8 @@ impl Element for List {
             match state.prepaint_items(bounds, padding, true, &mut self.render_item, window, cx) {
                 Ok(layout) => layout,
                 Err(autoscroll_request) => {
+                    // A list at its end follows it again in the layout before the request.
+                    state.follow_state.stop_following();
                     state.logical_scroll_top = Some(autoscroll_request);
                     state
                         .prepaint_items(bounds, padding, false, &mut self.render_item, window, cx)

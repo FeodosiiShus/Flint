@@ -6,6 +6,7 @@ use crate::{
 use anyhow::{Context as _, Result, anyhow};
 use client::Client;
 use collections::{HashMap, HashSet, hash_map};
+use fs::ContentDigest;
 use futures::{Future, FutureExt as _, StreamExt as _, channel::oneshot, future::Shared};
 use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Subscription, Task, TaskExt,
@@ -20,7 +21,7 @@ use language::{
     },
 };
 use rpc::{
-    AnyProtoClient, ErrorCode, ErrorExt as _, TypedEnvelope,
+    AnyProtoClient, ErrorCode, ErrorCodeExt as _, ErrorExt as _, TypedEnvelope,
     proto::{self, PeerId},
 };
 
@@ -28,7 +29,10 @@ use settings::Settings;
 use std::{io, sync::Arc, time::Instant};
 use text::{BufferId, ReplicaId};
 use util::{ResultExt as _, TryFutureExt, debug_panic, maybe, rel_path::RelPath};
-use worktree::{File, PathChange, ProjectEntryId, Worktree, WorktreeId, WorktreeSettings};
+use worktree::{
+    ExpectedFile, File, FileWrite, PathChange, ProjectEntryId, Worktree, WorktreeId,
+    WorktreeSettings,
+};
 
 /// A set of open buffers.
 pub struct BufferStore {
@@ -75,6 +79,8 @@ struct RemoteBufferStore {
 
 struct LocalBufferStore {
     local_buffer_ids_by_entry_id: HashMap<ProjectEntryId, BufferId>,
+    /// The latest unfinished save of each buffer, which resolves to what it wrote.
+    running_saves: HashMap<BufferId, Shared<oneshot::Receiver<ContentDigest>>>,
     worktree_store: Entity<WorktreeStore>,
     _subscription: Subscription,
 }
@@ -384,11 +390,11 @@ impl RemoteBufferStore {
 
 impl LocalBufferStore {
     fn save_local_buffer(
-        &self,
+        &mut self,
         buffer_handle: Entity<Buffer>,
         worktree: Entity<Worktree>,
         path: Arc<RelPath>,
-        mut has_changed_file: bool,
+        is_new_path: bool,
         cx: &mut Context<BufferStore>,
     ) -> Task<Result<()>> {
         let buffer = buffer_handle.read(cx);
@@ -399,49 +405,101 @@ impl LocalBufferStore {
         let has_bom = buffer.has_bom();
         let version = buffer.version();
         let buffer_id = buffer.remote_id();
-        let file = buffer.file().cloned();
-        if file
-            .as_ref()
-            .is_some_and(|file| file.disk_state() == DiskState::New)
-        {
-            has_changed_file = true;
-        }
+        let has_changed_file = is_new_path
+            || buffer
+                .file()
+                .is_some_and(|file| file.disk_state() == DiskState::New);
+        // Taken now and not when the write starts: a change that is noticed in between is not one
+        // that the caller agreed to overwrite.
+        let mut expected = if is_new_path {
+            None
+        } else {
+            expected_file(buffer)
+        };
 
-        let save = worktree.update(cx, |worktree, cx| {
-            worktree.write_file(path, text, line_ending, encoding, has_bom, cx)
-        });
+        // Another save of the buffer that is still running must not look like a change made by
+        // another program, and must not finish after this one.
+        let (saved_tx, saved_rx) = oneshot::channel::<ContentDigest>();
+        let saved_rx = saved_rx.shared();
+        let previous_save = self.running_saves.insert(buffer_id, saved_rx.clone());
 
         cx.spawn(async move |this, cx| {
-            let new_file = save.await?;
-            let mtime = new_file.disk_state().mtime();
-            this.update(cx, |this, cx| {
-                if let Some((downstream_client, project_id)) = this.downstream_client.clone() {
-                    if has_changed_file {
+            let result = async {
+                if let Some(previous_save) = previous_save
+                    && let Ok(digest) = previous_save.await
+                    && expected.is_some()
+                {
+                    expected = Some(ExpectedFile {
+                        digest: Some(digest),
+                        ..Default::default()
+                    });
+                }
+
+                let write = worktree
+                    .update(cx, |worktree, cx| {
+                        worktree.write_file(
+                            path,
+                            text,
+                            line_ending,
+                            encoding,
+                            has_bom,
+                            expected,
+                            cx,
+                        )
+                    })
+                    .await?;
+                let (new_file, digest) = match write {
+                    FileWrite::Written { file, digest } => (file, digest),
+                    FileWrite::ChangedOnDisk { current_file } => {
+                        return this.update(cx, |this, cx| {
+                            this.save_refused(&buffer_handle, current_file, cx)
+                        })?;
+                    }
+                };
+                let mtime = new_file.disk_state().mtime();
+                this.update(cx, |this, cx| {
+                    if let Some((downstream_client, project_id)) = this.downstream_client.clone() {
+                        if has_changed_file {
+                            downstream_client
+                                .send(proto::UpdateBufferFile {
+                                    project_id,
+                                    buffer_id: buffer_id.to_proto(),
+                                    file: Some(language::File::to_proto(&*new_file, cx)),
+                                })
+                                .log_err();
+                        }
                         downstream_client
-                            .send(proto::UpdateBufferFile {
+                            .send(proto::BufferSaved {
                                 project_id,
                                 buffer_id: buffer_id.to_proto(),
-                                file: Some(language::File::to_proto(&*new_file, cx)),
+                                version: serialize_version(&version),
+                                mtime: mtime.map(|time| time.into()),
                             })
                             .log_err();
                     }
-                    downstream_client
-                        .send(proto::BufferSaved {
-                            project_id,
-                            buffer_id: buffer_id.to_proto(),
-                            version: serialize_version(&version),
-                            mtime: mtime.map(|time| time.into()),
-                        })
-                        .log_err();
+                })?;
+                buffer_handle.update(cx, |buffer, cx| {
+                    if has_changed_file {
+                        buffer.file_updated(new_file, cx);
+                    }
+                    buffer.set_saved_digest(Some(digest));
+                    buffer.did_save(version.clone(), mtime, cx);
+                });
+                // Fails when no later save waits for this one.
+                saved_tx.send(digest).ok();
+                Ok(())
+            }
+            .await;
+
+            this.update(cx, |this, _| {
+                if let Some(this) = this.as_local_mut()
+                    && let hash_map::Entry::Occupied(entry) = this.running_saves.entry(buffer_id)
+                    && entry.get().ptr_eq(&saved_rx)
+                {
+                    drop(entry.remove());
                 }
             })?;
-            buffer_handle.update(cx, |buffer, cx| {
-                if has_changed_file {
-                    buffer.file_updated(new_file, cx);
-                }
-                buffer.did_save(version.clone(), mtime, cx);
-            });
-            Ok(())
+            result
         })
     }
 
@@ -648,7 +706,7 @@ impl LocalBufferStore {
     }
 
     fn save_buffer(
-        &self,
+        &mut self,
         buffer: Entity<Buffer>,
         cx: &mut Context<BufferStore>,
     ) -> Task<Result<()>> {
@@ -660,7 +718,7 @@ impl LocalBufferStore {
     }
 
     fn save_buffer_as(
-        &self,
+        &mut self,
         buffer: Entity<Buffer>,
         path: ProjectPath,
         cx: &mut Context<BufferStore>,
@@ -708,6 +766,7 @@ impl LocalBufferStore {
                     cx.insert_entity(reservation, |cx| {
                         let mut buffer =
                             Buffer::build(text_buffer, Some(loaded.file), capability, cx);
+                        buffer.set_saved_digest(Some(loaded.digest));
                         buffer.set_encoding(loaded.encoding);
                         buffer.set_has_bom(loaded.has_bom);
                         buffer
@@ -803,10 +862,19 @@ impl LocalBufferStore {
         push_to_history: bool,
         cx: &mut Context<BufferStore>,
     ) -> Task<Result<ProjectTransaction>> {
+        // Started right away: what is typed before a buffer starts to reload would be taken for
+        // text to replace.
+        let reloads = buffers
+            .into_iter()
+            .map(|buffer| {
+                let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
+                (buffer, reload)
+            })
+            .collect::<Vec<_>>();
         cx.spawn(async move |_, cx| {
             let mut project_transaction = ProjectTransaction::default();
-            for buffer in buffers {
-                let transaction = buffer.update(cx, |buffer, cx| buffer.reload(cx)).await?;
+            for (buffer, reload) in reloads {
+                let transaction = reload.await?;
                 buffer.update(cx, |buffer, cx| {
                     if let Some(transaction) = transaction {
                         if !push_to_history {
@@ -823,6 +891,14 @@ impl LocalBufferStore {
 }
 
 impl BufferStore {
+    /// Whether the buffer is being written to a local file right now.
+    pub fn is_saving(&self, buffer_id: BufferId) -> bool {
+        match &self.state {
+            BufferStoreState::Local(local) => local.running_saves.contains_key(&buffer_id),
+            BufferStoreState::Remote(_) => false,
+        }
+    }
+
     pub fn init(client: &AnyProtoClient) {
         client.add_entity_message_handler(Self::handle_buffer_reloaded);
         client.add_entity_message_handler(Self::handle_buffer_saved);
@@ -836,6 +912,7 @@ impl BufferStore {
         Self {
             state: BufferStoreState::Local(LocalBufferStore {
                 local_buffer_ids_by_entry_id: Default::default(),
+                running_saves: Default::default(),
                 worktree_store: worktree_store.clone(),
                 _subscription: cx.subscribe(&worktree_store, |this, _, event, cx| {
                     if let WorktreeStoreEvent::WorktreeAdded(worktree) = event {
@@ -987,7 +1064,8 @@ impl BufferStore {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         let old_file = buffer.read(cx).file().cloned();
-        let task = match &self.state {
+        let new_path = path.clone();
+        let task = match &mut self.state {
             BufferStoreState::Local(this) => this.save_buffer_as(buffer.clone(), path, cx),
             BufferStoreState::Remote(this) => {
                 this.save_remote_buffer(buffer.clone(), Some(path.to_proto()), cx)
@@ -996,12 +1074,15 @@ impl BufferStore {
         cx.spawn(async move |this, cx| {
             task.await?;
             this.update(cx, |this, cx| {
-                old_file.clone().and_then(|file| {
-                    this.path_to_buffer_id.remove(&ProjectPath {
+                if let Some(file) = &old_file {
+                    let old_path = ProjectPath {
                         worktree_id: file.worktree_id(cx),
                         path: file.path().clone(),
-                    })
-                });
+                    };
+                    if old_path != new_path {
+                        this.path_to_buffer_id.remove(&old_path);
+                    }
+                }
 
                 cx.emit(BufferStoreEvent::BufferChangedFilePath { buffer, old_file });
             })
@@ -1437,6 +1518,54 @@ impl BufferStore {
         })
     }
 
+    /// Handles a save that would have overwritten what another program did to the file.
+    fn save_refused(
+        &mut self,
+        buffer: &Entity<Buffer>,
+        current_file: Arc<File>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let disk_state = current_file.disk_state();
+        let file_name = current_file.file_name(cx).to_string();
+        let is_outdated = buffer.read(cx).file().is_some_and(|file| {
+            file.path() == current_file.path() && file.disk_state() != disk_state
+        });
+        if is_outdated {
+            if let Some((downstream_client, project_id)) = &self.downstream_client {
+                downstream_client
+                    .send(proto::UpdateBufferFile {
+                        project_id: *project_id,
+                        buffer_id: buffer.read(cx).remote_id().to_proto(),
+                        file: Some(language::File::to_proto(&*current_file, cx)),
+                    })
+                    .log_err();
+            }
+            buffer.update(cx, |buffer, cx| buffer.file_updated(current_file, cx));
+        }
+
+        if disk_state.is_deleted() {
+            return Err(ErrorCode::FileChangedOnDisk
+                .message(format!(
+                    "{file_name} was not saved: another program deleted or moved it"
+                ))
+                .into());
+        }
+        buffer.update(cx, |buffer, cx| {
+            if buffer.is_dirty() {
+                buffer.conflict_found(cx);
+                Err(ErrorCode::FileChangedOnDisk
+                    .message(format!(
+                        "{file_name} was not saved: another program changed it"
+                    ))
+                    .into())
+            } else {
+                // Without edits there is nothing to save, only something to load.
+                drop(buffer.reload(cx));
+                Ok(())
+            }
+        })
+    }
+
     pub async fn handle_save_buffer(
         this: Entity<Self>,
         envelope: TypedEnvelope<proto::SaveBuffer>,
@@ -1865,6 +1994,28 @@ impl OpenBuffer {
             OpenBuffer::Complete { buffer, .. } => buffer.upgrade(),
             OpenBuffer::Operations(_) => None,
         }
+    }
+}
+
+/// What the file of the buffer has to look like on disk for a save to overwrite nothing unknown.
+fn expected_file(buffer: &Buffer) -> Option<ExpectedFile> {
+    let disk_state = buffer.file()?.disk_state();
+    let has_conflict = buffer.has_conflict();
+    let digest = buffer.saved_digest();
+    match disk_state {
+        DiskState::New | DiskState::Deleted => Some(ExpectedFile {
+            digest,
+            metadata: None,
+            can_be_missing: true,
+        }),
+        // Saving a buffer that is known to conflict means that the user chose to overwrite the
+        // version of the file that caused the conflict.
+        DiskState::Present { mtime, size } => Some(ExpectedFile {
+            digest,
+            metadata: (has_conflict || digest.is_none()).then_some((mtime, size)),
+            can_be_missing: has_conflict,
+        }),
+        DiskState::Historic { .. } => None,
     }
 }
 

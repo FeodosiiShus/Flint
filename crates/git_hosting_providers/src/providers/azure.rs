@@ -25,16 +25,7 @@ impl Azure {
 
         if host == "ssh.dev.azure.com" {
             // SSH format: git@ssh.dev.azure.com:v3/{organization}/{project}/{repo}
-            let mut path_segments = url.path_segments()?;
-            let _v3 = path_segments.next()?;
-            let organization = path_segments.next()?;
-            let project = path_segments.next()?;
-            let repo = path_segments.next()?.trim_end_matches(".git");
-
-            return Some(ParsedGitRemote {
-                owner: format!("{organization}/{project}").into(),
-                repo: repo.into(),
-            });
+            return self.parse_azure_ssh_path(url);
         }
 
         if host != "dev.azure.com" {
@@ -55,8 +46,26 @@ impl Azure {
         })
     }
 
+    fn parse_azure_ssh_path(&self, url: &RemoteUrl) -> Option<ParsedGitRemote> {
+        let mut path_segments = url.repository_segments()?.into_iter();
+        let _v3 = path_segments.next()?;
+        let organization = path_segments.next()?;
+        let project = path_segments.next()?;
+        let repo = path_segments.next()?.trim_end_matches(".git");
+
+        Some(ParsedGitRemote {
+            owner: format!("{organization}/{project}").into(),
+            repo: repo.into(),
+        })
+    }
+
     fn parse_visualstudio_com_url(&self, url: &RemoteUrl) -> Option<ParsedGitRemote> {
         let host = url.host_str()?;
+
+        // Legacy SSH format: org@vs-ssh.visualstudio.com:v3/{organization}/{project}/{repo}
+        if host == "vs-ssh.visualstudio.com" {
+            return self.parse_azure_ssh_path(url);
+        }
 
         if !host.ends_with(".visualstudio.com") {
             return None;

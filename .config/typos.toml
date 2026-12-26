@@ -4,9 +4,6 @@ ignore-hidden = false
 extend-exclude = [
     ".git/",
 
-    # Contributor names aren't typos.
-    ".mailmap",
-
     # File suffixes aren't typos.
     "crates/theme/src/icon_theme.rs",
     "crates/grammars/src/*/config.toml",
@@ -29,6 +26,7 @@ extend-exclude = [
     "crates/rpc/src/auth.rs",
     # typos-cli doesn't understand our `vˇariable` markup
     "crates/editor/src/hover_links.rs",
+    "crates/editor/src/flicker_tests.rs",
     # typos-cli doesn't understand `setis` is intentional test case
     "crates/editor/src/code_completion_tests.rs",
     # Linux repository structure is not a valid text, hence we should not check it for typos

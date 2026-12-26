@@ -3,8 +3,7 @@ use std::sync::Arc;
 
 use crate::prelude::*;
 use crate::{
-    DialogWidth, GLASS_BLUR_RADIUS, GLASS_COMPOSER_BLUR_RADIUS, GLASS_RADIUS_XLARGE, GLASS_TINT,
-    SurfaceKind, SurfaceMaterial, glass_floating_shadow, glass_highlight,
+    DialogWidth, GLASS_BLUR_RADIUS, GLASS_TINT, SurfaceKind, SurfaceMaterial, glass_highlight,
 };
 
 /// How far below the window top the modal layer places a centred dialog (`top_20`).
@@ -124,29 +123,6 @@ pub trait StyledSurface: Styled + InteractiveElement + Sized {
 
     fn uncovered_surface(self, cx: &App) -> Self {
         self.glass_fills(surface_fills(cx))
-    }
-
-    /// A composer that floats over the content it writes into, like the agents window's message
-    /// box over its timeline: a [`GLASS_RADIUS_XLARGE`] card of the popups' glass that
-    /// blurs a little further and casts the floating shadow, so the lines scrolling under it stay
-    /// unreadable. With Reduce Transparency it is an opaque card with the same edge and shadow.
-    fn composer_surface(self, cx: &App) -> Self {
-        let colors = cx.theme().colors();
-        let this = self.rounded(GLASS_RADIUS_XLARGE);
-        if !bar_is_glass(cx) {
-            return this
-                .bg(colors.elevated_surface_background)
-                .border(SurfaceKind::Popup.standard().border_width)
-                .border_color(colors.border_variant)
-                .shadow(glass_floating_shadow());
-        }
-        let hairline = BoxShadow::new(px(0.), px(0.), colors.border_variant)
-            .spread_radius(SurfaceKind::Popup.standard().border_width)
-            .inset();
-        let mut shadows = glass_floating_shadow();
-        shadows.push(hairline);
-        glass_surface(this, colors.elevated_surface_background, shadows, cx)
-            .backdrop_blur(GLASS_COMPOSER_BLUR_RADIUS)
     }
 
     /// A header floating over scrolling content that `fill` would paint opaque. The glass is

@@ -1,7 +1,7 @@
 use crate::{
     ActiveDebugLine, Anchor, Autoscroll, BufferSerialization, Capability, Editor, EditorEvent,
     EditorSettings, ExcerptRange, FormatTarget, MultiBuffer, MultiBufferSnapshot, NavigationData,
-    SelectionEffects, ToPoint as _,
+    SelectionEffects, ToOffset as _, ToPoint as _,
     display_map::HighlightKey,
     editor_settings::{BreadcrumbsPlacement, SeedQuerySetting},
     persistence::{EditorDb, SerializedEditor},
@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
 use file_icons::FileIcons;
-use fs::MTime;
+use fs::{ContentDigest, MTime};
 use futures::{channel::oneshot, future::try_join_all};
 use git::status::GitSummary;
 use gpui::{
@@ -18,13 +18,13 @@ use gpui::{
     IntoElement, ParentElement, Pixels, SharedString, Styled, Task, WeakEntity, Window, point,
 };
 use language::{
-    Bias, Buffer, BufferRow, CharKind, CharScopeContext, HighlightedText, LocalFile, PLAIN_TEXT,
-    Point, SelectionGoal,
+    Bias, Buffer, BufferRow, CharKind, CharScopeContext, DiskState, HighlightedText, LocalFile,
+    PLAIN_TEXT, Point, SelectionGoal,
     language_settings::{FormatOnSave, LanguageSettings},
     proto::serialize_anchor as serialize_text_anchor,
 };
 use lsp::DiagnosticSeverity;
-use multi_buffer::{BufferOffset, MultiBufferOffset, MultiBufferRow, PathKey};
+use multi_buffer::{BufferOffset, MultiBufferOffset, PathKey};
 use project::{
     File, Project, ProjectItem as _, ProjectPath,
     git_store::GitStore,
@@ -33,7 +33,10 @@ use project::{
     search::SearchQuery,
 };
 use rope::TextSummary;
-use rpc::proto::{self, update_view};
+use rpc::{
+    ErrorCode, ErrorExt as _,
+    proto::{self, update_view},
+};
 use settings::Settings;
 use std::{
     any::{Any, TypeId},
@@ -43,6 +46,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use text::{BufferId, BufferSnapshot, OffsetRangeExt, Selection, ToPoint as _};
 use ui::{IconDecorationKind, prelude::*};
@@ -63,10 +67,16 @@ use workspace::{
     },
 };
 use workspace::{
-    Pane, TabBarSettings, WorkspaceSettings,
+    Pane, TabBarSettings, Toast, WorkspaceSettings,
     item::{FollowEvent, ProjectItemKind},
+    notifications::NotificationId,
     searchable::SearchOptions,
+    workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError},
 };
+
+/// How long opening a file may wait for its syntax tree. Without it the first frame has no syntax
+/// highlighting. Most files are parsed by then; a larger one is highlighted when it is ready.
+const FIRST_FRAME_PARSE_TIMEOUT: Duration = Duration::from_millis(5);
 
 pub const MAX_TAB_TITLE_LEN: usize = 24;
 
@@ -704,6 +714,9 @@ impl Item for Editor {
                     .into_owned()
                     .into(),
             )
+        } else if let Some(file) = self.unopened_file(cx) {
+            let path = file.abs_path.compact();
+            Some(format!("{} (could not be opened)", path.to_string_lossy()).into())
         } else {
             let title = multi_buffer.title(cx);
             (!title.is_empty()).then(|| title.to_string().into())
@@ -715,11 +728,14 @@ impl Item for Editor {
             path.to_string().into()
         } else {
             // Use the same logic as the displayed title for consistency
-            self.buffer.read(cx).title(cx).to_string().into()
+            self.title(cx).to_string().into()
         }
     }
 
     fn suggested_filename(&self, cx: &App) -> SharedString {
+        if let Some(file) = self.unopened_file(cx) {
+            return file.name().into_owned().into();
+        }
         let multi_buffer = self.buffer.read(cx);
         let title = multi_buffer.title(cx);
         if let Some(buffer) = multi_buffer.as_singleton() {
@@ -736,6 +752,10 @@ impl Item for Editor {
         }
 
         title.to_string().into()
+    }
+
+    fn suggested_folder(&self, cx: &App) -> Option<PathBuf> {
+        Some(self.unopened_file(cx)?.abs_path.parent()?.to_path_buf())
     }
 
     fn tab_icon(&self, _: &Window, cx: &App) -> Option<Icon> {
@@ -883,7 +903,15 @@ impl Item for Editor {
     }
 
     fn is_dirty(&self, cx: &App) -> bool {
-        self.buffer().read(cx).read(cx).is_dirty()
+        let is_dirty = self.buffer().read(cx).read(cx).is_dirty();
+        // Nothing is lost with an untitled file that was emptied again.
+        let is_empty_untitled_file = || {
+            self.buffer().read(cx).as_singleton().is_some_and(|buffer| {
+                let buffer = buffer.read(cx);
+                buffer.file().is_none() && buffer.is_empty()
+            })
+        };
+        is_dirty && !is_empty_untitled_file()
     }
 
     fn capability(&self, cx: &App) -> Capability {
@@ -915,6 +943,17 @@ impl Item for Editor {
 
     fn has_conflict(&self, cx: &App) -> bool {
         self.buffer().read(cx).read(cx).has_conflict()
+    }
+
+    fn is_saving(&self, cx: &App) -> bool {
+        self.project().is_some_and(|project| {
+            let buffer_store = project.read(cx).buffer_store().read(cx);
+            self.buffer()
+                .read(cx)
+                .all_buffers()
+                .iter()
+                .any(|buffer| buffer_store.is_saving(buffer.read(cx).remote_id()))
+        })
     }
 
     fn can_save(&self, cx: &App) -> bool {
@@ -957,7 +996,7 @@ impl Item for Editor {
             .map(|handle| handle.read(cx).base_buffer().unwrap_or(handle.clone()))
             .collect::<HashSet<_>>();
 
-        let buffers_to_save = if self.buffer.read(cx).is_singleton() && !options.autosave {
+        let mut buffers_to_save = if self.buffer.read(cx).is_singleton() && !options.autosave {
             buffers
         } else {
             buffers
@@ -967,10 +1006,18 @@ impl Item for Editor {
                 // `save_as`. Trying to save it here errors and aborts the whole save.
                 .filter(|buffer| {
                     let buffer = buffer.read(cx);
-                    buffer.is_dirty() && !buffer.read_only() && buffer.file().is_some()
+                    (buffer.is_dirty() || (options.format && buffer.needs_format_after_autosave()))
+                        && !buffer.read_only()
+                        && buffer.file().is_some()
                 })
-                .collect()
+                .collect::<HashSet<_>>()
         };
+        let skips_formatting = options.autosave && !options.format;
+        if !skips_formatting {
+            for buffer in &buffers_to_save {
+                buffer.update(cx, |buffer, _| buffer.clear_autosaved_without_formatting());
+            }
+        }
 
         let format_trigger = if options.force_format {
             FormatTrigger::Manual
@@ -997,12 +1044,43 @@ impl Item for Editor {
                 }
             }
 
+            if options.autosave && options.format {
+                // Formatting takes time, and an autosave neither writes a file that it left
+                // unchanged nor overwrites one that changed on disk meanwhile.
+                buffers_to_save.retain(|buffer| {
+                    buffer.read_with(cx, |buffer, _| buffer.is_dirty() && !buffer.has_conflict())
+                });
+            }
+
             if !buffers_to_save.is_empty() {
-                project
-                    .update(cx, |project, cx| {
-                        project.save_buffers(buffers_to_save.clone(), cx)
+                let saved_versions = buffers_to_save
+                    .iter()
+                    .map(|buffer| {
+                        (
+                            buffer.clone(),
+                            buffer.read_with(cx, |buffer, _| buffer.version()),
+                        )
                     })
-                    .await?;
+                    .collect::<Vec<_>>();
+                let saved = project
+                    .update(cx, |project, cx| project.save_buffers(buffers_to_save, cx))
+                    .await;
+                if let Err(error) = &saved
+                    && options.autosave
+                    && error.error_code() == ErrorCode::FileChangedOnDisk
+                {
+                    // The buffer is marked as conflicting now, which stops further autosaves.
+                    log::info!("autosave skipped: {error:#}");
+                    return Ok(());
+                }
+                saved?;
+                if skips_formatting {
+                    for (buffer, version) in saved_versions {
+                        buffer.update(cx, |buffer, _| {
+                            buffer.did_autosave_without_formatting(version)
+                        });
+                    }
+                }
             }
 
             Ok(())
@@ -1238,7 +1316,7 @@ impl SerializableItem for Editor {
 
     fn deserialize(
         project: Entity<Project>,
-        _workspace: WeakEntity<Workspace>,
+        workspace: WeakEntity<Workspace>,
         workspace_id: workspace::WorkspaceId,
         item_id: ItemId,
         window: &mut Window,
@@ -1260,6 +1338,7 @@ impl SerializableItem for Editor {
                         contents: None,
                         language: None,
                         mtime: None,
+                        saved_digest: None,
                     }
                 }
             }
@@ -1285,38 +1364,7 @@ impl SerializableItem for Editor {
             } => window.spawn(cx, {
                 let project = project.clone();
                 async move |cx| {
-                    let content_language_detection_enabled = language.is_none();
-                    let language_registry =
-                        project.read_with(cx, |project, _| project.languages().clone());
-
-                    let language = if let Some(language_name) = language {
-                        // We don't fail here, because we'd rather not set the language if the name changed
-                        // than fail to restore the buffer.
-                        language_registry
-                            .language_for_name(&language_name)
-                            .await
-                            .ok()
-                    } else {
-                        None
-                    };
-
-                    // First create the empty buffer
-                    let buffer = project
-                        .update(cx, |project, cx| project.create_buffer(language, true, cx))
-                        .await
-                        .context("Failed to create buffer while deserializing editor")?;
-
-                    // Then set the text so that the dirty bit is set correctly
-                    buffer.update(cx, |buffer, cx| {
-                        if content_language_detection_enabled {
-                            buffer.set_content_language_detection_enabled(true);
-                        }
-                        buffer.set_language_registry(language_registry);
-                        buffer.set_text(contents, cx);
-                        if let Some(entry) = buffer.peek_undo_stack() {
-                            buffer.forget_transaction(entry.transaction_id());
-                        }
-                    });
+                    let buffer = create_untitled_buffer(&project, contents, language, cx).await?;
 
                     cx.update(|window, cx| {
                         cx.new(|cx| {
@@ -1331,71 +1379,79 @@ impl SerializableItem for Editor {
             SerializedEditor {
                 abs_path: Some(abs_path),
                 contents,
+                language,
                 mtime,
-                ..
+                saved_digest,
             } => {
                 let opened_buffer = project.update(cx, |project, cx| {
                     let (worktree, path) = project.find_worktree(&abs_path, cx)?;
                     let project_path = ProjectPath {
                         worktree_id: worktree.read(cx).id(),
-                        path: path,
+                        path,
                     };
                     Some(project.open_path(project_path, cx))
                 });
 
-                match opened_buffer {
-                    Some(opened_buffer) => window.spawn(cx, async move |cx| {
-                        let (_, buffer) = opened_buffer
+                window.spawn(cx, async move |cx| {
+                    let mut unopened_file = None;
+                    let buffer = match opened_buffer {
+                        Some(opened_buffer) => opened_buffer
                             .await
-                            .context("Failed to open path in project")?;
-
-                        if let Some(contents) = contents {
-                            buffer.update(cx, |buffer, cx| {
-                                restore_serialized_buffer_contents(buffer, contents, mtime, cx);
-                            });
-                        }
-
-                        cx.update(|window, cx| {
-                            cx.new(|cx| {
-                                let mut editor =
-                                    Editor::for_buffer(buffer, Some(project), window, cx);
-
-                                editor.read_metadata_from_db(item_id, workspace_id, window, cx);
-                                editor
-                            })
-                        })
-                    }),
-                    None => {
+                            .map(|(_, buffer)| buffer)
+                            .context("Failed to open path in project"),
                         // File is not in any worktree (e.g., opened as a standalone file).
                         // Open the buffer directly via the project rather than through
                         // workspace.open_abs_path(), which has the side effect of adding
                         // the item to a pane. The caller (deserialize_to) will add the
                         // returned item to the correct pane.
-                        window.spawn(cx, async move |cx| {
-                            let buffer = project
-                                .update(cx, |project, cx| project.open_local_buffer(&abs_path, cx))
-                                .await
-                                .with_context(|| {
-                                    format!("Failed to open buffer for {abs_path:?}")
-                                })?;
-
-                            if let Some(contents) = contents {
-                                buffer.update(cx, |buffer, cx| {
-                                    restore_serialized_buffer_contents(buffer, contents, mtime, cx);
-                                });
-                            }
-
-                            cx.update(|window, cx| {
-                                cx.new(|cx| {
-                                    let mut editor =
-                                        Editor::for_buffer(buffer, Some(project), window, cx);
-                                    editor.read_metadata_from_db(item_id, workspace_id, window, cx);
-                                    editor
+                        None => project
+                            .update(cx, |project, cx| project.open_local_buffer(&abs_path, cx))
+                            .await
+                            .with_context(|| format!("Failed to open buffer for {abs_path:?}")),
+                    };
+                    let buffer = match (buffer, contents) {
+                        (Ok(buffer), Some(contents)) => {
+                            buffer.update(cx, |buffer, cx| {
+                                restore_serialized_buffer_contents(
+                                    buffer,
+                                    contents,
+                                    mtime,
+                                    saved_digest,
+                                    cx,
+                                );
+                            });
+                            buffer
+                        }
+                        (Err(error), Some(contents)) => {
+                            log::error!("Showing unsaved edits without their file: {error:#}");
+                            let buffer =
+                                create_untitled_buffer(&project, contents, language, cx).await?;
+                            let file = UnopenedFile {
+                                abs_path,
+                                mtime,
+                                saved_digest,
+                            };
+                            unopened_file = Some(file.clone());
+                            workspace
+                                .update(cx, |workspace, cx| {
+                                    workspace
+                                        .show_error(UnsavedEditsWithoutFile { file, error }, cx)
                                 })
-                            })
+                                .log_err();
+                            buffer
+                        }
+                        (buffer, None) => buffer?,
+                    };
+
+                    cx.update(|window, cx| {
+                        cx.new(|cx| {
+                            let mut editor = Editor::for_buffer(buffer, Some(project), window, cx);
+                            editor.unopened_file = unopened_file;
+                            editor.read_metadata_from_db(item_id, workspace_id, window, cx);
+                            editor
                         })
-                    }
-                }
+                    })
+                })
             }
             SerializedEditor {
                 abs_path: None,
@@ -1464,7 +1520,20 @@ impl SerializableItem for Editor {
         });
 
         let is_dirty = buffer.read(cx).is_dirty();
-        let mtime = buffer.read(cx).saved_mtime();
+        // Stored with the path, the edits return to their file once it can be opened again.
+        let UnopenedFile {
+            abs_path,
+            mtime,
+            saved_digest,
+        } = self
+            .unopened_file(cx)
+            .cloned()
+            .unwrap_or_else(|| UnopenedFile {
+                abs_path: abs_path.unwrap_or_default(),
+                mtime: buffer.read(cx).saved_mtime(),
+                saved_digest: buffer.read(cx).saved_digest(),
+            });
+        let abs_path = (!abs_path.as_os_str().is_empty()).then_some(abs_path);
         let content_language_detection_enabled =
             buffer.read(cx).content_language_detection_enabled();
 
@@ -1491,6 +1560,7 @@ impl SerializableItem for Editor {
                 contents,
                 language,
                 mtime,
+                saved_digest,
             };
             log::debug!("Serializing editor {item_id:?} in workspace {workspace_id:?}");
             db.save_serialized_editor(item_id, workspace_id, editor)
@@ -1537,6 +1607,9 @@ impl ProjectItem for Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        buffer.update(cx, |buffer, cx| {
+            buffer.wait_for_parsing(FIRST_FRAME_PARSE_TIMEOUT, cx)
+        });
         let mut editor = Self::for_buffer(buffer.clone(), Some(project), window, cx);
         let multibuffer_snapshot = editor.buffer().read(cx).snapshot(cx);
 
@@ -1598,6 +1671,13 @@ fn clip_ranges<'a>(
 impl EventEmitter<SearchEvent> for Editor {}
 
 impl Editor {
+    /// The file whose unsaved edits are shown here without it, until they are saved to a file.
+    pub(crate) fn unopened_file(&self, cx: &App) -> Option<&UnopenedFile> {
+        let file = self.unopened_file.as_ref()?;
+        let buffer = self.buffer().read(cx).as_singleton()?;
+        buffer.read(cx).file().is_none().then_some(file)
+    }
+
     /// The tab shows the file's local changes against HEAD, like IntelliJ's editor tabs, even
     /// when the gutter diffs against the default branch: committed files must not look changed.
     pub(crate) fn tab_git_status_color(&self, selected: bool, cx: &App) -> Option<Color> {
@@ -1656,38 +1736,60 @@ impl Editor {
     }
 }
 
-// Replace-all commonly expands several hits against the same line.
+// Replace-all commonly expands several hits in the same buffer.
 #[derive(Default)]
 struct SearchHitContext {
-    row: Option<u32>,
+    buffer_id: Option<BufferId>,
     text: String,
 }
 
 impl SearchHitContext {
-    fn for_hit(
+    /// Returns `None` when the text of `hit` is not a match of `query` any more, because it was
+    /// edited after the search.
+    fn replacement_for_hit(
         &mut self,
+        query: &SearchQuery,
         snapshot: &MultiBufferSnapshot,
         hit: &Range<Anchor>,
-    ) -> (&str, Range<usize>) {
-        let start = hit.start.to_point(snapshot);
-        let end = hit.end.to_point(snapshot);
-        let range = if start.row == end.row {
-            if self.row != Some(start.row) {
-                self.text.clear();
-                self.text.extend(snapshot.text_for_range(
-                    Point::new(start.row, 0)
-                        ..Point::new(start.row, snapshot.line_len(MultiBufferRow(start.row))),
-                ));
-                self.row = Some(start.row);
+    ) -> Option<Arc<str>> {
+        let range = hit.start.to_offset(snapshot)..hit.end.to_offset(snapshot);
+        if range.start > range.end {
+            return None;
+        }
+        let (buffer, range) = snapshot.range_to_buffer_range(range).or_else(|| {
+            let (buffer, range) = snapshot.anchor_range_to_buffer_anchor_range(hit.clone())?;
+            Some((buffer, range.to_offset(buffer)))
+        })?;
+        let replacement = if query.replacement_requires_context() {
+            if self.buffer_id != Some(buffer.remote_id()) {
+                self.text = buffer.text();
+                self.buffer_id = Some(buffer.remote_id());
             }
-            start.column as usize..end.column as usize
+            query.replacement_for(&self.text, range)
         } else {
-            self.row = None;
-            self.text.clear();
-            self.text.extend(snapshot.text_for_range(start..end));
-            0..self.text.len()
+            let text = buffer.text_for_range(range).collect::<String>();
+            query.replacement_for(&text, 0..text.len())
         };
-        (&self.text, range)
+        replacement.map(Arc::from)
+    }
+}
+
+impl Editor {
+    fn report_skipped_replacements(&self, count: usize, window: &mut Window, cx: &mut App) {
+        let Some(workspace) = self.workspace().filter(|_| count > 0) else {
+            return;
+        };
+        let matches = if count == 1 { "match" } else { "matches" };
+        let message = format!("Skipped {count} {matches}: the text changed after the search");
+        window.defer(cx, move |_, cx| {
+            struct SkippedReplacements;
+            workspace.update(cx, |workspace, cx| {
+                workspace.show_toast(
+                    Toast::new(NotificationId::unique::<SkippedReplacements>(), message).autohide(),
+                    cx,
+                );
+            });
+        });
     }
 }
 
@@ -1876,21 +1978,16 @@ impl SearchableItem for Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let replacement = if query.replacement_requires_context() {
-            let snapshot = self.buffer.read(cx).snapshot(cx);
-            let mut context = SearchHitContext::default();
-            let (line, hit) = context.for_hit(&snapshot, identifier);
-            query
-                .replacement_for(line, hit)
-                .map(|replacement| Arc::<str>::from(&*replacement))
-        } else {
-            query.replacement().map(Arc::<str>::from)
-        };
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let replacement =
+            SearchHitContext::default().replacement_for_hit(query, &snapshot, identifier);
 
         if let Some(replacement) = replacement {
             self.transact(window, cx, |this, _, cx| {
                 this.edit([(identifier.clone(), replacement)], cx);
             });
+        } else {
+            self.report_skipped_replacements(1, window, cx);
         }
     }
     fn replace_all(
@@ -1902,23 +1999,16 @@ impl SearchableItem for Editor {
         cx: &mut Context<Self>,
     ) {
         let snapshot = self.buffer.read(cx).snapshot(cx);
-        let mut edits = vec![];
-
-        // A regex might have replacement variables so we cannot apply
-        // the same replacement to all matches
-        if query.replacement_requires_context() {
-            let mut context = SearchHitContext::default();
-            edits = matches
-                .filter_map(|m| {
-                    let (line, hit) = context.for_hit(&snapshot, m);
-                    query
-                        .replacement_for(line, hit)
-                        .map(|replacement| (m.clone(), Arc::from(&*replacement)))
-                })
-                .collect();
-        } else if let Some(replacement) = query.replacement().map(Arc::<str>::from) {
-            edits = matches.map(|m| (m.clone(), replacement.clone())).collect();
-        }
+        let mut context = SearchHitContext::default();
+        let mut match_count = 0;
+        let edits = matches
+            .filter_map(|hit| {
+                match_count += 1;
+                let replacement = context.replacement_for_hit(query, &snapshot, hit)?;
+                Some((hit.clone(), replacement))
+            })
+            .collect::<Vec<_>>();
+        self.report_skipped_replacements(match_count - edits.len(), window, cx);
 
         if !edits.is_empty() {
             self.transact(window, cx, |this, _, cx| {
@@ -1952,13 +2042,13 @@ impl SearchableItem for Editor {
 
         let buffer = self.buffer().read(cx).snapshot(cx);
         let new_idx = match direction {
-            Direction::Next => matches
-                .iter()
-                .position(|m| m.start.cmp(&cursor, &buffer).is_gt())
-                .unwrap_or(0),
+            Direction::Next => {
+                let next = matches.partition_point(|m| m.start.cmp(&cursor, &buffer).is_le());
+                if next < matches.len() { next } else { 0 }
+            }
             Direction::Prev => matches
-                .iter()
-                .rposition(|m| m.end.cmp(&cursor, &buffer).is_lt())
+                .partition_point(|m| m.end.cmp(&cursor, &buffer).is_lt())
+                .checked_sub(1)
                 .unwrap_or(matches.len() - 1),
         } as isize;
 
@@ -2324,24 +2414,141 @@ fn path_for_file<'a>(
     }
 }
 
+/// The file of unsaved edits that are shown without it, because it couldn't be opened.
+#[derive(Clone)]
+pub(crate) struct UnopenedFile {
+    abs_path: PathBuf,
+    mtime: Option<MTime>,
+    saved_digest: Option<ContentDigest>,
+}
+
+impl UnopenedFile {
+    pub(crate) fn name(&self) -> Cow<'_, str> {
+        self.abs_path
+            .file_name()
+            .unwrap_or(self.abs_path.as_os_str())
+            .to_string_lossy()
+    }
+}
+
+struct UnsavedEditsWithoutFile {
+    file: UnopenedFile,
+    error: anyhow::Error,
+}
+
+impl WorkspaceError for UnsavedEditsWithoutFile {
+    fn primary_message(&self) -> SharedString {
+        format!("Could not open {}", self.file.name()).into()
+    }
+
+    fn secondary_message(&self) -> Option<SharedString> {
+        Some(
+            format!(
+                "{}: {}\nYour unsaved edits are in a tab without a file. Save it to choose where \
+                 they go.",
+                self.file.abs_path.display(),
+                self.error.root_cause()
+            )
+            .into(),
+        )
+    }
+
+    fn primary_action(&self) -> ErrorAction {
+        ErrorAction::dismiss()
+    }
+
+    fn severity(&self) -> ErrorSeverity {
+        ErrorSeverity::Error
+    }
+}
+
+async fn create_untitled_buffer(
+    project: &Entity<Project>,
+    contents: String,
+    language: Option<String>,
+    cx: &mut AsyncWindowContext,
+) -> Result<Entity<Buffer>> {
+    let content_language_detection_enabled = language.is_none();
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+
+    let language = if let Some(language_name) = language {
+        // We don't fail here, because we'd rather not set the language if the name changed
+        // than fail to restore the buffer.
+        language_registry
+            .language_for_name(&language_name)
+            .await
+            .ok()
+    } else {
+        None
+    };
+
+    // First create the empty buffer
+    let buffer = project
+        .update(cx, |project, cx| project.create_buffer(language, true, cx))
+        .await
+        .context("Failed to create buffer while deserializing editor")?;
+
+    // Then set the text so that the dirty bit is set correctly
+    buffer.update(cx, |buffer, cx| {
+        if content_language_detection_enabled {
+            buffer.set_content_language_detection_enabled(true);
+        }
+        buffer.set_language_registry(language_registry);
+        buffer.set_text(contents, cx);
+        if let Some(entry) = buffer.peek_undo_stack() {
+            buffer.forget_transaction(entry.transaction_id());
+        }
+    });
+    Ok(buffer)
+}
+
 /// Restores serialized buffer contents by overwriting the buffer with saved text.
 /// This is somewhat wasteful since we load the whole buffer from disk then overwrite it,
 /// but keeps implementation simple as we don't need to persist all metadata from loading
 /// (git diff base, etc.).
+///
+/// `mtime` and `saved_digest` describe the file that the edits started from. If the file is
+/// another one now, the buffer conflicts with it.
 fn restore_serialized_buffer_contents(
     buffer: &mut Buffer,
     contents: String,
     mtime: Option<MTime>,
+    saved_digest: Option<ContentDigest>,
     cx: &mut Context<Buffer>,
 ) {
-    // If we did restore an mtime, store it on the buffer so that
-    // the next edit will mark the buffer as dirty/conflicted.
-    if mtime.is_some() {
+    // Another editor of the same file restored it already, or the file has the text by now.
+    if buffer.len() == contents.len() && buffer.text() == contents {
+        return;
+    }
+    let (is_same_file, conflicts) = match buffer.file().map(|file| file.disk_state()) {
+        // The modification time says nothing about the content, so it only decides for state that
+        // was stored without a digest. It can be older as well: `cp -p`, archives and backups
+        // bring their own.
+        Some(DiskState::Present {
+            mtime: current_mtime,
+            ..
+        }) => {
+            let is_same_file = match saved_digest {
+                Some(saved_digest) => buffer.saved_digest() == Some(saved_digest),
+                None => mtime == Some(current_mtime),
+            };
+            (is_same_file, !is_same_file)
+        }
+        Some(DiskState::New | DiskState::Deleted | DiskState::Historic { .. }) | None => {
+            (false, false)
+        }
+    };
+    if !is_same_file {
         buffer.did_reload(buffer.version(), buffer.line_ending(), mtime, cx);
+        // Stored again with the edits, so that later restarts compare with the same file.
+        buffer.set_saved_digest(saved_digest);
     }
     buffer.set_text(contents, cx);
     if let Some(entry) = buffer.peek_undo_stack() {
         buffer.forget_transaction(entry.transaction_id());
+    }
+    if conflicts {
+        buffer.conflict_found(cx);
     }
 }
 
@@ -2580,13 +2787,14 @@ mod tests {
 
     use super::*;
     use fs::MTime;
-    use gpui::{App, VisualTestContext};
+    use gpui::{App, UpdateGlobal as _, VisualTestContext};
     use language::TestFile;
     use project::{FakeFs, ProjectEntryId};
     use serde_json::json;
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
+    use std::time::Duration;
     use util::{
         path,
         paths::PathWithPosition,
@@ -2857,6 +3065,7 @@ mod tests {
                 contents: Some("fn main() {}".to_string()),
                 language: Some("Rust".to_string()),
                 mtime: Some(mtime),
+                saved_digest: None,
             };
 
             editor_db
@@ -2894,6 +3103,7 @@ mod tests {
                 contents: None,
                 language: None,
                 mtime: None,
+                saved_digest: None,
             };
 
             editor_db
@@ -2937,6 +3147,7 @@ mod tests {
                 contents: Some("hello".to_string()),
                 language: Some("Rust".to_string()),
                 mtime: None,
+                saved_digest: None,
             };
 
             editor_db
@@ -2980,6 +3191,7 @@ mod tests {
                 contents: Some("fn main() {}".to_string()),
                 language: Some("Rust".to_string()),
                 mtime: Some(old_mtime),
+                saved_digest: None,
             };
 
             editor_db
@@ -3014,6 +3226,7 @@ mod tests {
                 contents: None,
                 language: None,
                 mtime: None,
+                saved_digest: None,
             };
 
             editor_db
@@ -3068,6 +3281,7 @@ mod tests {
                 contents: Some("modified content".to_string()),
                 language: Some("Rust".to_string()),
                 mtime: Some(mtime),
+                saved_digest: None,
             };
 
             editor_db
@@ -3194,6 +3408,7 @@ mod tests {
             contents: None,
             language: None,
             mtime: None,
+            saved_digest: None,
         };
 
         editor_db
@@ -3565,5 +3780,223 @@ mod tests {
             assert!(buffer.file().is_none());
             assert!(buffer.is_dirty());
         });
+    }
+
+    async fn open_file_saved_after_a_delay(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<Editor>, &mut VisualTestContext) {
+        init_test(cx, |_| {});
+        cx.update(|cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.autosave = Some(settings::AutosaveSetting::AfterDelay {
+                        milliseconds: 500.into(),
+                    });
+                });
+            });
+        });
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/dir"), json!({ "file.txt": "original\n" }))
+            .await;
+        let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+        let window =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = VisualTestContext::from_window(*window, cx).into_mut();
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    PathBuf::from(path!("/dir/file.txt")),
+                    workspace::OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        cx.run_until_parked();
+
+        fs.pause_events();
+        (fs, editor, cx)
+    }
+
+    async fn open_edited_file_changed_by_another_program(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<Editor>, &mut VisualTestContext) {
+        let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+        cx.simulate_input("mine ");
+        fs.save(
+            path!("/dir/file.txt").as_ref(),
+            &"written by an agent\n".into(),
+            language::LineEnding::Unix,
+        )
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "mine original\n");
+            assert!(
+                !editor.has_conflict(cx),
+                "the write has not been noticed yet"
+            );
+        });
+        (fs, editor, cx)
+    }
+
+    #[gpui::test]
+    async fn test_autosave_keeps_an_external_write_that_was_not_noticed_yet(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fs, editor, cx) = open_edited_file_changed_by_another_program(cx).await;
+
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "written by an agent\n",
+            "autosave must not overwrite the text another program wrote"
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "mine original\n");
+            assert!(editor.has_conflict(cx));
+        });
+        assert!(
+            !cx.has_pending_prompt(),
+            "autosave doesn't interrupt typing with a question"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_saving_over_an_external_write_that_was_not_noticed_yet_asks_first(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fs, editor, cx) = open_edited_file_changed_by_another_program(cx).await;
+
+        cx.dispatch_action(workspace::Save { save_intent: None });
+        cx.run_until_parked();
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "written by an agent\n"
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "cancelling is not an error");
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "written by an agent\n"
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "mine original\n");
+            assert!(editor.has_conflict(cx));
+        });
+
+        cx.dispatch_action(workspace::Save { save_intent: None });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Overwrite");
+        cx.run_until_parked();
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "mine original\n"
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert!(!editor.is_dirty(cx));
+            assert!(!editor.has_conflict(cx));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_formatting_after_an_autosave_keeps_an_external_write(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("mine \n", window, cx)
+        });
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "mine \n",
+            "the delayed autosave doesn't format"
+        );
+
+        fs.save(
+            path!("/dir/file.txt").as_ref(),
+            &"written by an agent \n".into(),
+            language::LineEnding::Unix,
+        )
+        .await
+        .unwrap();
+        cx.deactivate_window();
+        cx.run_until_parked();
+
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "written by an agent \n",
+            "the file is neither overwritten nor formatted"
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "mine\n");
+            assert!(
+                editor.has_conflict(cx),
+                "the save that follows formatting was refused"
+            );
+        });
+        assert!(!cx.has_pending_prompt());
+    }
+
+    #[gpui::test]
+    async fn test_repeated_saves_do_not_conflict_with_each_other(cx: &mut gpui::TestAppContext) {
+        let (fs, editor, cx) = open_edited_file_changed_by_another_program(cx).await;
+        cx.dispatch_action(workspace::Save { save_intent: None });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Overwrite");
+        cx.run_until_parked();
+
+        // The events of these writes are still held back.
+        for (input, expected) in [
+            ("first ", "mine first original\n"),
+            ("second ", "mine first second original\n"),
+        ] {
+            cx.simulate_input(input);
+            cx.executor().advance_clock(Duration::from_millis(500));
+            cx.run_until_parked();
+            assert_eq!(
+                fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+                expected
+            );
+        }
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("trailing space \nno final newline", window, cx)
+        });
+        cx.dispatch_action(workspace::Save { save_intent: None });
+        cx.simulate_input("!");
+        cx.dispatch_action(workspace::Save { save_intent: None });
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(
+            fs.load(path!("/dir/file.txt").as_ref()).await.unwrap(),
+            "trailing space\nno final newline!\n",
+            "saving formats the file"
+        );
+        editor.read_with(cx, |editor, cx| {
+            assert!(!editor.is_dirty(cx));
+            assert!(!editor.has_conflict(cx));
+        });
+
+        fs.unpause_events_and_flush();
+        cx.run_until_parked();
+        cx.simulate_input("?");
+        editor.read_with(cx, |editor, cx| assert!(!editor.has_conflict(cx)));
     }
 }

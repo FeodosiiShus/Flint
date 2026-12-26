@@ -54,6 +54,8 @@
       ],
       "cmd-alt-,": "zed::OpenSettingsFile",
       "cmd-i": "agents_window::ToggleAgentsWindow",
+      "cmd-`": "agents_window::NextWindow",
+      "cmd-~": "agents_window::PreviousWindow",
       "cmd-q": "zed::Quit",
       "cmd-h": "zed::Hide",
       "alt-cmd-h": "zed::HideOthers",
@@ -331,8 +333,27 @@
     "use_key_equivalents": true,
     "bindings": {
       "enter": "menu::Confirm",
+      "escape": "agents_window::DismissElicitation",
       "tab": "menu::SelectNext",
       "shift-tab": "menu::SelectPrevious",
+      "1": "agents_window::PickOption1",
+      "2": "agents_window::PickOption2",
+      "3": "agents_window::PickOption3",
+      "4": "agents_window::PickOption4",
+      "5": "agents_window::PickOption5",
+      "6": "agents_window::PickOption6",
+      "7": "agents_window::PickOption7",
+      "8": "agents_window::PickOption8",
+      "9": "agents_window::PickOption9",
+      "alt-1": "agents_window::AltPickOption1",
+      "alt-2": "agents_window::AltPickOption2",
+      "alt-3": "agents_window::AltPickOption3",
+      "alt-4": "agents_window::AltPickOption4",
+      "alt-5": "agents_window::AltPickOption5",
+      "alt-6": "agents_window::AltPickOption6",
+      "alt-7": "agents_window::AltPickOption7",
+      "alt-8": "agents_window::AltPickOption8",
+      "alt-9": "agents_window::AltPickOption9",
     },
   },
   {
@@ -1697,9 +1718,33 @@
     "bindings": {
       "cmd-n": "agents_window::NewSession",
       "cmd-w": "agents_window::CloseSession",
-      "cmd-shift-]": "agents_window::NextSession",
-      "cmd-shift-[": "agents_window::PreviousSession",
-      "cmd-shift-o": "agents_window::OpenSessionFolder"
+      "fn-f": "zed::ToggleFullScreen",
+      "ctrl-cmd-f": "zed::ToggleFullScreen",
+      "cmd-}": "agents_window::NextSession",
+      "cmd-{": "agents_window::PreviousSession",
+      "cmd-shift-o": "agents_window::OpenSessionFolder",
+      "cmd-alt-j": "agents_window::ToggleSidebar",
+      "cmd-alt-;": "agents_window::FocusSessionFilter",
+      "cmd-f": "agents_window::FocusSessionFilter",
+      "cmd-shift-h": "agents_window::ToggleHistory",
+      "f2": "agents_window::RenameSelectedSession",
+      "ctrl-tab": "agents_window::ToggleSessionSwitcher",
+      "ctrl-shift-tab": [
+        "agents_window::ToggleSessionSwitcher",
+        {
+          "select_last": true
+        }
+      ]
+    }
+  },
+  {
+    // Control is still held from opening it.
+    "context": "SessionSwitcher",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-up": "menu::SelectPrevious",
+      "ctrl-down": "menu::SelectNext",
+      "ctrl-enter": "menu::Confirm"
     }
   },
   {
@@ -1710,10 +1755,61 @@
     }
   },
   {
-    "context": "AgentsWindow > Editor",
+    // Not every editor of the window: the search and the menus keep the key for their lists.
+    "context": "AgentsWindow > (AgentPrompt || NewWorktreeForm) > Editor",
     "use_key_equivalents": true,
     "bindings": {
       "cmd-enter": "agents_window::StartSession"
+    }
+  },
+  {
+    "context": "AgentsWindow > AgentPrompt > Editor && !showing_completions",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "agents_window::StartSession",
+      "shift-enter": "editor::Newline"
+    }
+  },
+  {
+    "context": "AgentPrompt > Editor && !showing_completions",
+    "use_key_equivalents": true,
+    "bindings": {
+      "tab": "menu::SelectNext",
+      "shift-tab": "menu::SelectPrevious"
+    }
+  },
+  {
+    "context": "AgentsSidebar",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-enter": "menu::Confirm"
+    }
+  },
+  {
+    "context": "AgentsSidebar && not_searching",
+    "use_key_equivalents": true,
+    "bindings": {
+      "space": "menu::Confirm",
+      "shift-backspace": "agents_window::ArchiveSelectedSession",
+      "f2": "agents_window::RenameSelectedSession",
+      "shift-r": "agents_window::RenameSelectedSession"
+    }
+  },
+  {
+    "context": "AgentsHistory",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-enter": "menu::Confirm"
+    }
+  },
+  {
+    "context": "AgentsHistory && not_searching",
+    "use_key_equivalents": true,
+    "bindings": {
+      "space": "menu::Confirm",
+      "shift-backspace": "agents_window::ArchiveSelectedSession",
+      "shift-enter": "agents_window::RestoreSelectedSession",
+      "cmd-shift-backspace": "agents_window::DeleteSelectedSession"
     }
   },
   {
@@ -1728,15 +1824,12 @@
     }
   },
   {
-    // The lists the composer opens, such as its model and history pickers,
-    // keep the keys of a list.
-    "context": "AgentComposer > Picker > Editor",
+    // Editors take this key for code actions.
+    "context": "AgentsWindow > Editor",
     "use_key_equivalents": true,
     "bindings": {
-      "enter": "menu::Confirm",
-      "cmd-enter": "menu::SecondaryConfirm",
-      "shift-tab": "menu::SelectPrevious",
-      "escape": "menu::Cancel"
+      "cmd-.": "agents_window::StopTurn",
+      "f2": "agents_window::RenameSelectedSession"
     }
   },
   {
@@ -1745,6 +1838,131 @@
     "bindings": {
       "cmd-.": "agents_window::StopTurn",
       "cmd-shift-r": "agents_window::ToggleReview"
+    }
+  },
+  {
+    "context": "AgentThread",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-f": "agents_window::FindInConversation",
+      "cmd-g": "agents_window::FindNextMatch",
+      "cmd-shift-g": "agents_window::FindPreviousMatch",
+      "cmd-v": "editor::Paste",
+      "cmd-y": "agents_window::AllowOnce",
+      "cmd-alt-y": "agents_window::AllowAlways",
+      "cmd-alt-z": "agents_window::RejectOnce",
+      "1": "agents_window::PickOption1",
+      "2": "agents_window::PickOption2",
+      "3": "agents_window::PickOption3",
+      "4": "agents_window::PickOption4",
+      "5": "agents_window::PickOption5",
+      "6": "agents_window::PickOption6",
+      "7": "agents_window::PickOption7",
+      "8": "agents_window::PickOption8",
+      "9": "agents_window::PickOption9",
+      "alt-1": "agents_window::AltPickOption1",
+      "alt-2": "agents_window::AltPickOption2",
+      "alt-3": "agents_window::AltPickOption3",
+      "alt-4": "agents_window::AltPickOption4",
+      "alt-5": "agents_window::AltPickOption5",
+      "alt-6": "agents_window::AltPickOption6",
+      "alt-7": "agents_window::AltPickOption7",
+      "alt-8": "agents_window::AltPickOption8",
+      "alt-9": "agents_window::AltPickOption9",
+      "pageup": "agents_window::ScrollPageUp",
+      "pagedown": "agents_window::ScrollPageDown",
+      "home": "agents_window::ScrollToTop",
+      "end": "agents_window::ScrollToBottom",
+      "up": "agents_window::ScrollLineUp",
+      "down": "agents_window::ScrollLineDown",
+      "shift-pageup": "agents_window::ScrollToPreviousPrompt",
+      "shift-pagedown": "agents_window::ScrollToNextPrompt"
+    }
+  },
+  {
+    "context": "AgentThread && !Elicitation",
+    "use_key_equivalents": true,
+    "bindings": {
+      "escape": "agents_window::StopTurn"
+    }
+  },
+  {
+    "context": "AgentFind > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "agents_window::FindNextMatch",
+      "shift-enter": "agents_window::FindPreviousMatch",
+      "escape": "menu::Cancel"
+    }
+  },
+  {
+    // The composer is too low to need its own page keys.
+    "context": "AgentComposer > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-y": "agents_window::AllowOnce",
+      "cmd-alt-y": "agents_window::AllowAlways",
+      "cmd-alt-z": "agents_window::RejectOnce",
+      "1": "agents_window::PickOption1",
+      "2": "agents_window::PickOption2",
+      "3": "agents_window::PickOption3",
+      "4": "agents_window::PickOption4",
+      "5": "agents_window::PickOption5",
+      "6": "agents_window::PickOption6",
+      "7": "agents_window::PickOption7",
+      "8": "agents_window::PickOption8",
+      "9": "agents_window::PickOption9",
+      "alt-1": "agents_window::AltPickOption1",
+      "alt-2": "agents_window::AltPickOption2",
+      "alt-3": "agents_window::AltPickOption3",
+      "alt-4": "agents_window::AltPickOption4",
+      "alt-5": "agents_window::AltPickOption5",
+      "alt-6": "agents_window::AltPickOption6",
+      "alt-7": "agents_window::AltPickOption7",
+      "alt-8": "agents_window::AltPickOption8",
+      "alt-9": "agents_window::AltPickOption9",
+      "pageup": "agents_window::ScrollPageUp",
+      "pagedown": "agents_window::ScrollPageDown",
+      "shift-pageup": "agents_window::ScrollToPreviousPrompt",
+      "shift-pagedown": "agents_window::ScrollToNextPrompt",
+      "ctrl-home": "agents_window::ScrollToTop",
+      "ctrl-end": "agents_window::ScrollToBottom",
+      "ctrl-alt-up": "agents_window::ScrollLineUp",
+      "ctrl-alt-down": "agents_window::ScrollLineDown"
+    }
+  },
+  {
+    // The lists the composer opens, such as its model and history pickers,
+    // keep the keys of a list.
+    "context": "AgentComposer > Picker > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "menu::Confirm",
+      "cmd-enter": "menu::SecondaryConfirm",
+      "shift-tab": "menu::SelectPrevious",
+      "escape": "menu::Cancel",
+      "pageup": "menu::SelectFirst",
+      "pagedown": "menu::SelectLast",
+      "shift-pageup": "menu::SelectFirst",
+      "shift-pagedown": "menu::SelectLast"
+    }
+  },
+  {
+    "context": "AgentModelHub > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "menu::Confirm",
+      "escape": "menu::Cancel",
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "home": "menu::SelectFirst",
+      "end": "menu::SelectLast",
+      "pageup": "agents_window::ModelHubPageUp",
+      "pagedown": "agents_window::ModelHubPageDown",
+      "left": "agents_window::ModelHubPreviousProvider",
+      "right": "agents_window::ModelHubNextProvider",
+      "tab": "agents_window::ModelHubNextTab",
+      "shift-tab": "agents_window::ModelHubNextTab"
     }
   }
 ]

@@ -8,7 +8,7 @@ use gpui::{
 };
 use path::PathStyle;
 use project::Project;
-use ui::prelude::*;
+use ui::{LoadingGate, prelude::*};
 use util::ResultExt;
 use workspace::{
     Pane, WorkspaceId,
@@ -17,7 +17,7 @@ use workspace::{
 };
 
 use crate::{
-    MediaViewerEvent, tab_title,
+    MediaViewerEvent, file_tab_title,
     video_item::VideoItem,
     video_player::{PlaybackStatus, VideoBackend, VideoFrame, create_video_backend},
 };
@@ -29,6 +29,7 @@ pub struct VideoView {
     focus_handle: FocusHandle,
     player: Box<dyn VideoBackend>,
     seek_preview: Option<f32>,
+    loading: LoadingGate,
     /// The image of the last rendered frame, which stays in the sprite atlas until it is dropped.
     displayed_image: Option<Arc<RenderImage>>,
     rendered_playback: Option<PlaybackSnapshot>,
@@ -72,6 +73,7 @@ impl VideoView {
             focus_handle: cx.focus_handle(),
             player,
             seek_preview: None,
+            loading: LoadingGate::new(),
             displayed_image: None,
             rendered_playback: None,
             is_polling: false,
@@ -327,6 +329,9 @@ impl Render for VideoView {
         let thumb_color = cx.theme().colors().text;
         let status = self.player.status();
         let frame = self.player.frame();
+        // The player reports its state only when it is asked, which happens once per frame.
+        let waiting = frame.is_none() && status == PlaybackStatus::Loading;
+        self.loading.set_loading(waiting, cx);
         self.update_displayed_image(frame.as_ref(), window);
         let playing = self.player.is_playing();
         let duration = self.player.duration();
@@ -378,11 +383,13 @@ impl Render for VideoView {
                     .size_full()
                     .items_center()
                     .justify_center()
-                    .child(
-                        Label::new("Loading video...")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
+                    .when(self.loading.placeholder_visible(), |this| {
+                        this.debug_selector(|| "video-loading".into()).child(
+                            Label::new("Loading video…")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                    })
                     .into_any_element(),
             },
         };
@@ -457,7 +464,8 @@ impl Item for VideoView {
     type Event = MediaViewerEvent;
 
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {
-        tab_title(Some(self.item.read(cx).path()), detail, cx)
+        let item = self.item.read(cx);
+        file_tab_title(item.path(), item.abs_path(cx), detail, cx)
     }
 
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {

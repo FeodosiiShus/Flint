@@ -61,6 +61,8 @@ mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
+mod flicker_tests;
+#[cfg(test)]
 mod gutter_unit_tests;
 #[cfg(test)]
 mod inlay_unit_tests;
@@ -366,19 +368,17 @@ pub fn init(cx: &mut App) {
     .detach();
 
     cx.on_action(move |_: &workspace::NewFile, cx| {
-        let app_state = workspace::AppState::global(cx);
-        workspace::open_new(
-            Default::default(),
-            app_state,
-            cx,
-            |workspace, window, cx| Editor::new_file(workspace, &Default::default(), window, cx),
-        )
-        .detach_and_log_err(cx);
+        workspace::with_active_or_new_workspace(cx, |workspace, window, cx| {
+            Editor::new_file(workspace, &Default::default(), window, cx)
+        });
     })
     .on_action(move |_: &workspace::NewWindow, cx| {
         let app_state = workspace::AppState::global(cx);
         workspace::open_new(
-            Default::default(),
+            workspace::OpenOptions {
+                replace_window: workspace::window_to_replace(cx),
+                ..Default::default()
+            },
             app_state,
             cx,
             |workspace, window, cx| {
@@ -524,6 +524,9 @@ impl Default for EditorStyle {
     fn default() -> Self {
         static NONE_SYNTAX: std::sync::LazyLock<Arc<SyntaxTheme>> =
             std::sync::LazyLock::new(|| Arc::new(SyntaxTheme::default()));
+        // Views build a style on every render, and these colors are parsed from their hex codes.
+        static DARK_STATUS: std::sync::LazyLock<StatusColors> =
+            std::sync::LazyLock::new(StatusColors::dark);
         Self {
             background: Hsla::default(),
             border: Hsla::default(),
@@ -534,7 +537,7 @@ impl Default for EditorStyle {
             // HACK: Status colors don't have a real default.
             // We should look into removing the status colors from the editor
             // style and retrieve them directly from the theme.
-            status: StatusColors::dark(),
+            status: DARK_STATUS.clone(),
             inlay_hints_style: HighlightStyle::default(),
             unnecessary_code_fade: Default::default(),
             show_underlines: true,
@@ -821,7 +824,12 @@ struct GutterHoverButton {
 
 enum CodeActionsForSelection {
     None,
-    Fetching(Shared<Task<Option<ActionFetchReady>>>),
+    Fetching {
+        task: Shared<Task<Option<ActionFetchReady>>>,
+        /// The answer for the previous cursor position. It only decides whether the icon stays:
+        /// a click on it waits for the new answer.
+        previous: Option<ActionFetchReady>,
+    },
     Ready(ActionFetchReady),
 }
 
@@ -1007,6 +1015,7 @@ pub struct Editor {
     show_git_blame_inline_delay_task: Option<Task<()>>,
     git_blame_inline_enabled: bool,
     buffer_serialization: Option<BufferSerialization>,
+    unopened_file: Option<items::UnopenedFile>,
     show_selection_menu: Option<bool>,
     blame: Option<Entity<GitBlame>>,
     blame_subscription: Option<Subscription>,
@@ -1083,6 +1092,8 @@ pub struct Editor {
     applicable_language_settings: HashMap<Option<LanguageName>, Arc<LanguageSettings>>,
     accent_data: Option<AccentData>,
     bracket_fetched_tree_sitter_chunks: HashMap<Range<text::Anchor>, HashSet<Range<BufferRow>>>,
+    /// The displayed bracket colors are replaced as a whole once the new ones are computed.
+    bracket_colors_outdated: bool,
     semantic_token_state: SemanticTokenState,
     pub(crate) refresh_matching_bracket_highlights_task: Task<()>,
     refresh_document_symbols_task: Shared<Task<()>>,
@@ -1784,6 +1795,7 @@ impl Editor {
             .clone_state(&self.scroll_manager, &my_snapshot, &clone_snapshot, cx);
         clone.searchable = self.searchable;
         clone.read_only = self.read_only;
+        clone.unopened_file = self.unopened_file.clone();
         clone.buffers_with_disabled_indent_guides =
             self.buffers_with_disabled_indent_guides.clone();
         clone.enable_mouse_wheel_zoom = self.enable_mouse_wheel_zoom;
@@ -2345,6 +2357,7 @@ impl Editor {
                     .session
                     .restore_unsaved_buffers,
             )),
+            unopened_file: None,
             blame: None,
             blame_subscription: None,
             pending_blame_hover_observation: None,
@@ -2408,6 +2421,7 @@ impl Editor {
             semantic_token_state: SemanticTokenState::new(cx, full_mode),
             accent_data: None,
             bracket_fetched_tree_sitter_chunks: HashMap::default(),
+            bracket_colors_outdated: false,
             number_deleted_lines: false,
             refresh_matching_bracket_highlights_task: Task::ready(()),
             refresh_document_symbols_task: Task::ready(()).shared(),
@@ -2937,6 +2951,9 @@ impl Editor {
     }
 
     pub fn title<'a>(&self, cx: &'a App) -> Cow<'a, str> {
+        if let Some(file) = self.unopened_file(cx) {
+            return format!("{} (unsaved edits)", file.name()).into();
+        }
         self.buffer().read(cx).title(cx)
     }
 
@@ -5598,6 +5615,23 @@ impl Editor {
                             .collect::<String>();
 
                         if !line_text_after_indent.is_empty() {
+                            // Removing a comment marker is only safe when the text moves into
+                            // another comment; otherwise it turns the comment into code.
+                            let joins_into_comment = {
+                                let text_before_join = snapshot
+                                    .text_for_range(
+                                        Point::new(row.0, snapshot.indent_size_for_line(row).len)
+                                            ..end_of_line,
+                                    )
+                                    .collect::<String>();
+                                language_scope
+                                    .line_comment_prefixes()
+                                    .iter()
+                                    .any(|prefix| text_before_join.starts_with(prefix.trim_end()))
+                                    || snapshot.language_scope_at(end_of_line).is_some_and(
+                                        |scope| scope.override_name() == Some("comment"),
+                                    )
+                            };
                             let block_prefixes = language_scope
                                 .block_comment()
                                 .into_iter()
@@ -5611,6 +5645,7 @@ impl Editor {
                             let comment_prefixes = language_scope
                                 .line_comment_prefixes()
                                 .iter()
+                                .filter(|_| joins_into_comment)
                                 .map(|p| p.as_ref())
                                 .chain(block_prefixes)
                                 .map(|prefix| (prefix, false));
@@ -7144,7 +7179,7 @@ impl Editor {
         let buffer = self.buffer.read(cx).snapshot(cx);
 
         let mut new_selections = Vec::new();
-        let mut edits = Vec::new();
+        let mut ranges = Vec::<Range<Point>>::new();
 
         for selection in self.selections.all_adjusted(&self.display_snapshot(cx)) {
             let selection_is_empty = selection.is_empty();
@@ -7159,8 +7194,14 @@ impl Editor {
                 )
             };
 
-            let old_text = buffer.text_for_range(start..end).collect::<String>();
-            let new_text = callback(&old_text);
+            let range = buffer.offset_to_point(start)..buffer.offset_to_point(end);
+            match ranges.last_mut() {
+                // Several cursors in one word name the same text, which is transformed once.
+                Some(previous) if range.start < previous.end => {
+                    previous.end = previous.end.max(range.end);
+                }
+                _ => ranges.push(range),
+            }
 
             new_selections.push(Selection {
                 start: buffer.anchor_before(start),
@@ -7169,11 +7210,16 @@ impl Editor {
                 id: selection.id,
                 reversed: selection.reversed,
             });
-
-            if new_text != old_text {
-                edits.push((start..end, new_text));
-            }
         }
+
+        let edits = ranges
+            .into_iter()
+            .filter_map(|range| {
+                let old_text = buffer.text_for_range(range.clone()).collect::<String>();
+                let new_text = callback(&old_text);
+                (new_text != old_text).then_some((range, new_text))
+            })
+            .collect::<Vec<_>>();
 
         if edits.is_empty() {
             return;
@@ -7276,7 +7322,7 @@ impl Editor {
                     // When duplicating upward, we need to insert before the current line.
                     // If we're on the last line and it doesn't end with a newline,
                     // we need to add a newline before the duplicated content.
-                    let needs_leading_newline = rows.end.0 >= buffer.max_point().row
+                    let needs_leading_newline = rows.end.0 > buffer.max_point().row
                         && buffer.max_point().column > 0
                         && !text.ends_with('\n');
 
@@ -9159,9 +9205,17 @@ impl Editor {
         color_fetcher: impl Fn(&usize, &Theme) -> Hsla + Send + Sync + 'static,
         cx: &mut Context<Self>,
     ) {
+        let unchanged_ranges = self
+            .background_highlights
+            .get(&key)
+            .map(|(_, existing_ranges)| existing_ranges)
+            .filter(|existing_ranges| existing_ranges.as_ref() == ranges)
+            .cloned();
+        // The markers don't depend on the colors, and with many matches they take seconds.
+        self.scrollbar_marker_state.dirty |= unchanged_ranges.is_none();
+        let ranges = unchanged_ranges.unwrap_or_else(|| Arc::from(ranges));
         self.background_highlights
-            .insert(key, (Arc::new(color_fetcher), Arc::from(ranges)));
-        self.scrollbar_marker_state.dirty = true;
+            .insert(key, (Arc::new(color_fetcher), ranges));
         cx.notify();
     }
 
@@ -9689,6 +9743,13 @@ impl Editor {
                 self.refresh_outline_symbols_at_cursor(cx);
                 self.refresh_sticky_headers(&snapshot, cx);
 
+                self.update_letters_typed_at_semantic_tokens(
+                    edited_buffer
+                        .as_ref()
+                        .map(|buffer| buffer.read(cx).remote_id()),
+                    cx,
+                );
+
                 if let Some(buffer) = edited_buffer {
                     if buffer.read(cx).file().is_none() {
                         cx.emit(EditorEvent::TitleChanged);
@@ -9732,6 +9793,12 @@ impl Editor {
                 self.refresh_inlay_hints(InlayHintRefreshReason::NewLinesShown, cx);
                 self.bracket_fetched_tree_sitter_chunks
                     .retain(|range, _| range.start.buffer_id != buffer_id);
+                jsx_tag_auto_close::refresh_enabled_after_buffer_change(
+                    self,
+                    multibuffer,
+                    buffer_id,
+                    cx,
+                );
                 self.colorize_brackets(false, cx);
                 self.refresh_selected_text_highlights(&self.display_snapshot(cx), true, window, cx);
                 self.semantic_token_state.invalidate_buffer(&buffer_id);
@@ -9765,7 +9832,9 @@ impl Editor {
                     display_map.unfold_buffers(removed_buffer_ids.iter().copied(), cx);
                 });
 
-                jsx_tag_auto_close::refresh_enabled_in_any_buffer(self, multibuffer, cx);
+                if self.jsx_tag_auto_close_enabled_in_any_buffer {
+                    jsx_tag_auto_close::refresh_enabled_in_any_buffer(self, multibuffer, cx);
+                }
                 cx.emit(EditorEvent::BuffersRemoved {
                     removed_buffer_ids: removed_buffer_ids.clone(),
                 });
@@ -9784,7 +9853,12 @@ impl Editor {
                 }
                 self.refresh_selected_text_highlights(&self.display_snapshot(cx), true, window, cx);
                 self.colorize_brackets(true, cx);
-                jsx_tag_auto_close::refresh_enabled_in_any_buffer(self, multibuffer, cx);
+                jsx_tag_auto_close::refresh_enabled_after_buffer_change(
+                    self,
+                    multibuffer,
+                    *buffer_id,
+                    cx,
+                );
 
                 cx.emit(EditorEvent::Reparsed(*buffer_id));
             }
@@ -9804,7 +9878,12 @@ impl Editor {
                     self.refresh_inlay_hints(InlayHintRefreshReason::ServerRemoved, cx);
                     self.refresh_document_highlights(cx);
                 }
-                jsx_tag_auto_close::refresh_enabled_in_any_buffer(self, multibuffer, cx);
+                jsx_tag_auto_close::refresh_enabled_after_buffer_change(
+                    self,
+                    multibuffer,
+                    *buffer_id,
+                    cx,
+                );
                 self.schedule_collapse_fold_regions_on_first_open(window, cx);
                 cx.emit(EditorEvent::Reparsed(*buffer_id));
                 cx.notify();

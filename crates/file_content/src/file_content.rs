@@ -5,7 +5,7 @@ use std::io::{self, Read};
 
 use anyhow::Result;
 use chardetng::EncodingDetector;
-use encoding_rs::{CoderResult, Decoder, Encoding, UTF_8, UTF_16BE, UTF_16LE};
+use encoding_rs::{CoderResult, Decoder, Encoding, ISO_2022_JP, UTF_8, UTF_16BE, UTF_16LE};
 use futures_lite::future::yield_now;
 
 /// Number of leading bytes that [`analyze_byte_content`] inspects.
@@ -87,7 +87,7 @@ pub fn decode_text(bytes: Vec<u8>) -> Result<DecodedText> {
 }
 
 pub async fn detect_encoding(reader: &mut (dyn Read + Send)) -> io::Result<&'static Encoding> {
-    let mut detector = EncodingDetector::new();
+    let mut detector = TextEncodingDetector::new();
     // On the heap: held across the `await` below, an array would make this future (and every
     // future awaiting it, such as a per-file project search) 64 KB larger.
     let mut block = vec![0; DECODING_BLOCK_BYTES];
@@ -99,7 +99,7 @@ pub async fn detect_encoding(reader: &mut (dyn Read + Send)) -> io::Result<&'sta
         };
         if read == 0 {
             detector.feed(&block[..length], true);
-            return Ok(detector.guess(None, true));
+            return Ok(detector.guess());
         }
         length += read;
         if length == block.len() {
@@ -358,10 +358,47 @@ fn decode_block(
     Ok(())
 }
 
+struct TextEncodingDetector {
+    detector: EncodingDetector,
+    last_bytes: [u8; 2],
+    has_japanese_escape_sequence: bool,
+}
+
+impl TextEncodingDetector {
+    fn new() -> Self {
+        Self {
+            detector: EncodingDetector::new(),
+            last_bytes: [0; 2],
+            has_japanese_escape_sequence: false,
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8], is_last: bool) {
+        self.detector.feed(bytes, is_last);
+        for &byte in bytes {
+            self.has_japanese_escape_sequence |= matches!(
+                (self.last_bytes, byte),
+                ([0x1B, b'$'], b'@' | b'B') | ([0x1B, b'('], b'I')
+            );
+            self.last_bytes = [self.last_bytes[1], byte];
+        }
+    }
+
+    fn guess(&self) -> &'static Encoding {
+        let encoding = self.detector.guess(None, true);
+        // ISO-2022-JP shares the escape sequences that select ASCII and Roman characters with
+        // terminals. A script or a log that holds only these would lose them.
+        if encoding == ISO_2022_JP && !self.has_japanese_escape_sequence {
+            return UTF_8;
+        }
+        encoding
+    }
+}
+
 fn decode_with_detected_encoding(bytes: Vec<u8>) -> DecodedText {
-    let mut detector = EncodingDetector::new();
+    let mut detector = TextEncodingDetector::new();
     detector.feed(&bytes, true);
-    let encoding = detector.guess(None, true);
+    let encoding = detector.guess();
     let (text, _, _) = encoding.decode(&bytes);
     DecodedText {
         text: text.into_owned(),
@@ -591,6 +628,25 @@ mod tests {
                 bytes.as_ref()
             );
         }
+    }
+
+    #[test]
+    fn only_japanese_escape_sequences_mean_iso_2022_jp() {
+        for bytes in [b"\x1b(B".as_slice(), b"\x1b(J a\\b ~\n"] {
+            assert_eq!(
+                block_on(detect_encoding(&mut &bytes[..])).unwrap(),
+                UTF_8,
+                "{bytes:?}"
+            );
+        }
+
+        // The escape sequence is split between two blocks.
+        let mut bytes = vec![b'x'; DECODING_BLOCK_BYTES - 1];
+        bytes.extend_from_slice(b"\x1b$B$\"\x1b(B\n");
+        assert_eq!(
+            block_on(detect_encoding(&mut &bytes[..])).unwrap(),
+            ISO_2022_JP
+        );
     }
 
     #[test]

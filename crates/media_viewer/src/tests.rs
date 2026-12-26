@@ -217,6 +217,10 @@ impl FakeVideoBackend {
         Self::with_status(PlaybackStatus::Ready)
     }
 
+    fn loading() -> (Self, Rc<RefCell<FakeVideoState>>) {
+        Self::with_status(PlaybackStatus::Loading)
+    }
+
     fn failed(message: &'static str) -> (Self, Rc<RefCell<FakeVideoState>>) {
         Self::with_status(PlaybackStatus::Failed(SharedString::new_static(message)))
     }
@@ -708,11 +712,23 @@ async fn video_controls_play_pause_and_seek_with_fake_backend(cx: &mut TestAppCo
     let view = handle
         .downcast::<VideoView>()
         .expect("active item is a VideoView");
+    let (backend, state) = FakeVideoBackend::loading();
+    view.update(cx, |view, cx| {
+        view.replace_backend(Box::new(backend), cx);
+    });
+    cx.executor().advance_clock(ui::LOADING_SHOW_DELAY);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("video-loading").is_some());
+    state.borrow_mut().status = PlaybackStatus::Failed(SharedString::new_static("broken"));
+    draw_window(cx);
+    assert_eq!(cx.debug_bounds("video-loading"), None);
+
     let (backend, state) = FakeVideoBackend::ready();
     view.update(cx, |view, cx| {
         view.replace_backend(Box::new(backend), cx);
     });
     draw_window(cx);
+    assert_eq!(cx.debug_bounds("video-loading"), None);
     assert!(state.borrow().polls > 0);
     assert!(!view.read_with(cx, |view, _| view.player().is_playing()));
 
@@ -1174,4 +1190,21 @@ async fn failed_backend_is_replaced_by_its_fallback(cx: &mut TestAppContext) {
         .expect("play/pause control is rendered");
     cx.simulate_click(play_bounds.center(), Modifiers::none());
     assert_eq!(fallback_state.borrow().plays, 1);
+}
+
+#[gpui::test]
+async fn single_image_file_tab_is_named_after_the_file(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "photo.png": "" })).await;
+    fs.insert_file("/root/photo.png", TEST_PNG.to_vec()).await;
+    let project = Project::test(fs.clone(), [Path::new("/root/photo.png")], cx).await;
+    let worktree_id = first_worktree_id(&project, cx);
+    let (workspace, cx) =
+        cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+
+    let handle = open_path(&workspace, worktree_id, "", false, cx).await;
+
+    let title = cx.read(|cx| handle.tab_content_text(0, cx));
+    assert_eq!(title.to_string(), "photo.png");
 }

@@ -14,10 +14,19 @@ test = false
 doctest = false
 
 [features]
-bench-support = ["gpui/bench-support", "gpui_platform/bench-support"]
+bench-support = [
+    "agents_window/bench-support",
+    "gpui/bench-support",
+    "gpui_platform/bench-support",
+]
 
 [[bench]]
 name = "foreground"
+harness = false
+required-features = ["bench-support"]
+
+[[test]]
+name = "frames"
 harness = false
 required-features = ["bench-support"]
 
@@ -27,20 +36,30 @@ harness = false
 required-features = ["bench-support"]
 
 [dependencies]
+agents_window.workspace = true
 assets.workspace = true
 buffer_diff.workspace = true
+client.workspace = true
+db.workspace = true
 editor.workspace = true
+fs.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 grammars = { workspace = true, features = ["load-grammars"] }
+http_client.workspace = true
 language.workspace = true
 multi_buffer.workspace = true
+node_runtime.workspace = true
+paths.workspace = true
 release_channel.workspace = true
 semver.workspace = true
+session.workspace = true
 settings.workspace = true
+tempfile.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
 tree-sitter-rust.workspace = true
+workspace.workspace = true
 
 [dev-dependencies]
 bench_metrics.workspace = true

@@ -15,7 +15,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use util::ResultExt as _;
 
-use super::super::{AgentThread, ThreadEntry, ThreadEvent, ThreadStatus};
+use super::super::{
+    AgentThread, SessionChange, ThreadStatus,
+    activity::{MidTurnMessages, RunningTurn, SentMessage},
+};
 use crate::acp::AgentCommand;
 
 const SOURCE: &str = include_str!("flint_extension.ts");
@@ -51,8 +54,15 @@ pub fn attach(command: &mut AgentCommand, directory: &Path) {
         .log_err()
         .is_some()
     {
-        command.arguments.push("-e".to_string());
-        command.arguments.push(path.to_string_lossy().into_owned());
+        let argument = path.to_string_lossy().into_owned();
+        let loaded = command
+            .arguments
+            .windows(2)
+            .any(|pair| pair[0] == "-e" && pair[1] == argument);
+        if !loaded {
+            command.arguments.push("-e".to_string());
+            command.arguments.push(argument);
+        }
     }
 }
 
@@ -164,11 +174,13 @@ impl AgentThread {
             NEXT_ANSWER.fetch_add(1, Ordering::Relaxed)
         ));
         arguments["out"] = json!(answer_path.to_string_lossy());
-        self.status = ThreadStatus::Working {
-            since: std::time::Instant::now(),
-        };
-        cx.emit(ThreadEvent::StatusChanged);
-        cx.notify();
+        let prompt = format!("/{command} {arguments}");
+        self.turn = Some(RunningTurn::new(self.cost.as_ref(), MidTurnMessages::Wait));
+        self.sent_messages.push(SentMessage {
+            text: prompt.clone(),
+            entry: None,
+        });
+        self.settle_status(cx);
         self._turn = cx.spawn(async move |this, cx| {
             let answer = async {
                 cx.background_spawn({
@@ -177,6 +189,10 @@ impl AgentThread {
                 })
                 .await
                 .with_context(|| format!("creating {}", directory.display()))?;
+                // A cancel sent before the prompt stops nothing.
+                if this.read_with(cx, |this, _| this.is_stopping())? {
+                    return Err(anyhow!("stopped"));
+                }
                 let request = connection
                     .upgrade()
                     .context("The agent stopped.")?
@@ -184,7 +200,7 @@ impl AgentThread {
                         AGENT_METHOD_NAMES.session_prompt,
                         json!({
                             "sessionId": session_id.0.as_ref(),
-                            "prompt": [{"type": "text", "text": format!("/{command} {arguments}")}],
+                            "prompt": [{"type": "text", "text": prompt}],
                         }),
                     );
                 request.await?;
@@ -198,26 +214,23 @@ impl AgentThread {
             }
             .await;
             this.update(cx, |this, cx| {
-                if matches!(this.status, ThreadStatus::Working { .. }) {
-                    this.status = ThreadStatus::Idle;
-                }
+                let was_stopped = this.turn.take().is_some_and(|turn| turn.is_stopping());
+                this.sent_messages.clear();
+                let answer = if was_stopped {
+                    answer.map_err(|_| anyhow!("stopped"))
+                } else {
+                    answer
+                };
                 on_answer(this, answer, cx);
-                cx.emit(ThreadEvent::StatusChanged);
+                if this.is_agent_gone() {
+                    // The connection's end follows, and ends the rest.
+                    return;
+                }
+                this.settle_status(cx);
                 this.run_waiting_work(cx);
-                cx.notify();
             })
             .log_err();
         });
-    }
-
-    /// Runs what waited for the session to be free: commands typed during a
-    /// turn, then a queued message.
-    pub(in crate::thread) fn run_waiting_work(&mut self, cx: &mut Context<Self>) {
-        while self.status == ThreadStatus::Idle && !self.omp.extension.deferred.is_empty() {
-            let command = self.omp.extension.deferred.remove(0);
-            self.send(command, cx);
-        }
-        self.run_queued_messages(cx);
     }
 
     /// Reads the session tree again for the tree tab.
@@ -281,15 +294,16 @@ impl AgentThread {
         let Some(session_id) = self.session_id.clone() else {
             return;
         };
-        self.status = ThreadStatus::Idle;
         let title = self.has_agent_title.then(|| self.title.clone());
-        self.resume_session(
+        self.load_session(
             super::super::sessions::PastSession {
                 id: session_id.0.to_string().into(),
                 cwd: self.directory.clone(),
                 title,
                 updated_at: None,
             },
+            false,
+            SessionChange::Replaced,
             cx,
         );
     }
@@ -297,14 +311,11 @@ impl AgentThread {
     /// omp's `/clear`: the model's context starts over in the same session,
     /// whose earlier messages stay in its tree.
     pub(super) fn clear_omp_context(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.entries.push(ThreadEntry::User {
-            text: text.to_string().into(),
-        });
+        self.push_user_entry(text.to_string());
         self.call_flint_extension(CLEAR_COMMAND, json!({}), cx, |this, answer, _| match answer
             .and_then(|text| parse_answer::<ClearAnswer>(&text))
         {
             Ok(answer) => {
-                let waiting = std::mem::take(&mut this.queued_messages);
                 drop(this.reset_transcript());
                 if let Some(tree) = answer.tree {
                     this.omp.extension.tree = Some(tree);
@@ -321,7 +332,6 @@ impl AgentThread {
                     ),
                     false,
                 );
-                this.requeue(waiting);
             }
             Err(error) => this.push_notice(format!("Could not clear the context: {error:#}"), true),
         });
@@ -330,9 +340,7 @@ impl AgentThread {
     /// omp's `/btw`: a side question answered from the conversation, which
     /// stays out of it.
     pub(super) fn ask_omp_btw(&mut self, text: &str, question: &str, cx: &mut Context<Self>) {
-        self.entries.push(ThreadEntry::User {
-            text: text.to_string().into(),
-        });
+        self.push_user_entry(text.to_string());
         if question.is_empty() {
             self.push_notice("Usage: /btw <question>", false);
             return;
@@ -817,6 +825,23 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(install.join("flint.ts")).unwrap(),
             SOURCE
+        );
+    }
+
+    #[test]
+    fn attach_does_not_repeat_its_extension_argument() {
+        let directory = tempfile::tempdir().unwrap();
+        let install = directory.path().join("extension");
+        let mut command = extension_command();
+        attach(&mut command, &install);
+        attach(&mut command, &install);
+        assert_eq!(
+            command.arguments,
+            [
+                "acp".to_string(),
+                "-e".to_string(),
+                install.join("flint.ts").to_string_lossy().into_owned(),
+            ]
         );
     }
 

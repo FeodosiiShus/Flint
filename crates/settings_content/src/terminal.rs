@@ -179,6 +179,10 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: true
     pub button: Option<bool>,
+    /// The terminal that opens for new terminals. Ghostty is used only when it is installed.
+    ///
+    /// Default: built_in
+    pub default_app: Option<TerminalApp>,
     pub dock: Option<TerminalDockPosition>,
     /// Whether the terminal panel should open on startup.
     ///
@@ -207,6 +211,7 @@ pub struct TerminalSettingsContent {
     /// The multiplier for scrolling with the mouse wheel.
     ///
     /// Default: 1.0
+    #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
     pub scroll_multiplier: Option<f32>,
     /// Toolbar related settings
     pub toolbar: Option<TerminalToolbarContent>,
@@ -243,9 +248,9 @@ crate::fallible_options::flattened_deserialize!(TerminalSettingsContent {
     options: {
         font_size, font_family, font_fallbacks, line_height, font_features, font_weight,
         cursor_shape, blinking, alternate_scroll, option_as_meta, copy_on_select,
-        keep_selection_on_copy, open_links_in_mouse_mode, button, dock, starts_open, flexible,
-        default_width, default_height, max_scroll_history_lines, scroll_multiplier, toolbar,
-        scrollbar, minimum_contrast, show_count_badge, bell,
+        keep_selection_on_copy, open_links_in_mouse_mode, button, default_app, dock, starts_open,
+        flexible, default_width, default_height, max_scroll_history_lines, scroll_multiplier,
+        toolbar, scrollbar, minimum_contrast, show_count_badge, bell,
     },
     defaults: {},
 });
@@ -487,6 +492,29 @@ pub enum TerminalBell {
 }
 
 #[derive(
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalApp {
+    /// Open new terminals inside Flint.
+    #[default]
+    BuiltIn,
+    /// Open new terminals in a window of Ghostty.
+    Ghostty,
+}
+
+#[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom,
 )]
 #[serde(rename_all = "snake_case")]
@@ -671,7 +699,6 @@ mod test {
     }
 
     #[test]
-    #[ignore]
     fn test_project_settings() {
         let project_content =
             json!({"terminal": {"shell": {"program": "/bin/project"}}, "option_as_meta": true});

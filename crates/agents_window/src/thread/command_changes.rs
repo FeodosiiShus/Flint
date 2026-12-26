@@ -1,0 +1,442 @@
+//! Files that something else than an edit tool changed while the agent worked: a formatter, a
+//! generator, `mv` or `rm`. Agents don't tell about these, so what Git reports at the start of a
+//! turn is compared with what it reports after a command and at the end of the turn. What the
+//! user changes in the meantime can't be told apart, so it counts too.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{Arc, Weak},
+    time::Instant,
+};
+
+use anyhow::Result;
+use fs::{Fs, MTime};
+use git::repository::RepoPath;
+use gpui::Context;
+
+use super::{
+    AgentThread, ComputedDiff, DiffState, FileDiff, MAX_DIFF_BYTES, UncommittedFile,
+    as_claude_shows, is_claude_plan,
+};
+use crate::{harness::Harness, worktree};
+
+/// More files than this are not work to look through, but a folder that Git should ignore.
+const MAX_FILES: usize = 1000;
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Default)]
+pub(super) struct CommandChanges {
+    /// How the checkout was when the turn started, until the turn's last changes are known.
+    start: Option<Arc<TurnStart>>,
+    pub files: Vec<CommandChange>,
+    /// The edits that committed changes of commands contain. The changes themselves are gone.
+    pub(super) covered: Vec<Weak<FileDiff>>,
+}
+
+#[derive(Clone)]
+pub(super) struct CommandChange {
+    /// Goes from the file's text before the turn to the one after it.
+    pub diff: ComputedDiff,
+    /// The edits that tools made in the same turn, which the diff contains.
+    pub covers: Vec<Arc<FileDiff>>,
+    /// The last edit of a tool before the change.
+    pub after: Option<Arc<FileDiff>>,
+    pub writes: usize,
+    turn: Instant,
+}
+
+/// A turn that has just started.
+pub(crate) struct NewTurn {
+    started: Instant,
+    earlier_edits: Vec<Arc<FileDiff>>,
+}
+
+pub(crate) struct TurnStart {
+    turn: NewTurn,
+    head: Option<String>,
+    /// The files that were changed already.
+    files: HashMap<RepoPath, FileState>,
+}
+
+struct FileState {
+    /// Differs once the file is written again; `None` if there is no file.
+    stamp: Option<(MTime, u64)>,
+    text: FileText,
+}
+
+enum FileText {
+    Missing,
+    Text(String),
+    /// Not a text, or too much of it.
+    Unknown,
+}
+
+/// What is needed to find the changes of a turn without the thread.
+pub(crate) struct CommandCheck {
+    start: Arc<TurnStart>,
+    is_last: bool,
+    files: Vec<UncommittedFile>,
+    known: Vec<CommandChange>,
+}
+
+pub(crate) struct FoundChanges {
+    start: Arc<TurnStart>,
+    is_last: bool,
+    files: Vec<CommandChange>,
+}
+
+impl NewTurn {
+    pub(crate) async fn read_checkout(
+        self,
+        fs: &dyn Fs,
+        folder: &Path,
+        git_binary: Option<&Path>,
+    ) -> Result<Option<TurnStart>> {
+        let Some(found) = worktree::repository_for_folder(fs, folder, git_binary).await? else {
+            return Ok(None);
+        };
+        let head = found.repository.head_sha().await;
+        let mut bytes_left = MAX_BYTES;
+        let mut files = HashMap::new();
+        for path in worktree::changed_paths(&found).await? {
+            let state = if files.len() < MAX_FILES {
+                let path = found.work_directory.join(path.as_std_path());
+                FileState::read(fs, &path, &mut bytes_left).await
+            } else {
+                FileState {
+                    stamp: None,
+                    text: FileText::Unknown,
+                }
+            };
+            files.insert(path, state);
+        }
+        Ok(Some(TurnStart {
+            turn: self,
+            head,
+            files,
+        }))
+    }
+}
+
+impl FileState {
+    async fn read(fs: &dyn Fs, path: &Path, bytes_left: &mut u64) -> Self {
+        let metadata = match fs.metadata(path).await {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                log::debug!("reading {}: {error:#}", path.display());
+                return Self {
+                    stamp: None,
+                    text: FileText::Unknown,
+                };
+            }
+        };
+        let Some(metadata) = metadata else {
+            return Self {
+                stamp: None,
+                text: FileText::Missing,
+            };
+        };
+        let is_readable = !metadata.is_dir
+            && !metadata.is_symlink
+            && !metadata.is_fifo
+            && metadata.len <= (MAX_DIFF_BYTES as u64).min(*bytes_left);
+        let text = if is_readable {
+            *bytes_left -= metadata.len;
+            fs.load_bytes(path).await.ok().and_then(text_of)
+        } else {
+            None
+        };
+        Self {
+            stamp: Some((metadata.mtime, metadata.len)),
+            text: text.map_or(FileText::Unknown, FileText::Text),
+        }
+    }
+}
+
+fn text_of(bytes: Vec<u8>) -> Option<String> {
+    let is_text = bytes.len() <= MAX_DIFF_BYTES && !bytes.contains(&0);
+    is_text.then(|| String::from_utf8(bytes).ok()).flatten()
+}
+
+impl CommandCheck {
+    pub(crate) async fn run(
+        self,
+        fs: &dyn Fs,
+        folder: &Path,
+        git_binary: Option<&Path>,
+    ) -> Result<FoundChanges> {
+        let mut changes = FoundChanges {
+            start: self.start.clone(),
+            is_last: self.is_last,
+            files: Vec::new(),
+        };
+        let start = self.start.as_ref();
+        let Some(found) = worktree::repository_for_folder(fs, folder, git_binary).await? else {
+            return Ok(changes);
+        };
+        let mut bytes_left = MAX_BYTES;
+        let mut written = Vec::new();
+        for path in worktree::changed_paths(&found).await? {
+            if written.len() == MAX_FILES {
+                break;
+            }
+            let absolute = found.work_directory.join(path.as_std_path());
+            let state = FileState::read(fs, &absolute, &mut bytes_left).await;
+            if start
+                .files
+                .get(&path)
+                .is_some_and(|before| before.stamp == state.stamp)
+            {
+                continue;
+            }
+            let text = match state.text {
+                FileText::Text(text) => Some(text),
+                FileText::Missing => None,
+                FileText::Unknown => continue,
+            };
+            written.push((path, absolute, text));
+        }
+        if written.is_empty() {
+            return Ok(changes);
+        }
+        let revisions = |revision: &str| {
+            written
+                .iter()
+                .map(|(path, ..)| format!("{revision}:{}", path.as_unix_str()))
+                .collect::<Vec<_>>()
+        };
+        let committed = found.repository.load_revisions(revisions("HEAD")).await?;
+        let had_changes = written
+            .iter()
+            .any(|(path, ..)| start.files.contains_key(path));
+        let head = if had_changes {
+            found.repository.head_sha().await
+        } else {
+            start.head.clone()
+        };
+        let committed_before = match &start.head {
+            Some(before) if head.as_ref() != Some(before) => {
+                found.repository.load_revisions(revisions(before)).await?
+            }
+            Some(_) => committed.clone(),
+            None => vec![None; committed.len()],
+        };
+
+        let edited = self
+            .files
+            .iter()
+            .map(|file| &file.path)
+            .chain(self.known.iter().map(|change| &change.diff.file.path))
+            .cloned()
+            .collect::<Vec<_>>();
+        // The agent may write the path to the same file in another way than Git.
+        let edited = worktree::repo_paths(fs, &found, &edited)
+            .await?
+            .into_iter()
+            .map(|(path, repo_path)| (repo_path, path.clone()))
+            .collect::<HashMap<_, _>>();
+        for (((path, absolute, now), committed), committed_before) in
+            written.into_iter().zip(committed).zip(committed_before)
+        {
+            let is_committed_since = committed != committed_before;
+            let before = match start.files.get(&path).map(|before| &before.text) {
+                Some(FileText::Text(text)) if !is_committed_since => Some(text.clone()),
+                Some(FileText::Missing) if !is_committed_since => None,
+                Some(FileText::Unknown) => continue,
+                Some(FileText::Text(_) | FileText::Missing) | None => {
+                    match committed.map(text_of) {
+                        Some(Some(text)) => Some(text),
+                        Some(None) => continue,
+                        None => None,
+                    }
+                }
+            };
+            let path = edited.get(&path).cloned().unwrap_or(absolute);
+            if !is_claude_plan(&path) {
+                changes.files.extend(self.change_of(path, before, now));
+            }
+        }
+        Ok(changes)
+    }
+
+    /// What became of a file in this turn, unless it is what the tools say.
+    fn change_of(
+        &self,
+        path: PathBuf,
+        before: Option<String>,
+        now: Option<String>,
+    ) -> Option<CommandChange> {
+        let now_text = now.as_deref().unwrap_or_default();
+        let edits = self
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or(&[][..], |file| file.edits.as_slice());
+        let known = self
+            .known
+            .iter()
+            .find(|change| change.turn == self.start.turn.started && change.diff.path() == path);
+        let change_with = |edit: &Arc<FileDiff>| {
+            self.known
+                .iter()
+                .find(|change| Arc::ptr_eq(&change.diff.file, edit))
+        };
+        let earlier_edits = self
+            .start
+            .turn
+            .earlier_edits
+            .iter()
+            .map(Arc::as_ptr)
+            .collect::<HashSet<_>>();
+        let mut covers = known.map_or(Vec::new(), |known| known.covers.clone());
+        covers.extend(
+            edits
+                .iter()
+                .filter(|edit| {
+                    !earlier_edits.contains(&Arc::as_ptr(edit)) && change_with(edit).is_none()
+                })
+                .cloned(),
+        );
+        let is_known_to_tools = if covers.is_empty() {
+            before.as_deref() == now.as_deref()
+        } else {
+            let before_text = before.as_deref().unwrap_or_default();
+            let raw_matches = text_after(before_text, &covers).as_deref() == Some(now_text);
+            raw_matches || {
+                let shown_covers = covers
+                    .iter()
+                    .map(|edit| {
+                        edit.as_claude_shows()
+                            .map(Arc::new)
+                            .unwrap_or_else(|| edit.clone())
+                    })
+                    .collect::<Vec<_>>();
+                text_after(&as_claude_shows(before_text), &shown_covers).as_deref()
+                    == Some(as_claude_shows(now_text).as_ref())
+            }
+        };
+        if is_known_to_tools {
+            return None;
+        }
+        let after = match edits.last() {
+            Some(last) => match change_with(last) {
+                Some(change) => change.after.clone(),
+                None => Some(last.clone()),
+            },
+            None => known.and_then(|known| known.after.clone()),
+        };
+        let file = FileDiff {
+            path,
+            old_text: before,
+            new_text: now.unwrap_or_default(),
+        };
+        let (diff, writes) = match known {
+            Some(known) if *known.diff.file == file => (known.diff.clone(), known.writes),
+            Some(_) | None => {
+                let mut diff = ComputedDiff::deferred(file);
+                if diff.state == DiffState::Pending {
+                    diff = ComputedDiff::computed(diff.file);
+                }
+                (diff, known.map_or(0, |known| known.writes) + 1)
+            }
+        };
+        Some(CommandChange {
+            diff,
+            covers,
+            after,
+            writes,
+            turn: self.start.turn.started,
+        })
+    }
+}
+
+/// The text that `edits` make of `text`, if each of them has its place there.
+fn text_after(text: &str, edits: &[Arc<FileDiff>]) -> Option<String> {
+    let mut text = text.to_string();
+    for edit in edits {
+        match edit.old_text.as_deref() {
+            Some(old_text) => {
+                let start = text.find(old_text)?;
+                text.replace_range(start..start + old_text.len(), &edit.new_text);
+            }
+            None => text.clone_from(&edit.new_text),
+        }
+    }
+    Some(text)
+}
+
+impl AgentThread {
+    pub(crate) fn turn_started(&self) -> Option<Instant> {
+        self.turn.as_ref().map(|turn| turn.started)
+    }
+
+    /// The running turn, for an agent that doesn't tell what its commands change.
+    pub(crate) fn turn_to_compare(&self) -> Option<NewTurn> {
+        match self.harness {
+            // Its own log has these files.
+            Harness::Omp => None,
+            Harness::ClaudeCode | Harness::Codex | Harness::KiroCli => Some(NewTurn {
+                started: self.turn_started()?,
+                earlier_edits: self
+                    .uncommitted_files()
+                    .into_iter()
+                    .flat_map(|file| file.edits)
+                    .collect(),
+            }),
+        }
+    }
+
+    pub(crate) fn remember_turn_start(&mut self, start: TurnStart) {
+        self.command_changes.start = Some(Arc::new(start));
+    }
+
+    pub(crate) fn command_check(&self) -> Option<CommandCheck> {
+        let start = self.command_changes.start.clone()?;
+        let committed = self.committed_edit_pointers();
+        Some(CommandCheck {
+            is_last: self.turn_started() != Some(start.turn.started),
+            start,
+            files: self.uncommitted_files(),
+            known: self
+                .command_changes
+                .files
+                .iter()
+                .filter(|change| !committed.contains(&Arc::as_ptr(&change.diff.file)))
+                .cloned()
+                .collect(),
+        })
+    }
+
+    pub(crate) fn note_command_changes(&mut self, found: FoundChanges, cx: &mut Context<Self>) {
+        let is_current = self
+            .command_changes
+            .start
+            .as_ref()
+            .is_some_and(|start| Arc::ptr_eq(start, &found.start));
+        // Another conversation may have taken the place of this one.
+        if !is_current {
+            return;
+        }
+        if found.is_last {
+            self.command_changes.start = None;
+        }
+        let committed = self.committed_edit_pointers();
+        let known = self.command_changes.files.len();
+        let mut retired = Vec::new();
+        self.command_changes.files.retain(|change| {
+            let is_committed = committed.contains(&Arc::as_ptr(&change.diff.file));
+            let keep = change.turn != found.start.turn.started && !is_committed;
+            if !keep && is_committed {
+                retired.extend(change.covers.iter().map(Arc::downgrade));
+            }
+            keep
+        });
+        self.command_changes.covered.extend(retired);
+        let is_as_before = self.command_changes.files.len() == known && found.files.is_empty();
+        self.command_changes.files.extend(found.files);
+        if !is_as_before {
+            self.refresh_changed_files(cx);
+        }
+    }
+}

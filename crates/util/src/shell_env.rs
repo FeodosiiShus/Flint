@@ -6,6 +6,8 @@ use serde::Deserialize;
 
 use crate::shell::ShellKind;
 
+pub const VARIABLES_SET_BY_EACH_SHELL: [&str; 2] = ["SHLVL", "FPATH"];
+
 fn parse_env_map_from_noisy_output(output: &str) -> Result<collections::HashMap<String, String>> {
     for (position, _) in output.match_indices('{') {
         let candidate = &output[position..];
@@ -15,6 +17,21 @@ fn parse_env_map_from_noisy_output(output: &str) -> Result<collections::HashMap<
         }
     }
     anyhow::bail!("Failed to find JSON in shell output: {output}")
+}
+
+/// The environment in output that may still grow, or `None` as long as it can be incomplete.
+#[cfg(unix)]
+fn parse_finished_env_map(output: &str) -> Option<HashMap<String, String>> {
+    for (position, _) in output.match_indices('{') {
+        let mut deserializer = serde_json::Deserializer::from_str(&output[position..]);
+        match HashMap::<String, String>::deserialize(&mut deserializer) {
+            Ok(env_map) => return Some(env_map),
+            // Going on would find the braces inside of a value.
+            Err(error) if error.is_eof() => return None,
+            Err(_) => {}
+        }
+    }
+    None
 }
 
 pub fn print_env() {
@@ -151,9 +168,18 @@ async fn capture_unix(
 
     command.arg(&command_string);
 
+    for variable in VARIABLES_SET_BY_EACH_SHELL {
+        command.env_remove(variable);
+    }
     super::set_pre_exec_to_start_new_session(&mut command);
 
-    let (env_output, process_output) = spawn_and_read_fd(command, fd_num).await?;
+    let (env_output, process_output) = match spawn_and_read_env(command, fd_num).await? {
+        ShellOutput::Environment(env_map) => return Ok(env_map),
+        ShellOutput::Ended {
+            env_output,
+            process_output,
+        } => (env_output, process_output),
+    };
     let env_output = String::from_utf8_lossy(&env_output);
 
     parse_env_output(
@@ -178,30 +204,110 @@ async fn capture_unix(
 }
 
 #[cfg(unix)]
-async fn spawn_and_read_fd(
+enum ShellOutput {
+    /// The environment was printed. The shell may still be running.
+    Environment(HashMap<String, String>),
+    /// The shell ended without printing a complete environment.
+    Ended {
+        env_output: Vec<u8>,
+        process_output: std::process::Output,
+    },
+}
+
+/// Returns the environment as soon as it is printed. A program that the user's shell files leave
+/// running in the background, such as an update check or a daemon, inherits the pipes of the
+/// shell, so they can stay open long after that, or forever.
+#[cfg(unix)]
+async fn spawn_and_read_env(
     mut command: std::process::Command,
     child_fd: std::os::fd::RawFd,
-) -> anyhow::Result<(Vec<u8>, std::process::Output)> {
+) -> anyhow::Result<ShellOutput> {
     use command_fds::{CommandFdExt, FdMapping};
-    use std::{io::Read, process::Stdio};
+    use futures::channel::oneshot;
+    use std::{fs::File, os::fd::OwnedFd, process::Stdio};
 
-    let (mut reader, writer) = std::io::pipe()?;
+    let (reader, writer) = std::io::pipe()?;
+    let reader = smol::Async::new(File::from(OwnedFd::from(reader)))?;
 
     command.fd_mappings(vec![FdMapping {
         parent_fd: writer.into(),
         child_fd,
     }])?;
 
-    let process = smol::process::Command::from(command)
+    let mut process = smol::process::Command::from(command)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    let stdout = process.stdout.take().context("shell has no stdout")?;
+    let stderr = process.stderr.take().context("shell has no stderr")?;
 
-    let mut buffer = Vec::new();
-    reader.read_to_end(&mut buffer)?;
+    // Detached, because the pipes have to be read until everyone has closed them: what is still
+    // running would otherwise get stuck or end when it prints something.
+    let (sender, receiver) = oneshot::channel();
+    smol::spawn(async move {
+        let mut sender = Some(sender);
+        let (env_output, stdout, stderr, status) = futures::join!(
+            read_start(reader, usize::MAX, |env_output| {
+                let env_map = parse_finished_env_map(&String::from_utf8_lossy(env_output))?;
+                sender
+                    .take()?
+                    .send(Ok(ShellOutput::Environment(env_map)))
+                    .ok()
+            }),
+            read_start(stdout, MAX_REPORTED_OUTPUT, |_| None),
+            read_start(stderr, MAX_REPORTED_OUTPUT, |_| None),
+            process.status(),
+        );
+        if let Some(sender) = sender {
+            let ended = env_output.and_then(|env_output| {
+                Ok(ShellOutput::Ended {
+                    env_output,
+                    process_output: std::process::Output {
+                        status: status?,
+                        stdout: stdout?,
+                        stderr: stderr?,
+                    },
+                })
+            });
+            // Fails only if the caller is gone.
+            sender.send(ended).ok();
+        }
+    })
+    .detach();
 
-    Ok((buffer, process.output().await?))
+    Ok(receiver.await??)
+}
+
+/// How much a shell's error message quotes of what it printed.
+#[cfg(unix)]
+const MAX_REPORTED_OUTPUT: usize = 64 * 1024;
+
+/// Reads until the end, but keeps at most `limit` bytes, and nothing more once `is_done`
+/// returned something.
+#[cfg(unix)]
+async fn read_start(
+    mut reader: impl futures::AsyncRead + Unpin,
+    limit: usize,
+    mut is_done: impl FnMut(&[u8]) -> Option<()>,
+) -> std::io::Result<Vec<u8>> {
+    use futures::AsyncReadExt as _;
+
+    let mut start = Vec::new();
+    let mut chunk = [0; 8 * 1024];
+    let mut done = false;
+    loop {
+        let length = reader.read(&mut chunk).await?;
+        if length == 0 {
+            return Ok(start);
+        }
+        if done {
+            continue;
+        }
+        let kept = length.min(limit - start.len());
+        start.extend_from_slice(&chunk[..kept]);
+        done = is_done(&start).is_some();
+    }
 }
 
 #[cfg(windows)]
@@ -347,5 +453,99 @@ mod tests {
             env_map.get("SHELL").map(String::as_str),
             Some(path!("/bin/zsh"))
         );
+    }
+
+    /// Captures the environment from a login shell that runs `profile` instead of the user's own
+    /// files. Returns `None` when that takes far too long.
+    #[cfg(unix)]
+    fn capture_with_profile(
+        directory: &Path,
+        profile: &str,
+    ) -> Option<Result<HashMap<String, String>>> {
+        use std::{os::unix::fs::PermissionsExt as _, sync::mpsc, thread, time::Duration};
+
+        let shell = directory.join("sh");
+        std::fs::write(
+            &shell,
+            format!(
+                "#!/bin/sh\ncd '{}'\n{profile}\nprintf '{{\"PATH\": \"/from/the/profile\"}}' >&0\n",
+                directory.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let directory = directory.to_path_buf();
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || sender.send(smol::block_on(capture(shell, &[], directory))));
+        receiver.recv_timeout(Duration::from_secs(20)).ok()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_does_not_wait_for_a_program_that_the_profile_leaves_running() {
+        let directory = tempfile::tempdir().unwrap();
+        let running = directory.path().join("running");
+        std::fs::write(&running, "").unwrap();
+
+        // Like zsh, gives the background program every file that the shell has open. It runs until
+        // the test removes the file.
+        let environment = capture_with_profile(
+            directory.path(),
+            "exec 3>&0\n(while [ -e running ]; do sleep 0.1; done) <&3 &",
+        );
+        assert!(running.exists());
+
+        let environment = environment
+            .expect("the environment was printed, but the background program is still running")
+            .unwrap();
+        assert_eq!(
+            environment.get("PATH").map(String::as_str),
+            Some("/from/the/profile")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_reads_what_a_talkative_profile_prints() {
+        let directory = tempfile::tempdir().unwrap();
+        // More than a pipe holds, so the shell can't go on until someone reads it.
+        let environment =
+            capture_with_profile(directory.path(), "head -c 300000 /dev/zero | tr '\\0' 'x'")
+                .expect("the shell is stuck, because nobody reads what its profile prints")
+                .unwrap();
+        assert_eq!(
+            environment.get("PATH").map(String::as_str),
+            Some("/from/the/profile")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unfinished_output_is_not_taken_for_the_environment() {
+        let output = r#"welcome {user} {"PROMPT": "{}", "PATH": "/usr/bin"}"#;
+        for end in 0..output.len() {
+            assert!(
+                parse_finished_env_map(&output[..end]).is_none(),
+                "{:?}",
+                &output[..end]
+            );
+        }
+        let environment = parse_finished_env_map(output).unwrap();
+        assert_eq!(
+            environment.get("PATH").map(String::as_str),
+            Some("/usr/bin")
+        );
+        assert_eq!(environment.get("PROMPT").map(String::as_str), Some("{}"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_start_keeps_no_more_than_the_limit_but_reads_on() {
+        let output = (0..=u8::MAX).cycle().take(30_000).collect::<Vec<_>>();
+        let mut reader = futures::io::Cursor::new(&output);
+        let start = smol::block_on(read_start(&mut reader, 10_000, |_| None)).unwrap();
+        assert_eq!(start, output[..10_000]);
+        assert_eq!(reader.position(), 30_000);
     }
 }

@@ -501,7 +501,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(queue);
 
     cx.on_action(|_: &OpenSettings, cx| {
-        open_settings_editor(None, None, None, cx);
+        open_settings_editor(None, None, workspace::last_used_workspace_window(cx), cx);
     });
 
     cx.observe_new(|workspace: &mut workspace::Workspace, _, _| {
@@ -680,6 +680,7 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::DocumentFoldingRanges>(render_dropdown)
         .add_basic_renderer::<settings::DocumentSymbols>(render_dropdown)
         .add_basic_renderer::<settings::TerminalBell>(render_dropdown)
+        .add_basic_renderer::<settings::TerminalApp>(render_dropdown)
         // please semicolon stay on next line
         ;
 }
@@ -5398,6 +5399,61 @@ pub mod test {
                 project_files
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_settings_opened_beside_a_hidden_editor_reach_it(cx: &mut gpui::TestAppContext) {
+        use project::Project;
+        use serde_json::json;
+
+        let app_state = cx.update(|cx| {
+            register_settings(cx);
+            release_channel::init(release_channel::AppVersion::load("0.0.0", None, None), cx);
+            let app_state = AppState::test(cx);
+            AppState::set_global(app_state.clone(), cx);
+            workspace::init(app_state.clone(), cx);
+            init(cx);
+            app_state
+        });
+        let settings_file = paths::settings_file();
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(paths::config_dir(), json!({ "settings.json": "{}" }))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let editor = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let agents: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
+        editor
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.dispatch_action(editor.into(), OpenSettings);
+        cx.run_until_parked();
+
+        agents
+            .update(cx, |_, window, _| window.take_place_of(editor.into()))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!cx.is_window_on_screen(editor.into()));
+        cx.dispatch_action(agents, OpenSettings);
+        cx.run_until_parked();
+        let settings_window = cx
+            .update(|cx| cx.active_window())
+            .and_then(|window| window.downcast::<SettingsWindow>())
+            .expect("the settings are in front");
+
+        cx.dispatch_action(settings_window.into(), OpenCurrentFile);
+        cx.run_until_parked();
+        assert!(cx.is_window_on_screen(editor.into()));
+        assert!(!cx.is_window_on_screen(agents));
+        let open_file = editor
+            .read_with(cx, |multi_workspace, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                let path = workspace.active_item(cx)?.project_path(cx)?;
+                workspace.project().read(cx).absolute_path(&path, cx)
+            })
+            .unwrap();
+        assert_eq!(open_file.as_ref(), Some(settings_file));
     }
 
     #[gpui::test]

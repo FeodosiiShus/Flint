@@ -270,15 +270,14 @@ impl PickerDelegate for EncodingSelectorDelegate {
             let selected_encoding = self.encodings[mat.candidate_id];
 
             self.buffer.update(cx, |buffer, cx| {
-                if !buffer.is_dirty() {
+                if buffer.file().is_some() && !buffer.is_dirty() {
                     let _ = buffer.reload_with_encoding(selected_encoding, cx);
                 } else if selected_encoding != buffer.encoding() {
                     buffer.set_encoding(selected_encoding);
-                    if selected_encoding == encoding_rs::UTF_16LE
-                        || selected_encoding == encoding_rs::UTF_16BE
-                    {
-                        buffer.set_has_bom(true);
-                    }
+                    buffer.set_has_bom(
+                        selected_encoding == encoding_rs::UTF_16LE
+                            || selected_encoding == encoding_rs::UTF_16BE,
+                    );
                 }
             });
         }
@@ -309,5 +308,120 @@ impl PickerDelegate for EncodingSelectorDelegate {
                 .toggle_state(selected)
                 .child(HighlightedLabel::new(label, mat.positions.clone())),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use project::Project;
+    use std::path::Path;
+    use workspace::AppState;
+
+    fn choose_encoding(
+        buffer: &Entity<Buffer>,
+        encoding: &'static Encoding,
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            AppState::test(cx);
+            editor::init(cx);
+        });
+        let (picker, cx) = cx.add_window_view(|window, cx| {
+            let delegate = EncodingSelectorDelegate::new(WeakEntity::new_invalid(), buffer.clone());
+            Picker::uniform_list(delegate, window, cx)
+        });
+        cx.run_until_parked();
+        picker.update_in(cx, |picker, window, cx| {
+            picker.delegate.selected_index = picker
+                .delegate
+                .matches
+                .iter()
+                .position(|mat| picker.delegate.encodings[mat.candidate_id] == encoding)
+                .unwrap();
+            picker.delegate.confirm(false, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn test_choosing_an_encoding_for_an_empty_untitled_buffer(cx: &mut TestAppContext) {
+        let buffer = cx.new(|cx| Buffer::local("", cx));
+
+        choose_encoding(&buffer, encoding_rs::WINDOWS_1251, cx);
+
+        assert_eq!(
+            buffer.read_with(cx, |buffer, _| buffer.encoding().name()),
+            "windows-1251"
+        );
+    }
+
+    #[gpui::test]
+    fn test_converting_from_utf_16_to_utf_8_drops_the_byte_order_mark(cx: &mut TestAppContext) {
+        let buffer = cx.new(|cx| Buffer::local("", cx));
+        buffer.update(cx, |buffer, cx| {
+            buffer.set_encoding(encoding_rs::UTF_16LE);
+            buffer.set_has_bom(true);
+            buffer.edit([(0..0, "text")], None, cx);
+        });
+
+        choose_encoding(&buffer, encoding_rs::UTF_8, cx);
+
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.encoding(), encoding_rs::UTF_8);
+            assert!(!buffer.has_bom());
+        });
+    }
+
+    #[gpui::test]
+    fn test_converting_to_utf_16_adds_the_byte_order_mark(cx: &mut TestAppContext) {
+        for encoding in [encoding_rs::UTF_16LE, encoding_rs::UTF_16BE] {
+            let buffer = cx.new(|cx| Buffer::local("text", cx));
+
+            choose_encoding(&buffer, encoding, cx);
+
+            buffer.read_with(cx, |buffer, _| {
+                assert_eq!(buffer.encoding(), encoding);
+                assert!(buffer.has_bom());
+            });
+        }
+    }
+
+    #[gpui::test]
+    async fn test_a_file_is_only_read_again_without_unsaved_changes(cx: &mut TestAppContext) {
+        let app_state = cx.update(AppState::test);
+        let (bytes, _, _) = encoding_rs::WINDOWS_1251.encode("привет");
+        app_state
+            .fs
+            .create_dir(Path::new("/folder"))
+            .await
+            .expect("the folder is created");
+        app_state
+            .fs
+            .as_fake()
+            .insert_file("/folder/a.txt", bytes.into_owned())
+            .await;
+        let project = Project::test(app_state.fs.clone(), [Path::new("/folder")], cx).await;
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer("/folder/a.txt", cx)
+            })
+            .await
+            .expect("the file opens");
+
+        choose_encoding(&buffer, encoding_rs::WINDOWS_1251, cx);
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), "привет");
+            assert_eq!(buffer.encoding(), encoding_rs::WINDOWS_1251);
+        });
+
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "new ")], None, cx));
+        choose_encoding(&buffer, encoding_rs::KOI8_R, cx);
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), "new привет");
+            assert_eq!(buffer.encoding(), encoding_rs::KOI8_R);
+            assert!(buffer.is_dirty());
+        });
     }
 }

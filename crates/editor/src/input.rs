@@ -2,6 +2,11 @@ use super::*;
 
 const ORDERED_LIST_MAX_MARKER_LEN: usize = 16;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BRACKET_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Editor {
     pub fn set_input_enabled(&mut self, input_enabled: bool) {
         self.input_enabled = input_enabled;
@@ -749,6 +754,12 @@ impl Editor {
                     auto_indent_edits.push(edit);
                 }
             }
+            // The first batch of edits moves the text that the second one is meant for.
+            let snapshot = this.buffer.read(cx).snapshot(cx);
+            let auto_indent_edits = auto_indent_edits
+                .into_iter()
+                .map(|(range, text)| (range.to_anchors(&snapshot), text))
+                .collect::<Vec<_>>();
             if !edits.is_empty() {
                 this.edit(edits, cx);
             }
@@ -781,20 +792,20 @@ impl Editor {
             return;
         }
 
-        let buffer = self.buffer.read(cx);
-        let snapshot = buffer.snapshot(cx);
+        let display_snapshot = self.display_snapshot(cx);
+        let snapshot = self.buffer.read(cx).snapshot(cx);
 
         let mut edits = Vec::new();
         let mut rows = Vec::new();
 
         for (rows_inserted, selection) in self
             .selections
-            .all_adjusted(&self.display_snapshot(cx))
+            .all_adjusted(&display_snapshot)
             .into_iter()
             .enumerate()
         {
-            let cursor = selection.head();
-            let row = cursor.row;
+            // A line with a fold spans several buffer rows.
+            let row = display_snapshot.prev_line_boundary(selection.head()).0.row;
 
             let start_of_line = snapshot.clip_point(Point::new(row, 0), Bias::Left);
 
@@ -854,9 +865,10 @@ impl Editor {
         let mut rows: Vec<Option<u32>> = Vec::new();
         let mut rows_inserted = 0;
 
-        for selection in self.selections.all_adjusted(&self.display_snapshot(cx)) {
-            let cursor = selection.head();
-            let row = cursor.row;
+        let display_snapshot = self.display_snapshot(cx);
+        for selection in self.selections.all_adjusted(&display_snapshot) {
+            // A line with a fold spans several buffer rows.
+            let row = display_snapshot.next_line_boundary(selection.head()).0.row;
 
             let point = Point::new(row, 0);
             let Some((buffer_handle, buffer_point)) =
@@ -1907,9 +1919,21 @@ impl Editor {
         let end_offset = TO::to_offset(&query_range.end, &buffer_snapshot);
         let end_difference = end_offset - start_byte_offset;
 
+        let base_text = buffer_snapshot
+            .text_for_range(base_range.clone())
+            .collect::<String>();
+
         // Current range has associated linked ranges.
         let mut linked_edits = HashMap::<_, Vec<_>>::default();
         for range in linked_ranges.iter() {
+            // The language server links ranges with the same text. If they differ, the buffer was
+            // changed since, for example on disk, and the offsets below would hit unrelated text.
+            if !buffer_snapshot
+                .text_for_range(range.clone())
+                .equals_str(&base_text)
+            {
+                continue;
+            }
             let start_offset = TO::to_offset(&range.start, &buffer_snapshot);
             let end_offset = start_offset + end_difference;
             let start_offset = start_offset + start_difference;
@@ -2406,6 +2430,16 @@ impl NewlineConfig {
         buffer: &MultiBufferSnapshot,
         range: Range<MultiBufferOffset>,
     ) -> bool {
+        // Only blanks may separate the caret from the brackets on both sides. Checking this first
+        // avoids a search through the syntax tree, which grows with the file, for most lines.
+        if !starts_with_text(buffer.reversed_chars_at(range.start))
+            || !starts_with_text(buffer.chars_at(range.end))
+        {
+            return false;
+        }
+        #[cfg(test)]
+        BRACKET_SEARCHES.with(|searches| searches.set(searches.get() + 1));
+
         let (buffer, range) = match buffer
             .range_to_buffer_ranges(range.start..range.end)
             .as_slice()
@@ -2445,6 +2479,13 @@ impl NewlineConfig {
                 .chain(buffer.chars_for_range(range.end.0..pair.close_range.start))
                 .all(|c| c.is_whitespace() && c != '\n')
     }
+}
+
+/// Whether anything but blanks comes before the end of the line.
+fn starts_with_text(mut characters: impl Iterator<Item = char>) -> bool {
+    characters
+        .find(|character| *character == '\n' || !character.is_whitespace())
+        .is_some_and(|character| character != '\n')
 }
 
 fn comment_delimiter_for_newline(
@@ -2508,10 +2549,8 @@ fn comment_delimiter_for_newline(
             return Some(delimiter.clone());
         }
 
-        let line_content_after_cursor: String = snapshot
-            .chars_for_range(range)
-            .skip(start_point.column as usize)
-            .collect();
+        let line = snapshot.text_for_range(range).collect::<String>();
+        let line_content_after_cursor = line.get(start_point.column as usize..).unwrap_or_default();
 
         if line_content_after_cursor.trim().is_empty() {
             return None;
@@ -2543,73 +2582,36 @@ fn documentation_delimiter_for_newline(
     }
 
     let (snapshot, range) = buffer.buffer_line_for_row(MultiBufferRow(start_point.row))?;
-
-    let num_of_whitespaces = snapshot
-        .chars_for_range(range.clone())
-        .take_while(|c| c.is_whitespace())
-        .count();
+    let line = snapshot.text_for_range(range).collect::<String>();
+    let line_without_indent = line.trim_start();
+    let indent_len = line.len() - line_without_indent.len();
 
     // It is safe to use a column from MultiBufferPoint in context of a single buffer ranges, because we're only ever looking at a single line at a time.
-    let column = start_point.column;
-    let cursor_is_after_start_tag = {
-        let start_tag_len = start_tag.len();
-        let start_tag_line = snapshot
-            .chars_for_range(range.clone())
-            .skip(num_of_whitespaces)
-            .take(start_tag_len)
-            .collect::<String>();
-        if start_tag_line.starts_with(start_tag.as_ref()) {
-            num_of_whitespaces + start_tag_len <= column as usize
-        } else {
-            false
-        }
-    };
+    // Columns count bytes, so everything they are compared with has to as well.
+    let column = start_point.column as usize;
+    let cursor_is_after_start_tag =
+        line_without_indent.starts_with(&**start_tag) && indent_len + start_tag.len() <= column;
 
-    let cursor_is_after_delimiter = {
-        let delimiter_trim = delimiter.trim_end();
-        let delimiter_line = snapshot
-            .chars_for_range(range.clone())
-            .skip(num_of_whitespaces)
-            .take(delimiter_trim.len())
-            .collect::<String>();
-        if delimiter_line.starts_with(delimiter_trim) {
-            num_of_whitespaces + delimiter_trim.len() <= column as usize
-        } else {
-            false
-        }
-    };
+    let delimiter_trim = delimiter.trim_end();
+    let cursor_is_after_delimiter = line_without_indent.starts_with(delimiter_trim)
+        && indent_len + delimiter_trim.len() <= column;
 
     let mut needs_extra_line = false;
     let mut extra_line_additional_indent = IndentSize::spaces(0);
 
-    let cursor_is_before_end_tag_if_exists = {
-        let mut char_position = 0u32;
-        let mut end_tag_offset = None;
-
-        'outer: for chunk in snapshot.text_for_range(range) {
-            if let Some(byte_pos) = chunk.find(&**end_tag) {
-                let chars_before_match = chunk[..byte_pos].chars().count() as u32;
-                end_tag_offset = Some(char_position + chars_before_match);
-                break 'outer;
+    let cursor_is_before_end_tag_if_exists = if let Some(end_tag_offset) = line.find(&**end_tag) {
+        let cursor_is_before_end_tag = column <= end_tag_offset;
+        if cursor_is_after_start_tag {
+            if cursor_is_before_end_tag {
+                needs_extra_line = true;
             }
-            char_position += chunk.chars().count() as u32;
-        }
-
-        if let Some(end_tag_offset) = end_tag_offset {
-            let cursor_is_before_end_tag = column <= end_tag_offset;
-            if cursor_is_after_start_tag {
-                if cursor_is_before_end_tag {
-                    needs_extra_line = true;
-                }
-                let cursor_is_at_start_of_end_tag = column == end_tag_offset;
-                if cursor_is_at_start_of_end_tag {
-                    extra_line_additional_indent.len = *len;
-                }
+            if column == end_tag_offset {
+                extra_line_additional_indent.len = *len;
             }
-            cursor_is_before_end_tag
-        } else {
-            true
         }
+        cursor_is_before_end_tag
+    } else {
+        true
     };
 
     if (cursor_is_after_start_tag || cursor_is_after_delimiter)

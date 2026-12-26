@@ -17,7 +17,7 @@ use git::{
 };
 use urlencoding::encode;
 
-use crate::get_host_from_git_remote_url;
+use crate::{get_host_from_git_remote_url, self_hosted_base_url};
 
 fn pull_request_regex() -> &'static Regex {
     static PULL_REQUEST_REGEX: LazyLock<Regex> = LazyLock::new(|| {
@@ -95,7 +95,7 @@ impl Bitbucket {
 
         Ok(Self::new(
             "BitBucket Self-Hosted",
-            Url::parse(&format!("https://{}", host))?,
+            self_hosted_base_url(remote_url)?,
         ))
     }
 
@@ -193,7 +193,7 @@ impl GitHostingProvider for Bitbucket {
             return None;
         }
 
-        let mut path_segments = url.path_segments()?.collect::<Vec<_>>();
+        let mut path_segments = url.repository_segments()?;
         let repo = path_segments.pop()?.trim_end_matches(".git");
         let owner = if path_segments.get(0).is_some_and(|v| *v == "scm") && path_segments.len() > 1
         {

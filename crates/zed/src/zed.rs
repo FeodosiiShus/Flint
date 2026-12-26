@@ -1,7 +1,8 @@
 mod app_menus;
 #[cfg(test)]
 mod design_tests;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod mac_only_instance;
 mod migrate;
 #[cfg(target_os = "macos")]
@@ -151,6 +152,9 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    cx.set_global(workspace::ConfirmStoppingAgents(
+        agents_window::confirm_stopping_agents,
+    ));
     #[cfg(target_os = "macos")]
     cx.on_action(|_: &Hide, cx| cx.hide());
     #[cfg(target_os = "macos")]
@@ -243,6 +247,37 @@ pub fn init(cx: &mut App) {
     })
     .on_action(|_: &About, cx| {
         open_about_window(cx);
+    })
+    .on_action(|_: &Minimize, cx| {
+        update_active_window(cx, |window, _| window.minimize_window());
+    })
+    .on_action(|_: &Zoom, cx| {
+        update_active_window(cx, |window, _| window.zoom_window());
+    })
+    .on_action(|_: &ToggleFullScreen, cx| {
+        update_active_window(cx, |window, cx| {
+            let use_simple_fullscreen = PlatformStyle::platform() == PlatformStyle::Mac
+                && (window.is_simple_fullscreen()
+                    || (!window.is_fullscreen()
+                        && WorkspaceSettings::get_global(cx).fullscreen_mode
+                            == settings::FullscreenMode::Simple));
+            if use_simple_fullscreen {
+                window.toggle_simple_fullscreen();
+            } else {
+                window.toggle_fullscreen();
+            }
+        });
+    });
+}
+
+fn update_active_window(cx: &mut App, update: impl FnOnce(&mut Window, &mut App) + 'static) {
+    // Deferred because the window is taken out while its action runs.
+    cx.defer(move |cx| {
+        if let Some(window) = cx.active_window() {
+            window
+                .update(cx, |_, window, cx| update(window, cx))
+                .log_err();
+        }
     });
 }
 
@@ -325,10 +360,7 @@ pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowO
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         icon: APP_ICON.as_ref().cloned(),
         window_decorations: Some(window_decorations),
-        window_min_size: Some(gpui::Size {
-            width: px(360.0),
-            height: px(240.0),
-        }),
+        window_min_size: Some(workspace::MIN_WINDOW_SIZE),
         tabbing_identifier: if use_system_window_tabs {
             Some(String::from("zed"))
         } else {
@@ -643,24 +675,6 @@ fn register_actions(
                 cx.write_to_clipboard(ClipboardItem::new_string(json));
             },
         )
-        .register_action(|_, _: &Minimize, window, _| {
-            window.minimize_window();
-        })
-        .register_action(|_, _: &Zoom, window, _| {
-            window.zoom_window();
-        })
-        .register_action(|_, _: &ToggleFullScreen, window, cx| {
-            let use_simple_fullscreen = PlatformStyle::platform() == PlatformStyle::Mac
-                && (window.is_simple_fullscreen()
-                    || (!window.is_fullscreen()
-                        && WorkspaceSettings::get_global(cx).fullscreen_mode
-                            == settings::FullscreenMode::Simple));
-            if use_simple_fullscreen {
-                window.toggle_simple_fullscreen();
-            } else {
-                window.toggle_fullscreen();
-            }
-        })
         .register_action(|_, _: &zed_actions::dev::ToggleFpsOverlay, window, _| {
             window.cycle_debug_frame_overlay_mode();
         })
@@ -1282,6 +1296,13 @@ fn quit(_: &Quit, cx: &mut App) {
                     return Ok(());
                 }
             }
+        }
+
+        WAITING_QUIT_CONFIRMATION.store(true, atomic::Ordering::Release);
+        let may_stop_agents = cx.update(agents_window::confirm_stopping_agents).await;
+        WAITING_QUIT_CONFIRMATION.store(false, atomic::Ordering::Release);
+        if !may_stop_agents {
+            return Ok(());
         }
 
         if !workspace::prepare_windows_to_quit(&workspace_windows, cx).await {
@@ -2124,7 +2145,7 @@ mod tests {
         App, AssetSource, BorrowAppContext, Modifiers, OwnedMenuItem, TestAppContext, UpdateGlobal,
         VisualTestContext, WindowHandle, point, px,
     };
-    use language::LanguageRegistry;
+    use language::{LanguageRegistry, Point};
     use languages::{markdown_lang, rust_lang};
     use pretty_assertions::{assert_eq, assert_ne};
     use project::{Project, ProjectPath};
@@ -2667,10 +2688,11 @@ mod tests {
         assert_eq!(cx.update(|cx| cx.windows().len()), 0);
     }
 
-    #[ignore = "This test has timing issues across platforms."]
     #[gpui::test]
     async fn test_window_edit_state_restoring_enabled(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        // Autosave would write the edit to the file, and there would be nothing to restore.
+        disable_autosave(cx);
         app_state
             .fs
             .as_fake()
@@ -4055,6 +4077,408 @@ mod tests {
         );
     }
 
+    async fn open_file_in_new_workspace(
+        app_state: &Arc<AppState>,
+        contents: &str,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Editor>, VisualTestContext) {
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "file.txt": contents }))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |mw, _| mw.workspace().clone())
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(*window, cx);
+        let editor = workspace
+            .update_in(&mut cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    PathBuf::from(path!("/root/file.txt")),
+                    OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        (editor, cx)
+    }
+
+    async fn file_on_disk(app_state: &Arc<AppState>) -> String {
+        app_state
+            .fs
+            .load(Path::new(path!("/root/file.txt")))
+            .await
+            .unwrap()
+    }
+
+    fn wait_for_autosave(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+    }
+
+    fn switch_to_another_application(cx: &mut VisualTestContext) {
+        cx.deactivate_window();
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_typing_reaches_the_disk_after_a_pause_with_the_default_settings(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        let (editor, mut cx) = open_file_in_new_workspace(&app_state, "contents", cx).await;
+        let cx = &mut cx;
+
+        cx.simulate_input("first ");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.simulate_input("second ");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        assert_eq!(
+            file_on_disk(&app_state).await,
+            "contents",
+            "the file isn't written while the user keeps typing"
+        );
+
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert_eq!(
+            file_on_disk(&app_state).await,
+            // Formatting would have added a final newline.
+            "first second contents"
+        );
+        editor.read_with(cx, |editor, cx| assert!(!editor.is_dirty(cx)));
+    }
+
+    #[gpui::test]
+    async fn test_switching_to_another_application_formats_an_autosaved_file_once(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        let (editor, mut cx) = open_file_in_new_workspace(&app_state, "contents  ", cx).await;
+        let cx = &mut cx;
+        let write_count = || {
+            app_state
+                .fs
+                .as_fake()
+                .write_count_for_path(path!("/root/file.txt"))
+        };
+
+        cx.simulate_input("edited ");
+        wait_for_autosave(cx);
+        assert_eq!(file_on_disk(&app_state).await, "edited contents  ");
+
+        switch_to_another_application(cx);
+        assert_eq!(file_on_disk(&app_state).await, "edited contents\n");
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "edited contents\n");
+            assert!(!editor.is_dirty(cx));
+        });
+
+        let writes = write_count();
+        wait_for_autosave(cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        switch_to_another_application(cx);
+        assert_eq!(write_count(), writes, "nothing was edited since");
+
+        // An edit that leaves nothing to format is written once, by the autosave.
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_input("again ");
+        wait_for_autosave(cx);
+        assert_eq!(write_count(), writes + 1);
+        switch_to_another_application(cx);
+        assert_eq!(write_count(), writes + 1);
+    }
+
+    #[gpui::test]
+    async fn test_idle_formats_an_autosaved_file(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let (_editor, mut cx) = open_file_in_new_workspace(&app_state, "contents  ", cx).await;
+        let cx = &mut cx;
+
+        cx.simulate_input("edited ");
+        wait_for_autosave(cx);
+        cx.executor().advance_clock(Duration::from_secs(14));
+        cx.run_until_parked();
+        assert_eq!(file_on_disk(&app_state).await, "edited contents  ");
+
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(file_on_disk(&app_state).await, "edited contents\n");
+    }
+
+    #[gpui::test]
+    async fn test_switching_away_leaves_files_alone_that_were_not_edited(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let (_editor, mut cx) = open_file_in_new_workspace(&app_state, "contents  ", cx).await;
+
+        switch_to_another_application(&mut cx);
+        assert_eq!(file_on_disk(&app_state).await, "contents  ");
+    }
+
+    #[gpui::test]
+    async fn test_switching_away_leaves_files_alone_that_changed_on_disk(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let (editor, mut cx) = open_file_in_new_workspace(&app_state, "contents  ", cx).await;
+        let cx = &mut cx;
+
+        cx.simulate_input("edited ");
+        wait_for_autosave(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/file.txt"), b"from an agent  ".to_vec())
+            .await;
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "from an agent  ");
+        });
+        switch_to_another_application(cx);
+        assert_eq!(file_on_disk(&app_state).await, "from an agent  ");
+
+        // Unsaved edits on top of a change on disk are a conflict.
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_input("unsaved ");
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/file.txt"), b"agent again  ".to_vec())
+            .await;
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| assert!(editor.has_conflict(cx)));
+        switch_to_another_application(cx);
+        assert_eq!(file_on_disk(&app_state).await, "agent again  ");
+    }
+
+    #[gpui::test]
+    async fn test_a_file_written_without_changes_does_not_stop_autosave(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let (editor, mut cx) = open_file_in_new_workspace(&app_state, "contents", cx).await;
+        let cx = &mut cx;
+
+        cx.simulate_input("edited ");
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/file.txt"), b"contents".to_vec())
+            .await;
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| {
+            assert!(editor.is_dirty(cx));
+            assert!(
+                !editor.has_conflict(cx),
+                "the file still has the text that the edits started from"
+            );
+        });
+        wait_for_autosave(cx);
+        assert_eq!(file_on_disk(&app_state).await, "edited contents");
+        editor.read_with(cx, |editor, cx| assert!(!editor.is_dirty(cx)));
+    }
+
+    fn numbered_functions(count: usize) -> String {
+        (0..count)
+            .map(|ix| format!("fn function_{ix}() {{\n    call_{ix}();\n}}\n"))
+            .collect()
+    }
+
+    /// The scroll position, the text of the first row on the screen and that of the cursor's row.
+    fn visible_position(
+        editor: &Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) -> (f64, String, String) {
+        editor.update_in(cx, |editor, window, cx| {
+            let snapshot = editor.snapshot(window, cx);
+            let top = editor.scroll_position(cx).y;
+            let top_row = DisplayPoint::new(DisplayRow(top as u32), 0)
+                .to_point(&snapshot)
+                .row;
+            let cursor_row = editor
+                .selections
+                .newest::<Point>(&snapshot.display_snapshot)
+                .head()
+                .row;
+            let text = editor.text(cx);
+            let row_text = |row: u32| {
+                text.lines()
+                    .nth(row as usize)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            (top, row_text(top_row), row_text(cursor_row))
+        })
+    }
+
+    fn scroll_to_row_with_cursor(
+        editor: &Entity<Editor>,
+        row: u32,
+        cursor_row: u32,
+        cx: &mut VisualTestContext,
+    ) {
+        editor.update_in(cx, |editor, window, cx| {
+            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                selections.select_ranges([Point::new(cursor_row, 2)..Point::new(cursor_row, 2)])
+            });
+            editor.set_scroll_position(gpui::point(0., row as f64), window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_the_screen_stays_in_place_when_another_program_rewrites_what_it_shows(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        let original = numbered_functions(200);
+        let (editor, mut cx) = open_file_in_new_workspace(&app_state, &original, cx).await;
+        let cx = &mut cx;
+        scroll_to_row_with_cursor(&editor, 300, 304, cx);
+        assert_eq!(
+            visible_position(&editor, cx),
+            (
+                300.,
+                "fn function_100() {".to_string(),
+                "    call_101();".to_string()
+            )
+        );
+
+        // A formatter that indents every line.
+        let indented = original
+            .lines()
+            .map(|line| format!("  {line}\n"))
+            .collect::<String>();
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/file.txt"), indented.clone().into_bytes())
+            .await;
+        cx.run_until_parked();
+        assert_eq!(
+            visible_position(&editor, cx),
+            (
+                300.,
+                "  fn function_100() {".to_string(),
+                "      call_101();".to_string()
+            )
+        );
+
+        // An agent that writes the lines on the screen and around it anew.
+        let rewritten = indented
+            .lines()
+            .enumerate()
+            .map(|(row, line)| match row {
+                250..350 => format!("rewritten {row}\n"),
+                _ => format!("{line}\n"),
+            })
+            .collect::<String>();
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/file.txt"), rewritten.clone().into_bytes())
+            .await;
+        cx.run_until_parked();
+        assert_eq!(
+            visible_position(&editor, cx),
+            (
+                300.,
+                "rewritten 300".to_string(),
+                "rewritten 304".to_string()
+            )
+        );
+
+        // Each change is one step to undo.
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), rewritten));
+        cx.dispatch_action(editor::actions::Undo);
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), indented));
+        cx.dispatch_action(editor::actions::Undo);
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), original));
+    }
+
+    #[gpui::test]
+    async fn test_a_file_that_is_emptied_before_it_is_written_keeps_its_place(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        let original = numbered_functions(200);
+        let (editor, mut cx) = open_file_in_new_workspace(&app_state, &original, cx).await;
+        let cx = &mut cx;
+        scroll_to_row_with_cursor(&editor, 300, 304, cx);
+        let position = visible_position(&editor, cx);
+
+        // What `format > file.txt` does.
+        let write = async |content: &str| {
+            app_state
+                .fs
+                .as_fake()
+                .insert_file(path!("/root/file.txt"), content.as_bytes().to_vec())
+                .await;
+        };
+        write("").await;
+        cx.executor().advance_clock(Duration::from_millis(700));
+        cx.run_until_parked();
+        let formatted = format!("{original}// formatted\n");
+        write(&formatted).await;
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), formatted));
+        assert_eq!(visible_position(&editor, cx), position);
+        cx.dispatch_action(editor::actions::Undo);
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(
+                editor.text(cx),
+                original,
+                "the empty file isn't a step to undo"
+            );
+        });
+        wait_for_autosave(cx);
+        assert_eq!(file_on_disk(&app_state).await, original);
+
+        // A program that hasn't written everything yet.
+        write(&original[..original.len() / 2]).await;
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        write(&formatted).await;
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), formatted));
+        assert_eq!(visible_position(&editor, cx), position);
+
+        // Lines that are removed at the end disappear at once.
+        write(&original).await;
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), original));
+
+        write("").await;
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "", "a file that stays empty is shown");
+            assert!(!editor.is_dirty(cx));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_switching_away_respects_saving_without_formatting(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let (_editor, mut cx) = open_file_in_new_workspace(&app_state, "contents  ", cx).await;
+        let cx = &mut cx;
+
+        cx.simulate_input("edited ");
+        wait_for_autosave(cx);
+        cx.dispatch_action(workspace::SaveWithoutFormat);
+        cx.run_until_parked();
+        switch_to_another_application(cx);
+        assert_eq!(file_on_disk(&app_state).await, "edited contents  ");
+    }
+
     #[gpui::test]
     async fn test_editor_zoom_with_scroll_wheel(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
@@ -5072,6 +5496,39 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    async fn test_window_actions_work_in_the_agents_window(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            init(cx);
+            agents_window::init(cx);
+            load_default_keymap(cx);
+            cx.dispatch_action(&zed_actions::agents_window::OpenAgentsWindow);
+        });
+        cx.run_until_parked();
+        let window = cx
+            .update(|cx| cx.active_window())
+            .expect("the agents window is active");
+        assert!(window.downcast::<MultiWorkspace>().is_none());
+        let window_cx = &mut VisualTestContext::from_window(window, cx);
+
+        for keystrokes in ["ctrl-cmd-f", "fn-f"] {
+            window_cx.simulate_keystrokes(keystrokes);
+            assert!(window_cx.update(|window, _| window.is_fullscreen()));
+            window_cx.simulate_keystrokes(keystrokes);
+            assert!(!window_cx.update(|window, _| window.is_fullscreen()));
+        }
+        for action in [&Minimize as &dyn Action, &Zoom, &ToggleFullScreen] {
+            assert!(
+                window_cx.update(|_, cx| cx.is_action_available(action)),
+                "{} is enabled in the menu",
+                action.name()
+            );
+        }
+        window_cx.simulate_keystrokes("cmd-m");
+        assert!(cx.is_window_minimized(window));
+    }
+
     /// Checks that action namespaces are the expected set. The purpose of this is to prevent typos
     /// and let you know when introducing a new namespace.
     #[gpui::test]
@@ -5908,6 +6365,169 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_quit_shows_a_hidden_window_to_ask_about_unsaved_changes(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(init);
+        disable_autosave(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/dir1"), json!({"a.txt": "content a"}))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [path!("/dir1").as_ref()], cx).await;
+        let window = cx.add_window({
+            let project = project.clone();
+            |window, cx| MultiWorkspace::test_new(project, window, cx)
+        });
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let worktree_id = project.update(cx, |project, cx| {
+            project.worktrees(cx).next().unwrap().read(cx).id()
+        });
+        let editor = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_path((worktree_id, rel_path("a.txt")), None, true, window, cx)
+                })
+            })
+            .unwrap()
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        let other_window: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::EmptyView).into();
+        let hide_window = |cx: &mut TestAppContext| {
+            other_window
+                .update(cx, |_, other_window, _| {
+                    other_window.take_place_of(window.into())
+                })
+                .unwrap();
+            cx.run_until_parked();
+            assert!(!cx.is_window_on_screen(window.into()));
+        };
+
+        hide_window(cx);
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert!(
+            !cx.is_window_on_screen(window.into()),
+            "a window without a question stays hidden"
+        );
+
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert("unsaved", window, cx))
+            })
+            .unwrap();
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        assert!(cx.is_window_on_screen(window.into()));
+        assert!(!cx.is_window_on_screen(other_window));
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2);
+    }
+
+    #[gpui::test]
+    async fn test_quit_asks_before_stopping_agents(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(init);
+        cx.update(agents_window::init);
+        disable_autosave(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .session
+                    .get_or_insert_default()
+                    .restore_unsaved_buffers = Some(false);
+            });
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/dir1"), json!({"a.txt": "content a"}))
+            .await;
+        cx.update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/dir1/a.txt"))],
+                app_state.clone(),
+                OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        let editor = cx.windows()[0];
+        // `App::quit` does nothing in tests, but the question about this change comes after the
+        // one about the agents.
+        cx.simulate_input(editor, "unsaved ");
+        let agents = cx
+            .update(|cx| agents_window::test_support::open_with_working_agent(editor, cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.dispatch_action(agents, zed_actions::agents_window::ToggleAgentsWindow);
+        assert!(!cx.is_window_on_screen(agents));
+
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message).as_deref(),
+            Some("Stop the running agent?")
+        );
+        assert!(cx.is_window_on_screen(agents), "the question shows");
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(
+            !cx.has_pending_prompt(),
+            "it is asked once and goes no further"
+        );
+
+        let mut will_restart = cx.expect_restart();
+        cx.update(|cx| cx.dispatch_action(&workspace::Reload));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message).as_deref(),
+            Some("Stop the running agent?")
+        );
+        assert!(cx.is_window_on_screen(agents), "the question shows");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(
+            will_restart.try_recv(),
+            Ok(None),
+            "reload does not restart while the agent runs"
+        );
+        assert_eq!(cx.windows().len(), 2, "the app stays open");
+        assert!(cx.is_window_on_screen(agents), "the agent stays");
+
+        cx.update(|cx| cx.dispatch_action(&workspace::Reload));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.pending_prompt().map(|(message, _)| message).as_deref(),
+            Some("Stop the running agent?"),
+            "the agent still runs"
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Stop and Quit");
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "the change is asked about next");
+        cx.simulate_prompt_answer("Don't Save");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+    }
+
+    #[gpui::test]
     async fn test_quit_checks_all_workspaces_for_dirty_items(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         cx.update(init);
@@ -6708,6 +7328,1013 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    fn workspace_windows(cx: &mut TestAppContext) -> Vec<WindowHandle<MultiWorkspace>> {
+        cx.windows()
+            .into_iter()
+            .filter_map(|window| window.downcast::<MultiWorkspace>())
+            .collect()
+    }
+
+    fn write_untitled_file(
+        window: WindowHandle<MultiWorkspace>,
+        text: &str,
+        cx: &mut TestAppContext,
+    ) {
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    Editor::new_file(workspace, &Default::default(), window, cx)
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let editor = multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .active_item(cx)
+                    .unwrap()
+                    .downcast::<Editor>()
+                    .unwrap();
+                editor.update(cx, |editor, cx| editor.insert(text, window, cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn unsaved_texts(cx: &mut TestAppContext) -> Vec<String> {
+        let mut texts = Vec::new();
+        for window in workspace_windows(cx) {
+            window
+                .read_with(cx, |multi_workspace, cx| {
+                    for workspace in multi_workspace.workspaces() {
+                        for editor in workspace.read(cx).items_of_type::<Editor>(cx) {
+                            if editor.is_dirty(cx) {
+                                texts.push(editor.read(cx).text(cx));
+                            }
+                        }
+                    }
+                })
+                .unwrap();
+        }
+        texts.sort();
+        texts
+    }
+
+    fn open_projects(cx: &mut TestAppContext) -> Vec<Vec<PathBuf>> {
+        let mut projects = Vec::new();
+        for window in workspace_windows(cx) {
+            window
+                .read_with(cx, |multi_workspace, cx| {
+                    for workspace in multi_workspace.workspaces() {
+                        let paths = workspace.read(cx).root_paths(cx);
+                        if !paths.is_empty() {
+                            projects.push(paths.iter().map(|path| path.to_path_buf()).collect());
+                        }
+                    }
+                })
+                .unwrap();
+        }
+        projects.sort();
+        projects
+    }
+
+    /// Quits and leaves the app as a new launch finds it, before it restores anything.
+    async fn quit_and_start_again(app_state: &Arc<AppState>, cx: &mut TestAppContext) {
+        let windows = workspace_windows(cx);
+        let may_quit = workspace::prepare_windows_to_quit(&windows, &mut cx.to_async()).await;
+        assert!(may_quit);
+        start_again(app_state, cx);
+    }
+
+    /// Ends the app without giving it a chance to store anything.
+    fn start_again(app_state: &Arc<AppState>, cx: &mut TestAppContext) {
+        for window in workspace_windows(cx) {
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        }
+        cx.run_until_parked();
+        cx.update(|cx| {
+            app_state.session.update(cx, |app_session, _| {
+                let last_session_id = app_session.id().to_string();
+                app_session.replace_session_for_test(session::Session::test_with_old_session(
+                    last_session_id,
+                ));
+            });
+        });
+    }
+
+    async fn restore_last_session(app_state: &Arc<AppState>, cx: &mut TestAppContext) {
+        crate::restore_or_create_workspace(app_state.clone(), &mut cx.to_async())
+            .await
+            .unwrap();
+        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+        cx.run_until_parked();
+    }
+
+    async fn open_in_new_window(
+        path: &str,
+        app_state: &Arc<AppState>,
+        cx: &mut TestAppContext,
+    ) -> WindowHandle<MultiWorkspace> {
+        cx.update(|cx| {
+            open_paths(
+                &[PathBuf::from(path)],
+                app_state.clone(),
+                workspace::OpenOptions {
+                    workspace_matching: workspace::WorkspaceMatching::None,
+                    ..Default::default()
+                },
+                cx,
+            )
+        })
+        .await
+        .unwrap()
+        .window
+    }
+
+    /// Opens a window with two projects and one without a project, each with an untitled file.
+    async fn write_untitled_files_in_two_windows(
+        app_state: &Arc<AppState>,
+        cx: &mut TestAppContext,
+    ) -> Vec<String> {
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({ "first": { "a.txt": "a" }, "second": { "b.txt": "b" } }),
+            )
+            .await;
+        let second = PathBuf::from(path!("/root/second"));
+
+        let project_window = open_in_new_window(path!("/root/first"), app_state, cx).await;
+        write_untitled_file(project_window, "notes of the first project", cx);
+        project_window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.retain_active_workspace(cx);
+                multi_workspace.open_project(
+                    vec![second.clone()],
+                    workspace::OpenMode::Activate,
+                    window,
+                    cx,
+                )
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        write_untitled_file(project_window, "notes of the second project", cx);
+        cx.update(|cx| open_new(Default::default(), app_state.clone(), cx, |_, _, _| {}))
+            .await
+            .unwrap();
+        let empty_window = workspace_windows(cx)
+            .into_iter()
+            .find(|window| *window != project_window)
+            .unwrap();
+        write_untitled_file(empty_window, "notes without a project", cx);
+        vec![
+            "notes of the first project".to_string(),
+            "notes of the second project".to_string(),
+            "notes without a project".to_string(),
+        ]
+    }
+
+    #[gpui::test(iterations = 5)]
+    async fn test_a_crash_while_windows_are_restored_finds_every_unsaved_file(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        let expected_texts = write_untitled_files_in_two_windows(&app_state, cx).await;
+        quit_and_start_again(&app_state, cx).await;
+        let session_id = cx.read(|cx| app_state.session.read(cx).id().to_string());
+        let db = cx.update(|cx| workspace::WorkspaceDb::global(cx));
+        // What the next launch finds if the app ends here.
+        let stored_texts = || {
+            db.select_bound::<&str, String>(
+                "SELECT editors.contents
+                 FROM workspaces
+                 JOIN items ON items.workspace_id = workspaces.workspace_id
+                 JOIN editors ON
+                    editors.workspace_id = items.workspace_id AND
+                    editors.item_id = items.item_id
+                 WHERE workspaces.session_id = ? AND editors.contents IS NOT NULL
+                 ORDER BY editors.contents",
+            )
+            .unwrap()(&session_id)
+            .unwrap()
+        };
+
+        let restore = cx.spawn({
+            let app_state = app_state.clone();
+            async move |mut cx| crate::restore_or_create_workspace(app_state, &mut cx).await
+        });
+        while workspace_windows(cx).is_empty() {
+            assert!(cx.executor().tick(), "a window should open");
+        }
+        let mut step = 0;
+        loop {
+            assert_eq!(stored_texts(), expected_texts, "after step {step}");
+            if !cx.executor().tick() {
+                if restore.is_ready() {
+                    break;
+                }
+                cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME);
+            }
+            step += 1;
+        }
+        restore.await.unwrap();
+        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+        cx.run_until_parked();
+        assert_eq!(stored_texts(), expected_texts);
+        assert_eq!(unsaved_texts(cx), expected_texts);
+    }
+
+    #[gpui::test]
+    async fn test_text_typed_while_a_window_is_restored_is_stored(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| open_new(Default::default(), app_state.clone(), cx, |_, _, _| {}))
+            .await
+            .unwrap();
+        write_untitled_file(workspace_windows(cx)[0], "notes", cx);
+        quit_and_start_again(&app_state, cx).await;
+        let db = cx.update(|cx| workspace::WorkspaceDb::global(cx));
+        let stored_text = |editor: &gpui::Entity<Editor>| {
+            db.select_row_bound::<u64, Option<String>>(
+                "SELECT contents FROM editors WHERE item_id = ?",
+            )
+            .unwrap()(editor.entity_id().as_u64())
+            .unwrap()
+            .flatten()
+        };
+
+        let restore = cx.spawn({
+            let app_state = app_state.clone();
+            async move |mut cx| crate::restore_or_create_workspace(app_state, &mut cx).await
+        });
+        let (window, editor) = loop {
+            assert!(cx.executor().tick(), "the window should be restored");
+            let Some(window) = workspace_windows(cx).first().copied() else {
+                continue;
+            };
+            let editor = window
+                .read_with(cx, |multi_workspace, cx| {
+                    let workspace = multi_workspace.workspace().read(cx);
+                    workspace.active_item_as::<Editor>(cx)
+                })
+                .unwrap();
+            if let Some(editor) = editor
+                && stored_text(&editor).as_deref() == Some("notes")
+            {
+                break (window, editor);
+            }
+        };
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                assert!(multi_workspace.workspace().read(cx).is_restoring());
+                editor.update(cx, |editor, cx| editor.insert("more ", window, cx));
+            })
+            .unwrap();
+        restore.await.unwrap();
+        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+        cx.run_until_parked();
+        assert_eq!(stored_text(&editor).as_deref(), Some("more notes"));
+
+        drop(editor);
+        start_again(&app_state, cx);
+        restore_last_session(&app_state, cx).await;
+        assert_eq!(unsaved_texts(cx), ["more notes"]);
+    }
+
+    #[gpui::test]
+    async fn test_quitting_while_windows_are_restored_loses_nothing(cx: &mut TestAppContext) {
+        const TICKS_BETWEEN_QUITS: usize = 40;
+
+        let app_state = init_test(cx);
+        let expected_texts = write_untitled_files_in_two_windows(&app_state, cx).await;
+        let first = PathBuf::from(path!("/root/first"));
+        let second = PathBuf::from(path!("/root/second"));
+        let expected_projects = vec![vec![first], vec![second]];
+        assert_eq!(unsaved_texts(cx), expected_texts);
+        assert_eq!(open_projects(cx), expected_projects);
+
+        for crash in [false, true] {
+            let mut ticks_before_quit = 0;
+            loop {
+                quit_and_start_again(&app_state, cx).await;
+                let restore = cx.spawn({
+                    let app_state = app_state.clone();
+                    async move |mut cx| crate::restore_or_create_workspace(app_state, &mut cx).await
+                });
+                while workspace_windows(cx).is_empty() {
+                    assert!(cx.executor().tick(), "a window should open");
+                }
+                for _ in 0..ticks_before_quit {
+                    if restore.is_ready() || !cx.executor().tick() {
+                        break;
+                    }
+                }
+                let restored_everything = restore.is_ready();
+                drop(restore);
+
+                if crash {
+                    start_again(&app_state, cx);
+                } else {
+                    quit_and_start_again(&app_state, cx).await;
+                }
+                restore_last_session(&app_state, cx).await;
+                assert_eq!(
+                    (unsaved_texts(cx), open_projects(cx), cx.windows().len()),
+                    (expected_texts.clone(), expected_projects.clone(), 2),
+                    "after ending {ticks_before_quit} steps after the first window opened, \
+                 crash: {crash}"
+                );
+                if restored_everything {
+                    break;
+                }
+                ticks_before_quit += TICKS_BETWEEN_QUITS;
+            }
+            assert!(ticks_before_quit > 0, "nothing interrupted the restore");
+        }
+    }
+
+    #[gpui::test]
+    async fn test_opening_a_project_while_windows_are_restored_shows_it_once(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({
+                    "first": { "a.txt": "a" },
+                    "second": { "b.txt": "b" },
+                    "third": { "c.txt": "c" },
+                }),
+            )
+            .await;
+
+        let first_window = open_in_new_window(path!("/root/first"), &app_state, cx).await;
+        write_untitled_file(first_window, "notes of the first project", cx);
+        first_window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.retain_active_workspace(cx);
+                multi_workspace.open_project(
+                    vec![PathBuf::from(path!("/root/second"))],
+                    workspace::OpenMode::Activate,
+                    window,
+                    cx,
+                )
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        write_untitled_file(first_window, "notes of the second project", cx);
+        let second_window = open_in_new_window(path!("/root/third"), &app_state, cx).await;
+        write_untitled_file(second_window, "notes of the third project", cx);
+
+        let expected_texts = unsaved_texts(cx);
+        assert_eq!(expected_texts.len(), 3);
+        let expected_projects = open_projects(cx);
+        assert_eq!(expected_projects.len(), 3);
+
+        for (path, project) in [
+            (path!("/root/first"), path!("/root/first")),
+            (path!("/root/second"), path!("/root/second")),
+            (path!("/root/third"), path!("/root/third")),
+            (path!("/root/first/a.txt"), path!("/root/first")),
+            (path!("/root/second/b.txt"), path!("/root/second")),
+            (path!("/root/third/c.txt"), path!("/root/third")),
+        ] {
+            quit_and_start_again(&app_state, cx).await;
+            let restore = cx.spawn({
+                let app_state = app_state.clone();
+                async move |mut cx| crate::restore_or_create_workspace(app_state, &mut cx).await
+            });
+            while workspace_windows(cx).is_empty() {
+                assert!(cx.executor().tick(), "a window should open");
+            }
+            cx.update(|cx| {
+                let request = crate::OpenRequest::parse(crate::RawOpenRequest {
+                    urls: vec![format!("file://{path}")],
+                    ..Default::default()
+                })
+                .unwrap();
+                crate::handle_open_request(request, app_state.clone(), cx);
+            });
+            restore.await.unwrap();
+            cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+            cx.run_until_parked();
+
+            assert_eq!(
+                (open_projects(cx), unsaved_texts(cx), cx.windows().len()),
+                (expected_projects.clone(), expected_texts.clone(), 2),
+                "after opening {path}"
+            );
+            if path != project {
+                let projects_with_file = workspace_windows(cx)
+                    .into_iter()
+                    .flat_map(|window| {
+                        window
+                            .read_with(cx, |multi_workspace, cx| {
+                                multi_workspace
+                                    .workspaces()
+                                    .filter(|workspace| {
+                                        workspace.read(cx).items(cx).any(|item| {
+                                            item.project_path(cx).is_some_and(|project_path| {
+                                                Path::new(path)
+                                                    .ends_with(project_path.path.as_std_path())
+                                            })
+                                        })
+                                    })
+                                    .flat_map(|workspace| workspace.read(cx).root_paths(cx))
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    projects_with_file,
+                    [Arc::<Path>::from(Path::new(project))],
+                    "after opening {path}"
+                );
+            }
+        }
+    }
+
+    /// The app must go on: ending it would lose what isn't saved in the other windows.
+    #[gpui::test]
+    async fn test_closing_a_window_while_its_folder_opens_does_not_end_the_app(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.default_open_behavior =
+                    Some(settings::DefaultOpenBehavior::NewWindow);
+            });
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({ "first": { "a.txt": "a" }, "second": { "b.txt": "b" } }),
+            )
+            .await;
+        let first_window = open_in_new_window(path!("/root/first"), &app_state, cx).await;
+        write_untitled_file(first_window, "unsaved notes", cx);
+
+        cx.update(|cx| {
+            let request = crate::OpenRequest::parse(crate::RawOpenRequest {
+                urls: vec![format!("file://{}", path!("/root/second"))],
+                ..Default::default()
+            })
+            .unwrap();
+            crate::handle_open_request(request, app_state.clone(), cx);
+        });
+        let opening_window = loop {
+            assert!(cx.executor().tick(), "a window should open");
+            if let Some(window) = workspace_windows(cx)
+                .into_iter()
+                .find(|window| *window != first_window)
+            {
+                break window;
+            }
+        };
+        opening_window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        // Before the fix the process ends here with status 1.
+        cx.run_until_parked();
+
+        assert_eq!(workspace_windows(cx), [first_window]);
+        assert_eq!(unsaved_texts(cx), ["unsaved notes"]);
+    }
+
+    #[gpui::test]
+    async fn test_quit_does_not_ask_about_an_untitled_file_without_text(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.restore_on_startup =
+                    Some(settings::RestoreOnStartupBehavior::EmptyTab);
+            });
+        });
+        cx.update(|cx| open_new(Default::default(), app_state.clone(), cx, |_, _, _| {}))
+            .await
+            .unwrap();
+        let window = workspace_windows(cx)[0];
+        write_untitled_file(window, "x", cx);
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let editor = multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .active_item_as::<Editor>(cx)
+                    .unwrap();
+                editor.update(cx, |editor, cx| {
+                    editor.backspace(&Default::default(), window, cx);
+                    assert_eq!(editor.text(cx), "");
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        let quit = cx.spawn(async move |mut cx| {
+            workspace::prepare_windows_to_quit(&[window], &mut cx).await
+        });
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert!(quit.await);
+    }
+
+    /// Opens `/root/a.txt`, types in front of its text and quits without saving.
+    async fn quit_with_an_edited_file(app_state: &Arc<AppState>, cx: &mut TestAppContext) {
+        disable_autosave(cx);
+        let fake_fs = app_state.fs.as_fake();
+        // The fake clock starts in 1970, which leaves no room for an older version of the file.
+        fake_fs.set_next_mtime(std::time::UNIX_EPOCH + Duration::from_secs(24 * 60 * 60));
+        fake_fs
+            .insert_tree(path!("/root"), json!({ "a.txt": "old" }))
+            .await;
+        let window = open_in_new_window(path!("/root"), app_state, cx).await;
+        let open_file = window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    workspace.open_abs_path(
+                        PathBuf::from(path!("/root/a.txt")),
+                        OpenOptions::default(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap();
+        let editor = open_file.await.unwrap().downcast::<Editor>().unwrap();
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert("edited ", window, cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(unsaved_texts(cx), ["edited old"]);
+        drop(editor);
+        quit_and_start_again(app_state, cx).await;
+    }
+
+    async fn check_that_unsaved_text_survives_restarts(
+        app_state: &Arc<AppState>,
+        cx: &mut TestAppContext,
+    ) {
+        for launch in 1..=3 {
+            restore_last_session(app_state, cx).await;
+            assert_eq!(unsaved_texts(cx), ["edited old"], "launch {launch}");
+            quit_and_start_again(app_state, cx).await;
+        }
+    }
+
+    fn notification_count(cx: &mut TestAppContext) -> usize {
+        workspace_windows(cx)
+            .into_iter()
+            .map(|window| {
+                window
+                    .read_with(cx, |multi_workspace, cx| {
+                        let workspace = multi_workspace.workspace().read(cx);
+                        workspace.notification_ids().len()
+                    })
+                    .unwrap()
+            })
+            .sum()
+    }
+
+    #[gpui::test]
+    async fn test_unsaved_text_survives_a_file_that_turned_binary(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        quit_with_an_edited_file(&app_state, cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/a.txt"), vec![0, 159, 146, 150, 0, 1, 2, 0])
+            .await;
+
+        restore_last_session(&app_state, cx).await;
+        assert_eq!(unsaved_texts(cx), ["edited old"]);
+        assert_eq!(
+            notification_count(cx),
+            1,
+            "the user learns why the text is no longer in its file"
+        );
+        let window = workspace_windows(cx)[0];
+        let item = window
+            .read_with(cx, |multi_workspace, cx| {
+                multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .active_item(cx)
+                    .unwrap()
+            })
+            .unwrap();
+        cx.read(|cx| {
+            assert_eq!(item.tab_content_text(0, cx), "a.txt (unsaved edits)");
+            assert_eq!(item.suggested_filename(cx), "a.txt");
+        });
+        cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
+        cx.run_until_parked();
+        cx.simulate_new_path_selection(|folder| {
+            assert_eq!(folder, Path::new(path!("/root")));
+            None
+        });
+        cx.run_until_parked();
+        drop(item);
+
+        quit_and_start_again(&app_state, cx).await;
+        check_that_unsaved_text_survives_restarts(&app_state, cx).await;
+
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(path!("/root/a.txt"), b"old".to_vec())
+            .await;
+        restore_last_session(&app_state, cx).await;
+        assert_eq!(unsaved_texts(cx), ["edited old"]);
+        workspace_windows(cx)[0]
+            .read_with(cx, |multi_workspace, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                let item = workspace.active_item(cx).unwrap();
+                assert_eq!(
+                    item.tab_content_text(0, cx),
+                    "a.txt",
+                    "the edits are back in their file once it opens again"
+                );
+                assert!(!item.has_conflict(cx));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn test_unsaved_text_survives_a_folder_in_place_of_its_file(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        quit_with_an_edited_file(&app_state, cx).await;
+        let fake_fs = app_state.fs.as_fake();
+        fake_fs
+            .remove_file(Path::new(path!("/root/a.txt")), Default::default())
+            .await
+            .unwrap();
+        fake_fs
+            .insert_tree(path!("/root/a.txt"), json!({ "b.txt": "" }))
+            .await;
+        check_that_unsaved_text_survives_restarts(&app_state, cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_unsaved_text_survives_a_deleted_file(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        quit_with_an_edited_file(&app_state, cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .remove_file(Path::new(path!("/root/a.txt")), Default::default())
+            .await
+            .unwrap();
+        check_that_unsaved_text_survives_restarts(&app_state, cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_unsaved_text_survives_a_missing_project_folder(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        quit_with_an_edited_file(&app_state, cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .remove_dir(
+                Path::new(path!("/root")),
+                fs::RemoveOptions {
+                    recursive: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        check_that_unsaved_text_survives_restarts(&app_state, cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_a_file_replaced_while_the_app_was_closed_conflicts(cx: &mut TestAppContext) {
+        fn has_conflict(cx: &mut TestAppContext) -> bool {
+            let window = workspace_windows(cx)[0];
+            window
+                .read_with(cx, |multi_workspace, cx| {
+                    let workspace = multi_workspace.workspace().read(cx);
+                    workspace.active_item(cx).unwrap().has_conflict(cx)
+                })
+                .unwrap()
+        }
+
+        let app_state = init_test(cx);
+        quit_with_an_edited_file(&app_state, cx).await;
+        let path = Path::new(path!("/root/a.txt"));
+        let fake_fs = app_state.fs.as_fake();
+        let edited_version = fake_fs.metadata(path).await.unwrap().unwrap().mtime;
+        let edited_version = edited_version.timestamp_for_user();
+        let older = edited_version - Duration::from_secs(60 * 60);
+        let newer = edited_version + Duration::from_secs(60 * 60);
+
+        for (text, modified, conflicts, case) in [
+            ("old", edited_version, false, "nothing changed"),
+            ("new", newer, true, "another text with a newer time"),
+            ("new", older, true, "another text with an older time"),
+            (
+                "new",
+                edited_version,
+                true,
+                "another text with the same time",
+            ),
+            ("old", older, false, "the same text with an older time"),
+            ("old", newer, false, "the same text with a newer time"),
+        ] {
+            fake_fs.set_next_mtime(modified);
+            fake_fs.insert_file(path, text.as_bytes().to_vec()).await;
+            for launch in 1..=2 {
+                restore_last_session(&app_state, cx).await;
+                assert_eq!(unsaved_texts(cx), ["edited old"], "{case}");
+                assert_eq!(has_conflict(cx), conflicts, "{case}, launch {launch}");
+                quit_and_start_again(&app_state, cx).await;
+            }
+        }
+    }
+
+    async fn open_file_and_type(
+        window: WindowHandle<MultiWorkspace>,
+        path: &str,
+        text: &str,
+        cx: &mut TestAppContext,
+    ) -> gpui::Entity<Editor> {
+        let open_file = window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    workspace.open_abs_path(PathBuf::from(path), OpenOptions::default(), window, cx)
+                })
+            })
+            .unwrap();
+        let editor = open_file.await.unwrap().downcast::<Editor>().unwrap();
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert(text, window, cx));
+            })
+            .unwrap();
+        editor
+    }
+
+    #[gpui::test]
+    async fn test_text_typed_while_a_closing_tab_is_saved_is_not_lost(cx: &mut TestAppContext) {
+        type_while_a_closing_tab_is_saved(None, cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_text_typed_while_a_tab_is_saved_and_closed_is_not_lost(cx: &mut TestAppContext) {
+        type_while_a_closing_tab_is_saved(Some(SaveIntent::Save), cx).await;
+    }
+
+    async fn type_while_a_closing_tab_is_saved(
+        save_intent: Option<SaveIntent>,
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        let fake_fs = app_state.fs.as_fake();
+        fake_fs
+            .insert_tree(path!("/root"), json!({ "a.txt": "" }))
+            .await;
+        let window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        let editor = open_file_and_type(window, path!("/root/a.txt"), "first", cx).await;
+        // `TestAppContext::dispatch_action` would wait until the tab is closed.
+        window
+            .update(cx, |_, window, cx| {
+                let close = pane::CloseActiveItem {
+                    save_intent,
+                    close_pinned: false,
+                };
+                window.dispatch_action(Box::new(close), cx)
+            })
+            .unwrap();
+        let text_on_disk = || {
+            let bytes = fake_fs.read_file_sync(path!("/root/a.txt")).unwrap();
+            String::from_utf8(bytes).unwrap().replace('\n', "")
+        };
+        while text_on_disk() != "first" {
+            assert!(cx.executor().tick(), "closing the tab saves the file");
+        }
+        let has_open_tab = |cx: &mut TestAppContext| {
+            window
+                .read_with(cx, |multi_workspace, cx| {
+                    let workspace = multi_workspace.workspace().read(cx);
+                    workspace.active_item(cx).is_some()
+                })
+                .unwrap()
+        };
+        assert!(has_open_tab(cx), "the user can still type");
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert(" second", window, cx));
+            })
+            .unwrap();
+        drop(editor);
+        cx.run_until_parked();
+
+        assert!(!has_open_tab(cx));
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(text_on_disk(), "first second");
+    }
+
+    /// Opens `a.txt` in two splits and `b.txt` and `c.txt` in the active one, all with edits.
+    async fn edit_a_file_in_two_splits(
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<MultiWorkspace>, gpui::Entity<Editor>) {
+        let app_state = init_test(cx);
+        disable_autosave(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({ "a.txt": "", "b.txt": "", "c.txt": "" }),
+            )
+            .await;
+        let window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        let in_other_split = open_file_and_type(window, path!("/root/a.txt"), "a", cx).await;
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    let pane = workspace.active_pane().clone();
+                    workspace.split_and_clone(pane, SplitDirection::Right, window, cx)
+                })
+            })
+            .unwrap()
+            .await;
+        cx.run_until_parked();
+        open_file_and_type(window, path!("/root/b.txt"), "b", cx).await;
+        open_file_and_type(window, path!("/root/c.txt"), "c", cx).await;
+        cx.run_until_parked();
+        assert_eq!(unsaved_texts(cx), ["a", "a", "b", "c"]);
+        (window, in_other_split)
+    }
+
+    #[gpui::test]
+    async fn test_discard_all_keeps_the_edits_of_a_file_open_in_another_split(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, in_other_split) = edit_a_file_in_two_splits(cx).await;
+        cx.dispatch_action(window.into(), pane::CloseAllItems::default());
+        cx.run_until_parked();
+        let (_, files) = cx.pending_prompt().unwrap();
+        assert_eq!(files, "b.txt\nc.txt", "a.txt stays open in the other split");
+        cx.simulate_prompt_answer("Discard all");
+        cx.run_until_parked();
+        in_other_split.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), "a"));
+        assert_eq!(unsaved_texts(cx), ["a"]);
+    }
+
+    #[gpui::test]
+    async fn test_closing_other_tabs_keeps_the_edits_of_a_file_open_in_another_split(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, in_other_split) = edit_a_file_in_two_splits(cx).await;
+        cx.dispatch_action(
+            window.into(),
+            pane::CloseOtherItems {
+                save_intent: Some(SaveIntent::Skip),
+                close_pinned: false,
+            },
+        );
+        cx.run_until_parked();
+        in_other_split.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), "a"));
+        assert_eq!(unsaved_texts(cx), ["a", "c"]);
+    }
+
+    #[gpui::test]
+    async fn test_closing_a_tab_without_saving_discards_only_the_last_tab_of_a_file(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, in_other_split) = edit_a_file_in_two_splits(cx).await;
+        open_file_and_type(window, path!("/root/a.txt"), "", cx).await;
+        for (expected, case) in [
+            (vec!["a", "b", "c"], "a.txt stays open in the other split"),
+            (vec!["b", "c"], "no other tab shows a.txt"),
+        ] {
+            cx.dispatch_action(
+                window.into(),
+                pane::CloseActiveItem {
+                    save_intent: Some(SaveIntent::Skip),
+                    close_pinned: false,
+                },
+            );
+            cx.run_until_parked();
+            assert_eq!(unsaved_texts(cx), expected, "{case}");
+            window
+                .update(cx, |multi_workspace, window, cx| {
+                    multi_workspace.workspace().update(cx, |workspace, cx| {
+                        workspace.activate_item(&in_other_split, true, true, window, cx);
+                    })
+                })
+                .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    async fn test_saving_a_file_under_its_own_name_keeps_its_tab(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        disable_autosave(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "a.txt": "" }))
+            .await;
+        let window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        let editor = open_file_and_type(window, path!("/root/a.txt"), "edited", cx).await;
+
+        cx.dispatch_action(window.into(), workspace::SaveAs);
+        cx.run_until_parked();
+        let path = PathBuf::from(path!("/root/a.txt"));
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+
+        assert_eq!(app_state.fs.load(&path).await.unwrap(), "edited\n");
+        window
+            .read_with(cx, |multi_workspace, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                assert_eq!(
+                    workspace.active_item(cx).map(|item| item.item_id()),
+                    Some(editor.entity_id())
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn test_two_windows_of_one_project_are_both_restored(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "a.txt": "a" }))
+            .await;
+        let first_window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        write_untitled_file(first_window, "notes of the first window", cx);
+        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+        cx.run_until_parked();
+        let second_window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        assert_ne!(first_window, second_window);
+        write_untitled_file(second_window, "notes of the second window", cx);
+        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+        cx.run_until_parked();
+
+        for _ in 0..2 {
+            quit_and_start_again(&app_state, cx).await;
+            restore_last_session(&app_state, cx).await;
+            assert_eq!(cx.windows().len(), 2);
+            assert_eq!(
+                unsaved_texts(cx),
+                ["notes of the first window", "notes of the second window"]
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_closing_the_second_window_of_a_project_asks_about_unsaved_files(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "a.txt": "a" }))
+            .await;
+        let first_window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        write_untitled_file(first_window, "notes of the first window", cx);
+        let second_window = open_in_new_window(path!("/root"), &app_state, cx).await;
+        write_untitled_file(second_window, "notes of the second window", cx);
+
+        cx.dispatch_action(second_window.into(), CloseWindow);
+        cx.run_until_parked();
+        assert!(
+            cx.has_pending_prompt(),
+            "reopening the project shows the files of the window that is still open"
+        );
+        while cx.has_pending_prompt() {
+            cx.simulate_prompt_answer("Don't Save");
+            cx.run_until_parked();
+        }
+        assert_eq!(workspace_windows(cx), [first_window]);
+
+        quit_and_start_again(&app_state, cx).await;
+        restore_last_session(&app_state, cx).await;
+        assert_eq!(unsaved_texts(cx), ["notes of the first window"]);
     }
 
     #[gpui::test]

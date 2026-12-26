@@ -10,8 +10,8 @@ use file_content::{
     ByteContent, DecodingReader, decode_byte_header, detect_encoding, encode_text, read_byte_header,
 };
 use fs::{
-    CreateOptions, Fs, MTime, PathEvent, PathEventKind, RemoveOptions, TrashId, Watcher,
-    copy_recursive, read_dir_items,
+    ContentDigest, CreateOptions, DigestingReader, Fs, MTime, PathEvent, PathEventKind,
+    RemoveOptions, TrashId, Watcher, copy_recursive, read_dir_items,
 };
 use futures::{
     FutureExt as _, Stream, StreamExt,
@@ -32,7 +32,7 @@ use git::{
 };
 use gpui::{
     App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, EventEmitter, Priority,
-    Task,
+    Task, WeakEntity,
 };
 pub use ignore::{IgnoreKind, IgnoreStack};
 use language::DiskState;
@@ -55,17 +55,19 @@ use smallvec::{SmallVec, smallvec};
 use std::{
     any::Any,
     borrow::Borrow as _,
+    cell::RefCell,
     cmp::Ordering,
     collections::hash_map,
     convert::TryFrom,
     ffi::OsStr,
     fmt,
     future::Future,
-    io::Read,
+    io::{Read, Seek as _},
     mem::{self},
     ops::{Bound, Deref, DerefMut, Range},
     path::{Path, PathBuf},
     pin::Pin,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},
@@ -77,6 +79,7 @@ use text::{LineEnding, Rope};
 use util::{
     ResultExt, maybe,
     paths::{PathMatcher, PathStyle, SanitizedPath, home_dir},
+    post_inc,
     rel_path::{RelPath, RelPathBuf},
 };
 pub use worktree_settings::{IdeExcludedDirectories, WorktreeSettings};
@@ -122,6 +125,26 @@ pub struct LoadedFile {
     pub encoding: &'static Encoding,
     pub has_bom: bool,
     pub is_writable: bool,
+    pub digest: ContentDigest,
+}
+
+/// What a file is expected to look like right before it is overwritten. Anything else means that
+/// another program changed it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExpectedFile {
+    pub digest: Option<ContentDigest>,
+    pub metadata: Option<(MTime, u64)>,
+    pub can_be_missing: bool,
+}
+
+#[derive(Debug)]
+pub enum FileWrite {
+    Written {
+        file: Arc<File>,
+        digest: ContentDigest,
+    },
+    /// The file didn't match the [`ExpectedFile`] and was left alone.
+    ChangedOnDisk { current_file: Arc<File> },
 }
 
 pub struct LoadedBinaryFile {
@@ -142,6 +165,7 @@ pub struct LocalWorktree {
     snapshot: LocalSnapshot,
     scan_requests_tx: async_channel::Sender<ScanRequest>,
     path_prefixes_to_scan_tx: async_channel::Sender<PathPrefixScanRequest>,
+    unanswered_requests: Rc<RefCell<UnansweredRequests>>,
     is_scanning: (watch::Sender<bool>, watch::Receiver<bool>),
     snapshot_subscriptions: VecDeque<(usize, oneshot::Sender<()>)>,
     _background_scanner_tasks: Vec<Task<()>>,
@@ -158,12 +182,47 @@ pub struct LocalWorktree {
 
 pub struct PathPrefixScanRequest {
     path: Arc<RelPath>,
-    done: SmallVec<[barrier::Sender; 1]>,
+    id: RequestId,
 }
 
 struct ScanRequest {
     relative_paths: Vec<Arc<RelPath>>,
-    done: SmallVec<[barrier::Sender; 1]>,
+    ids: RequestIds,
+}
+
+type RequestId = usize;
+type RequestIds = SmallVec<[RequestId; 1]>;
+
+/// The requests whose result has not arrived yet. They are kept here and not by the scanner,
+/// so that the next scanner can answer them when a restart drops this one.
+#[derive(Default)]
+struct UnansweredRequests {
+    /// Counts the scanners, so that one that ends doesn't end the requests of the next one.
+    scanner: usize,
+    next_id: RequestId,
+    requests: BTreeMap<RequestId, (RequestKind, barrier::Sender)>,
+}
+
+#[derive(Clone)]
+enum RequestKind {
+    RefreshPaths(Vec<Arc<RelPath>>),
+    ScanPathPrefix(Arc<RelPath>),
+}
+
+impl UnansweredRequests {
+    fn add(&mut self, kind: RequestKind) -> (RequestId, barrier::Receiver) {
+        let (sender, receiver) = barrier::channel();
+        let id = post_inc(&mut self.next_id);
+        self.requests.insert(id, (kind, sender));
+        (id, receiver)
+    }
+
+    /// Dropping the sender wakes up whoever waits for the request.
+    fn remove(&mut self, ids: &[RequestId]) {
+        for id in ids {
+            self.requests.remove(id);
+        }
+    }
 }
 
 pub struct RemoteWorktree {
@@ -452,7 +511,7 @@ enum ScanState {
     Updated {
         snapshot: LocalSnapshot,
         changes: UpdatedEntriesSet,
-        barrier: SmallVec<[barrier::Sender; 1]>,
+        answered_requests: RequestIds,
         scanning: bool,
     },
     ExcludedPathsUpdated(UpdatedExcludedPathsSet),
@@ -606,6 +665,7 @@ impl Worktree {
                 update_observer: None,
                 scan_requests_tx,
                 path_prefixes_to_scan_tx,
+                unanswered_requests: Default::default(),
                 _background_scanner_tasks: Vec::new(),
                 fs,
                 fs_case_sensitive,
@@ -978,11 +1038,12 @@ impl Worktree {
         line_ending: LineEnding,
         encoding: &'static Encoding,
         has_bom: bool,
+        expected: Option<ExpectedFile>,
         cx: &Context<Worktree>,
-    ) -> Task<Result<Arc<File>>> {
+    ) -> Task<Result<FileWrite>> {
         match self {
             Worktree::Local(this) => {
-                this.write_file(path, text, line_ending, encoding, has_bom, cx)
+                this.write_file(path, text, line_ending, encoding, has_bom, expected, cx)
             }
             Worktree::Remote(_) => {
                 Task::ready(Err(anyhow!("remote worktree can't yet write files")))
@@ -1363,6 +1424,18 @@ impl LocalWorktree {
         self.path_prefixes_to_scan_tx = path_prefixes_to_scan_tx;
 
         self.start_background_scanner(scan_requests_rx, path_prefixes_to_scan_rx, cx);
+        let unanswered_requests = RefCell::borrow(&self.unanswered_requests)
+            .requests
+            .iter()
+            .map(|(id, (kind, _))| (*id, kind.clone()))
+            .collect::<Vec<_>>();
+        for (id, mut kind) in unanswered_requests {
+            if let RequestKind::RefreshPaths(paths) = &mut kind {
+                paths.retain(|path| !self.settings.is_path_excluded(path));
+            }
+            self.send_request(id, kind);
+        }
+
         let always_included_entries = self
             .snapshot
             .entries(true, 0)
@@ -1394,6 +1467,12 @@ impl LocalWorktree {
         let track_git_repositories = self.visible;
         let settings = self.settings.clone();
         let (scan_states_tx, mut scan_states_rx) = mpsc::unbounded();
+        let unanswered_requests = self.unanswered_requests.clone();
+        let scanner = {
+            let mut unanswered_requests = unanswered_requests.borrow_mut();
+            unanswered_requests.scanner += 1;
+            unanswered_requests.scanner
+        };
         let background_scanner = cx.background_spawn({
             let abs_path = snapshot.abs_path.as_path().to_path_buf();
             let background = cx.background_executor().clone();
@@ -1452,12 +1531,14 @@ impl LocalWorktree {
                         ScanState::Updated {
                             snapshot,
                             changes,
-                            barrier,
+                            answered_requests,
                             scanning,
                         } => {
                             *this.is_scanning.0.borrow_mut() = scanning;
                             this.set_snapshot(snapshot, changes, cx);
-                            drop(barrier);
+                            this.unanswered_requests
+                                .borrow_mut()
+                                .remove(&answered_requests);
                         }
                         ScanState::ExcludedPathsUpdated(changes) => {
                             cx.emit(Event::UpdatedExcludedPaths(changes));
@@ -1474,6 +1555,12 @@ impl LocalWorktree {
                         }
                     }
                 });
+            }
+            // Nobody applies an answer any more. The worktree itself can live on for a while: it
+            // is removed only when the app next handles its effects.
+            let mut unanswered_requests = unanswered_requests.borrow_mut();
+            if unanswered_requests.scanner == scanner {
+                unanswered_requests.requests.clear();
             }
         });
         self._background_scanner_tasks = vec![background_scanner, scan_state_updater];
@@ -1762,7 +1849,7 @@ impl LocalWorktree {
             {
                 anyhow::bail!("File is too large to load");
             }
-            let (text, line_ending, encoding, has_bom) =
+            let (text, line_ending, encoding, has_bom, digest) =
                 decode_file_text_to_rope(fs.as_ref(), &abs_path).await?;
             let is_writable = metadata.is_some_and(|metadata| metadata.is_writable);
 
@@ -1800,6 +1887,7 @@ impl LocalWorktree {
                 encoding,
                 has_bom,
                 is_writable,
+                digest,
             })
         })
     }
@@ -1897,6 +1985,7 @@ impl LocalWorktree {
         })
     }
 
+    /// Writes the file unless `expected` is given and the file on disk differs from it.
     pub fn write_file(
         &self,
         path: Arc<RelPath>,
@@ -1904,8 +1993,9 @@ impl LocalWorktree {
         line_ending: LineEnding,
         encoding: &'static Encoding,
         has_bom: bool,
+        expected: Option<ExpectedFile>,
         cx: &Context<Worktree>,
-    ) -> Task<Result<Arc<File>>> {
+    ) -> Task<Result<FileWrite>> {
         let fs = self.fs.clone();
         let is_private = self.is_path_private(&path);
         let abs_path = self.absolutize(&path);
@@ -1917,7 +2007,12 @@ impl LocalWorktree {
                 // For UTF-8, use the optimized `fs.save` which writes Rope chunks directly to disk
                 // without allocating a contiguous string.
                 if encoding == encoding_rs::UTF_8 && !has_bom {
-                    return fs.save(&abs_path, &text, line_ending).await;
+                    let digest = ContentDigest::of_saved_text(&text, line_ending);
+                    if !can_overwrite(fs.as_ref(), &abs_path, expected).await? {
+                        return Ok(None);
+                    }
+                    fs.save(&abs_path, &text, line_ending).await?;
+                    return Ok(Some(digest));
                 }
 
                 // For legacy encodings (e.g. Shift-JIS), we fall back to converting the entire Rope
@@ -1933,12 +2028,22 @@ impl LocalWorktree {
                 };
 
                 let bytes = encode_text(normalized_text, encoding, has_bom)?;
-                fs.write(&abs_path, &bytes).await
+                let digest = ContentDigest::of_bytes(&bytes);
+                if !can_overwrite(fs.as_ref(), &abs_path, expected).await? {
+                    return Ok(None);
+                }
+                fs.write(&abs_path, &bytes).await?;
+                anyhow::Ok(Some(digest))
             }
         });
 
         cx.spawn(async move |this, cx| {
-            write.await?;
+            let Some(digest) = write.await? else {
+                let current_file =
+                    Self::file_after_external_change(this, path, abs_path, is_private, fs, cx)
+                        .await?;
+                return Ok(FileWrite::ChangedOnDisk { current_file });
+            };
             let entry = this
                 .update(cx, |this, cx| {
                     this.as_local_mut()
@@ -1947,8 +2052,8 @@ impl LocalWorktree {
                 })?
                 .await?;
             let worktree = this.upgrade().context("worktree dropped")?;
-            if let Some(entry) = entry {
-                Ok(File::for_entry(entry, worktree))
+            let file = if let Some(entry) = entry {
+                File::for_entry(entry, worktree)
             } else {
                 let metadata = fs
                     .metadata(&abs_path)
@@ -1959,7 +2064,7 @@ impl LocalWorktree {
                     .with_context(|| {
                         format!("Excluded buffer {path:?} got removed during saving")
                     })?;
-                Ok(Arc::new(File {
+                Arc::new(File {
                     worktree,
                     path,
                     disk_state: DiskState::Present {
@@ -1969,9 +2074,49 @@ impl LocalWorktree {
                     entry_id: None,
                     is_local: true,
                     is_private,
-                }))
-            }
+                })
+            };
+            Ok(FileWrite::Written { file, digest })
         })
+    }
+
+    /// Catches up with a change that the file system has not reported yet.
+    async fn file_after_external_change(
+        this: WeakEntity<Worktree>,
+        path: Arc<RelPath>,
+        abs_path: PathBuf,
+        is_private: bool,
+        fs: Arc<dyn Fs>,
+        cx: &mut AsyncApp,
+    ) -> Result<Arc<File>> {
+        let mut refresh = this.read_with(cx, |this, _| {
+            let this = this.as_local()?;
+            (!this.settings.is_path_excluded(&path))
+                .then(|| this.refresh_entries_for_paths(vec![path.clone()]))
+        })?;
+        if let Some(refresh) = &mut refresh {
+            refresh.recv().await;
+        }
+        let entry = this.read_with(cx, |this, _| this.entry_for_path(&path).cloned())?;
+        let worktree = this.upgrade().context("worktree dropped")?;
+        if let Some(entry) = entry {
+            return Ok(File::for_entry(entry, worktree));
+        }
+        let disk_state = match fs.metadata(&abs_path).await? {
+            Some(metadata) => DiskState::Present {
+                mtime: metadata.mtime,
+                size: metadata.len,
+            },
+            None => DiskState::Deleted,
+        };
+        Ok(Arc::new(File {
+            worktree,
+            path,
+            disk_state,
+            entry_id: None,
+            is_local: true,
+            is_private,
+        }))
     }
 
     pub fn trash_entry(&self, entry: Entry, cx: &Context<Worktree>) -> Task<Result<TrashId>> {
@@ -2177,14 +2322,32 @@ impl LocalWorktree {
     }
 
     pub fn refresh_entries_for_paths(&self, paths: Vec<Arc<RelPath>>) -> barrier::Receiver {
-        let (tx, rx) = barrier::channel();
-        self.scan_requests_tx
-            .try_send(ScanRequest {
-                relative_paths: paths,
-                done: smallvec![tx],
-            })
-            .ok();
-        rx
+        self.request(RequestKind::RefreshPaths(paths))
+    }
+
+    fn request(&self, kind: RequestKind) -> barrier::Receiver {
+        let (id, receiver) = self.unanswered_requests.borrow_mut().add(kind.clone());
+        self.send_request(id, kind);
+        receiver
+    }
+
+    fn send_request(&self, id: RequestId, kind: RequestKind) {
+        let is_sent = match kind {
+            RequestKind::RefreshPaths(paths) => self
+                .scan_requests_tx
+                .try_send(ScanRequest {
+                    relative_paths: paths,
+                    ids: smallvec![id],
+                })
+                .is_ok(),
+            RequestKind::ScanPathPrefix(path) => self
+                .path_prefixes_to_scan_tx
+                .try_send(PathPrefixScanRequest { path, id })
+                .is_ok(),
+        };
+        if !is_sent {
+            self.unanswered_requests.borrow_mut().remove(&[id]);
+        }
     }
 
     #[cfg(feature = "test-support")]
@@ -2196,14 +2359,7 @@ impl LocalWorktree {
     }
 
     pub fn add_path_prefix_to_scan(&self, path_prefix: Arc<RelPath>) -> barrier::Receiver {
-        let (tx, rx) = barrier::channel();
-        self.path_prefixes_to_scan_tx
-            .try_send(PathPrefixScanRequest {
-                path: path_prefix,
-                done: smallvec![tx],
-            })
-            .ok();
-        rx
+        self.request(RequestKind::ScanPathPrefix(path_prefix))
     }
 
     pub fn refresh_entry(
@@ -2226,12 +2382,17 @@ impl LocalWorktree {
         cx.spawn(async move |this, cx| {
             refresh.recv().await;
             log::trace!("refreshed entry {path:?} in {:?}", t0.elapsed());
-            let new_entry = this.read_with(cx, |this, _| {
-                this.entry_for_path(&path).cloned().with_context(|| {
-                    format!("Could not find entry in worktree for {path:?} after refresh")
-                })
-            })??;
-            Ok(Some(new_entry))
+            this.read_with(cx, |this, _| {
+                let entry = this.entry_for_path(&path).cloned();
+                let is_excluded = this
+                    .as_local()
+                    .is_some_and(|this| this.settings.is_path_excluded(&path));
+                anyhow::ensure!(
+                    entry.is_some() || is_excluded,
+                    "Could not find entry in worktree for {path:?} after refresh"
+                );
+                Ok(entry)
+            })?
         })
     }
 
@@ -3201,6 +3362,19 @@ impl LocalSnapshot {
         is_dir: bool,
         fs: &dyn Fs,
     ) -> IgnoreStack {
+        self.ignore_stack_for_abs_path_in_batch(abs_path, is_dir, &mut HashMap::default(), fs)
+            .await
+    }
+
+    /// `is_repo_root_by_dir` remembers which directories contain a git directory, so that
+    /// loading thousands of files doesn't check the ancestors they share again for each file.
+    async fn ignore_stack_for_abs_path_in_batch(
+        &self,
+        abs_path: &Path,
+        is_dir: bool,
+        is_repo_root_by_dir: &mut HashMap<PathBuf, bool>,
+        fs: &dyn Fs,
+    ) -> IgnoreStack {
         let mut new_ignores = Vec::new();
         let mut repo_excludes = Vec::new();
         let mut repo_root = None;
@@ -3220,10 +3394,18 @@ impl LocalSnapshot {
                 repo_excludes.push(repo_exclude.clone());
             }
 
-            let is_repo_root = fs
-                .metadata(&ancestor.join(DOT_GIT))
-                .await
-                .is_ok_and(|metadata| metadata.is_some());
+            let is_repo_root = if index == 0 && !is_dir {
+                false
+            } else if let Some(is_repo_root) = is_repo_root_by_dir.get(ancestor) {
+                *is_repo_root
+            } else {
+                let is_repo_root = fs
+                    .metadata(&ancestor.join(DOT_GIT))
+                    .await
+                    .is_ok_and(|metadata| metadata.is_some());
+                is_repo_root_by_dir.insert(ancestor.to_path_buf(), is_repo_root);
+                is_repo_root
+            };
             if is_repo_root {
                 if repo_root.is_none() {
                     repo_root = Some(Arc::from(ancestor));
@@ -3409,6 +3591,30 @@ impl BackgroundScannerState {
                     is_external: entry.is_external,
                 })
                 .unwrap();
+        }
+    }
+
+    /// Remembers where a link leads, so that a change there also updates the link.
+    ///
+    /// A link that is gone stays remembered: its target may only be missing while another
+    /// program replaces it. An event for a link that doesn't exist changes nothing.
+    fn remember_symlink(
+        &mut self,
+        target: &Path,
+        path: &Arc<RelPath>,
+        is_dir: bool,
+        is_external: bool,
+    ) {
+        // Nothing watches a single file outside the worktree.
+        if is_external && !is_dir {
+            return;
+        }
+        let paths = self
+            .symlink_paths_by_target
+            .entry(target.into())
+            .or_default();
+        if !paths.contains(path) {
+            paths.push(path.clone());
         }
     }
 
@@ -3645,10 +3851,9 @@ impl BackgroundScannerState {
                 }
             }
 
-            if let Err(ix) = removed_ids.binary_search(&entry.id) {
-                removed_ids.insert(ix, entry.id);
-            }
+            removed_ids.push(entry.id);
         }
+        removed_ids.sort_unstable();
 
         self.snapshot
             .entries_by_id
@@ -3867,12 +4072,18 @@ async fn build_gitignore(abs_path: &Path, fs: &dyn Fs) -> Result<Gitignore> {
 
 async fn build_gitignore_with_root(abs_path: &Path, root: &Path, fs: &dyn Fs) -> Result<Gitignore> {
     let contents = fs
-        .load(abs_path)
+        .load_bytes(abs_path)
         .await
         .with_context(|| format!("failed to load gitignore file at {}", abs_path.display()))?;
+    // Like Git, skip a byte order mark and only the lines that make no sense: losing all rules
+    // would show and index everything that the other lines ignore.
+    let contents = String::from_utf8_lossy(&contents);
+    let contents = contents.strip_prefix('\u{feff}').unwrap_or(&contents);
     let mut builder = GitignoreBuilder::new(root);
     for line in contents.lines() {
-        builder.add_line(Some(abs_path.into()), line)?;
+        if let Err(error) = builder.add_line(Some(abs_path.into()), line) {
+            log::warn!("skipping a line of {}: {error}", abs_path.display());
+        }
     }
     Ok(builder.build()?)
 }
@@ -4725,7 +4936,7 @@ impl BackgroundScanner {
                     let Ok(request) = path_prefix_request else { break };
 
                     if self.state.lock().await.path_prefixes_to_scan.contains(&request.path) {
-                        self.send_status_update(false, request.done, &[]).await;
+                        self.send_status_update(false, smallvec![request.id], &[]).await;
                         continue;
                     }
 
@@ -4748,7 +4959,7 @@ impl BackgroundScanner {
                             .await;
                         }
                     }
-                    self.send_status_update(false, request.done, &[]).await;
+                    self.send_status_update(false, smallvec![request.id], &[]).await;
                 }
 
                 paths = fs_events_rx.next().fuse() => {
@@ -4815,7 +5026,7 @@ impl BackgroundScanner {
             Ok(path) => SanitizedPath::new(path),
             Err(err) => {
                 log::error!("failed to canonicalize root path {root_path:?}: {err:#}");
-                return true;
+                return self.send_status_update(scanning, request.ids, &[]).await;
             }
         };
         let abs_paths = request
@@ -4848,7 +5059,7 @@ impl BackgroundScanner {
         )
         .await;
 
-        self.send_status_update(scanning, request.done, &[]).await
+        self.send_status_update(scanning, request.ids, &[]).await
     }
 
     /// Takes the events inside excluded directories out of `events` and returns them as
@@ -4893,8 +5104,11 @@ impl BackgroundScanner {
         changes
     }
 
+    /// Adds events for the links that lead to the changed paths, since the file system reports
+    /// a change only for the path where it happened.
     fn normalized_events_for_worktree(
         state: &BackgroundScannerState,
+        root_path: &SanitizedPath,
         root_canonical_path: &SanitizedPath,
         mut events: Vec<PathEvent>,
     ) -> Vec<PathEvent> {
@@ -4906,49 +5120,35 @@ impl BackgroundScanner {
         events.retain(|event| {
             let abs_path = SanitizedPath::new(&event.path);
 
-            let mut best_match: Option<(&Arc<Path>, &SmallVec<[Arc<RelPath>; 1]>)> = None;
-            let mut best_depth = 0;
-            for (target_root, symlink_paths) in &state.symlink_paths_by_target {
-                if abs_path.as_path().starts_with(target_root.as_ref()) {
-                    let depth = target_root.as_ref().components().count();
-                    if depth > best_depth {
-                        best_depth = depth;
-                        best_match = Some((target_root, symlink_paths));
+            let mut is_behind_link = false;
+            for target in abs_path.as_path().ancestors() {
+                let Some(symlink_paths) = state.symlink_paths_by_target.get(target) else {
+                    continue;
+                };
+                let Ok(suffix) = abs_path.as_path().strip_prefix(target) else {
+                    continue;
+                };
+                is_behind_link = true;
+                for symlink_path in symlink_paths {
+                    let mut mapped_path = root_canonical_path
+                        .as_path()
+                        .join(symlink_path.as_std_path());
+                    if !suffix.as_os_str().is_empty() {
+                        mapped_path.push(suffix);
+                    }
+                    if mapped_path != event.path {
+                        mapped_events.push(PathEvent {
+                            path: mapped_path,
+                            kind: event.kind,
+                        });
                     }
                 }
             }
 
-            let Some((target_root, symlink_paths)) = best_match else {
-                return true;
-            };
-
-            let Ok(suffix) = abs_path.as_path().strip_prefix(target_root.as_ref()) else {
-                return true;
-            };
-
-            // If the symlink's real target is outside this worktree, the original path
-            // isn't visible to the worktree. Keep only the remapped symlink events.
-            let keep_original = target_root.starts_with(root_canonical_path.as_path());
-
-            for symlink_path in symlink_paths {
-                let mapped_path = if suffix.as_os_str().is_empty() {
-                    root_canonical_path
-                        .as_path()
-                        .join(symlink_path.as_std_path())
-                } else {
-                    root_canonical_path
-                        .as_path()
-                        .join(symlink_path.as_std_path())
-                        .join(suffix)
-                };
-                if mapped_path != event.path {
-                    mapped_events.push(PathEvent {
-                        path: mapped_path,
-                        kind: event.kind,
-                    });
-                }
-            }
-            keep_original
+            // Outside the worktree, only the path through the link is visible to it.
+            !is_behind_link
+                || abs_path.starts_with(root_canonical_path)
+                || abs_path.starts_with(root_path)
         });
         events.extend(mapped_events);
         events
@@ -5018,7 +5218,12 @@ impl BackgroundScanner {
 
         {
             let state = self.state.lock().await;
-            events = Self::normalized_events_for_worktree(&state, &root_canonical_path, events);
+            events = Self::normalized_events_for_worktree(
+                &state,
+                &root_path,
+                root_canonical_path,
+                events,
+            );
             let excluded_path_changes = self.take_excluded_path_changes(
                 &state.snapshot,
                 &root_path,
@@ -5544,11 +5749,16 @@ impl BackgroundScanner {
     async fn send_status_update(
         &self,
         scanning: bool,
-        barrier: SmallVec<[barrier::Sender; 1]>,
+        answered_requests: RequestIds,
         event_roots: &[EventRoot],
     ) -> bool {
         let mut state = self.state.lock().await;
-        if state.changed_paths.is_empty() && event_roots.is_empty() && scanning {
+        // A request has to be answered even if another worker has already sent its change.
+        if state.changed_paths.is_empty()
+            && event_roots.is_empty()
+            && scanning
+            && answered_requests.is_empty()
+        {
             return true;
         }
 
@@ -5569,7 +5779,7 @@ impl BackgroundScanner {
                 snapshot: new_snapshot,
                 changes,
                 scanning,
-                barrier,
+                answered_requests,
             })
             .is_ok()
     }
@@ -5778,16 +5988,12 @@ impl BackgroundScanner {
                     child_entry.is_external = true;
                 }
 
-                if child_metadata.is_dir {
-                    let mut state = self.state.lock().await;
-                    let paths = state
-                        .symlink_paths_by_target
-                        .entry(Arc::from(canonical_path.clone()))
-                        .or_default();
-                    if !paths.iter().any(|path| path == &child_path) {
-                        paths.push(child_path.clone());
-                    }
-                }
+                self.state.lock().await.remember_symlink(
+                    &canonical_path,
+                    &child_path,
+                    child_metadata.is_dir,
+                    child_entry.is_external,
+                );
 
                 child_entry.canonical_path = Some(canonical_path.into());
             }
@@ -5945,15 +6151,29 @@ impl BackgroundScanner {
             paths_to_process.push((path, metadata, removed_descendant_paths));
         }
 
+        let mut is_repo_root_by_dir = HashMap::default();
         for (path, metadata, removed_descendant_abs_paths) in paths_to_process {
             let abs_path: Arc<Path> = root_abs_path.join(path.as_std_path()).into();
             match metadata {
                 Ok(Some((metadata, canonical_path))) => {
                     let ignore_stack = state
                         .snapshot
-                        .ignore_stack_for_abs_path(&abs_path, metadata.is_dir, self.fs.as_ref())
+                        .ignore_stack_for_abs_path_in_batch(
+                            &abs_path,
+                            metadata.is_dir,
+                            &mut is_repo_root_by_dir,
+                            self.fs.as_ref(),
+                        )
                         .await;
                     let is_external = !canonical_path.starts_with(&root_canonical_path);
+                    if metadata.is_symlink {
+                        state.remember_symlink(
+                            canonical_path.as_path(),
+                            path,
+                            metadata.is_dir,
+                            is_external,
+                        );
+                    }
                     let entry_id = state.entry_id_for(self.next_entry_id.as_ref(), path, &metadata);
                     let mut fs_entry = Entry::new(
                         path.clone(),
@@ -6497,7 +6717,7 @@ impl BackgroundScanner {
         let mut request = self.scan_requests_rx.recv().await?;
         while let Ok(next_request) = self.scan_requests_rx.try_recv() {
             request.relative_paths.extend(next_request.relative_paths);
-            request.done.extend(next_request.done);
+            request.ids.extend(next_request.ids);
         }
         Ok(request)
     }
@@ -7462,19 +7682,68 @@ impl fs::Watcher for NullWatcher {
 
 const STREAM_BLOCK_BYTES: usize = 1024 * 1024;
 
+/// Whether overwriting `abs_path` loses nothing that Flint has not seen.
+async fn can_overwrite(
+    fs: &dyn Fs,
+    abs_path: &Path,
+    expected: Option<ExpectedFile>,
+) -> Result<bool> {
+    let Some(expected) = expected else {
+        return Ok(true);
+    };
+    loop {
+        let Some(metadata) = fs.metadata(abs_path).await? else {
+            return Ok(expected.can_be_missing);
+        };
+        // Reading a pipe would wait for a writer.
+        if metadata.is_fifo || expected.metadata == Some((metadata.mtime, metadata.len)) {
+            return Ok(true);
+        }
+        let digest = match fs.open_sync(abs_path).await {
+            Ok(mut file) => ContentDigest::of_reader(&mut *file)
+                .with_context(|| format!("reading the file {abs_path:?} before saving it"))?,
+            // The target of a symlink can be missing.
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                return Ok(expected.can_be_missing);
+            }
+            Err(error) => {
+                return Err(
+                    error.context(format!("opening the file {abs_path:?} before saving it"))
+                );
+            }
+        };
+        if expected.digest != Some(digest) {
+            return Ok(false);
+        }
+        // Reading a large file takes long enough for another program to write it meanwhile.
+        let is_unchanged = fs.metadata(abs_path).await?.is_some_and(|current| {
+            (current.inode, current.mtime, current.len)
+                == (metadata.inode, metadata.mtime, metadata.len)
+        });
+        if is_unchanged {
+            return Ok(true);
+        }
+    }
+}
+
 /// Reads and decodes a file straight into a [`Rope`].
 /// The returned rope has already had its line endings normalized, the
 /// [`LineEnding`] detected before normalizing is returned alongside it.
 pub async fn decode_file_text_to_rope(
     fs: &dyn Fs,
     abs_path: &Path,
-) -> Result<(Rope, LineEnding, &'static Encoding, bool)> {
-    let mut file = fs
-        .open_sync(abs_path)
-        .await
-        .with_context(|| format!("opening file {abs_path:?}"))?;
+) -> Result<(Rope, LineEnding, &'static Encoding, bool, ContentDigest)> {
+    let mut file = DigestingReader::new(
+        fs.open_sync(abs_path)
+            .await
+            .with_context(|| format!("opening file {abs_path:?}"))?,
+    );
 
-    let (prefix, reached_eof) = read_byte_header(&mut *file)
+    let (prefix, reached_eof) = read_byte_header(&mut file)
         .with_context(|| format!("reading bytes of the file {abs_path:?}"))?;
     let (bom_encoding, byte_content) = decode_byte_header(&prefix);
     anyhow::ensure!(
@@ -7485,26 +7754,33 @@ pub async fn decode_file_text_to_rope(
     if bom_encoding.is_none()
         && byte_content == ByteContent::Unknown
         && let Some((rope, line_ending)) =
-            stream_utf8_into_rope(&mut *file, prefix, reached_eof, abs_path, true).await?
+            stream_utf8_into_rope(&mut file, prefix, reached_eof, abs_path, true).await?
     {
-        return Ok((rope, line_ending, encoding_rs::UTF_8, false));
+        return Ok((rope, line_ending, encoding_rs::UTF_8, false, file.digest()));
     }
 
     file.rewind()?;
     let encoding = match bom_encoding.or(byte_content.encoding()) {
         Some(encoding) => encoding,
         None => {
-            let encoding = detect_encoding(&mut *file).await?;
+            let encoding = detect_encoding(&mut file).await?;
             file.rewind()?;
             encoding
         }
     };
-    let mut reader = DecodingReader::new(&mut *file, encoding);
+    let mut reader = DecodingReader::new(&mut file, encoding);
     let (rope, line_ending) =
         stream_utf8_into_rope(&mut reader, Vec::new(), false, abs_path, false)
             .await?
             .with_context(|| format!("decoding the file {abs_path:?}"))?;
-    Ok((rope, line_ending, reader.encoding(), bom_encoding.is_some()))
+    let encoding = reader.encoding();
+    Ok((
+        rope,
+        line_ending,
+        encoding,
+        bom_encoding.is_some(),
+        file.digest(),
+    ))
 }
 
 /// Streams a presumed-UTF-8 file into a [`Rope`], normalizing line endings as it
@@ -7567,9 +7843,8 @@ async fn stream_utf8_into_rope(
             return Ok(None);
         }
 
-        // `LineEnding::detect` only inspects the first 1000 bytes, so the first
-        // block gives the same answer the whole file would.
-        if line_ending.is_none() && !text.is_empty() {
+        // `LineEnding::detect` looks at the first line only, which can span several blocks.
+        if line_ending.is_none() && text.contains('\n') {
             line_ending = Some(LineEnding::detect(text));
         }
 

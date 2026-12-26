@@ -1182,6 +1182,41 @@ async fn pulling_diverged_history_without_a_preference_merges(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn pulling_a_branch_named_like_a_remote_tag_takes_the_commits_of_the_branch(
+    cx: &mut TestAppContext,
+) {
+    for rebase in [false, true] {
+        let sandbox = Sandbox::new(cx);
+        let remotes = sandbox.remotes();
+        git(&remotes.teammate, &["tag", "release"]);
+        git(&remotes.teammate, &["switch", "-c", "release"]);
+        let theirs = commit_file(&remotes.teammate, "theirs.txt", "theirs\n", "theirs");
+        git(
+            &remotes.teammate,
+            &["push", "origin", "refs/heads/release", "refs/tags/release"],
+        );
+        git(
+            &remotes.local,
+            &["switch", "--no-track", "-c", "release", "main"],
+        );
+
+        open(&remotes.local, cx)
+            .pull(
+                Some("release".to_string()),
+                "origin".to_string(),
+                rebase,
+                askpass(cx),
+                environment(),
+                cx.to_async(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(head(&remotes.local), theirs, "rebase: {rebase}");
+    }
+}
+
+#[gpui::test]
 async fn a_plain_pull_rebases_when_the_repository_asks_for_it(cx: &mut TestAppContext) {
     let sandbox = Sandbox::new(cx);
     let remotes = sandbox.remotes();
@@ -2579,6 +2614,70 @@ async fn blame_attributes_committed_lines_and_skips_unsaved_ones(cx: &mut TestAp
     assert!(blame.messages[&oid(&second)].contains("second"));
 }
 
+/// Commits `file.txt` with an author and a message in Latin-1 that declare no encoding, as
+/// repositories converted from other systems have them. `git commit` would convert the text.
+fn commit_latin1(directory: &Path) -> String {
+    write(directory, "file.txt", "base\nlatin\n");
+    git(directory, &["add", "file.txt"]);
+    let tree = git(directory, &["write-tree"]);
+    let mut commit = format!("tree {tree}\nparent {}\n", head(directory)).into_bytes();
+    for role in ["author", "committer"] {
+        commit.extend_from_slice(role.as_bytes());
+        commit.extend_from_slice(b" Ren\xe9 <rene@example.com> 1700000000 +0000\n");
+    }
+    commit.extend_from_slice(b"\ncaf\xe9 opened\n");
+    let object = directory.join(".git").join("latin1-commit");
+    fs::write(&object, commit).unwrap();
+    let sha = git(
+        directory,
+        &["hash-object", "-t", "commit", "-w", text(&object)],
+    );
+    git(directory, &["reset", "--soft", &sha]);
+    sha
+}
+
+#[gpui::test]
+async fn blame_survives_a_commit_whose_author_is_not_utf8(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let main = sandbox.repository();
+    let base = head(&main);
+    let latin1 = commit_latin1(&main);
+
+    let blame = open(&main, cx)
+        .blame(
+            repo_path("file.txt"),
+            Rope::from("base\nlatin\n"),
+            LineEnding::Unix,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        blame
+            .entries
+            .iter()
+            .map(|entry| (entry.range.clone(), entry.sha, entry.author.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            (0..1, oid(&base), Some("Test Author")),
+            (1..2, oid(&latin1), Some("Ren\u{fffd}")),
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_head_commit_that_is_not_utf8_is_still_shown(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let main = sandbox.repository();
+    let latin1 = commit_latin1(&main);
+
+    let details = open(&main, cx).show("HEAD".to_string()).await.unwrap();
+
+    assert_eq!(details.sha.as_ref(), latin1);
+    assert_eq!(details.author_name.as_ref(), "Ren\u{fffd}");
+    assert_eq!(details.message.trim_end(), "caf\u{fffd} opened");
+}
+
 #[gpui::test]
 async fn blame_of_an_untracked_or_unborn_file_is_empty(cx: &mut TestAppContext) {
     let sandbox = Sandbox::new(cx);
@@ -2664,6 +2763,46 @@ async fn diff_stats_separate_staged_from_unstaged_changes(cx: &mut TestAppContex
         assert_eq!(
             stat.entries.to_vec(),
             [(repo_path("file.txt"), DiffStat { added, deleted: 0 })]
+        );
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+#[allow(clippy::disallowed_methods)]
+async fn a_file_name_that_is_not_utf8_keeps_the_diff_stats_of_other_files(cx: &mut TestAppContext) {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let sandbox = Sandbox::new(cx);
+    let main = sandbox.repository();
+    let blob = tip(&main, "HEAD:file.txt");
+    // macOS cannot create such a file, but a cloned repository can still contain it.
+    let mut entry = format!("100644,{blob},").into_bytes();
+    entry.extend_from_slice(b"caf\xe9.txt");
+    let added = std::process::Command::new("git")
+        .args(["update-index", "--add", "--cacheinfo"])
+        .arg(OsStr::from_bytes(&entry))
+        .current_dir(&main)
+        .envs(scenario_git_envs())
+        .status()
+        .unwrap();
+    assert!(added.success());
+    git(&main, &["commit", "-m", "latin1 name"]);
+    write(&main, "file.txt", "base\nmore\n");
+    let repository = open(&main, cx);
+
+    for kind in [DiffStatType::HeadToWorktree, DiffStatType::IndexToWorktree] {
+        let stat = repository.diff_stat(kind, &[]).await.unwrap();
+        assert!(
+            stat.entries.contains(&(
+                repo_path("file.txt"),
+                DiffStat {
+                    added: 1,
+                    deleted: 0
+                }
+            )),
+            "{:?}",
+            stat.entries
         );
     }
 }
@@ -2779,4 +2918,177 @@ async fn a_merge_base_diff_shows_only_what_the_branch_changed(cx: &mut TestAppCo
     assert!(diff.contains("+from feature"), "{diff}");
     assert!(diff.contains("+uncommitted"), "{diff}");
     assert!(!diff.contains("from main"), "{diff}");
+}
+
+#[cfg(unix)]
+fn write_executable(directory: &Path, file: &str, contents: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    write(directory, file, contents);
+    fs::set_permissions(directory.join(file), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Waits at most 10 seconds, on real time, because it waits for another program.
+#[cfg(unix)]
+fn appears(path: &Path) -> bool {
+    for _ in 0..100 {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn git_ends_while_a_program_that_a_hook_started_still_runs(cx: &mut TestAppContext) {
+    for (operation, hook) in [
+        ("commit", "post-commit"),
+        ("push", "pre-push"),
+        ("pull", "post-merge"),
+    ] {
+        let sandbox = Sandbox::new(cx);
+        let remotes = sandbox.remotes();
+        let running = sandbox.path("running");
+        let finished = sandbox.path("finished");
+        fs::write(&running, "").unwrap();
+        // The program gives up after 10 seconds, so that a Flint that waits for it fails the test
+        // instead of hanging it.
+        write_executable(
+            &remotes.local,
+            &format!(".git/hooks/{hook}"),
+            &format!(
+                "#!/bin/sh
+echo 'printed by the hook' >&2
+(
+    for _ in $(seq 100); do
+        [ -e '{running}' ] || break
+        sleep 0.1
+    done
+    rm -f '{running}'
+    echo 'printed later' >&2 && touch '{finished}'
+) &
+",
+                running = text(&running),
+                finished = text(&finished),
+            ),
+        );
+        let repository = open(&remotes.local, cx);
+        repository.set_trusted(true);
+
+        match operation {
+            "commit" => {
+                write(&remotes.local, "file.txt", "changed\n");
+                git(&remotes.local, &["add", "file.txt"]);
+                commit(&repository, "change", None, CommitOptions::default(), cx)
+                    .await
+                    .unwrap();
+                assert_eq!(git(&remotes.local, &["log", "-1", "--format=%s"]), "change");
+            }
+            "push" => {
+                git(&remotes.local, &["commit", "--allow-empty", "-m", "ours"]);
+                let output = push(&repository, "main", "origin", None, cx).await.unwrap();
+                assert!(
+                    output.stderr.contains("printed by the hook"),
+                    "{}",
+                    output.stderr
+                );
+                assert_eq!(tip(&remotes.remote, "main"), head(&remotes.local));
+            }
+            _ => {
+                let theirs = commit_file(&remotes.teammate, "theirs.txt", "theirs\n", "theirs");
+                git(&remotes.teammate, &["push", "origin", "main"]);
+                pull(&repository, false, cx).await.unwrap();
+                assert_eq!(head(&remotes.local), theirs);
+            }
+        }
+
+        assert!(
+            running.exists(),
+            "{operation} waited for the program that {hook} started"
+        );
+        fs::remove_file(&running).unwrap();
+        assert!(
+            appears(&finished),
+            "the program that {hook} started did not survive {operation}"
+        );
+    }
+}
+
+/// Makes `local` reach its remote through a program that, like `ssh`, asks for the passphrase of
+/// a key until it is right.
+#[cfg(unix)]
+fn environment_with_protected_key(sandbox: &Sandbox, remotes: &Remotes) -> HashMap<String, String> {
+    let url = format!("ssh://server{}", text(&remotes.remote));
+    git(&remotes.local, &["remote", "set-url", "origin", &url]);
+    write_executable(
+        &sandbox.root,
+        "ssh",
+        r#"#!/bin/sh
+socket=$(sed -n 's/.*--askpass=\([^ ]*\).*/\1/p' "$SSH_ASKPASS")
+eval "socket=$socket"
+for _ in 1 2 3; do
+    passphrase=$(perl -MIO::Socket::UNIX -e 'my $peer = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 1; syswrite($peer, "Enter passphrase for key: \0"); local $/; print <$peer>' "$socket")
+    if [ "$passphrase" = right ]; then
+        eval "exec $2"
+    fi
+done
+exit 1
+"#,
+    );
+    let mut environment = scenario_git_envs();
+    environment.insert(
+        "GIT_SSH_COMMAND".to_string(),
+        text(&sandbox.path("ssh")).to_string(),
+    );
+    environment.insert("GIT_SSH_VARIANT".to_string(), "simple".to_string());
+    environment
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_pull_asks_for_each_password_once(cx: &mut TestAppContext) {
+    for (answers, rebase) in [
+        (vec!["right"], false),
+        (vec!["right"], true),
+        (vec!["wrong", "right"], false),
+    ] {
+        let sandbox = Sandbox::new(cx);
+        let remotes = sandbox.remotes();
+        let environment = environment_with_protected_key(&sandbox, &remotes);
+        let theirs = commit_file(&remotes.teammate, "theirs.txt", "theirs\n", "theirs");
+        git(&remotes.teammate, &["push", "origin", "main"]);
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let delegate = AskPassDelegate::new(&mut cx.to_async(), {
+            let prompts = prompts.clone();
+            let answers = answers.clone();
+            move |prompt, answer, _| {
+                let mut prompts = prompts.lock();
+                let typed = answers.get(prompts.len()).copied().unwrap_or("right");
+                prompts.push(prompt);
+                answer.send(typed.try_into().unwrap()).ok();
+            }
+        });
+
+        open(&remotes.local, cx)
+            .pull(
+                Some("main".to_string()),
+                "origin".to_string(),
+                rebase,
+                delegate,
+                Arc::new(environment),
+                cx.to_async(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(head(&remotes.local), theirs);
+        let prompts = prompts.lock();
+        assert_eq!(
+            prompts.len(),
+            answers.len(),
+            "the user would answer {answers:?} and was asked for {prompts:?}"
+        );
+    }
 }

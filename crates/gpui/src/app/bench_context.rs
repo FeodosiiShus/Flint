@@ -626,6 +626,18 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
         });
     }
 
+    /// Like [`Self::run_until_idle`], but leaves the scheduled frames to the caller. How many
+    /// frames the results of background work are spread over depends on how fast its threads
+    /// are, so a benchmark that counts instructions has to choose the frames itself.
+    pub fn run_until_idle_without_frames(&self) {
+        let dispatcher = self
+            .background_executor
+            .dispatcher()
+            .as_threaded()
+            .expect("validated in BenchAppContext::build");
+        dispatcher.run_until_idle_with(|| dispatcher.run_ready_main_tasks_with(|| true, || {}));
+    }
+
     /// Alternates draining queued work with GPUI update cycles until neither
     /// makes progress, so state dropped by benchmark code is fully released.
     ///
@@ -649,6 +661,17 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
                 return;
             }
         }
+    }
+
+    /// Finishes the work that is there and keeps timers from firing after it, for benchmarks that
+    /// count instructions: clocks and delays would draw more frames the slower the machine is.
+    pub fn settle_and_hold_timers(&mut self) {
+        self.background_executor
+            .dispatcher()
+            .as_threaded()
+            .expect("validated in BenchAppContext::build")
+            .hold_timers();
+        self.settle();
     }
 
     /// Runs main-thread tasks until `ready` returns a value.

@@ -288,7 +288,7 @@ fn shown_confirmation(open: &OpenDialog) -> Option<ShownConfirmation> {
             accept: confirmation.yes_label.to_string(),
             decline: confirmation.no_label.to_string(),
         }),
-        Some(Overlay::Progress(_)) | None => None,
+        Some(Overlay::Progress(_) | Overlay::Check { .. }) | None => None,
     })
 }
 
@@ -1120,33 +1120,46 @@ async fn merge_tool_resolve_all_keeps_hand_edited_content_of_files_without_a_bas
         cx,
     )
     .await;
-    replace_working_file(&mut harness, path!("/project/added.txt"), "mine\n").await;
+    replace_working_file(&mut harness, path!("/project/added.txt"), "by hand\n").await;
     replace_working_file(&mut harness, path!("/project/both.txt"), "ours\n").await;
     let mut open = show_dialog(harness).await;
 
     open.dialog.resolve_all_simple_conflicts();
+    assert_eq!(
+        shown_confirmation(&open),
+        confirmation(
+            "Overwrite Your Edits?",
+            "\u{2018}added.txt\u{2019} looks edited by hand. Resolving its conflicts automatically will discard these edits.",
+            "Discard Edits and Resolve",
+            "Keep My Edits",
+        )
+    );
+    open.dialog.dispatch(menu::Cancel);
 
     assert_eq!(
         read_file(&open.harness.fs, path!("/project/added.txt")),
-        "mine\n"
+        "by hand\n"
     );
     assert_eq!(
         read_file(&open.harness.fs, path!("/project/both.txt")),
         "ours\n"
     );
-    assert_eq!(open.dialog.unresolved_files(), vec!["both.txt".to_string()]);
+    assert_eq!(open.dialog.unresolved_files(), ["added.txt", "both.txt"]);
 }
 
 #[gpui::test]
 async fn merge_tool_symlink_conflicts_are_not_merged_through_the_link(cx: &mut TestAppContext) {
     let mut harness = open_harness(&[conflict("link", "a.txt", "c.txt", "b.txt")], cx).await;
     replace_working_file(&mut harness, path!("/project/target.txt"), "kept\n").await;
+    let link = Path::new(path!("/project/link"));
     harness
         .fs
-        .create_symlink(
-            Path::new(path!("/project/link")),
-            PathBuf::from(path!("/project/target.txt")),
-        )
+        .remove_file(link, Default::default())
+        .await
+        .expect("the file makes room for the symlink");
+    harness
+        .fs
+        .create_symlink(link, PathBuf::from(path!("/project/target.txt")))
         .await
         .expect("the symlink should be created");
     harness.cx.run_until_parked();

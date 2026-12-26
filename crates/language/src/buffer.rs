@@ -8,8 +8,8 @@ pub use crate::{
     diagnostic_set::DiagnosticSet, proto,
 };
 use crate::{
-    DebuggerTextObject, LanguageScope, ModelineSettings, Outline, OutlineConfig, PLAIN_TEXT,
-    TextObject, TreeSitterOptions,
+    DebuggerTextObject, IndentConfig, LanguageScope, ModelineSettings, Outline, OutlineConfig,
+    PLAIN_TEXT, TextObject, TreeSitterOptions,
     diagnostic_set::{DiagnosticEntry, DiagnosticEntryRef, DiagnosticGroup},
     language_settings::{AutoIndentMode, LanguageSettings},
     outline::OutlineItem,
@@ -19,7 +19,7 @@ use crate::{
         SyntaxMapMatch, SyntaxMapMatches, SyntaxSnapshot, ToTreeSitterPoint,
         flattened_highlight_regions,
     },
-    text_diff::text_diff,
+    text_diff::text_diff_keeping_rows,
     unified_diff_with_offsets,
 };
 
@@ -28,9 +28,9 @@ use clock::Lamport;
 pub use clock::ReplicaId;
 use collections::{HashMap, hash_map::Entry};
 use encoding_rs::Encoding;
-use file_content::{ByteContent, decode_byte_header};
-use fs::MTime;
-use futures::channel::oneshot;
+use file_content::{ByteContent, DecodedText, decode_byte_header, decode_text};
+use fs::{ContentDigest, MTime};
+use futures::{FutureExt as _, channel::oneshot, future::Shared};
 use futures_lite::future::yield_now;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, HighlightStyle, SharedString, StyledText,
@@ -98,6 +98,18 @@ impl Capability {
 
 pub type BufferRow = u32;
 
+/// The indentation of a new line depends on the syntax tree. Waiting a little longer for it than
+/// for other edits spares a frame in which the cursor is at the wrong column.
+const NEW_LINE_PARSE_TIMEOUT: Duration = Duration::from_millis(8);
+
+struct Reparse {
+    parse_task: Shared<Task<SyntaxSnapshot>>,
+    language: Arc<Language>,
+    language_registry: Option<Arc<LanguageRegistry>>,
+    parsed_version: clock::Global,
+    _apply_task: Task<()>,
+}
+
 /// An in-memory representation of a source code file, including its text,
 /// syntax trees, git status, and diagnostics.
 pub struct Buffer {
@@ -108,13 +120,19 @@ pub struct Buffer {
     /// The mtime of the file when this buffer was last loaded from
     /// or saved to disk.
     saved_mtime: Option<MTime>,
+    /// The bytes of the file when this buffer was last loaded from or
+    /// saved to disk, `None` when they are not known.
+    saved_digest: Option<ContentDigest>,
     /// The version vector when this buffer was last loaded from
     /// or saved to disk.
     saved_version: clock::Global,
+    /// The version that an autosave last wrote to disk without formatting it.
+    autosaved_unformatted_version: Option<clock::Global>,
     preview_version: clock::Global,
     transaction_depth: usize,
     was_dirty_before_starting_transaction: Option<bool>,
     reload_task: Option<Task<Result<()>>>,
+    unchanged_file_task: Option<Task<()>>,
     language: Option<Arc<Language>>,
     content_language_detection_enabled: bool,
     autoindent_requests: Vec<Arc<AutoindentRequest>>,
@@ -122,7 +140,7 @@ pub struct Buffer {
     pending_autoindent: Option<Task<()>>,
     sync_parse_timeout: Option<Duration>,
     syntax_map: Mutex<SyntaxMap>,
-    reparse: Option<Task<()>>,
+    reparse: Option<Reparse>,
     parse_status: (watch::Sender<ParseStatus>, watch::Receiver<ParseStatus>),
     non_text_state_update_count: usize,
     diagnostics: TreeMap<LanguageServerId, DiagnosticSet>,
@@ -145,7 +163,15 @@ pub struct Buffer {
     tree_sitter_data: Arc<TreeSitterData>,
     encoding: &'static Encoding,
     has_bom: bool,
-    reload_with_encoding_txns: HashMap<TransactionId, (&'static Encoding, bool)>,
+    reload_with_encoding_txns: HashMap<TransactionId, EncodingChange>,
+}
+
+/// What undoing a reload that changed the encoding restores.
+struct EncodingChange {
+    encoding: &'static Encoding,
+    has_bom: bool,
+    /// Whether the same bytes were read in another encoding, rather than other bytes.
+    is_same_file: bool,
 }
 
 #[derive(Debug)]
@@ -182,6 +208,14 @@ impl TreeSitterData {
 pub enum ParseStatus {
     Idle,
     Parsing,
+}
+
+/// The language of a buffer with the syntax that was parsed for it.
+pub struct ParsedLanguage {
+    language: Arc<Language>,
+    language_registry: Option<Arc<LanguageRegistry>>,
+    syntax: SyntaxSnapshot,
+    version: clock::Global,
 }
 
 struct BufferBranchState {
@@ -976,6 +1010,103 @@ pub enum AutoIndentExclusion {
     FollowingLine,
 }
 
+/// How long an open file has to stay empty before the editor shows it as empty. A command like
+/// `format > file` empties the file first and writes to it later. Showing that would lose the
+/// cursor, the scroll position and the folds.
+const EMPTY_FILE_DELAY: Duration = Duration::from_secs(1);
+/// The same for a file that ends in the middle of a line, because the program that writes it isn't
+/// done yet.
+const SHORTENED_FILE_DELAY: Duration = Duration::from_millis(250);
+
+/// How long to wait for the rest of a file, if `new_text` is only the beginning of `old_text`.
+/// Whole lines that are missing at the end were most likely removed on purpose.
+fn unfinished_write_delay(old_text: &Rope, new_text: &str) -> Option<Duration> {
+    if old_text.is_empty() {
+        return None;
+    }
+    if new_text.is_empty() {
+        return Some(EMPTY_FILE_DELAY);
+    }
+    if new_text.ends_with(['\n', '\r']) {
+        return None;
+    }
+    let mut new_text = new_text.to_owned();
+    LineEnding::normalize(&mut new_text);
+    let mut rest = new_text.as_str();
+    for chunk in old_text.chunks() {
+        if rest.len() < chunk.len() {
+            return chunk.starts_with(rest).then_some(SHORTENED_FILE_DELAY);
+        }
+        rest = rest.strip_prefix(chunk)?;
+    }
+    None
+}
+
+struct CurrentText {
+    rope: Rope,
+    encoding: &'static Encoding,
+    has_bom: bool,
+}
+
+/// Decodes a file that is reloaded: in `forced_encoding`, else in the current encoding, unless the
+/// program that changed the file wrote it in another one.
+fn decode_changed_file(
+    bytes: Vec<u8>,
+    current: &CurrentText,
+    forced_encoding: Option<&'static Encoding>,
+) -> Result<DecodedText> {
+    let (bom_encoding, byte_content) = decode_byte_header(&bytes);
+    anyhow::ensure!(
+        byte_content != ByteContent::Binary,
+        "Binary files are not supported"
+    );
+
+    let is_utf_16 =
+        |encoding| encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE;
+    if let Some(encoding) = forced_encoding
+        && encoding != encoding_rs::UTF_8
+        && !is_utf_16(encoding)
+    {
+        let (text, _) = encoding.decode_without_bom_handling(&bytes);
+        return Ok(DecodedText {
+            text: text.into_owned(),
+            encoding,
+            has_bom: false,
+        });
+    }
+
+    let target_encoding = forced_encoding.unwrap_or(current.encoding);
+    let (text, encoding, had_errors) = target_encoding.decode(&bytes);
+    let has_bom = bom_encoding == Some(encoding);
+    if forced_encoding.is_none() && !has_bom && !bytes.is_empty() {
+        let is_probably_utf_8 = || {
+            std::str::from_utf8(&bytes).is_ok_and(|text| {
+                if is_utf_16(encoding) {
+                    !text.contains(|character: char| {
+                        character.is_control() && !character.is_ascii_whitespace()
+                    })
+                } else {
+                    encoding != encoding_rs::UTF_8 && !text.is_ascii()
+                }
+            })
+        };
+        let could_read_before = || {
+            !current
+                .rope
+                .chars()
+                .any(|character| character == char::REPLACEMENT_CHARACTER)
+        };
+        if current.has_bom || is_probably_utf_8() || (had_errors && could_read_before()) {
+            return decode_text(bytes);
+        }
+    }
+    Ok(DecodedText {
+        text: text.into_owned(),
+        encoding,
+        has_bom,
+    })
+}
+
 impl Buffer {
     /// Create a new buffer with the given base text.
     pub fn local<T: Into<String>>(base_text: T, cx: &mut Context<Self>) -> Self {
@@ -1146,10 +1277,13 @@ impl Buffer {
         let tree_sitter_data = TreeSitterData::new(snapshot);
         let mut this = Self {
             saved_mtime,
+            saved_digest: None,
             tree_sitter_data: Arc::new(tree_sitter_data),
             saved_version: buffer.version(),
+            autosaved_unformatted_version: None,
             preview_version: buffer.version(),
             reload_task: None,
+            unchanged_file_task: None,
             transaction_depth: 0,
             was_dirty_before_starting_transaction: None,
             has_unsaved_edits: Cell::new((buffer.version(), false)),
@@ -1511,6 +1645,16 @@ impl Buffer {
         self.saved_mtime
     }
 
+    /// Identifies the bytes that the buffer's file had when the buffer was last saved or
+    /// reloaded from disk.
+    pub fn saved_digest(&self) -> Option<ContentDigest> {
+        self.saved_digest
+    }
+
+    pub fn set_saved_digest(&mut self, digest: Option<ContentDigest>) {
+        self.saved_digest = digest;
+    }
+
     /// Returns the character encoding of the buffer's file.
     pub fn encoding(&self) -> &'static Encoding {
         self.encoding
@@ -1547,6 +1691,27 @@ impl Buffer {
     /// Assign a language to the buffer, blocking for up to 1ms to reparse the buffer.
     pub fn set_language(&mut self, language: Option<Arc<Language>>, cx: &mut Context<Self>) {
         self.set_language_(language, true, cx);
+    }
+
+    /// Assign the language and the syntax of another buffer with the same text, see
+    /// [`BufferSnapshot::syntax_for_same_text`].
+    pub fn set_parsed_language(&mut self, parsed: ParsedLanguage, cx: &mut Context<Self>) {
+        if self.version() != parsed.version {
+            return;
+        }
+        let language_changed = self.language.as_ref() != Some(&parsed.language);
+        if let Some(language_registry) = parsed.language_registry {
+            self.set_language_registry(language_registry);
+        }
+        self.non_text_state_update_count += 1;
+        let old_language = self.language.replace(parsed.language);
+        self.refresh_resolved_settings(cx);
+        self.reparse = None;
+        self.did_finish_parsing(parsed.syntax, None, false, cx);
+        if language_changed {
+            let has_fresh_language = old_language.is_none_or(|old| old == *PLAIN_TEXT);
+            cx.emit(BufferEvent::LanguageChanged(has_fresh_language));
+        }
     }
 
     #[ztracing::instrument(skip_all)]
@@ -1642,6 +1807,32 @@ impl Buffer {
         cx.notify();
     }
 
+    /// Records that an autosave wrote `version` without formatting it.
+    pub fn did_autosave_without_formatting(&mut self, version: clock::Global) {
+        self.autosaved_unformatted_version = Some(version);
+    }
+
+    /// Forgets that an autosave skipped formatting, because the buffer is being formatted or was
+    /// saved explicitly.
+    pub fn clear_autosaved_without_formatting(&mut self) {
+        self.autosaved_unformatted_version = None;
+    }
+
+    /// Whether the text is exactly what an autosave wrote without formatting it. Any later change,
+    /// such as a reload after another program wrote the file, makes this false.
+    pub fn needs_format_after_autosave(&self) -> bool {
+        let Some(version) = &self.autosaved_unformatted_version else {
+            return false;
+        };
+        let changed_on_disk = self
+            .file
+            .as_ref()
+            .and_then(|file| file.disk_state().mtime())
+            .zip(self.saved_mtime)
+            .is_some_and(|(mtime, saved_mtime)| mtime.bad_is_greater_than(saved_mtime));
+        !changed_on_disk && !self.is_dirty() && !self.version.changed_since(version)
+    }
+
     /// Reloads the contents of the buffer from disk.
     pub fn reload(&mut self, cx: &Context<Self>) -> oneshot::Receiver<Option<Transaction>> {
         self.reload_impl(None, cx)
@@ -1665,56 +1856,63 @@ impl Buffer {
         cx: &Context<Self>,
     ) -> oneshot::Receiver<Option<Transaction>> {
         let (tx, rx) = futures::channel::oneshot::channel();
-        let prev_version = self.text.version();
+        // What is typed from here on isn't in the file, so it must not end up in the diff.
+        let current = self.snapshot().text;
+        // With unsaved edits the user asked for what is in the file now.
+        let mut can_wait = !self.is_dirty();
 
         self.reload_task = Some(cx.spawn(async move |this, cx| {
-            let Some((new_mtime, load_bytes_task, current_encoding)) =
-                this.update(cx, |this, cx| {
-                    let file = this.file.as_ref()?.as_local()?;
-                    Some((
-                        file.disk_state().mtime(),
-                        file.load_bytes(cx),
-                        this.encoding,
-                    ))
-                })?
-            else {
-                return Ok(());
-            };
-
-            let target_encoding = force_encoding.unwrap_or(current_encoding);
-
-            let bytes = load_bytes_task.await?;
-
-            anyhow::ensure!(
-                decode_byte_header(&bytes).1 != ByteContent::Binary,
-                "Binary files are not supported"
-            );
-
-            let is_unicode = target_encoding == encoding_rs::UTF_8
-                || target_encoding == encoding_rs::UTF_16LE
-                || target_encoding == encoding_rs::UTF_16BE;
-
-            let (new_text, has_bom, encoding_used) = if force_encoding.is_some() && !is_unicode {
-                let (cow, _had_errors) = target_encoding.decode_without_bom_handling(&bytes);
-                (cow.into_owned(), false, target_encoding)
-            } else {
-                let (cow, used_enc, _had_errors) = target_encoding.decode(&bytes);
-
-                let actual_has_bom = if used_enc == encoding_rs::UTF_8 {
-                    bytes.starts_with(&[0xEF, 0xBB, 0xBF])
-                } else if used_enc == encoding_rs::UTF_16LE {
-                    bytes.starts_with(&[0xFF, 0xFE])
-                } else if used_enc == encoding_rs::UTF_16BE {
-                    bytes.starts_with(&[0xFE, 0xFF])
-                } else {
-                    false
+            let (new_mtime, decoded, digest) = loop {
+                let Some((new_mtime, load_bytes_task, current_text)) =
+                    this.update(cx, |this, cx| {
+                        let file = this.file.as_ref()?.as_local()?;
+                        Some((
+                            file.disk_state().mtime(),
+                            file.load_bytes(cx),
+                            CurrentText {
+                                rope: current.as_rope().clone(),
+                                encoding: this.encoding,
+                                has_bom: this.has_bom,
+                            },
+                        ))
+                    })?
+                else {
+                    return Ok(());
                 };
-                (cow.into_owned(), actual_has_bom, used_enc)
+
+                let bytes = load_bytes_task.await?;
+                let (decoded, digest, delay) = cx
+                    .background_spawn(futures::future::lazy(move |_| {
+                        let digest = ContentDigest::of_bytes(&bytes);
+                        let decoded = decode_changed_file(bytes, &current_text, force_encoding)?;
+                        let delay = unfinished_write_delay(&current_text.rope, &decoded.text);
+                        anyhow::Ok((decoded, digest, delay))
+                    }))
+                    .await?;
+                match delay {
+                    Some(delay) if can_wait => {
+                        can_wait = false;
+                        cx.background_executor().timer(delay).await;
+                    }
+                    _ => break (new_mtime, decoded, digest),
+                }
             };
 
-            let diff = this.update(cx, |this, cx| this.diff(new_text, cx))?.await;
+            let DecodedText {
+                text: new_text,
+                encoding: encoding_used,
+                has_bom,
+            } = decoded;
+
+            let diff = this
+                .update(cx, |_, cx| Self::diff_with(&current, new_text, cx))?
+                .await;
             this.update(cx, |this, cx| {
-                if this.version() == diff.base_version {
+                if !this.has_edits_touching(&diff) {
+                    // What was typed in the meantime stays an unsaved edit of the new text.
+                    let typed_since = this
+                        .has_edits_since(&diff.base_version)
+                        .then(|| diff.base_version.clone());
                     this.finalize_last_transaction();
                     let old_encoding = this.encoding;
                     let old_has_bom = this.has_bom;
@@ -1724,24 +1922,24 @@ impl Buffer {
                     let transaction = this.finalize_last_transaction().cloned();
                     if let Some(ref txn) = transaction {
                         if old_encoding != encoding_used || old_has_bom != has_bom {
-                            this.reload_with_encoding_txns
-                                .insert(txn.id, (old_encoding, old_has_bom));
+                            this.reload_with_encoding_txns.insert(
+                                txn.id,
+                                EncodingChange {
+                                    encoding: old_encoding,
+                                    has_bom: old_has_bom,
+                                    is_same_file: this.saved_digest == Some(digest),
+                                },
+                            );
                         }
                     }
                     tx.send(transaction).ok();
                     this.has_conflict = false;
-                    this.did_reload(this.version(), this.line_ending(), new_mtime, cx);
+                    this.saved_digest = Some(digest);
+                    let saved_version = typed_since.unwrap_or_else(|| this.version());
+                    this.did_reload(saved_version, this.line_ending(), new_mtime, cx);
                 } else {
-                    if !diff.edits.is_empty()
-                        || this
-                            .edits_since::<usize>(&diff.base_version)
-                            .next()
-                            .is_some()
-                    {
-                        this.has_conflict = true;
-                    }
-
-                    this.did_reload(prev_version, this.line_ending(), this.saved_mtime, cx);
+                    this.has_conflict = true;
+                    this.did_reload(diff.base_version, this.line_ending(), this.saved_mtime, cx);
                 }
 
                 this.reload_task.take();
@@ -1772,6 +1970,7 @@ impl Buffer {
     pub fn file_updated(&mut self, new_file: Arc<dyn File>, cx: &mut Context<Self>) {
         let was_dirty = self.is_dirty();
         let mut file_changed = false;
+        let mut may_conflict = false;
 
         if let Some(old_file) = self.file.as_ref() {
             if new_file.path() != old_file.path() {
@@ -1782,8 +1981,12 @@ impl Buffer {
             let new_state = new_file.disk_state();
             if old_state != new_state {
                 file_changed = true;
-                if !was_dirty && matches!(new_state, DiskState::Present { .. }) {
-                    cx.emit(BufferEvent::ReloadNeeded)
+                if matches!(new_state, DiskState::Present { .. }) {
+                    if was_dirty {
+                        may_conflict = true;
+                    } else {
+                        cx.emit(BufferEvent::ReloadNeeded)
+                    }
                 }
             }
         } else {
@@ -1791,6 +1994,9 @@ impl Buffer {
         };
 
         self.file = Some(new_file);
+        if may_conflict {
+            self.accept_unchanged_file(cx);
+        }
         if file_changed {
             self.refresh_resolved_settings(cx);
             self.was_changed();
@@ -1801,6 +2007,58 @@ impl Buffer {
             cx.emit(BufferEvent::FileHandleChanged);
             cx.notify();
         }
+    }
+
+    /// Another program can write a file without changing it, for example `git stash` followed by
+    /// `git stash pop`. Then the unsaved edits don't conflict with anything.
+    fn accept_unchanged_file(&mut self, cx: &mut Context<Self>) {
+        self.unchanged_file_task = Some(cx.spawn(async move |this, cx| {
+            // A save updates the file before it marks the buffer as saved, so this has to wait for
+            // the first poll to know whether there is a conflict.
+            let Some((mtime, saved_digest, load_bytes)) = this
+                .read_with(cx, |this, cx| {
+                    let file = this.file.as_ref()?.as_local()?;
+                    this.has_conflict().then_some(())?;
+                    Some((
+                        file.disk_state().mtime(),
+                        this.saved_digest?,
+                        file.load_bytes(cx),
+                    ))
+                })
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            let bytes = match load_bytes.await {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    // The file stays in conflict, and saving it reports the problem.
+                    log::error!("Failed to compare a changed file with the saved one: {error:#}");
+                    return;
+                }
+            };
+            let digest = cx
+                .background_spawn(futures::future::lazy(move |_| {
+                    ContentDigest::of_bytes(&bytes)
+                }))
+                .await;
+            this.update(cx, |this, cx| {
+                let is_current = this
+                    .file
+                    .as_ref()
+                    .is_some_and(|file| file.disk_state().mtime() == mtime);
+                if digest != saved_digest || this.saved_digest != Some(digest) || !is_current {
+                    return;
+                }
+                this.saved_mtime = mtime;
+                this.was_changed();
+                this.non_text_state_update_count += 1;
+                cx.emit(BufferEvent::FileHandleChanged);
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     pub fn base_buffer(&self) -> Option<Entity<Self>> {
@@ -1940,7 +2198,13 @@ impl Buffer {
         drop(syntax_map);
 
         self.parse_status.0.send(ParseStatus::Parsing).unwrap();
-        if may_block && let Some(sync_parse_timeout) = self.sync_parse_timeout {
+        let sync_parse_timeout = if self.is_new_line_waiting_for_indentation() {
+            self.sync_parse_timeout
+                .map(|timeout| timeout.max(NEW_LINE_PARSE_TIMEOUT))
+        } else {
+            self.sync_parse_timeout
+        };
+        if may_block && let Some(sync_parse_timeout) = sync_parse_timeout {
             if let Ok(()) = syntax_snapshot.reparse_with_timeout(
                 &text,
                 language_registry.clone(),
@@ -1958,40 +2222,83 @@ impl Buffer {
             }
         }
 
-        let parse_task = cx.background_spawn({
-            let language = language.clone();
-            let language_registry = language_registry.clone();
-            futures::future::lazy(move |_| {
-                syntax_snapshot.reparse(&text, language_registry, language);
-                syntax_snapshot
+        let parse_task = cx
+            .background_spawn({
+                let language = language.clone();
+                let language_registry = language_registry.clone();
+                futures::future::lazy(move |_| {
+                    syntax_snapshot.reparse(&text, language_registry, language);
+                    syntax_snapshot
+                })
             })
-        });
+            .shared();
 
-        self.reparse = Some(cx.spawn(async move |this, cx| {
-            let new_syntax_map = parse_task.await;
-            this.update(cx, move |this, cx| {
-                let grammar_changed = || {
-                    this.language
-                        .as_ref()
-                        .is_none_or(|current_language| !Arc::ptr_eq(&language, current_language))
-                };
-                let language_registry_changed = || {
-                    new_syntax_map.contains_unknown_injections()
-                        && language_registry.is_some_and(|registry| {
-                            registry.version() != new_syntax_map.language_registry_version()
-                        })
-                };
-                let parse_again = this.version.changed_since(&parsed_version)
-                    || language_registry_changed()
-                    || grammar_changed();
-                this.did_finish_parsing(new_syntax_map, None, parse_again, cx);
-                this.reparse = None;
-                if parse_again {
-                    this.reparse(cx, false);
-                }
-            })
-            .ok();
-        }));
+        let apply_task = cx.spawn({
+            let parse_task = parse_task.clone();
+            async move |this, cx| {
+                let new_syntax_map = parse_task.await;
+                this.update(cx, move |this, cx| this.apply_reparse(new_syntax_map, cx))
+                    .ok();
+            }
+        });
+        self.reparse = Some(Reparse {
+            parse_task,
+            language,
+            language_registry,
+            parsed_version,
+            _apply_task: apply_task,
+        });
+    }
+
+    fn is_new_line_waiting_for_indentation(&self) -> bool {
+        self.autoindent_requests
+            .iter()
+            .flat_map(|request| &request.entries)
+            .any(|entry| entry.old_row.is_none())
+    }
+
+    fn apply_reparse(&mut self, new_syntax_map: SyntaxSnapshot, cx: &mut Context<Self>) {
+        let Some(reparse) = self.reparse.take() else {
+            return;
+        };
+        let grammar_changed = || {
+            self.language
+                .as_ref()
+                .is_none_or(|current_language| !Arc::ptr_eq(&reparse.language, current_language))
+        };
+        let language_registry_changed = || {
+            new_syntax_map.contains_unknown_injections()
+                && reparse.language_registry.as_ref().is_some_and(|registry| {
+                    registry.version() != new_syntax_map.language_registry_version()
+                })
+        };
+        // Layers of the previous language would stay next to the ones of the current language.
+        if self.language.is_some() && grammar_changed() {
+            self.reparse(cx, false);
+            return;
+        }
+        let parse_again = self.version.changed_since(&reparse.parsed_version)
+            || language_registry_changed()
+            || grammar_changed();
+        self.did_finish_parsing(new_syntax_map, None, parse_again, cx);
+        if parse_again {
+            self.reparse(cx, false);
+        }
+    }
+
+    /// Blocks for up to `timeout` until the parse that runs in the background is done, so that a
+    /// file which is about to be shown has its syntax. Does nothing if no parse is running.
+    pub fn wait_for_parsing(&mut self, timeout: Duration, cx: &mut Context<Self>) {
+        let Some(reparse) = self.reparse.as_ref() else {
+            return;
+        };
+        let parse_task = reparse.parse_task.clone();
+        if let Ok(new_syntax_map) = cx
+            .foreground_executor()
+            .block_with_timeout(timeout, parse_task)
+        {
+            self.apply_reparse(new_syntax_map, cx);
+        }
     }
 
     fn did_finish_parsing(
@@ -2353,14 +2660,21 @@ impl Buffer {
     where
         T: AsRef<str> + Send + 'static,
     {
-        let old_text = self.as_rope().clone();
-        let base_version = self.version();
+        Self::diff_with(&self.text, new_text, cx)
+    }
+
+    fn diff_with<T>(old_text: &TextBufferSnapshot, new_text: T, cx: &App) -> Task<Diff>
+    where
+        T: AsRef<str> + Send + 'static,
+    {
+        let base_version = old_text.version().clone();
+        let old_text = old_text.as_rope().clone();
         cx.background_spawn(futures::future::lazy(move |_| {
             let old_text = old_text.to_string();
             let mut new_text = new_text.as_ref().to_owned();
             let line_ending = LineEnding::detect(&new_text);
             LineEnding::normalize(&mut new_text);
-            let edits = text_diff(&old_text, &new_text);
+            let edits = text_diff_keeping_rows(&old_text, &new_text);
             Diff {
                 base_version,
                 line_ending,
@@ -2489,6 +2803,20 @@ impl Buffer {
         self.end_transaction(cx)
     }
 
+    /// Whether [`Self::apply_diff`] would discard a part of the diff.
+    fn has_edits_touching(&self, diff: &Diff) -> bool {
+        let mut diff_ranges = diff.edits.iter().map(|(range, _)| range).peekable();
+        self.edits_since::<usize>(&diff.base_version).any(|edit| {
+            while diff_ranges
+                .next_if(|range| range.end < edit.old.start)
+                .is_some()
+            {}
+            diff_ranges
+                .peek()
+                .is_some_and(|range| range.start <= edit.old.end)
+        })
+    }
+
     pub fn has_unsaved_edits(&self) -> bool {
         let (last_version, has_unsaved_edits) = self.has_unsaved_edits.take();
 
@@ -2523,6 +2851,25 @@ impl Buffer {
     /// Marks the buffer as having a conflict regardless of current buffer state.
     pub fn set_conflict(&mut self) {
         self.has_conflict = true;
+    }
+
+    /// Marks the buffer as having a conflict after a save found out that another program changed
+    /// the file. Unlike [`Self::set_conflict`], the views of the buffer are told about it.
+    pub fn conflict_found(&mut self, cx: &mut Context<Self>) {
+        // A conflict that follows from the modification times resolves itself when the user
+        // undoes the edits, which the flag would prevent.
+        if self.has_conflict() {
+            return;
+        }
+        let was_dirty = self.is_dirty();
+        self.has_conflict = true;
+        self.was_changed();
+        self.non_text_state_update_count += 1;
+        if !was_dirty {
+            cx.emit(BufferEvent::DirtyChanged);
+        }
+        cx.emit(BufferEvent::FileHandleChanged);
+        cx.notify();
     }
 
     /// Checks if the buffer and its file have both changed since the buffer
@@ -3434,10 +3781,10 @@ impl Buffer {
 
     fn restore_encoding_for_transaction(&mut self, transaction_id: TransactionId, was_dirty: bool) {
         if let Entry::Occupied(mut entry) = self.reload_with_encoding_txns.entry(transaction_id) {
-            let (old_encoding, old_has_bom) = entry.insert((self.encoding, self.has_bom));
-            self.encoding = old_encoding;
-            self.has_bom = old_has_bom;
-            if !was_dirty {
+            let change = entry.get_mut();
+            mem::swap(&mut self.encoding, &mut change.encoding);
+            mem::swap(&mut self.has_bom, &mut change.has_bom);
+            if !was_dirty && change.is_same_file {
                 self.saved_version = self.version.clone();
                 self.has_unsaved_edits
                     .set((self.saved_version.clone(), false));
@@ -3692,6 +4039,25 @@ const IMPORT_NODE_KINDS: &[&str] = &[
 ];
 
 impl BufferSnapshot {
+    /// Returns the syntax of this buffer for `other_text`, a buffer with the same text, so that it
+    /// doesn't have to be parsed again. Returns `None` while this buffer is still being parsed.
+    pub fn syntax_for_same_text(
+        &self,
+        language_registry: Option<Arc<LanguageRegistry>>,
+        other_text: &text::BufferSnapshot,
+    ) -> Option<ParsedLanguage> {
+        let language = self.language.clone()?;
+        if self.syntax.root_language()? != language {
+            return None;
+        }
+        Some(ParsedLanguage {
+            language,
+            language_registry,
+            syntax: self.syntax.for_same_text(&self.text, other_text)?,
+            version: other_text.version().clone(),
+        })
+    }
+
     /// Returns [`IndentSize`] for a given line that respects user settings and
     /// language preferences.
     pub fn indent_size_for_line(&self, row: u32) -> IndentSize {
@@ -3860,45 +4226,65 @@ impl BufferSnapshot {
         let mut indent_ranges = Vec::<Range<Point>>::new();
         let mut start_positions = Vec::<StartPosition>::new();
         let mut outdent_positions = Vec::<Point>::new();
-        while let Some(mat) = matches.peek() {
-            let mut start: Option<Point> = None;
-            let mut end: Option<Point> = None;
+        let mut collect_indents =
+            |language: &Arc<Language>,
+             config: &IndentConfig,
+             captures: &[tree_sitter::QueryCapture]| {
+                let mut start: Option<Point> = None;
+                let mut end: Option<Point> = None;
 
-            let config = indent_configs[mat.grammar_index];
-            for capture in mat.captures {
-                if capture.index == config.indent_capture_ix {
-                    start.get_or_insert(Point::from_ts_point(capture.node.start_position()));
-                    end.get_or_insert(Point::from_ts_point(capture.node.end_position()));
-                } else if Some(capture.index) == config.start_capture_ix {
-                    start = Some(Point::from_ts_point(capture.node.end_position()));
-                } else if Some(capture.index) == config.end_capture_ix {
-                    end = Some(Point::from_ts_point(capture.node.start_position()));
-                } else if Some(capture.index) == config.outdent_capture_ix {
-                    outdent_positions.push(Point::from_ts_point(capture.node.start_position()));
-                } else if let Some(suffix) = config.suffixed_start_captures.get(&capture.index) {
-                    start_positions.push(StartPosition {
-                        start: Point::from_ts_point(capture.node.start_position()),
-                        suffix: suffix.clone(),
-                        language: mat.language.clone(),
-                    });
-                }
-            }
-
-            matches.advance();
-            if let Some((start, end)) = start.zip(end) {
-                if start.row == end.row {
-                    continue;
-                }
-                let range = start..end;
-                match indent_ranges.binary_search_by_key(&range.start, |r| r.start) {
-                    Err(ix) => indent_ranges.insert(ix, range),
-                    Ok(ix) => {
-                        let prev_range = &mut indent_ranges[ix];
-                        prev_range.end = prev_range.end.max(range.end);
+                for capture in captures {
+                    if capture.index == config.indent_capture_ix {
+                        start.get_or_insert(Point::from_ts_point(capture.node.start_position()));
+                        end.get_or_insert(Point::from_ts_point(capture.node.end_position()));
+                    } else if Some(capture.index) == config.start_capture_ix {
+                        start = Some(Point::from_ts_point(capture.node.end_position()));
+                    } else if Some(capture.index) == config.end_capture_ix {
+                        end = Some(Point::from_ts_point(capture.node.start_position()));
+                    } else if Some(capture.index) == config.outdent_capture_ix {
+                        outdent_positions.push(Point::from_ts_point(capture.node.start_position()));
+                    } else if let Some(suffix) = config.suffixed_start_captures.get(&capture.index)
+                    {
+                        start_positions.push(StartPosition {
+                            start: Point::from_ts_point(capture.node.start_position()),
+                            suffix: suffix.clone(),
+                            language: language.clone(),
+                        });
                     }
                 }
-            }
+
+                if let Some((start, end)) = start.zip(end) {
+                    if start.row == end.row {
+                        return;
+                    }
+                    let range = start..end;
+                    match indent_ranges.binary_search_by_key(&range.start, |r| r.start) {
+                        Err(ix) => indent_ranges.insert(ix, range),
+                        Ok(ix) => {
+                            let prev_range = &mut indent_ranges[ix];
+                            prev_range.end = prev_range.end.max(range.end);
+                        }
+                    }
+                }
+            };
+        while let Some(mat) = matches.peek() {
+            collect_indents(
+                &mat.language,
+                indent_configs[mat.grammar_index],
+                mat.captures,
+            );
+            matches.advance();
         }
+        self.syntax.for_each_long_node_match(
+            range.clone(),
+            &self.text,
+            |grammar| Some(&grammar.indents_config.as_ref()?.query),
+            |language, grammar, captures| {
+                if let Some(config) = &grammar.indents_config {
+                    collect_indents(language, config, captures);
+                }
+            },
+        );
 
         let mut error_ranges = Vec::<Range<Point>>::new();
         let mut matches = self

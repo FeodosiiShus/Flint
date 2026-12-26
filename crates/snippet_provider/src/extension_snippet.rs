@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -22,5 +22,9 @@ impl ExtensionSnippetProxy for SnippetRegistryProxy {
     fn register_snippet(&self, path: &Path, snippet_contents: &str) -> Result<()> {
         self.snippet_registry
             .register_snippets(path, snippet_contents)
+    }
+
+    fn remove_snippets(&self, paths: &[PathBuf]) {
+        self.snippet_registry.remove_snippets(paths)
     }
 }

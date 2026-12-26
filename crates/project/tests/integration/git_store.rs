@@ -203,6 +203,66 @@ mod conflict_set_tests {
         );
     }
 
+    fn conflict_sides(text: &str) -> Vec<(String, String)> {
+        let buffer = Buffer::new(
+            ReplicaId::LOCAL,
+            BufferId::new(1).unwrap(),
+            text.to_string(),
+        );
+        let snapshot = buffer.snapshot();
+        ConflictSet::parse(&snapshot)
+            .conflicts
+            .iter()
+            .map(|conflict| {
+                (
+                    snapshot.text_for_range(conflict.ours.clone()).collect(),
+                    snapshot.text_for_range(conflict.theirs.clone()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_heading_underline_is_not_a_conflict_separator() {
+        let text = "\
+<<<<<<< HEAD
+Our title
+===========
+=======
+Their title
+============
+>>>>>>> branch
+";
+
+        assert_eq!(
+            conflict_sides(text),
+            [(
+                "Our title\n===========\n".to_string(),
+                "Their title\n============\n".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn test_unfinished_conflict_does_not_leak_into_the_next_one() {
+        let text = "\
+<<<<<<< HEAD
+one
+=======
+two
+<<<<<<< HEAD
+three
+=======
+four
+>>>>>>> branch
+";
+
+        assert_eq!(
+            conflict_sides(text),
+            [("three\n".to_string(), "four\n".to_string())]
+        );
+    }
+
     #[test]
     fn test_conflicts_in_range() {
         // Create a buffer with conflict markers
@@ -1355,6 +1415,63 @@ mod git_traversal {
                 ("", MODIFIED),
                 ("a.txt", GitSummary::UNCHANGED),
                 ("b/c.txt", MODIFIED),
+            ],
+        );
+    }
+
+    #[gpui::test]
+    async fn test_git_traversal_inside_a_subfolder_of_a_repo(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/repo"),
+            json!({
+                ".git": {},
+                "a.txt": "outside of the project",
+                "packages": {
+                    "app": {
+                        "a.txt": "",
+                        "b.txt": "",
+                        "vendor": { ".git": {}, "a.txt": "", "b.txt": "" },
+                        "vendored.txt": "",
+                    },
+                },
+            }),
+        )
+        .await;
+        fs.set_status_for_repo(
+            Path::new(path!("/repo/.git")),
+            &[
+                ("a.txt", CONFLICT),
+                ("packages/app/b.txt", StatusCode::Modified.index()),
+                ("packages/app/vendored.txt", StatusCode::Added.index()),
+            ],
+        );
+        fs.set_status_for_repo(
+            Path::new(path!("/repo/packages/app/vendor/.git")),
+            &[("a.txt", StatusCode::Added.index())],
+        );
+
+        let project = Project::test(fs, [path!("/repo/packages/app").as_ref()], cx).await;
+        cx.executor().run_until_parked();
+
+        let (repo_snapshots, worktree_snapshot) = project.read_with(cx, |project, cx| {
+            (
+                project.git_store().read(cx).repo_snapshots(cx),
+                project.worktrees(cx).next().unwrap().read(cx).snapshot(),
+            )
+        });
+        check_git_statuses(
+            &repo_snapshots,
+            &worktree_snapshot,
+            &[
+                ("", MODIFIED + ADDED),
+                ("a.txt", GitSummary::UNCHANGED),
+                ("b.txt", MODIFIED),
+                ("vendor", ADDED),
+                ("vendor/a.txt", ADDED),
+                ("vendor/b.txt", GitSummary::UNCHANGED),
+                ("vendored.txt", ADDED),
             ],
         );
     }
@@ -3012,7 +3129,6 @@ mod repository_operation_tests {
     }
 
     #[gpui::test]
-    #[cfg(not(windows))]
     #[allow(clippy::disallowed_methods)]
     async fn test_refused_forced_worktree_removal_keeps_files(cx: &mut TestAppContext) {
         crate::init_test(cx);
@@ -3056,7 +3172,6 @@ mod repository_operation_tests {
     }
 
     #[gpui::test]
-    #[cfg(not(windows))]
     #[allow(clippy::disallowed_methods)]
     async fn test_forced_worktree_removal_keeps_a_folder_that_replaced_the_worktree(
         cx: &mut TestAppContext,
@@ -3088,7 +3203,6 @@ mod repository_operation_tests {
     }
 
     #[gpui::test]
-    #[cfg(not(windows))]
     #[allow(clippy::disallowed_methods)]
     async fn test_checkout_opened_through_symlink_is_not_its_own_linked_worktree(
         cx: &mut TestAppContext,
@@ -3284,6 +3398,66 @@ mod repository_operation_tests {
         assert_eq!(
             index_text().as_deref(),
             Some("ONE\ntwo\nthree\nfour\nfive\n")
+        );
+    }
+
+    #[gpui::test]
+    async fn test_staging_a_restored_deletion_before_the_diff_is_recalculated(
+        cx: &mut TestAppContext,
+    ) {
+        crate::init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/root"),
+            json!({
+                ".git": {},
+                "file.txt": "one\nthree\nFOUR\nfive\n",
+            }),
+        )
+        .await;
+        fs.set_head_and_index_for_repo(
+            path!("/root/.git").as_ref(),
+            &[("file.txt", "one\ntwo\nthree\nfour\nfive\n".into())],
+        );
+        let project = Project::test(fs.clone(), [path!("/root").as_ref()], cx).await;
+        cx.executor().run_until_parked();
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(path!("/root/file.txt"), cx)
+            })
+            .await
+            .unwrap();
+        let uncommitted_diff = project
+            .update(cx, |project, cx| {
+                project.open_uncommitted_diff(buffer.clone(), cx)
+            })
+            .await
+            .unwrap();
+        cx.executor().run_until_parked();
+
+        project
+            .update(cx, |project, cx| {
+                buffer.update(cx, |buffer, cx| {
+                    buffer.edit([(Point::new(1, 0)..Point::new(1, 0), "two\n")], None, cx);
+                });
+                let snapshot = buffer.read(cx).snapshot();
+                let whole_file =
+                    snapshot.anchor_before(Point::zero())..snapshot.anchor_after(snapshot.len());
+                let unstaged_diff = uncommitted_diff.read(cx).secondary_diff().unwrap();
+                project.stage_hunks(buffer.clone(), unstaged_diff, vec![whole_file], cx)
+            })
+            .unwrap();
+        cx.executor().run_until_parked();
+
+        let staged_text = fs
+            .with_git_state(path!("/root/.git").as_ref(), false, |state| {
+                state.index_contents.get(&repo_path("file.txt")).cloned()
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(staged_text).unwrap(),
+            "one\ntwo\nthree\nFOUR\nfive\n"
         );
     }
 
@@ -3757,5 +3931,300 @@ mod repository_operation_tests {
             active_work_directory.as_deref(),
             Some(Path::new(path!("/root")))
         );
+    }
+}
+
+mod committed_text_syntax_tests {
+    use std::{cell::Cell, path::Path, rc::Rc};
+
+    use buffer_diff::BufferDiff;
+    use fs::{FakeFs, Fs as _, RemoveOptions};
+    use gpui::{Entity, Subscription, TestAppContext};
+    use language::{Buffer, PARSED_BYTES, rust_lang};
+    use project::Project;
+    use serde_json::json;
+    use std::sync::Arc;
+    use unindent::Unindent as _;
+    use util::path;
+
+    const GIT_DIRECTORY: &str = path!("/dir/.git");
+    const FILE: &str = path!("/dir/main.rs");
+
+    fn committed_text() -> String {
+        "
+        fn first() -> usize {
+            let value = 1;
+            value
+        }
+
+        fn second() -> usize {
+            let other = 2;
+            other
+        }
+        "
+        .unindent()
+    }
+
+    fn changed_text() -> String {
+        committed_text().replace("let value = 1;", "let value = 100;")
+    }
+
+    async fn open_project(
+        file_text: &str,
+        committed_text: &str,
+        cx: &mut TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<Project>) {
+        crate::init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/dir"), json!({ ".git": {}, "main.rs": file_text }))
+            .await;
+        commit(&fs, committed_text);
+        let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+        project.read_with(cx, |project, _| project.languages().add(rust_lang()));
+        cx.run_until_parked();
+        (fs, project)
+    }
+
+    fn commit(fs: &FakeFs, text: &str) {
+        fs.set_head_and_index_for_repo(Path::new(GIT_DIRECTORY), &[("main.rs", text.to_string())]);
+    }
+
+    async fn open_buffer(project: &Entity<Project>, cx: &mut TestAppContext) -> Entity<Buffer> {
+        project
+            .update(cx, |project, cx| project.open_local_buffer(FILE, cx))
+            .await
+            .unwrap()
+    }
+
+    /// What an editor does for the marks in its gutter.
+    async fn open_display_diff(
+        project: &Entity<Project>,
+        buffer: &Entity<Buffer>,
+        cx: &mut TestAppContext,
+    ) -> Entity<BufferDiff> {
+        let git_store = project.read_with(cx, |project, _| project.git_store().clone());
+        git_store
+            .update(cx, |git_store, cx| {
+                git_store.open_display_diff(buffer.clone(), cx)
+            })
+            .await
+            .unwrap()
+    }
+
+    fn hunk_count(
+        diff: &Entity<BufferDiff>,
+        buffer: &Entity<Buffer>,
+        cx: &TestAppContext,
+    ) -> usize {
+        cx.read(|cx| {
+            let buffer = buffer.read(cx).text_snapshot();
+            diff.read(cx).snapshot(cx).hunks(&buffer).count()
+        })
+    }
+
+    #[track_caller]
+    fn assert_highlighted(diff: &Entity<BufferDiff>, committed_text: &str, cx: &TestAppContext) {
+        cx.read(|cx| {
+            let snapshot = diff.read(cx).snapshot(cx);
+            let committed = snapshot.base_text();
+            assert_eq!(committed.text(), committed_text);
+            let layer = committed
+                .syntax_layers()
+                .next()
+                .expect("the committed text has syntax");
+            assert_eq!(layer.node().byte_range(), 0..committed_text.len());
+            assert_eq!(layer.node().kind(), "source_file");
+            assert!(!layer.node().has_error());
+        });
+    }
+
+    /// Checks at every update of the diff that a change is never there before the syntax of the
+    /// text it replaced, which would be drawn without colors first. Counts the updates with one.
+    fn watch_changes(
+        diff: &Entity<BufferDiff>,
+        buffer: &Entity<Buffer>,
+        cx: &mut TestAppContext,
+    ) -> (Rc<Cell<usize>>, Subscription) {
+        let updates = Rc::new(Cell::new(0));
+        let subscription = cx.update(|cx| {
+            let updates = updates.clone();
+            let buffer = buffer.clone();
+            cx.subscribe(diff, move |diff, _, cx| {
+                let snapshot = diff.read(cx).snapshot(cx);
+                if snapshot
+                    .hunks(&buffer.read(cx).text_snapshot())
+                    .next()
+                    .is_some()
+                {
+                    assert!(
+                        snapshot.base_text().syntax_layers().next().is_some(),
+                        "a change is shown before the committed text has syntax"
+                    );
+                    updates.set(updates.get() + 1);
+                }
+            })
+        });
+        (updates, subscription)
+    }
+
+    fn replace(buffer: &Entity<Buffer>, old: &str, new: &str, cx: &mut TestAppContext) {
+        buffer.update(cx, |buffer, cx| {
+            let start = buffer.text().find(old).unwrap();
+            buffer.edit([(start..start + old.len(), new)], None, cx);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_committed_text_of_an_unchanged_file_is_not_parsed(cx: &mut TestAppContext) {
+        let text = committed_text();
+        let (_fs, project) = open_project(&text, &text, cx).await;
+        PARSED_BYTES.set(0);
+        let buffer = open_buffer(&project, cx).await;
+        let diff = open_display_diff(&project, &buffer, cx).await;
+        let (updates, _subscription) = watch_changes(&diff, &buffer, cx);
+        cx.run_until_parked();
+
+        assert_eq!(hunk_count(&diff, &buffer, cx), 0);
+        assert_eq!(PARSED_BYTES.get(), text.len(), "only the file is parsed");
+
+        // The first change doesn't have to wait for a parse either.
+        PARSED_BYTES.set(0);
+        replace(&buffer, "let value = 1;", "let value = 100;", cx);
+        cx.run_until_parked();
+        assert_eq!(hunk_count(&diff, &buffer, cx), 1);
+        assert_highlighted(&diff, &text, cx);
+        assert_eq!(
+            PARSED_BYTES.get(),
+            changed_text().len(),
+            "only the changed file is parsed again"
+        );
+        assert!(updates.get() > 0);
+    }
+
+    #[gpui::test]
+    async fn test_change_before_the_file_is_parsed(cx: &mut TestAppContext) {
+        let text = committed_text();
+        let (_fs, project) = open_project(&text, &text, cx).await;
+        let buffer = open_buffer(&project, cx).await;
+        buffer.update(cx, |buffer, cx| {
+            // Parse it again in the background, so that it isn't ready below.
+            buffer.set_sync_parse_timeout(None);
+            buffer.set_language(None, cx);
+            buffer.set_language_async(Some(rust_lang()), cx);
+        });
+        let diff = open_display_diff(&project, &buffer, cx).await;
+        let (updates, _subscription) = watch_changes(&diff, &buffer, cx);
+        replace(&buffer, "let value = 1;", "let value = 100;", cx);
+        cx.run_until_parked();
+
+        assert_eq!(hunk_count(&diff, &buffer, cx), 1);
+        assert_highlighted(&diff, &text, cx);
+        assert!(updates.get() > 0);
+    }
+
+    #[gpui::test]
+    async fn test_committed_text_keeps_its_syntax_when_a_change_is_undone_and_made_again(
+        cx: &mut TestAppContext,
+    ) {
+        let text = committed_text();
+        for file_text in [text.clone(), changed_text()] {
+            let (_fs, project) = open_project(&file_text, &text, cx).await;
+            let buffer = open_buffer(&project, cx).await;
+            let diff = open_display_diff(&project, &buffer, cx).await;
+            let (updates, _subscription) = watch_changes(&diff, &buffer, cx);
+            cx.run_until_parked();
+
+            for _ in 0..2 {
+                if buffer.read_with(cx, |buffer, _| buffer.text()) == text {
+                    replace(&buffer, "let value = 1;", "let value = 100;", cx);
+                    cx.run_until_parked();
+                }
+                assert_eq!(hunk_count(&diff, &buffer, cx), 1);
+                assert_highlighted(&diff, &text, cx);
+
+                replace(&buffer, "let value = 100;", "let value = 1;", cx);
+                cx.run_until_parked();
+                assert_eq!(hunk_count(&diff, &buffer, cx), 0);
+                assert_highlighted(&diff, &text, cx);
+            }
+            assert!(updates.get() > 0);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_committed_text_has_syntax_after_a_commit_and_a_checkout(cx: &mut TestAppContext) {
+        let text = committed_text();
+        for file_text in [text.clone(), changed_text()] {
+            let (fs, project) = open_project(&file_text, &text, cx).await;
+            let buffer = open_buffer(&project, cx).await;
+            let diff = open_display_diff(&project, &buffer, cx).await;
+            let (updates, _subscription) = watch_changes(&diff, &buffer, cx);
+            cx.run_until_parked();
+
+            commit(&fs, &file_text);
+            cx.run_until_parked();
+            assert_eq!(hunk_count(&diff, &buffer, cx), 0);
+
+            let other_branch = file_text.replace("let other = 2;", "let other = 3;");
+            commit(&fs, &other_branch);
+            cx.run_until_parked();
+            assert_eq!(hunk_count(&diff, &buffer, cx), 1);
+            assert_highlighted(&diff, &other_branch, cx);
+
+            commit(&fs, &file_text);
+            cx.run_until_parked();
+            assert_eq!(hunk_count(&diff, &buffer, cx), 0);
+
+            replace(&buffer, "let other = 2;", "let other = 4;", cx);
+            cx.run_until_parked();
+            assert_eq!(hunk_count(&diff, &buffer, cx), 1);
+            assert_highlighted(&diff, &file_text, cx);
+            assert!(updates.get() > 0);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_committed_text_has_syntax_when_the_file_is_deleted(cx: &mut TestAppContext) {
+        let text = committed_text();
+        let (fs, project) = open_project(&text, &text, cx).await;
+        let buffer = open_buffer(&project, cx).await;
+        let diff = open_display_diff(&project, &buffer, cx).await;
+        let (updates, _subscription) = watch_changes(&diff, &buffer, cx);
+        cx.run_until_parked();
+
+        fs.remove_file(Path::new(FILE), RemoveOptions::default())
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        buffer.update(cx, |buffer, cx| buffer.set_text("", cx));
+        cx.run_until_parked();
+
+        assert_eq!(hunk_count(&diff, &buffer, cx), 1);
+        assert_highlighted(&diff, &text, cx);
+        assert!(updates.get() > 0);
+    }
+
+    #[gpui::test]
+    async fn test_view_of_an_unchanged_file_highlights_the_committed_text_at_once(
+        cx: &mut TestAppContext,
+    ) {
+        let text = committed_text();
+        for editor_is_open in [false, true] {
+            let (_fs, project) = open_project(&text, &text, cx).await;
+            let buffer = open_buffer(&project, cx).await;
+            let _display_diff = if editor_is_open {
+                Some(open_display_diff(&project, &buffer, cx).await)
+            } else {
+                None
+            };
+            // Side by side the committed text is visible without any change.
+            let diff = project
+                .update(cx, |project, cx| {
+                    project.open_uncommitted_diff(buffer.clone(), cx)
+                })
+                .await
+                .unwrap();
+            assert_highlighted(&diff, &text, cx);
+        }
     }
 }

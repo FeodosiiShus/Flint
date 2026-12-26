@@ -32,7 +32,7 @@ Every new lint needs `ui/<lint_name>.rs` and `ui/<lint_name>.stderr`. Put the co
 ```
 
 - For GPUI types use the fake `gpui` crate in `test_fixture/`, and add what is missing there. Don't depend on the real one.
-- Run the tests with `cd tooling/lints && cargo test`.
+- The tests run in the pull request's "Dylint" job. When you need new `.stderr` files, run them here with `cd tooling/lints && cargo test`.
 - To update a `.stderr` file, copy the file named after `Actual stderr saved to` in the test output over it, and read the difference. No environment variable does this for you.
 
 ## Finish

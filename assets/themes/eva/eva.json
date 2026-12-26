@@ -52,6 +52,7 @@
         "tab.active_background": "#3e5889ff",
 
         "search.match_background": "#42444aff",
+        "search.active_match_background": "#ff8a4c66",
 
         "panel.background": "#21252bff",
         "panel.focused_border": null,

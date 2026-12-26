@@ -27,7 +27,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -39,85 +39,99 @@ jobs:
           SHA: ${{ github.sha }}
         run: script/publish-mac-release --check "${SHA}"
 
-  test:
-    name: Run macOS tests
+  build:
+    name: Build and test aarch64-apple-darwin
     needs: version
     runs-on: macos-26
     timeout-minutes: 120
+    permissions:
+      actions: write
+      contents: read
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Set up Rust
+        id: setup
         uses: ./.github/actions/setup-rust
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
         with:
-          tool: nextest
+          cache-key: macos
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Install cargo-about and cargo-nextest
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        with:
+          tool: cargo-about@0.8.2,nextest
+
+      - name: Import the signing certificate
+        env:
+          FLINT_SIGNING_CERTIFICATE: ${{ secrets.FLINT_SIGNING_CERTIFICATE }}
+          FLINT_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.FLINT_SIGNING_CERTIFICATE_PASSWORD }}
+        run: script/import-signing-certificate
+
+      # These need their own debug build, because Cargo compiles unit tests into separate
+      # programs. They run first, so that a failure shows before the long release build.
       - name: Run the tests that need macOS
         run: |
           rustup toolchain install "$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)" --profile minimal
           script/local-ci-tests --macos --all
 
-  build:
-    name: Build aarch64-apple-darwin
-    needs: version
-    runs-on: macos-26
-    timeout-minutes: 120
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Rust
-        uses: ./.github/actions/setup-rust
-
+      # A branch gets its app and the test of that app even when a unit test failed.
       - name: Bundle app
-        run: script/bundle-mac
-
-      - name: Verify document icon
-        run: |
-          shopt -s nullglob
-          apps=(target/aarch64-apple-darwin/release/dmg/*.app)
-          if [[ ${#apps[@]} -ne 1 ]]; then
-            echo "Expected exactly one app bundle in target/aarch64-apple-darwin/release/dmg, found ${#apps[@]}" >&2
-            exit 1
-          fi
-          script/verify-macos-document-icon "${apps[0]}"
-
-      - name: Show disk usage
-        if: always()
-        run: df -h /
+        id: bundle
+        if: ${{ !cancelled() && (success() || github.ref != 'refs/heads/main') }}
+        run: script/bundle-mac -s
 
       - name: Upload DMG
-        uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: flint-macos-aarch64
           path: target/aarch64-apple-darwin/release/Flint-aarch64.dmg
           if-no-files-found: error
           compression-level: 0
 
+      - name: Test the app from the DMG
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        run: script/test-mac-app target/aarch64-apple-darwin/release/Flint-aarch64.dmg "${RUNNER_TEMP}/app-test"
+
+      - name: Upload screenshots of the app
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: flint-macos-screenshots
+          path: ${{ runner.temp }}/app-test
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Make room for the new cache
+        if: steps.setup.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: script/delete-old-caches macos
+
+      - name: Show disk usage
+        if: always()
+        run: df -h /
+
   release:
     name: Publish release
     if: github.ref == 'refs/heads/main'
-    needs: [test, build]
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Download DMG
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: flint-macos-aarch64
           path: dist

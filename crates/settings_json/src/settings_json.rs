@@ -285,32 +285,33 @@ pub fn replace_value_in_json_text<T: AsRef<str>>(
             // We don't have the key, construct the nested objects
             let new_value = construct_json_value(&key_path[depth..], new_value);
             let indent_prefix_len = tab_size * depth;
-            let mut new_val = to_pretty_json(&new_value, tab_size, indent_prefix_len);
-            if depth == 0 {
-                new_val.push('\n');
-            }
-            // best effort to keep comments with best effort indentation
-            let mut replace_text = &text[existing_value_range.clone()];
-            while let Some(comment_start) = replace_text.rfind("//") {
-                if let Some(comment_end) = replace_text[comment_start..].find('\n') {
-                    let mut comment_with_indent_start = replace_text[..comment_start]
-                        .rfind('\n')
-                        .unwrap_or(comment_start);
-                    if !replace_text[comment_with_indent_start..comment_start]
-                        .trim()
-                        .is_empty()
-                    {
-                        comment_with_indent_start = comment_start;
-                    }
-                    new_val.insert_str(
-                        1,
-                        &replace_text[comment_with_indent_start..comment_start + comment_end],
-                    );
-                }
-                replace_text = &replace_text[..comment_start];
+            let new_val = to_pretty_json(&new_value, tab_size, indent_prefix_len);
+            let existing_text = &text[existing_value_range.clone()];
+            let object_range = if depth == 0 {
+                find_value_range_in_json_text::<&str>(text, &[]).unwrap_or(0..text.len())
+            } else {
+                0..existing_text.len()
+            };
+            // There is no key in the object, so all that is inside its braces are comments.
+            // Keep them, and everything around the object.
+            let mut replacement = match existing_text[object_range.clone()]
+                .strip_prefix('{')
+                .and_then(|object| object.strip_suffix('}'))
+                .zip(new_val.strip_prefix('{'))
+            {
+                Some((comments, new_members)) => format!(
+                    "{}{{{}{new_members}{}",
+                    &existing_text[..object_range.start],
+                    comments.trim_end(),
+                    &existing_text[object_range.end..],
+                ),
+                None => new_val,
+            };
+            if depth == 0 && !replacement.ends_with('\n') {
+                replacement.push('\n');
             }
 
-            (existing_value_range, new_val)
+            (existing_value_range, replacement)
         }
     }
 }
@@ -478,6 +479,7 @@ pub fn replace_top_level_array_value_in_json_text(
 
     if new_value.is_none() && key_path.is_empty() {
         let mut remove_range = text_range;
+        let mut replacement = String::new();
         if index == 0 {
             while cursor.goto_next_sibling()
                 && (cursor.node().is_extra() || cursor.node().is_missing())
@@ -507,14 +509,37 @@ pub fn replace_top_level_array_value_in_json_text(
                 }
             }
         } else {
+            let is_last =
+                std::iter::successors(cursor.node().next_sibling(), |node| node.next_sibling())
+                    .all(|node| {
+                        node.is_extra() || node.is_missing() || matches!(node.kind(), "," | "]")
+                    });
             while cursor.goto_previous_sibling()
                 && (cursor.node().is_extra() || cursor.node().is_missing())
             {}
             if cursor.node().kind() == "," {
-                remove_range.start = cursor.node().range().start_byte;
+                let comma_range = cursor.node().byte_range();
+                // Comments between the comma and the removed element stay, as they may
+                // describe the element before it.
+                let comments = text[comma_range.end..remove_range.start].trim_end();
+                remove_range.start = comma_range.start;
+                if !comments.is_empty() {
+                    // The next element still needs the comma that the comments follow.
+                    let comma = if is_last { "" } else { "," };
+                    replacement = format!("{comma}{comments}");
+                    // A comma or bracket left on a line comment's line would become part of it.
+                    let rest = &text[remove_range.end..];
+                    if rest.trim_start().starts_with(',') {
+                        remove_range.end += rest.len() - rest.trim_start().len() + 1;
+                    }
+                    let rest = text[remove_range.end..].trim_start_matches([' ', '\t']);
+                    if !rest.starts_with(['\n', '\r']) {
+                        replacement.push('\n');
+                    }
+                }
             }
         }
-        (remove_range, String::new())
+        (remove_range, replacement)
     } else {
         if let Some(array_replacement) = handle_possible_array_value(
             &cursor.node(),
@@ -1276,6 +1301,39 @@ mod tests {
                 "c":   3
             }"#
             .unindent(),
+        );
+    }
+
+    #[test]
+    fn adding_the_first_key_keeps_every_comment() {
+        #[track_caller]
+        fn check(input: &str, key_path: &[&str], expected: &str) {
+            let (range, replacement) =
+                replace_value_in_json_text(input, key_path, 2, Some(&json!(1)), None);
+            let mut result = input.to_string();
+            result.replace_range(range, &replacement);
+            pretty_assertions::assert_eq!(expected, result);
+        }
+
+        check(
+            "// Flint settings\n// See https://zed.dev/docs\n{}\n",
+            &["a"],
+            "// Flint settings\n// See https://zed.dev/docs\n{\n  \"a\": 1\n}\n",
+        );
+        check(
+            "{\n  // See https://zed.dev/docs\n}\n",
+            &["a"],
+            "{\n  // See https://zed.dev/docs\n  \"a\": 1\n}\n",
+        );
+        check(
+            "{\n  /* \"b\": 2,\n     \"c\": 3 */\n}\n",
+            &["a"],
+            "{\n  /* \"b\": 2,\n     \"c\": 3 */\n  \"a\": 1\n}\n",
+        );
+        check(
+            "{\n  \"tabs\": {\n    /* \"git\": 2 */\n  } // about tabs\n} // end",
+            &["tabs", "a"],
+            "{\n  \"tabs\": {\n    /* \"git\": 2 */\n    \"a\": 1\n  } // about tabs\n} // end",
         );
     }
 
@@ -2775,6 +2833,45 @@ mod tests {
         assert_eq!(
             find_value_range_in_json_text(r#"{"a": 1}"#, &["a", "b"]),
             None
+        );
+    }
+
+    #[test]
+    fn array_remove_later_element_keeps_surrounding_comments() {
+        #[track_caller]
+        fn check_remove_second(input: &str, expected: &str) {
+            let (range, replacement) =
+                replace_top_level_array_value_in_json_text(input, &[] as &[&str], None, None, 1, 2);
+            let mut result = input.to_string();
+            result.replace_range(range, &replacement);
+            pretty_assertions::assert_eq!(expected, result);
+        }
+
+        check_remove_second(
+            "[\n  {\"a\": 1}, // about a\n  {\"b\": 2}\n]",
+            "[\n  {\"a\": 1} // about a\n]",
+        );
+        check_remove_second(
+            "[\n  {\"a\": 1}, // about a\n  {\"b\": 2},\n]",
+            "[\n  {\"a\": 1} // about a\n]",
+        );
+        check_remove_second("[1, // about one\n 2]", "[1 // about one\n]");
+        check_remove_second(
+            "[\n  1, // about one\n  2,\n  3\n]",
+            "[\n  1, // about one\n  3\n]",
+        );
+        check_remove_second(
+            "[\n  1, // about one\n  2   ,\n  3\n]",
+            "[\n  1, // about one\n  3\n]",
+        );
+        check_remove_second("[\n  1, // about one\n  2   ,\n]", "[\n  1 // about one\n]");
+        check_remove_second(
+            "[\n  1, // about one\n  2, // about two\n  3\n]",
+            "[\n  1, // about one\n // about two\n  3\n]",
+        );
+        check_remove_second(
+            "[\n  1, // about one\n  2 // about two\n]",
+            "[\n  1 // about one\n // about two\n]",
         );
     }
 

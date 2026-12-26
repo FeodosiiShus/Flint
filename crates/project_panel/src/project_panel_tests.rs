@@ -3220,7 +3220,6 @@ async fn test_create_duplicate_items(cx: &mut gpui::TestAppContext) {
 // when it triggers the lsp store it converts `/src/test/first copy.txt` into an uri
 // but it fails with message `"/src\\test\\first copy.txt" is not parseable as an URI`
 #[gpui::test]
-#[cfg_attr(target_os = "windows", ignore)]
 async fn test_create_duplicate_items_and_check_history(cx: &mut gpui::TestAppContext) {
     init_test_with_editor(cx);
 
@@ -3486,7 +3485,6 @@ async fn test_create_duplicate_items_and_check_history(cx: &mut gpui::TestAppCon
 // when it triggers the lsp store it converts `/src/test/first.txt` into an uri
 // but it fails with message `"/src\\test\\first.txt" is not parseable as an URI`
 #[gpui::test]
-#[cfg_attr(target_os = "windows", ignore)]
 async fn test_rename_item_and_check_history(cx: &mut gpui::TestAppContext) {
     init_test_with_editor(cx);
     cx.update(|cx| {
@@ -4174,6 +4172,49 @@ async fn test_dir_toggle_collapse(cx: &mut gpui::TestAppContext) {
             "      file_1.py",
         ]
     );
+}
+
+#[gpui::test]
+async fn test_drawing_an_expanded_tree_does_not_search_all_of_it(cx: &mut TestAppContext) {
+    init_test(cx);
+    let files = (0..60)
+        .map(|index| (format!("{index:02}.rs"), json!("")))
+        .collect::<serde_json::Map<_, _>>();
+    let (panel, mut cx) = open_panel_with_tree(
+        json!({ "docs": { "guide.md": "" }, "src": files }),
+        size(px(800.), px(160.)),
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    toggle_expand_dir(&panel, "root/docs", cx);
+    toggle_expand_dir(&panel, "root/src", cx);
+    select_path(&panel, "root/src/30.rs", cx);
+    let marked = ["root/src/30.rs", "root/src/31.rs"].map(|path| SelectedEntry {
+        worktree_id: panel.read_with(cx, |panel, _| panel.state.visible_entries[0].worktree_id),
+        entry_id: find_project_entry(&panel, path, cx).expect("the file is visible"),
+    });
+    panel.update_in(cx, |panel, window, cx| {
+        panel.marked_entries = marked.to_vec();
+        panel.scroll_cursor_center(&ScrollCursorCenter, window, cx);
+    });
+    cx.run_until_parked();
+
+    FULL_PASSES_OVER_VISIBLE_ENTRIES.set(0);
+    panel.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+
+    assert_eq!(FULL_PASSES_OVER_VISIBLE_ENTRIES.get(), 0);
+    panel.read_with(cx, |panel, _| {
+        assert!(panel.sticky_items_count > 0, "the sticky rows were drawn");
+        for entry in marked {
+            entry_row_bounds(panel, entry.entry_id);
+        }
+        assert_eq!(
+            marked.map(|entry| panel.marked_neighbours(entry.entry_id, entry.worktree_id)),
+            [(false, true), (true, false)]
+        );
+    });
 }
 
 #[gpui::test]
@@ -4875,7 +4916,6 @@ async fn test_new_file_move(cx: &mut gpui::TestAppContext) {
 // See: https://stackoverflow.com/questions/41365318/access-is-denied-when-renaming-folder
 // See: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information
 #[gpui::test]
-#[cfg_attr(target_os = "windows", ignore)]
 async fn test_rename_root_of_worktree(cx: &mut gpui::TestAppContext) {
     init_test_with_editor(cx);
 
@@ -10125,75 +10165,6 @@ async fn test_context_menu_new_file_in_empty_hidden_root(cx: &mut gpui::TestAppC
     );
 }
 
-#[cfg(windows)]
-#[gpui::test]
-async fn test_create_entry_with_trailing_dot_windows(cx: &mut gpui::TestAppContext) {
-    init_test(cx);
-
-    let fs = FakeFs::new(cx.executor());
-    fs.insert_tree(
-        path!("/root"),
-        json!({
-            "dir1": {
-                "file1.txt": "",
-            },
-        }),
-    )
-    .await;
-
-    let project = Project::test(fs.clone(), [path!("/root").as_ref()], cx).await;
-    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-    let workspace = window
-        .read_with(cx, |mw, _| mw.workspace().clone())
-        .unwrap();
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-
-    let panel = workspace.update_in(cx, |workspace, window, cx| {
-        let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
-        panel
-    });
-    cx.run_until_parked();
-
-    #[rustfmt::skip]
-    assert_eq!(
-        visible_entries_as_strings(&panel, 0..20, cx),
-        &[
-            "v root",
-            "    > dir1",
-        ],
-        "Initial state with nothing selected"
-    );
-
-    panel.update_in(cx, |panel, window, cx| {
-        panel.new_file(&NewFile, window, cx);
-    });
-    cx.run_until_parked();
-    panel.update_in(cx, |panel, window, cx| {
-        assert!(panel.filename_editor.read(cx).is_focused(window));
-    });
-    panel
-        .update_in(cx, |panel, window, cx| {
-            panel
-                .filename_editor
-                .update(cx, |editor, cx| editor.set_text("foo.", window, cx));
-            panel.confirm_edit(true, window, cx).unwrap()
-        })
-        .await
-        .unwrap();
-    cx.run_until_parked();
-    #[rustfmt::skip]
-    assert_eq!(
-        visible_entries_as_strings(&panel, 0..20, cx),
-        &[
-            "v root",
-            "    > dir1",
-            "      foo  <== selected  <== marked",
-        ],
-        "A new file is created under the root directory without the trailing dot"
-    );
-}
-
 #[gpui::test]
 async fn test_highlight_entry_for_external_drag(cx: &mut gpui::TestAppContext) {
     init_test(cx);
@@ -13729,7 +13700,7 @@ fn entry_row_bounds(panel: &ProjectPanel, entry_id: ProjectEntryId) -> Bounds<Pi
         .state
         .visible_entries
         .iter()
-        .flat_map(|worktree| &worktree.entries)
+        .flat_map(|worktree| worktree.entries.iter())
         .position(|entry| entry.id == entry_id)
         .expect("entry has a row in the list");
     let row_height = panel.entry_row_height().expect("list is laid out");

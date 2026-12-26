@@ -3,10 +3,16 @@ slow-timeout = { period = "60s", terminate-after = 1 }
 
 [test-groups]
 sequential-db-tests = { max-threads = 1 }
+native-window-tests = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = 'package(db)'
 test-group = 'sequential-db-tests'
+
+# Each of these tests needs to be the active app, which only one process can be.
+[[profile.default.overrides]]
+filter = 'package(gpui_macos) and binary(window_activation)'
+test-group = 'native-window-tests'
 
 # Run slowest tests first.
 #
@@ -39,7 +45,7 @@ priority = 98
 
 # These draw hundreds of frames, on the CPU when there is no GPU.
 [[profile.default.overrides]]
-filter = 'package(zed) and test(design_pixels::transitions_)'
+filter = 'package(zed) and (test(design_pixels::transitions_) or test(tool_window_film::))'
 slow-timeout = { period = "300s", terminate-after = 2 }
 priority = 100
 
@@ -68,6 +74,7 @@ package(gpui_apple)
 | (package(ui) & kind(lib) & test(platform_style_platform_matches_compile_target))
 | (package(zed) & kind(bin) & binary(flint) & (
     test(design_pixels::)
+    | test(tool_window_film::)
     | test(test_base_keymap)
     | test(test_disabled_keymap_binding)
     | test(test_project_window_shows_the_title_bar_widgets)
@@ -93,6 +100,7 @@ package(gpui_apple)
 | (package(fs) & binary(integration) & (
     test(=test_realfs_parallel_rename_without_overwrite_preserves_losing_source)
     | test(=test_realfs_rename_ignore_if_exists_leaves_source_and_target_unchanged)
+    | test(=test_realfs_copying_onto_another_spelling_keeps_the_source)
     | test(=test_realfs_watcher_diagnostics)
     | test(=test_realfs_watch_aliased_watch_paths_deliver_events)
   ))
@@ -101,6 +109,7 @@ package(gpui_apple)
     | test(test_focusing_after_find_pasteboard_change)
   ))
 | (package(media_viewer) & kind(lib) & test(webm_))
+| (package(util) & kind(lib) & test(killing_a_process_ends_what_it_started_in_another_group))
 | (package(terminal) & kind(lib) & test(test_terminal_eof))
 | (package(git) & kind(lib) & test(a_file_name_in_decomposed_unicode_is_staged))
 | (package(project) & binary(integration) & test(hunks_of_a_file_with_a_decomposed_name_are_staged))

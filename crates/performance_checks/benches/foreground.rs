@@ -1,12 +1,13 @@
 use gungraun::{
     Callgrind, EventKind, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main,
 };
-use performance_checks::{ClosedEditor, OpenEditor};
+use performance_checks::{ClosedEditor, OpenAgents, OpenEditor};
 
 const ALLOWED_GROWTH_PERCENT: f64 = 10.0;
 const TYPED_TEXT: &str = "let total = ";
 const SCROLLED_FRAMES: usize = 20;
 const ROWS_PER_FRAME: f64 = 3.0;
+const PIXELS_PER_FRAME: f32 = 60.0;
 
 #[library_benchmark]
 #[bench::lines_1k(args = (1_000), setup = ClosedEditor::with_file)]
@@ -54,6 +55,47 @@ fn scroll_diff(mut editor: OpenEditor) -> OpenEditor {
     editor
 }
 
+#[library_benchmark]
+#[bench::steps_10(args = (10), setup = OpenAgents::with_running_turn)]
+#[bench::steps_400(args = (400), setup = OpenAgents::with_running_turn)]
+#[bench::paragraphs_200(args = (200), setup = OpenAgents::with_long_answer)]
+fn stream_answer(mut agents: OpenAgents) -> OpenAgents {
+    agents.stream(20);
+    agents
+}
+
+#[library_benchmark]
+#[bench::steps_10(args = (10), setup = OpenAgents::with_running_turn)]
+#[bench::steps_400(args = (400), setup = OpenAgents::with_running_turn)]
+fn edit_files(mut agents: OpenAgents) -> OpenAgents {
+    agents.edit_files(10);
+    agents
+}
+
+#[library_benchmark]
+#[bench::steps_10(args = (10), setup = OpenAgents::with_running_turn)]
+#[bench::steps_400(args = (400), setup = OpenAgents::with_running_turn)]
+fn type_in_composer(mut agents: OpenAgents) -> OpenAgents {
+    agents.type_text(TYPED_TEXT);
+    agents
+}
+
+#[library_benchmark]
+#[bench::steps_10(args = (10), setup = OpenAgents::with_still_conversation)]
+#[bench::steps_400(args = (400), setup = OpenAgents::with_still_conversation)]
+fn scroll_conversation(mut agents: OpenAgents) -> OpenAgents {
+    agents.scroll(SCROLLED_FRAMES, -PIXELS_PER_FRAME);
+    agents
+}
+
+#[library_benchmark]
+#[bench::stored_10(args = (10), setup = OpenAgents::with_stored_sessions)]
+#[bench::stored_1000(args = (1_000), setup = OpenAgents::with_stored_sessions)]
+fn switch_sessions(mut agents: OpenAgents) -> OpenAgents {
+    agents.switch_sessions(10);
+    agents
+}
+
 library_benchmark_group!(
     name = file,
     benchmarks = [open_file, type_in_file, scroll_file]
@@ -64,6 +106,17 @@ library_benchmark_group!(
     benchmarks = [open_diff, type_in_diff, scroll_diff]
 );
 
+library_benchmark_group!(
+    name = agents,
+    benchmarks = [
+        stream_answer,
+        edit_files,
+        type_in_composer,
+        scroll_conversation,
+        switch_sessions
+    ]
+);
+
 main!(
     config = LibraryBenchmarkConfig::default()
         .pass_through_env("HOME")
@@ -71,5 +124,5 @@ main!(
             Callgrind::with_args(["--cache-sim=no"])
                 .soft_limits([(EventKind::Ir, ALLOWED_GROWTH_PERCENT)])
         ),
-    library_benchmark_groups = [file, diff]
+    library_benchmark_groups = [file, diff, agents]
 );

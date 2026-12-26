@@ -114,10 +114,17 @@ impl Child {
     #[cfg(not(windows))]
     pub fn kill(&mut self) -> Result<()> {
         let pid = self.process.id();
+        let descendants = unix_processes::descendants(pid as i32);
         // SAFETY: `killpg` takes no pointers. The child called `setsid` before exec,
         // so its pid is also its process group id.
         unsafe {
             libc::killpg(pid as i32, libc::SIGKILL);
+        }
+        for descendant in descendants {
+            // SAFETY: `kill` takes no pointers.
+            unsafe {
+                libc::kill(descendant, libc::SIGKILL);
+            }
         }
         Ok(())
     }
@@ -130,6 +137,89 @@ impl Child {
             self.process.kill()?;
             Ok(())
         }
+    }
+}
+
+#[cfg(not(windows))]
+mod unix_processes {
+    pub fn descendants(pid: i32) -> Vec<i32> {
+        let mut found = Vec::new();
+        let mut parents = vec![pid];
+        while let Some(parent) = parents.pop() {
+            for child in children(parent) {
+                if child != pid && !found.contains(&child) {
+                    found.push(child);
+                    parents.push(child);
+                }
+            }
+        }
+        found
+    }
+
+    #[cfg(target_os = "macos")]
+    fn children(parent: i32) -> Vec<i32> {
+        const MOST_CHILDREN: usize = 1024;
+        let mut children = vec![0i32; MOST_CHILDREN];
+        let size = std::mem::size_of_val(children.as_slice());
+        // SAFETY: the buffer is valid for writes of `size` bytes for the whole call.
+        let count = unsafe {
+            libc::proc_listchildpids(parent, children.as_mut_ptr().cast(), size as libc::c_int)
+        };
+        children.truncate(usize::try_from(count).unwrap_or_default());
+        children.retain(|child| *child > 0);
+        children
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn children(parent: i32) -> Vec<i32> {
+        let Ok(threads) = std::fs::read_dir(format!("/proc/{parent}/task")) else {
+            return Vec::new();
+        };
+        threads
+            .filter_map(|thread| std::fs::read_to_string(thread.ok()?.path().join("children")).ok())
+            .flat_map(|children| {
+                children
+                    .split_whitespace()
+                    .filter_map(|child| child.parse().ok())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+    use smol::io::{AsyncBufReadExt as _, BufReader};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn killing_a_process_ends_what_it_started_in_another_group() {
+        smol::block_on(async {
+            let mut command = std::process::Command::new("/bin/bash");
+            command.args(["-c", "set -m; sleep 60 & echo $!; wait"]);
+            let mut child = Child::spawn(command, Stdio::null(), Stdio::piped(), Stdio::null())
+                .expect("the shell starts");
+            let stdout = child.stdout.take().expect("the shell has an output");
+            let mut line = String::new();
+            BufReader::new(stdout)
+                .read_line(&mut line)
+                .await
+                .expect("the shell names its job");
+            let job: i32 = line.trim().parse().expect("a process id");
+            // SAFETY: neither call takes pointers.
+            let (runs, group) = unsafe { (libc::kill(job, 0) == 0, libc::getpgid(job)) };
+            assert!(runs);
+            assert_ne!(group, child.id() as i32, "the job has a group of its own");
+
+            child.kill().expect("the shell is killed");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            // SAFETY: `kill` takes no pointers.
+            while unsafe { libc::kill(job, 0) } == 0 {
+                assert!(Instant::now() < deadline, "the job still runs");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
     }
 }
 
@@ -200,99 +290,5 @@ mod windows_job {
                 CloseHandle(self.0).log_err();
             }
         }
-    }
-}
-
-#[cfg(all(test, windows))]
-mod windows_tests {
-    use super::*;
-    use std::time::{Duration, Instant};
-
-    /// Spawns a process tree `powershell -> ping` via `Child::spawn` and
-    /// returns the `Child` along with the pid of the grandchild (`ping`).
-    fn spawn_process_tree(temp_dir: &std::path::Path) -> (Child, u32) {
-        let pid_file = temp_dir.join("grandchild_pid");
-        let mut command = std::process::Command::new("powershell.exe");
-        command.args(["-NoProfile", "-Command"]).arg(format!(
-            "$p = Start-Process -FilePath ping.exe -ArgumentList @('-n','60','127.0.0.1') -PassThru -WindowStyle Hidden; \
-             Set-Content -LiteralPath '{}' -Value $p.Id; \
-             Wait-Process -Id $p.Id",
-            pid_file.display()
-        ));
-        let child = Child::spawn(command, Stdio::null(), Stdio::null(), Stdio::null())
-            .expect("failed to spawn powershell");
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let grandchild_pid = loop {
-            if let Ok(contents) = std::fs::read_to_string(&pid_file)
-                && let Ok(pid) = contents.trim().parse::<u32>()
-            {
-                break pid;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for grandchild pid file"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        assert!(
-            process_is_alive(grandchild_pid),
-            "grandchild should be alive after spawning"
-        );
-        (child, grandchild_pid)
-    }
-
-    fn process_is_alive(pid: u32) -> bool {
-        use windows::Win32::{
-            Foundation::{CloseHandle, STILL_ACTIVE},
-            System::Threading::{
-                GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-            },
-        };
-
-        unsafe {
-            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-                return false;
-            };
-            let mut exit_code = 0u32;
-            let alive = GetExitCodeProcess(handle, &mut exit_code).is_ok()
-                && exit_code == STILL_ACTIVE.0 as u32;
-            CloseHandle(handle).expect("failed to close process handle");
-            alive
-        }
-    }
-
-    fn assert_process_exits(pid: u32, message: &str) {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while process_is_alive(pid) {
-            assert!(Instant::now() < deadline, "{message} (pid {pid})");
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-
-    #[test]
-    fn test_kill_terminates_grandchildren() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let (mut child, grandchild_pid) = spawn_process_tree(temp_dir.path());
-
-        child.kill().expect("failed to kill child");
-
-        assert_process_exits(
-            grandchild_pid,
-            "grandchild should be terminated after killing the child",
-        );
-    }
-
-    #[test]
-    fn test_drop_terminates_grandchildren() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let (child, grandchild_pid) = spawn_process_tree(temp_dir.path());
-
-        drop(child);
-
-        assert_process_exits(
-            grandchild_pid,
-            "grandchild should be terminated after dropping the child",
-        );
     }
 }

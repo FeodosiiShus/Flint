@@ -2453,3 +2453,746 @@ fn worktree_entries(project: &Entity<Project>, cx: &TestAppContext) -> Vec<Strin
             .collect()
     })
 }
+
+struct PauseTest {
+    project: Entity<Project>,
+    buffer: Entity<Buffer>,
+    servers: futures::channel::mpsc::UnboundedReceiver<lsp::FakeLanguageServer>,
+    server: lsp::FakeLanguageServer,
+    fs: Arc<FakeFs>,
+    _handle: OpenLspBufferHandle,
+}
+
+impl PauseTest {
+    async fn new(cx: &mut TestAppContext) -> Self {
+        Self::with_server("the-fake-language-server", cx).await
+    }
+
+    async fn with_server(name: &'static str, cx: &mut TestAppContext) -> Self {
+        Self::with_adapter(
+            FakeLspAdapter {
+                name,
+                capabilities: lsp::ServerCapabilities {
+                    document_formatting_provider: Some(lsp::OneOf::Left(true)),
+                    ..lsp::ServerCapabilities::default()
+                },
+                ..FakeLspAdapter::default()
+            },
+            cx,
+        )
+        .await
+    }
+
+    async fn with_adapter(adapter: FakeLspAdapter, cx: &mut TestAppContext) -> Self {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/project"),
+            json!({ "main.rs": "fn main() {}\n", "other.rs": "fn other() {}" }),
+        )
+        .await;
+        let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
+        let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+        language_registry.add(rust_lang());
+        let mut servers = language_registry.register_fake_lsp("Rust", adapter);
+        let (buffer, _handle) = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(path!("/project/main.rs"), cx)
+            })
+            .await
+            .unwrap();
+        let server = servers.next().await.unwrap();
+        cx.run_until_parked();
+        // The files were created just now, and changes on disk delay the pause.
+        cx.executor().advance_clock(Duration::from_secs(31));
+        Self {
+            project,
+            buffer,
+            servers,
+            server,
+            fs,
+            _handle,
+        }
+    }
+
+    fn pause(&self, cx: &mut TestAppContext) -> bool {
+        self.pause_scope(PauseScope::AllServers, cx)
+    }
+
+    fn pause_scope(&self, scope: PauseScope, cx: &mut TestAppContext) -> bool {
+        let paused = self.project.update(cx, |project, cx| {
+            project.lsp_store().update(cx, |lsp_store, cx| {
+                lsp_store.pause_language_servers(scope, cx)
+            })
+        });
+        cx.run_until_parked();
+        paused
+    }
+
+    fn resume(&self, cx: &mut TestAppContext) {
+        self.project.update(cx, |project, cx| {
+            project
+                .lsp_store()
+                .update(cx, |lsp_store, cx| lsp_store.resume_language_servers(cx))
+        });
+        cx.run_until_parked();
+    }
+
+    fn started_server(&mut self) -> Option<lsp::FakeLanguageServer> {
+        self.servers.next().now_or_never().flatten()
+    }
+
+    fn running_servers(&self, cx: &mut TestAppContext) -> Vec<LanguageServerId> {
+        running_server_ids(&self.project, &self.buffer, cx)
+    }
+
+    fn messages(&self, cx: &mut TestAppContext) -> Vec<String> {
+        self.buffer.read_with(cx, |buffer, _| {
+            buffer
+                .snapshot()
+                .diagnostics_in_range::<_, usize>(0..buffer.len(), false)
+                .map(|entry| entry.diagnostic.message.to_string())
+                .collect()
+        })
+    }
+
+    fn has_stale_diagnostics(&self, cx: &mut TestAppContext) -> bool {
+        self.stale_diagnostics(cx).is_some()
+    }
+
+    fn stale_diagnostics(&self, cx: &mut TestAppContext) -> Option<StaleDiagnostics> {
+        self.project.read_with(cx, |project, cx| {
+            project.lsp_store().read(cx).stale_diagnostics()
+        })
+    }
+}
+
+fn error(message: &str) -> lsp::Diagnostic {
+    lsp::Diagnostic {
+        range: lsp::Range::new(lsp::Position::new(0, 0), lsp::Position::new(0, 2)),
+        severity: Some(lsp::DiagnosticSeverity::ERROR),
+        message: message.to_string().into(),
+        ..lsp::Diagnostic::default()
+    }
+}
+
+fn publish(server: &lsp::FakeLanguageServer, path: &str, messages: &[&str]) {
+    server.notify::<lsp::notification::PublishDiagnostics>(lsp::PublishDiagnosticsParams {
+        uri: Uri::from_file_path(path).unwrap(),
+        version: None,
+        diagnostics: messages.iter().map(|message| error(message)).collect(),
+    });
+}
+
+#[gpui::test]
+async fn test_paused_servers_stop_and_their_diagnostics_stay_until_replaced(
+    cx: &mut TestAppContext,
+) {
+    let mut test = PauseTest::new(cx).await;
+    publish(&test.server, path!("/project/main.rs"), &["old problem"]);
+    cx.run_until_parked();
+    let server_ids = test.running_servers(cx);
+    assert_eq!(server_ids.len(), 1);
+
+    assert!(test.pause(cx));
+    assert!(test.running_servers(cx).is_empty());
+    assert_eq!(test.messages(cx), ["old problem"]);
+    assert!(test.has_stale_diagnostics(cx));
+
+    test.resume(cx);
+    let server = test
+        .started_server()
+        .expect("showing the project starts its server again");
+    assert_eq!(
+        test.running_servers(cx),
+        server_ids,
+        "the server keeps its ID, so that its diagnostics replace the old ones"
+    );
+    assert_eq!(
+        test.messages(cx),
+        ["old problem"],
+        "the old problems stay until the server reports the file"
+    );
+
+    publish(&server, path!("/project/main.rs"), &["new problem"]);
+    cx.executor().advance_clock(Duration::from_secs(4));
+    cx.run_until_parked();
+    assert_eq!(test.messages(cx), ["new problem"]);
+    assert!(!test.has_stale_diagnostics(cx));
+}
+
+#[gpui::test]
+async fn test_diagnostics_that_a_resumed_server_does_not_report_are_dropped(
+    cx: &mut TestAppContext,
+) {
+    let mut test = PauseTest::new(cx).await;
+    publish(&test.server, path!("/project/main.rs"), &["open file"]);
+    publish(&test.server, path!("/project/other.rs"), &["closed file"]);
+    cx.run_until_parked();
+    let error_count = |test: &PauseTest, cx: &mut TestAppContext| {
+        test.project
+            .read_with(cx, |project, cx| project.diagnostic_summary(false, cx))
+            .error_count
+    };
+    assert!(test.pause(cx));
+    test.resume(cx);
+    let server = test.started_server().unwrap();
+    publish(&server, path!("/project/main.rs"), &["open file"]);
+    cx.executor().advance_clock(Duration::from_secs(4));
+    cx.run_until_parked();
+    assert_eq!(error_count(&test, cx), 2);
+    assert!(test.has_stale_diagnostics(cx));
+
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    assert_eq!(error_count(&test, cx), 1);
+    assert_eq!(test.messages(cx), ["open file"]);
+    assert!(!test.has_stale_diagnostics(cx));
+}
+
+#[gpui::test]
+async fn test_busy_servers_are_not_paused(cx: &mut TestAppContext) {
+    let test = PauseTest::new(cx).await;
+
+    test.buffer
+        .update(cx, |buffer, cx| buffer.edit([(0..0, "// ")], None, cx));
+    assert!(!test.pause(cx), "a file has unsaved changes");
+    test.project
+        .update(cx, |project, cx| {
+            project.save_buffer(test.buffer.clone(), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    // Saving changes a file on disk, which delays the pause too.
+    cx.executor().advance_clock(Duration::from_secs(31));
+
+    test.server.start_progress("indexing").await;
+    cx.run_until_parked();
+    assert!(!test.pause(cx), "the server indexes the project");
+    test.server.end_progress("indexing");
+    cx.run_until_parked();
+
+    let (answer, answered) = futures::channel::oneshot::channel::<()>();
+    let answered = Arc::new(Mutex::new(Some(answered)));
+    test.server
+        .set_request_handler::<lsp::request::Formatting, _, _>(move |_, _| {
+            let answered = answered.lock().take();
+            async move {
+                if let Some(answered) = answered {
+                    answered.await.ok();
+                }
+                Ok(None)
+            }
+        });
+    let format = test.project.update(cx, |project, cx| {
+        project.format(
+            [test.buffer.clone()].into_iter().collect(),
+            LspFormatTarget::Buffers,
+            false,
+            FormatTrigger::Manual,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(!test.pause(cx), "a request is not answered");
+    answer.send(()).unwrap();
+    format.await.unwrap();
+    cx.run_until_parked();
+
+    assert!(test.pause(cx));
+}
+
+#[gpui::test]
+async fn test_changes_on_disk_and_opened_files_start_no_paused_server(cx: &mut TestAppContext) {
+    let mut test = PauseTest::new(cx).await;
+    assert!(test.pause(cx));
+
+    test.fs
+        .insert_file(path!("/project/main.rs"), b"fn changed() {}".to_vec())
+        .await;
+    cx.run_until_parked();
+    let _other = test
+        .project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/project/other.rs"), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    test.buffer
+        .read_with(cx, |buffer, _| assert_eq!(buffer.text(), "fn changed() {}"));
+    assert!(test.started_server().is_none());
+
+    test.resume(cx);
+    let mut server = test.started_server().unwrap();
+    let mut opened = Vec::new();
+    for _ in 0..2 {
+        opened.push(
+            server
+                .receive_notification::<lsp::notification::DidOpenTextDocument>()
+                .await
+                .text_document
+                .text,
+        );
+    }
+    opened.sort();
+    assert_eq!(opened, ["fn changed() {}", "fn other() {}"]);
+}
+
+#[gpui::test]
+async fn test_formatting_a_file_of_a_paused_project_starts_its_server(cx: &mut TestAppContext) {
+    let mut test = PauseTest::new(cx).await;
+    assert!(test.pause(cx));
+
+    let format = test.project.update(cx, |project, cx| {
+        project.format(
+            [test.buffer.clone()].into_iter().collect(),
+            LspFormatTarget::Buffers,
+            false,
+            FormatTrigger::Save,
+            cx,
+        )
+    });
+    let server = test.servers.next().await.unwrap();
+    server.set_request_handler::<lsp::request::Formatting, _, _>(|_, _| async move {
+        Ok(Some(vec![lsp::TextEdit::new(
+            lsp::Range::new(lsp::Position::new(0, 0), lsp::Position::new(0, 0)),
+            "// formatted\n".to_string(),
+        )]))
+    });
+    format.await.unwrap();
+    test.buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.text(), "// formatted\nfn main() {}\n")
+    });
+}
+
+#[gpui::test]
+async fn test_incomplete_diagnostics_of_a_loading_server_do_not_replace_kept_ones(
+    cx: &mut TestAppContext,
+) {
+    let mut test = PauseTest::new(cx).await;
+    publish(
+        &test.server,
+        path!("/project/main.rs"),
+        &["found by the compiler"],
+    );
+    cx.run_until_parked();
+    assert!(test.pause(cx));
+    test.resume(cx);
+    let server = test.started_server().unwrap();
+
+    server.start_progress("indexing").await;
+    publish(&server, path!("/project/main.rs"), &[]);
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(
+        test.messages(cx),
+        ["found by the compiler"],
+        "a server that still loads the project has not found everything"
+    );
+    assert!(test.has_stale_diagnostics(cx));
+
+    test.buffer
+        .update(cx, |buffer, cx| buffer.edit([(0..0, "// ")], None, cx));
+    publish(&server, path!("/project/main.rs"), &["while typing"]);
+    cx.run_until_parked();
+    assert_eq!(
+        test.messages(cx),
+        ["while typing"],
+        "text that the user types is checked at once"
+    );
+    assert!(!test.has_stale_diagnostics(cx));
+}
+
+#[gpui::test]
+async fn test_a_server_that_is_slow_to_load_is_paused_separately(cx: &mut TestAppContext) {
+    let mut test = PauseTest::with_server("rust-analyzer", cx).await;
+    let server_ids = test.running_servers(cx);
+
+    assert!(test.pause_scope(PauseScope::FastServers, cx));
+    assert_eq!(test.running_servers(cx), server_ids);
+    test.resume(cx);
+    assert!(
+        test.started_server().is_none(),
+        "the server kept running, so nothing has to start"
+    );
+    assert_eq!(test.running_servers(cx), server_ids);
+
+    assert!(test.pause_scope(PauseScope::FastServers, cx));
+    assert!(test.pause_scope(PauseScope::AllServers, cx));
+    assert!(test.running_servers(cx).is_empty());
+}
+
+#[gpui::test]
+async fn test_kept_diagnostics_are_marked_when_the_server_fails_or_takes_too_long(
+    cx: &mut TestAppContext,
+) {
+    let mut test = PauseTest::new(cx).await;
+    publish(&test.server, path!("/project/main.rs"), &["kept"]);
+    cx.run_until_parked();
+    assert!(test.pause(cx));
+    test.resume(cx);
+    let server = test.started_server().unwrap();
+
+    server.start_progress("indexing").await;
+    cx.run_until_parked();
+    assert_eq!(test.stale_diagnostics(cx), Some(StaleDiagnostics::Checking));
+    for _ in 0..11 {
+        cx.executor().advance_clock(Duration::from_secs(60));
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        test.stale_diagnostics(cx),
+        Some(StaleDiagnostics::Unanswered)
+    );
+    assert_eq!(test.messages(cx), ["kept"]);
+
+    server.end_progress("indexing");
+    publish(&server, path!("/project/main.rs"), &["confirmed"]);
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(test.messages(cx), ["confirmed"]);
+    assert_eq!(test.stale_diagnostics(cx), None);
+
+    assert!(test.pause(cx));
+    test.resume(cx);
+    let server = test.started_server().unwrap();
+    // The language registry holds the fake server too, so dropping it here would not end it.
+    cx.executor()
+        .spawn(server.server.shutdown().unwrap())
+        .detach();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(35));
+    cx.run_until_parked();
+    assert_eq!(
+        test.stale_diagnostics(cx),
+        Some(StaleDiagnostics::Unanswered),
+        "the server exited"
+    );
+    assert_eq!(test.messages(cx), ["confirmed"]);
+}
+
+#[gpui::test]
+async fn test_servers_are_paused_in_a_pause_between_file_changes(cx: &mut TestAppContext) {
+    let test = PauseTest::new(cx).await;
+    let change_file = async |cx: &mut TestAppContext| {
+        test.fs
+            .insert_file(path!("/project/other.rs"), b"fn changed() {}".to_vec())
+            .await;
+        cx.run_until_parked();
+    };
+
+    change_file(cx).await;
+    assert!(!test.pause(cx), "an agent may be at work");
+    cx.executor().advance_clock(Duration::from_secs(31));
+    assert!(test.pause(cx));
+    test.resume(cx);
+
+    for _ in 0..15 {
+        change_file(cx).await;
+        assert!(!test.pause(cx));
+        cx.executor().advance_clock(Duration::from_secs(20));
+    }
+    change_file(cx).await;
+    assert!(
+        test.pause(cx),
+        "changes without a pause don't keep the servers for longer than five minutes"
+    );
+}
+
+#[gpui::test]
+async fn test_answers_of_rust_analyzer_while_it_loads_do_not_replace_kept_diagnostics(
+    cx: &mut TestAppContext,
+) {
+    let answer = Arc::new(Mutex::new(vec!["kept"]));
+    let mut test = PauseTest::with_adapter(
+        FakeLspAdapter {
+            name: "rust-analyzer",
+            capabilities: lsp::ServerCapabilities {
+                diagnostic_provider: Some(lsp::DiagnosticServerCapabilities::Options(
+                    lsp::DiagnosticOptions::default(),
+                )),
+                ..lsp::ServerCapabilities::default()
+            },
+            initializer: Some(Box::new({
+                let answer = answer.clone();
+                move |server| {
+                    let answer = answer.clone();
+                    server.set_request_handler::<lsp::request::DocumentDiagnosticRequest, _, _>(
+                        move |_, _| {
+                            let items =
+                                answer.lock().iter().map(|message| error(message)).collect();
+                            async move {
+                                Ok(lsp::DocumentDiagnosticReportResult::Report(
+                                    lsp::DocumentDiagnosticReport::Full(
+                                        lsp::RelatedFullDocumentDiagnosticReport {
+                                            related_documents: None,
+                                            full_document_diagnostic_report:
+                                                lsp::FullDocumentDiagnosticReport {
+                                                    result_id: None,
+                                                    items,
+                                                },
+                                        },
+                                    ),
+                                ))
+                            }
+                        },
+                    );
+                }
+            })),
+            ..FakeLspAdapter::default()
+        },
+        cx,
+    )
+    .await;
+    let pull = async |test: &PauseTest, cx: &mut TestAppContext| {
+        test.project
+            .update(cx, |project, cx| {
+                project.lsp_store().update(cx, |lsp_store, cx| {
+                    lsp_store.pull_diagnostics_for_buffer(test.buffer.clone(), cx)
+                })
+            })
+            .await
+            .unwrap();
+    };
+    pull(&test, cx).await;
+    assert_eq!(test.messages(cx), ["kept"]);
+    assert!(test.pause(cx));
+
+    answer.lock().clear();
+    test.resume(cx);
+    let server = test.started_server().unwrap();
+    server.start_progress("indexing").await;
+    pull(&test, cx).await;
+    cx.executor().advance_clock(Duration::from_secs(20));
+    cx.run_until_parked();
+    assert_eq!(
+        test.messages(cx),
+        ["kept"],
+        "rust-analyzer finds nothing before it has loaded the project"
+    );
+
+    *answer.lock() = vec!["found again"];
+    server.end_progress("indexing");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(
+        test.messages(cx),
+        ["found again"],
+        "the server is asked again once it has loaded the project"
+    );
+    assert_eq!(test.stale_diagnostics(cx), None);
+}
+
+/// Offers to rename `main` to `start` in `fn main() {}`.
+fn rename_edit(document_version: Option<i32>) -> lsp::WorkspaceEdit {
+    let uri = Uri::from_file_path(path!("/project/main.rs")).unwrap();
+    let edit = lsp::TextEdit::new(
+        lsp::Range::new(lsp::Position::new(0, 3), lsp::Position::new(0, 7)),
+        "start".to_string(),
+    );
+    if document_version.is_some() {
+        lsp::WorkspaceEdit {
+            document_changes: Some(lsp::DocumentChanges::Edits(vec![lsp::TextDocumentEdit {
+                text_document: lsp::OptionalVersionedTextDocumentIdentifier {
+                    uri,
+                    version: document_version,
+                },
+                edits: vec![lsp::Edit::Plain(edit)],
+            }])),
+            ..lsp::WorkspaceEdit::default()
+        }
+    } else {
+        lsp::WorkspaceEdit {
+            changes: Some([(uri, vec![edit])].into_iter().collect()),
+            ..lsp::WorkspaceEdit::default()
+        }
+    }
+}
+
+fn code_action_adapter() -> FakeLspAdapter {
+    FakeLspAdapter {
+        capabilities: lsp::ServerCapabilities {
+            code_action_provider: Some(lsp::CodeActionProviderCapability::Options(
+                lsp::CodeActionOptions {
+                    resolve_provider: Some(true),
+                    ..lsp::CodeActionOptions::default()
+                },
+            )),
+            completion_provider: Some(lsp::CompletionOptions::default()),
+            document_formatting_provider: Some(lsp::OneOf::Left(true)),
+            ..lsp::ServerCapabilities::default()
+        },
+        ..FakeLspAdapter::default()
+    }
+}
+
+/// Requests a code action, restarts the server, optionally with a line added at the top of the
+/// file meanwhile, and returns the outcome of applying the action together with the text.
+async fn apply_action_of_a_stopped_server(
+    edit: Option<lsp::WorkspaceEdit>,
+    changes_file: bool,
+    cx: &mut TestAppContext,
+) -> (Result<(), String>, String) {
+    let mut test = PauseTest::with_adapter(code_action_adapter(), cx).await;
+    test.server
+        .set_request_handler::<lsp::request::CodeActionRequest, _, _>(move |_, _| {
+            let edit = edit.clone();
+            async move {
+                Ok(Some(vec![lsp::CodeActionOrCommand::CodeAction(
+                    lsp::CodeAction {
+                        title: "Rename to start".into(),
+                        data: edit.is_none().then(|| json!({ "id": 1 })),
+                        edit,
+                        ..lsp::CodeAction::default()
+                    },
+                )]))
+            }
+        });
+    let action = test
+        .project
+        .update(cx, |project, cx| {
+            project.code_actions(&test.buffer, 0..0, None, cx)
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .remove(0);
+
+    assert!(test.pause(cx));
+    if changes_file {
+        test.fs
+            .insert_file(
+                path!("/project/main.rs"),
+                b"// a comment\nfn main() {}\n".to_vec(),
+            )
+            .await;
+        cx.run_until_parked();
+    }
+    test.resume(cx);
+    let server = test.started_server().unwrap();
+    server.set_request_handler::<lsp::request::CodeActionResolveRequest, _, _>(
+        |mut action, _| async move {
+            if action.edit.is_none() {
+                action.edit = Some(rename_edit(None));
+            }
+            Ok(action)
+        },
+    );
+
+    let result = test
+        .project
+        .update(cx, |project, cx| {
+            project.apply_code_action(test.buffer.clone(), action, true, cx)
+        })
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("{error:#}"));
+    let text = test.buffer.read_with(cx, |buffer, _| buffer.text());
+    (result, text)
+}
+
+#[gpui::test]
+async fn test_edits_of_a_stopped_server_follow_the_text_of_their_version(cx: &mut TestAppContext) {
+    let (result, text) =
+        apply_action_of_a_stopped_server(Some(rename_edit(Some(0))), true, cx).await;
+    assert_eq!(
+        text, "// a comment\nfn start() {}\n",
+        "the edit is for the text before the restart, not for the first text of the new server"
+    );
+    assert_eq!(result, Ok(()));
+}
+
+#[gpui::test]
+async fn test_edits_of_a_stopped_server_without_a_version_are_refused_after_a_change(
+    cx: &mut TestAppContext,
+) {
+    let (result, text) = apply_action_of_a_stopped_server(Some(rename_edit(None)), true, cx).await;
+    assert_eq!(text, "// a comment\nfn main() {}\n");
+    assert!(result.unwrap_err().contains("changed in the meantime"));
+}
+
+#[gpui::test]
+async fn test_actions_of_a_stopped_server_are_not_completed_after_a_change(
+    cx: &mut TestAppContext,
+) {
+    let (result, text) = apply_action_of_a_stopped_server(None, true, cx).await;
+    assert_eq!(text, "// a comment\nfn main() {}\n");
+    assert!(result.unwrap_err().contains("changed in the meantime"));
+}
+
+#[gpui::test]
+async fn test_actions_of_a_stopped_server_work_while_the_file_is_unchanged(
+    cx: &mut TestAppContext,
+) {
+    let (result, text) = apply_action_of_a_stopped_server(Some(rename_edit(None)), false, cx).await;
+    assert_eq!((result, text.as_str()), (Ok(()), "fn start() {}\n"));
+}
+
+#[gpui::test]
+async fn test_completion_and_formatting_work_after_the_servers_were_paused(
+    cx: &mut TestAppContext,
+) {
+    let mut test = PauseTest::with_adapter(code_action_adapter(), cx).await;
+    assert!(test.pause(cx));
+    test.resume(cx);
+    let server = test.started_server().unwrap();
+    server.set_request_handler::<lsp::request::Completion, _, _>(|_, _| async move {
+        Ok(Some(lsp::CompletionResponse::Array(vec![
+            lsp::CompletionItem {
+                label: "new_server".into(),
+                ..lsp::CompletionItem::default()
+            },
+        ])))
+    });
+    server.set_request_handler::<lsp::request::Formatting, _, _>(|_, _| async move {
+        Ok(Some(vec![lsp::TextEdit::new(
+            lsp::Range::new(lsp::Position::new(1, 0), lsp::Position::new(1, 0)),
+            "// formatted\n".to_string(),
+        )]))
+    });
+
+    // Typed after the return: the server has to know the text to format it in the right place.
+    test.buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "// typed\n")], None, cx)
+    });
+    let completions = test
+        .project
+        .update(cx, |project, cx| {
+            project.completions(
+                &test.buffer,
+                0,
+                lsp::CompletionContext {
+                    trigger_kind: lsp::CompletionTriggerKind::INVOKED,
+                    trigger_character: None,
+                },
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    let labels = completions
+        .iter()
+        .flat_map(|response| &response.completions)
+        .map(|completion| completion.label.text.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["new_server"]);
+
+    test.project
+        .update(cx, |project, cx| {
+            project.format(
+                [test.buffer.clone()].into_iter().collect(),
+                LspFormatTarget::Buffers,
+                false,
+                FormatTrigger::Save,
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    test.buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.text(), "// typed\n// formatted\nfn main() {}\n")
+    });
+}

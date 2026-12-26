@@ -1,14 +1,18 @@
-use std::sync::{Arc, atomic};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic},
+};
 
+use futures::channel::oneshot;
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{AppContext, Entity, TestAppContext, VisualTestContext};
 use picker::{Picker, PickerDelegate};
 use project::Project;
 use serde_json::json;
 use util::path;
-use workspace::{AppState, MultiWorkspace};
+use workspace::{AppState, MultiWorkspace, Workspace};
 
-use crate::{CandidateInfo, DirectoryState, OpenPathDelegate};
+use crate::{CandidateInfo, DirectoryState, OpenPathDelegate, OpenPathPrompt};
 
 #[gpui::test]
 async fn test_open_path_prompt(cx: &mut TestAppContext) {
@@ -238,93 +242,6 @@ async fn test_open_path_prompt_completion(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[cfg_attr(not(target_os = "windows"), ignore)]
-async fn test_open_path_prompt_on_windows(cx: &mut TestAppContext) {
-    let app_state = init_test(cx);
-    app_state
-        .fs
-        .as_fake()
-        .insert_tree(
-            path!("/root"),
-            json!({
-                "a": "A",
-                "dir1": {},
-                "dir2": {}
-            }),
-        )
-        .await;
-
-    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
-
-    let (picker, cx) = build_open_path_prompt(project, false, false, cx);
-
-    // Support both forward and backward slashes.
-    let query = "C:/root/";
-    insert_query(query, &picker, cx).await;
-    assert_eq!(
-        collect_match_candidates(&picker, cx),
-        vec![".\\", "dir1", "dir2", "a"]
-    );
-    assert_eq!(
-        confirm_completion(query, 0, &picker, cx),
-        None,
-        "First entry is `.\\` and when we confirm completion, it is tabbed below"
-    );
-    assert_eq!(
-        confirm_completion(query, 1, &picker, cx).unwrap(),
-        "C:/root/dir1\\",
-        "Second entry is the first directory"
-    );
-
-    let query = "C:\\root/";
-    insert_query(query, &picker, cx).await;
-    assert_eq!(
-        collect_match_candidates(&picker, cx),
-        vec![".\\", "dir1", "dir2", "a"]
-    );
-    assert_eq!(
-        confirm_completion(query, 1, &picker, cx).unwrap(),
-        "C:\\root/dir1\\"
-    );
-
-    let query = "C:\\root\\";
-    insert_query(query, &picker, cx).await;
-    assert_eq!(
-        collect_match_candidates(&picker, cx),
-        vec![".\\", "dir1", "dir2", "a"]
-    );
-    assert_eq!(
-        confirm_completion(query, 1, &picker, cx).unwrap(),
-        "C:\\root\\dir1\\"
-    );
-
-    // Confirm completion for the query "C:/root/d", selecting the second candidate "dir2", since it's a directory, it should add a trailing slash.
-    let query = "C:/root/d";
-    insert_query(query, &picker, cx).await;
-    assert_eq!(collect_match_candidates(&picker, cx), vec!["dir1", "dir2"]);
-    assert_eq!(
-        confirm_completion(query, 1, &picker, cx).unwrap(),
-        "C:/root/dir2\\"
-    );
-
-    let query = "C:\\root/d";
-    insert_query(query, &picker, cx).await;
-    assert_eq!(collect_match_candidates(&picker, cx), vec!["dir1", "dir2"]);
-    assert_eq!(
-        confirm_completion(query, 0, &picker, cx).unwrap(),
-        "C:\\root/dir1\\"
-    );
-
-    let query = "C:\\root\\d";
-    insert_query(query, &picker, cx).await;
-    assert_eq!(collect_match_candidates(&picker, cx), vec!["dir1", "dir2"]);
-    assert_eq!(
-        confirm_completion(query, 0, &picker, cx).unwrap(),
-        "C:\\root\\dir1\\"
-    );
-}
-
-#[gpui::test]
 async fn test_new_path_prompt(cx: &mut TestAppContext) {
     let app_state = init_test(cx);
     app_state
@@ -549,4 +466,198 @@ fn collect_match_candidates(
     cx: &mut VisualTestContext,
 ) -> Vec<String> {
     picker.update(cx, |f, _| f.delegate.collect_match_candidates())
+}
+
+#[gpui::test]
+async fn test_new_path_prompt_keeps_entries_listed_after_an_existing_file(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            path!("/root"),
+            json!({
+                "lib": "",
+                "lib.rs": "",
+                "library.md": "",
+            }),
+        )
+        .await;
+
+    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let (picker, cx) = build_open_path_prompt(project, true, false, cx);
+
+    insert_query(path!("/root/lib"), &picker, cx).await;
+    let mut candidates = collect_match_candidates(&picker, cx);
+    candidates.sort();
+    assert_eq!(candidates, vec!["lib", "lib.rs", "library.md"]);
+}
+
+#[gpui::test]
+async fn test_new_path_prompt_asks_before_replacing_another_spelling(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let fs = app_state.fs.as_fake();
+    fs.set_case_sensitive(false);
+    fs.insert_tree(path!("/root"), json!({ "README.md": "", "notes.md": "" }))
+        .await;
+
+    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let (picker, cx) = build_open_path_prompt(project, true, false, cx);
+
+    insert_query(path!("/root/readme.md"), &picker, cx).await;
+    picker.update_in(cx, |picker, window, cx| {
+        picker.delegate.confirm(false, window, cx)
+    });
+    let (message, _) = cx.pending_prompt().expect("it would replace README.md");
+    assert!(message.contains("already exists"), "{message}");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+
+    insert_query(path!("/root/new.md"), &picker, cx).await;
+    picker.update_in(cx, |picker, window, cx| {
+        picker.delegate.confirm(false, window, cx)
+    });
+    assert!(!cx.has_pending_prompt());
+}
+
+/// Opens the prompt for a new file like "Save As" does and types `query` into it.
+fn save_as<'a>(
+    project: Entity<Project>,
+    query: &str,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Workspace>,
+    oneshot::Receiver<Option<Vec<PathBuf>>>,
+    &'a mut VisualTestContext,
+) {
+    cx.update(|cx| {
+        cx.bind_keys([
+            gpui::KeyBinding::new("down", menu::SelectNext, None),
+            gpui::KeyBinding::new("enter", menu::Confirm, None),
+        ])
+    });
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    let (sender, receiver) = oneshot::channel();
+    workspace.update_in(cx, |workspace, window, cx| {
+        let lister = project::DirectoryLister::Project(project);
+        OpenPathPrompt::prompt_for_new_path(workspace, lister, None, sender, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input(query);
+    cx.run_until_parked();
+    (workspace, receiver, cx)
+}
+
+fn prompt_query(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    let picker = workspace.read_with(cx, |workspace, cx| {
+        workspace.active_modal::<Picker<OpenPathDelegate>>(cx)
+    })?;
+    Some(picker.read_with(cx, |picker, cx| picker.query(cx)))
+}
+
+#[gpui::test]
+async fn test_enter_on_a_folder_in_the_new_path_prompt_opens_that_folder(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree(path!("/root"), json!({ "src": {}, "notes.md": "" }))
+        .await;
+    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let (workspace, mut chosen, cx) = save_as(project, "s", cx);
+
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(
+        chosen.try_recv(),
+        Ok(None),
+        "the folder src was selected, not a new file named s"
+    );
+    assert_eq!(
+        prompt_query(&workspace, cx).as_deref(),
+        Some(path!("/root/src/"))
+    );
+
+    cx.simulate_input("new.rs");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        chosen.try_recv(),
+        Ok(Some(Some(vec![PathBuf::from(path!("/root/src/new.rs"))])))
+    );
+}
+
+#[gpui::test]
+async fn test_enter_on_a_file_in_the_new_path_prompt_replaces_that_file(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree(path!("/root"), json!({ "notes.md": "" }))
+        .await;
+    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let (_workspace, mut chosen, cx) = save_as(project, "note", cx);
+
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    let (message, _) = cx
+        .pending_prompt()
+        .expect("notes.md was selected and exists, so Flint has to ask");
+    assert!(message.contains("notes.md"), "{message}");
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    assert_eq!(
+        chosen.try_recv(),
+        Ok(Some(Some(vec![PathBuf::from(path!("/root/notes.md"))])))
+    );
+}
+
+#[gpui::test]
+async fn test_open_path_prompt_says_why_a_folder_cannot_be_listed(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    init_test(cx);
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("notes.md"), "").unwrap();
+    let fs = fs::RealFs::new(None, cx.executor());
+    let project = Project::test(fs, [directory.path()], cx).await;
+    let (picker, cx) = build_open_path_prompt(project, false, true, cx);
+
+    let query = format!("{}/notes.md/", directory.path().display());
+    for query in [query.clone(), format!("{query}a")] {
+        insert_query(&query, &picker, cx).await;
+        let message = picker.update_in(cx, |picker, window, cx| {
+            picker.delegate.no_matches_text(window, cx).unwrap()
+        });
+        assert!(message.contains("Not a directory"), "{query}: {message}");
+    }
+}
+
+#[gpui::test]
+async fn test_new_path_prompt_asks_before_replacing_a_file_in_a_folder_it_cannot_list(
+    cx: &mut TestAppContext,
+) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    cx.executor().allow_parking();
+    init_test(cx);
+    let directory = tempfile::tempdir().unwrap();
+    let hidden = directory.path().join("hidden");
+    std::fs::create_dir(&hidden).unwrap();
+    std::fs::write(hidden.join("notes.md"), "").unwrap();
+    std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o300)).unwrap();
+    if std::fs::read_dir(&hidden).is_ok() {
+        // Permissions don't stop the administrator.
+        return;
+    }
+    let fs = fs::RealFs::new(None, cx.executor());
+    let project = Project::test(fs, [directory.path()], cx).await;
+    let (picker, cx) = build_open_path_prompt(project, true, true, cx);
+
+    let query = hidden.join("notes.md");
+    insert_query(&query.to_string_lossy(), &picker, cx).await;
+    picker.update_in(cx, |picker, window, cx| {
+        picker.delegate.confirm(false, window, cx)
+    });
+    let asked = cx.pending_prompt().is_some();
+    std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(asked, "it would replace notes.md");
 }

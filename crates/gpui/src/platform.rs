@@ -1,6 +1,7 @@
 mod app_menu;
 mod keyboard;
 mod keystroke;
+mod window_places;
 
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 #[expect(missing_docs)]
@@ -80,6 +81,7 @@ use uuid::Uuid;
 pub use app_menu::*;
 pub use keyboard::*;
 pub use keystroke::*;
+pub use window_places::{WindowPlaces, WindowSwap, WindowSwapId};
 
 /// Whether the platform is presenting a window's frames.
 ///
@@ -137,7 +139,7 @@ pub enum ActivationPolicy {
 pub(crate) use test::*;
 
 #[cfg(any(test, feature = "test-support"))]
-pub use test::{TestDispatcher, TestScreenCaptureSource, TestScreenCaptureStream};
+pub use test::{TestActivation, TestDispatcher, TestScreenCaptureSource, TestScreenCaptureStream};
 
 #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
 pub use threaded_dispatcher::ThreadedDispatcher;
@@ -1207,7 +1209,36 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         detail: Option<&str>,
         answers: &[PromptButton],
     ) -> Option<oneshot::Receiver<usize>>;
+    /// Makes this window key and the frontmost of the app's windows, restoring it if it is
+    /// minimized or the app is hidden. Does not take the foreground from another app; call
+    /// [`Platform::activate`] afterwards for that.
+    ///
+    /// A window that is hidden because of [`Self::take_place_of`] swaps with the window that
+    /// replaced it, so whoever asks for the window gets it and never both of them.
     fn activate(&self);
+    /// Activates this window in the place of `other`: it gets the frame, screen and full screen
+    /// mode of `other`, which is hidden as soon as this window has something to show. With
+    /// `stays`, a window that is on screen already is only raised.
+    ///
+    /// When this window closes or takes yet another place, `other` is shown again where this
+    /// window was. Platforms that cannot hide windows only activate this one.
+    fn take_place_of(&self, _other: AnyWindowHandle, _stays: bool) {
+        self.activate();
+    }
+    /// Hides this window, which has not been shown yet, in the place of `other` until it is
+    /// activated. Only called on platforms that support [`Self::take_place_of`].
+    fn wait_behind(&self, _other: AnyWindowHandle) {}
+    /// Whether [`Self::take_place_of`] hides the other window.
+    fn can_take_places(&self) -> bool {
+        false
+    }
+    /// The window that took the place of this one, while this one is hidden.
+    fn displaced_by(&self) -> Option<AnyWindowHandle> {
+        None
+    }
+    /// Called when the window is removed, before it leaves the screen. Shows the window again
+    /// that is hidden in this one's place.
+    fn removed(&self) {}
     /// Requests that the operating system draw attention to this window.
     fn request_attention(&self) {}
     fn is_active(&self) -> bool;
@@ -2470,7 +2501,8 @@ pub struct WindowOptions {
     /// Whether the window should be focused when created
     pub focus: bool,
 
-    /// Whether the window should be shown when created
+    /// Whether the window should be shown when created. A normal window shown without `focus`
+    /// opens behind the window the user is working in.
     pub show: bool,
 
     /// The kind of window to create

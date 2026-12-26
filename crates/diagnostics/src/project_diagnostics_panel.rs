@@ -8,9 +8,9 @@ use gpui::{
     Subscription, Task, WeakEntity,
 };
 use language::Buffer;
-use project::{DiagnosticSummary, Project, ProjectPath};
+use project::{DiagnosticSummary, Project, ProjectPath, lsp_store::StaleDiagnostics};
 use settings::{IntoGpui, RegisterSetting, Settings};
-use ui::prelude::*;
+use ui::{Tooltip, prelude::*};
 use util::ResultExt;
 use workspace::{
     HideButtonSetting, Workspace,
@@ -307,7 +307,11 @@ impl ProjectDiagnosticsPanel {
         let error_count = project.read(cx).diagnostic_summary(false, cx).error_count;
         let header_tabs = cx.new({
             let panel = cx.weak_entity();
-            |_| ProblemsHeaderTabs { panel }
+            let lsp_store = project.read(cx).lsp_store();
+            move |cx: &mut Context<ProblemsHeaderTabs>| ProblemsHeaderTabs {
+                panel,
+                _lsp_store_observation: cx.observe(&lsp_store, |_, _, cx| cx.notify()),
+            }
         });
         Self {
             focus_handle: cx.focus_handle(),
@@ -660,6 +664,7 @@ impl Render for ProjectDiagnosticsPanel {
 /// The File and Project tabs, which the tool window header shows after the panel name.
 struct ProblemsHeaderTabs {
     panel: WeakEntity<ProjectDiagnosticsPanel>,
+    _lsp_store_observation: Subscription,
 }
 
 impl Render for ProblemsHeaderTabs {
@@ -668,10 +673,43 @@ impl Render for ProblemsHeaderTabs {
             return div();
         };
         let panel = panel.read(cx);
-        let focused = panel.focus_handle.contains_focused(window, cx);
-        h_flex().h_full().gap_0p5().children(
-            ProblemsTab::ALL.map(|tab| panel.render_tab(tab, self.panel.clone(), focused, cx)),
-        )
+        // In the panel's first frame `contains_focused` doesn't know its elements yet.
+        let focused = panel.focus_handle.contains_focused(window, cx)
+            || panel.activation_focus_handle(cx).is_focused(window);
+        let stale_diagnostics = panel
+            .project
+            .read(cx)
+            .lsp_store()
+            .read(cx)
+            .stale_diagnostics();
+        h_flex()
+            .h_full()
+            .gap_0p5()
+            .children(
+                ProblemsTab::ALL.map(|tab| panel.render_tab(tab, self.panel.clone(), focused, cx)),
+            )
+            .when_some(stale_diagnostics, |this, stale_diagnostics| {
+                let (label, color, tooltip) = match stale_diagnostics {
+                    StaleDiagnostics::Checking => (
+                        "Checking again…",
+                        Color::Muted,
+                        "These problems were found before the project went to the background",
+                    ),
+                    StaleDiagnostics::Unanswered => (
+                        "May be outdated",
+                        Color::Warning,
+                        "A language server did not check this project again. Restart it in Language Services",
+                    ),
+                };
+                this.child(
+                    div()
+                        .id("stale-diagnostics")
+                        .debug_selector(|| "stale-diagnostics".into())
+                        .px_1()
+                        .child(Label::new(label).color(color))
+                        .tooltip(Tooltip::text(tooltip)),
+                )
+            })
     }
 }
 

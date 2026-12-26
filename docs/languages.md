@@ -82,6 +82,7 @@ To use your own build of `tsgo`, set its arguments as well:
 - ESLint checks a file when you pause typing. To check only on save, set `lsp.eslint.settings.run` to `"onSave"`.
 - If a project uses Biome and doesn't install Prettier, Flint formats with Biome.
 - Saving doesn't reformat the languages in [Highlighting only](#highlighting-only). To format one with Prettier, name it as the formatter: `"languages": { "HTML": { "formatter": "prettier" } }`.
+- Prettier writes LF line endings unless its options say otherwise. For files with CRLF, set `"endOfLine": "crlf"` in the Prettier configuration. With `"auto"`, Flint changes them to LF.
 - oxlint and Biome take their options from `lsp.oxlint.settings` and `lsp.biome.settings`.
 
 ## Java and C#
@@ -94,13 +95,28 @@ Flint installs these two as extensions when you open such a project. To prevent 
 }
 ```
 
+If the download fails, a notification shows why and has a Try Again button. Flint also tries again when you open a Java or C# file.
+
 Java needs a JDK. C# needs a .NET runtime; Flint finds one in `~/.dotnet` by itself.
 
 There is no extension marketplace. Other extensions can be installed from a folder on your disk with Install Dev Extension on the Extensions page.
 
 ## Memory
 
-Each project, and each worktree, runs its own servers. Closing the project's tab stops them. The [Language Services](tool-windows.md#language-services) tool window shows how much memory each one uses.
+Each project, and each worktree, runs its own servers. Folders opened together in one project share a server where they can; ESLint always runs once per folder. Closing the project's tab stops them. The [Language Services](tool-windows.md#language-services) tool window shows how much memory each one uses.
+
+Switching to another project for a moment stops nothing. The servers of a project in a background tab stop after 10 minutes, and `rust-analyzer`, `jdtls` and Roslyn after two hours, because they take long to load a project again. These slow servers stop earlier, but not in the first 10 minutes, when more than two of them run in background tabs or when macOS runs short of memory; the tabs that you left longest ago lose theirs first. Tabs that Flint restored at startup start theirs when you first open them. The problems found so far stay, and Project Diagnostics shows "Checking again…" until the servers have confirmed them, or "May be outdated" if a server failed or needs unusually long. Servers keep running while they index, while a request is unanswered or while a file has unsaved changes, and up to five minutes longer while files change on disk. ESLint needs some seconds to load a project again; oxlint is faster in projects that use it.
+
+To change the 10 minutes, which also changes the two hours in proportion, or to keep all servers running with `0`:
+
+```json
+{
+  "global_lsp_settings": {
+    "stop_in_background_after_minutes": 30,
+    "max_slow_servers_in_background": 1
+  }
+}
+```
 
 | Server   | Default limit                                                                                         | How to change it                                                            |
 | -------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |

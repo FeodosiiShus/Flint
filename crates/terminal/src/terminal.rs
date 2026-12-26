@@ -40,7 +40,7 @@ use util::{
 
 use std::{
     borrow::Cow,
-    cmp::{self, min},
+    cmp,
     fmt::{self, Display, Formatter},
     ops::{BitOr, BitOrAssign, Deref, Range as StdRange},
     path::{Path, PathBuf},
@@ -67,12 +67,13 @@ use crate::alacritty::{
     AlacrittyCell, AlacrittyGridIterator, AlacrittyHyperlink, AlacrittySearch, AlacrittyTerm,
     AlacrittyTermConfig, AlacrittyTermLock, HyperlinkMatch, PtySender, RegexSearches, apply_config,
     clear_saved_screen, content_text, display_offset, display_only_term_config,
-    find_from_terminal_point, full_content_range, last_non_empty_lines, make_content, new_term,
-    open_pty, pty_options, pty_term_config, resize, restore_selection, screen_lines,
-    scroll_display, scroll_to_point, search_matches, selection_text, set_default_cursor_style,
-    set_selection as set_term_selection, shrink_to_used, snapshot_selection, spawn_event_loop,
-    toggle_vi_mode as toggle_term_vi_mode, total_lines, update_selection as update_term_selection,
-    update_selection_to_vi_cursor, update_vi_cursor_for_scroll, vi_goto_point, vi_motion,
+    find_from_terminal_point, full_content_range, is_alternate_screen, last_non_empty_lines,
+    make_content, new_term, open_pty, pty_options, pty_term_config, resize, restore_selection,
+    screen_lines, scroll_display, scroll_to_point, search_matches, selection_text,
+    set_default_cursor_style, set_selection as set_term_selection, shrink_to_used,
+    snapshot_selection, spawn_event_loop, toggle_vi_mode as toggle_term_vi_mode, total_lines,
+    update_selection as update_term_selection, update_selection_to_vi_cursor,
+    update_vi_cursor_for_scroll, vi_goto_point, vi_motion,
 };
 use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
@@ -496,7 +497,6 @@ pub struct Content {
     pub display_offset: usize,
     pub columns: usize,
     pub screen_lines: usize,
-    pub selection_text: Option<String>,
     pub selection: Option<SelectionRange>,
     pub cursor: Cursor,
     pub cursor_char: char,
@@ -531,7 +531,6 @@ impl Default for Content {
             display_offset: Default::default(),
             columns: Default::default(),
             screen_lines: Default::default(),
-            selection_text: Default::default(),
             selection: Default::default(),
             cursor: Cursor {
                 shape: CursorShape::Block,
@@ -1066,6 +1065,7 @@ impl TerminalBuilder {
             path_style,
             cwd_history: Vec::new(),
             pending_cwd_boundary: None,
+            cwd_history_total_lines: None,
             #[cfg(any(test, feature = "test-support"))]
             input_log: Vec::new(),
             #[cfg(test)]
@@ -1117,7 +1117,9 @@ impl TerminalBuilder {
 
             // Remove SHLVL so the spawned shell initializes it to 1, matching
             // the behavior of standalone terminal emulators like iTerm2/Kitty/Alacritty.
-            env.remove("SHLVL");
+            for variable in util::shell_env::VARIABLES_SET_BY_EACH_SHELL {
+                env.remove(variable);
+            }
 
             // If the parent environment doesn't have a locale set
             // (As is the case when launched from a .app on MacOS),
@@ -1355,6 +1357,7 @@ impl TerminalBuilder {
                         .unwrap_or_default()
                 },
                 pending_cwd_boundary: None,
+                cwd_history_total_lines: None,
                 #[cfg(any(test, feature = "test-support"))]
                 input_log: Vec::new(),
                 #[cfg(test)]
@@ -1541,6 +1544,9 @@ pub struct Terminal {
     path_style: PathStyle,
     cwd_history: Vec<CwdHistoryEntry>,
     pending_cwd_boundary: Option<i32>,
+    /// Lines on the main screen and in its scrollback when it was last drawn. Fewer lines than
+    /// that mean that a program cleared the scrollback, which moves every line of `cwd_history`.
+    cwd_history_total_lines: Option<usize>,
     #[cfg(any(test, feature = "test-support"))]
     input_log: Vec<Vec<u8>>,
     #[cfg(test)]
@@ -1717,6 +1723,7 @@ impl Terminal {
                 }
 
                 resize(term, new_bounds);
+                self.cwd_history_total_lines = None;
                 if columns_changed {
                     self.reset_cwd_history();
                 }
@@ -1831,8 +1838,8 @@ impl Terminal {
                     self.path_style,
                 ) {
                     Some(hyperlink) => {
-                        let history_size = term.history_size();
-                        self.process_hyperlink(hyperlink, *open, history_size, cx);
+                        let working_directory = self.working_directory_of_link(&hyperlink, term);
+                        self.process_hyperlink(hyperlink, *open, working_directory, cx);
                     }
                     None => {
                         self.clear_hyperlink(cx);
@@ -1840,11 +1847,22 @@ impl Terminal {
                 }
             }
             InternalEvent::ProcessHyperlink(hyperlink, open) => {
-                // history_size must be read here since process_hyperlink cannot lock term
-                // (sync() already holds the lock when dispatching events)
-                let history_size = term.history_size();
-                self.process_hyperlink(hyperlink.clone(), *open, history_size, cx);
+                let working_directory = self.working_directory_of_link(hyperlink, term);
+                self.process_hyperlink(hyperlink.clone(), *open, working_directory, cx);
             }
+        }
+    }
+
+    fn working_directory_of_link(
+        &self,
+        hyperlink: &HyperlinkMatch,
+        term: &AlacrittyTerm,
+    ) -> Option<PathBuf> {
+        // `cwd_history` describes the scrollback, which the alternate screen isn't part of.
+        if is_alternate_screen(term) {
+            self.working_directory()
+        } else {
+            self.cwd_at_line(hyperlink.range.start().line, term.history_size())
         }
     }
 
@@ -1852,7 +1870,7 @@ impl Terminal {
         &mut self,
         hyperlink: HyperlinkMatch,
         open: bool,
-        history_size: usize,
+        working_directory: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
         let HyperlinkMatch {
@@ -1861,8 +1879,6 @@ impl Terminal {
             range,
         } = hyperlink;
         let prev_hovered_word = self.last_content.last_hovered_word.take();
-        let match_line = range.start().line;
-        let working_directory = self.cwd_at_line(match_line, history_size);
 
         let target = if is_url {
             if let Some(path) = maybe_url_or_path.strip_prefix("file://") {
@@ -1905,6 +1921,31 @@ impl Terminal {
             &mut self.hyperlink_regex_searches,
             self.path_style,
         )
+    }
+
+    pub fn link_at_position(&mut self, position: GpuiPoint<Pixels>) -> Option<String> {
+        let bounds = self.last_content.terminal_bounds.bounds;
+        if !bounds.contains(&position) {
+            return None;
+        }
+
+        let point = grid_point(
+            position - bounds.origin,
+            self.last_content.terminal_bounds,
+            self.last_content.display_offset,
+        );
+        let has_osc8_hyperlink = self
+            .last_content
+            .cells
+            .iter()
+            .find(|cell| cell.point == point)
+            .is_some_and(|cell| cell.hyperlink().is_some());
+        let hyperlink = self.find_hyperlink_at_point(point)?;
+        if hyperlink.is_url || has_osc8_hyperlink {
+            Some(hyperlink.text)
+        } else {
+            None
+        }
     }
 
     fn update_selected_word(
@@ -2012,6 +2053,7 @@ impl Terminal {
         self.mouse_down_hyperlink = None;
         self.cwd_history.clear();
         self.pending_cwd_boundary = None;
+        self.cwd_history_total_lines = None;
         self.write_raw_output(bytes, cx);
         cx.emit(Event::BlinkChanged(
             self.term.lock().cursor_style().blinking,
@@ -2057,6 +2099,11 @@ impl Terminal {
         for match_to_select in matches_to_select {
             self.set_selection(Some(Selection::simple_range(match_to_select)));
         }
+    }
+
+    /// Copies the selected text, which can be the whole scrollback, so don't call it per frame.
+    pub fn selection_text(&self) -> Option<String> {
+        selection_text(&self.term.lock_unfair())
     }
 
     pub fn select_all(&mut self) {
@@ -2284,10 +2331,12 @@ impl Terminal {
         let input = input.into();
         if !self.is_remote_terminal && input.contains(&b'\r') {
             let term = self.term.lock_unfair();
-            self.pending_cwd_boundary = Some(Self::scrollback_position(
-                term.grid().cursor.point.line.0,
-                term.history_size(),
-            ));
+            if !is_alternate_screen(&term) {
+                self.pending_cwd_boundary = Some(Self::scrollback_position(
+                    term.grid().cursor.point.line.0,
+                    term.history_size(),
+                ));
+            }
         }
 
         self.events.push_back(InternalEvent::Scroll(Scroll::Bottom));
@@ -2461,6 +2510,13 @@ impl Terminal {
         if let Some(drag_selection) = &self.drag_selection {
             restore_selection(&mut terminal, drag_selection);
         }
+        if !is_alternate_screen(&terminal)
+            && self
+                .cwd_history_total_lines
+                .is_some_and(|total_lines| terminal.total_lines() < total_lines)
+        {
+            self.reset_cwd_history();
+        }
         //Note that the ordering of events matters for event processing
         while let Some(e) = self.events.pop_front() {
             self.process_terminal_event(&e, &mut terminal, window, cx)
@@ -2470,6 +2526,9 @@ impl Terminal {
         } else {
             None
         };
+        if !is_alternate_screen(&terminal) {
+            self.cwd_history_total_lines = Some(terminal.total_lines());
+        }
 
         self.last_content = make_content(&terminal, &self.last_content);
         if self.last_content.grid_lines_change == GridLinesChange::Changed {
@@ -2849,21 +2908,12 @@ impl Terminal {
                     self.copy(Some(true));
                 }
 
-                //Hyperlinks
-                if self.selection_phase == SelectionPhase::Ended && released_inside {
-                    let mouse_cell_index =
-                        content_index_for_mouse(position, &self.last_content.terminal_bounds);
-                    if let Some(link) = self
-                        .last_content
-                        .cells
-                        .get(mouse_cell_index)
-                        .and_then(|cell| cell.hyperlink())
-                    {
-                        cx.open_url(link.uri());
-                    } else if e.modifiers.secondary() {
-                        self.events
-                            .push_back(InternalEvent::FindHyperlink(position, true));
-                    }
+                if self.selection_phase == SelectionPhase::Ended
+                    && released_inside
+                    && e.modifiers.secondary()
+                {
+                    self.events
+                        .push_back(InternalEvent::FindHyperlink(position, true));
                 }
             }
         }
@@ -3087,10 +3137,15 @@ impl Terminal {
             return;
         }
 
-        let scrollback_position = self.pending_cwd_boundary.take().unwrap_or_else(|| {
+        let scrollback_position = self.pending_cwd_boundary.take().or_else(|| {
             let term = self.term.lock_unfair();
-            Self::scrollback_position(term.grid().cursor.point.line.0, term.history_size())
+            (!is_alternate_screen(&term)).then(|| {
+                Self::scrollback_position(term.grid().cursor.point.line.0, term.history_size())
+            })
         });
+        let Some(scrollback_position) = scrollback_position else {
+            return;
+        };
         self.cwd_history.push(CwdHistoryEntry {
             scrollback_position,
             working_directory: new_working_directory,
@@ -3250,9 +3305,8 @@ impl Terminal {
     }
 
     pub fn clone_builder(&self, cx: &App, cwd: Option<PathBuf>) -> Task<Result<TerminalBuilder>> {
-        let working_directory = self.working_directory().or_else(|| cwd);
         TerminalBuilder::new(
-            working_directory,
+            cwd,
             TerminalMode::interactive(),
             self.template.shell.clone(),
             self.template.env.clone(),
@@ -3738,14 +3792,6 @@ fn normalize_script_command_name(argument: &str) -> Option<String> {
         .and_then(normalize_path_command_name)
 }
 
-fn content_index_for_mouse(pos: GpuiPoint<Pixels>, terminal_bounds: &TerminalBounds) -> usize {
-    let col = (pos.x / terminal_bounds.cell_width()).round() as usize;
-    let clamped_col = min(col, terminal_bounds.num_columns().saturating_sub(1));
-    let row = (pos.y / terminal_bounds.line_height()).round() as usize;
-    let clamped_row = min(row, terminal_bounds.num_lines().saturating_sub(1));
-    clamped_row * terminal_bounds.num_columns() + clamped_col
-}
-
 /// Converts an 8 bit ANSI color to its GPUI equivalent.
 /// Accepts `usize` for compatibility with the `alacritty::Colors` interface,
 /// Other than that use case, should only be called with values in the `[0,255]` range
@@ -3841,18 +3887,15 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::{
-        Cell, Content, IndexedCell, TerminalBounds, TerminalBuilder, content_index_for_mouse,
-        rgb_for_index,
-    };
+    use crate::{Content, TerminalBounds, TerminalBuilder, rgb_for_index};
     use collections::HashMap;
     use gpui::{
         ClipboardItem, Entity, Pixels, ScrollDelta, TestAppContext, VisualContext,
         VisualTestContext, bounds, point, size,
     };
     use parking_lot::Mutex;
-    use rand::{Rng, distr, rngs::StdRng};
-    use util::{shell::Shell, shell_builder::ShellBuilder};
+    use serde_json::json;
+    use util::{shell::Shell, shell_builder::ShellBuilder, test::TempTree};
 
     #[test]
     fn test_init_command_startup_marker_commands_do_not_contain_marker() {
@@ -4671,7 +4714,6 @@ mod tests {
     /// Regression test for the agent terminal failing with `Not a tty (os error
     /// 25)` in headless/eval sandboxes: a `no_pty` terminal must run
     /// without a PTY, capture stdout, and report its exit status.
-    #[cfg(not(target_os = "windows"))]
     #[gpui::test]
     async fn test_no_pty_terminal_captures_output(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -5096,6 +5138,54 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    async fn test_shell_does_not_inherit_the_variables_it_sets_itself(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.executor().allow_parking();
+
+        let env = HashMap::from_iter([
+            ("FPATH".to_string(), "/inherited/functions".to_string()),
+            ("FLINT_TEST_VARIABLE".to_string(), "kept".to_string()),
+        ]);
+        let builder = cx
+            .update(|cx| {
+                TerminalBuilder::new(
+                    None,
+                    TerminalMode::interactive(),
+                    Shell::WithArguments {
+                        program: "/bin/sh".to_string(),
+                        args: vec![
+                            "-c".to_string(),
+                            "echo \"fpath=[$FPATH] other=[$FLINT_TEST_VARIABLE]\"; sleep 5"
+                                .to_string(),
+                        ],
+                        title_override: None,
+                    },
+                    env,
+                    SettingsCursorShape::default(),
+                    AlternateScroll::On,
+                    None,
+                    vec![],
+                    Duration::ZERO,
+                    false,
+                    0,
+                    cx,
+                    vec![],
+                    PathStyle::local(),
+                )
+            })
+            .await
+            .unwrap();
+        let terminal = cx.new(|cx| builder.subscribe(cx));
+
+        assert_content_eventually(&terminal, "other=[kept]", cx).await;
+        let content = terminal.update(cx, |terminal, _| terminal.get_content());
+        assert!(
+            !content.contains("/inherited/functions"),
+            "the shell got the FPATH of another shell: {content}"
+        );
+    }
+
     #[gpui::test(iterations = 10)]
     async fn test_terminal_eof(cx: &mut TestAppContext) {
         init_test(cx);
@@ -5163,7 +5253,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_os = "windows"))]
     #[gpui::test(iterations = 10)]
     async fn test_terminal_closes_after_nonzero_exit(cx: &mut TestAppContext) {
         init_test(cx);
@@ -5306,87 +5395,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_mouse_to_cell_test(mut rng: StdRng) {
-        const ITERATIONS: usize = 10;
-        const PRECISION: usize = 1000;
-
-        for _ in 0..ITERATIONS {
-            let viewport_cells = rng.random_range(15..20);
-            let cell_size =
-                rng.random_range(5 * PRECISION..20 * PRECISION) as f32 / PRECISION as f32;
-
-            let size = crate::TerminalBounds {
-                cell_width: Pixels::from(cell_size),
-                line_height: Pixels::from(cell_size),
-                bounds: bounds(
-                    GpuiPoint::default(),
-                    size(
-                        Pixels::from(cell_size * (viewport_cells as f32)),
-                        Pixels::from(cell_size * (viewport_cells as f32)),
-                    ),
-                ),
-            };
-
-            let cells = get_cells(size, &mut rng);
-            let content = convert_cells_to_content(size, &cells);
-
-            for row in 0..(viewport_cells - 1) {
-                let row = row as usize;
-                for col in 0..(viewport_cells - 1) {
-                    let col = col as usize;
-
-                    let row_offset = rng.random_range(0..PRECISION) as f32 / PRECISION as f32;
-                    let col_offset = rng.random_range(0..PRECISION) as f32 / PRECISION as f32;
-
-                    let mouse_pos = point(
-                        Pixels::from(col as f32 * cell_size + col_offset),
-                        Pixels::from(row as f32 * cell_size + row_offset),
-                    );
-
-                    let content_index =
-                        content_index_for_mouse(mouse_pos, &content.terminal_bounds);
-                    let mouse_cell = content.cells[content_index].character();
-                    let real_cell = cells[row][col];
-
-                    assert_eq!(mouse_cell, real_cell);
-                }
-            }
-        }
-    }
-
-    #[gpui::test]
-    fn test_mouse_to_cell_clamp(mut rng: StdRng) {
-        let size = crate::TerminalBounds {
-            cell_width: Pixels::from(10.),
-            line_height: Pixels::from(10.),
-            bounds: bounds(
-                GpuiPoint::default(),
-                size(Pixels::from(100.), Pixels::from(100.)),
-            ),
-        };
-
-        let cells = get_cells(size, &mut rng);
-        let content = convert_cells_to_content(size, &cells);
-
-        assert_eq!(
-            content.cells[content_index_for_mouse(
-                point(Pixels::from(-10.), Pixels::from(-10.)),
-                &content.terminal_bounds,
-            )]
-            .character(),
-            cells[0][0]
-        );
-        assert_eq!(
-            content.cells[content_index_for_mouse(
-                point(Pixels::from(1000.), Pixels::from(1000.)),
-                &content.terminal_bounds,
-            )]
-            .character(),
-            cells[9][9]
-        );
-    }
-
-    #[gpui::test]
     async fn test_set_size_coalesces_pixel_only_changes(cx: &mut TestAppContext) {
         let builder = cx.update(|cx| {
             TerminalBuilder::new_display_only(
@@ -5428,42 +5436,6 @@ mod tests {
             terminal.events.back(),
             Some(InternalEvent::Resize(_))
         ));
-    }
-
-    fn get_cells(size: TerminalBounds, rng: &mut StdRng) -> Vec<Vec<char>> {
-        let mut cells = Vec::new();
-
-        for _ in 0..size.num_lines() {
-            let mut row_vec = Vec::new();
-            for _ in 0..size.num_columns() {
-                let cell_char = rng.sample(distr::Alphanumeric) as char;
-                row_vec.push(cell_char)
-            }
-            cells.push(row_vec)
-        }
-
-        cells
-    }
-
-    fn convert_cells_to_content(terminal_bounds: TerminalBounds, cells: &[Vec<char>]) -> Content {
-        let mut ic = Vec::new();
-
-        for (index, row) in cells.iter().enumerate() {
-            for (cell_index, cell_char) in row.iter().enumerate() {
-                let mut cell = Cell::default();
-                cell.set_character(*cell_char);
-                ic.push(IndexedCell {
-                    point: Point::new(index as i32, cell_index),
-                    cell,
-                });
-            }
-        }
-
-        Content {
-            cells: ic,
-            terminal_bounds,
-            ..Default::default()
-        }
     }
 
     #[gpui::test]
@@ -5767,7 +5739,7 @@ mod tests {
                 );
                 terminal.last_content = make_content(&term, &terminal.last_content);
             }
-            assert_eq!(terminal.last_content.selection_text.as_deref(), Some("old"));
+            assert_eq!(terminal.selection_text().as_deref(), Some("old"));
             terminal.events.push_back(InternalEvent::Copy(None));
             terminal
                 .events
@@ -5785,7 +5757,7 @@ mod tests {
             assert_eq!(terminal.last_content.terminal_bounds, bounds);
             assert_eq!(terminal.viewport_lines(), bounds.num_lines());
             assert!(terminal.matches.is_empty());
-            assert!(terminal.last_content.selection_text.is_none());
+            assert!(terminal.selection_text().is_none());
             assert!(terminal.events.is_empty());
             assert!(
                 !terminal
@@ -6289,6 +6261,110 @@ mod tests {
             });
         }
 
+        #[gpui::test]
+        async fn test_plain_click_on_osc8_hyperlink_does_not_open(cx: &mut TestAppContext) {
+            let terminal = init_terminal_test(
+                cx,
+                b"\x1b]8;;https://example.com/pull/12\x1b\\PR 12\x1b]8;;\x1b\\\r\n",
+            );
+
+            terminal.update(cx, |terminal, cx| {
+                let click_position = point(px(2.5), px(2.5));
+                left_mouse_down_at(terminal, click_position, cx);
+                left_mouse_up_at(terminal, click_position, cx);
+
+                assert!(
+                    !any_event_matches!(terminal, InternalEvent::ProcessHyperlink(_, true)),
+                    "a plain click must not process an OSC 8 hyperlink"
+                );
+                assert!(
+                    !any_event_matches!(terminal, InternalEvent::FindHyperlink(_, true)),
+                    "a plain click must not search for a hyperlink to open"
+                );
+            });
+
+            cx.run_until_parked();
+            assert_eq!(cx.opened_url(), None);
+        }
+
+        #[gpui::test]
+        async fn test_ctrl_click_on_osc8_hyperlink_processes_url(cx: &mut TestAppContext) {
+            let terminal = init_terminal_test(
+                cx,
+                b"\x1b]8;;https://example.com/pull/12\x1b\\PR 12\x1b]8;;\x1b\\\r\n",
+            );
+
+            terminal.update(cx, |terminal, cx| {
+                let click_position = point(px(2.5), px(2.5));
+                ctrl_mouse_down_at(terminal, click_position, cx);
+                ctrl_mouse_up_at(terminal, click_position, cx);
+
+                let hyperlink = terminal
+                    .events
+                    .iter()
+                    .find_map(|event| match event {
+                        InternalEvent::ProcessHyperlink(hyperlink, true) => Some(hyperlink),
+                        _ => None,
+                    })
+                    .expect("ctrl+click on an OSC 8 hyperlink should process it");
+                assert_eq!(hyperlink.text.as_str(), "https://example.com/pull/12");
+            });
+        }
+
+        #[gpui::test]
+        async fn test_link_at_position_returns_osc8_url(cx: &mut TestAppContext) {
+            let terminal = init_terminal_test(
+                cx,
+                b"\x1b]8;;https://example.com/pull/12\x1b\\PR 12\x1b]8;;\x1b\\\r\n",
+            );
+
+            terminal.update(cx, |terminal, _| {
+                assert_eq!(
+                    terminal.link_at_position(point(px(2.5), px(2.5))),
+                    Some("https://example.com/pull/12".to_string())
+                );
+            });
+        }
+
+        #[gpui::test]
+        async fn test_link_at_position_returns_plain_url(cx: &mut TestAppContext) {
+            let terminal = init_terminal_test(cx, b"Visit https://zed.dev/ for more\r\n");
+
+            terminal.update(cx, |terminal, _| {
+                assert_eq!(
+                    terminal.link_at_position(point(px(80.0), px(10.0))),
+                    Some("https://zed.dev/".to_string())
+                );
+            });
+        }
+
+        #[gpui::test]
+        async fn test_link_at_position_returns_osc8_file_path(cx: &mut TestAppContext) {
+            let terminal = init_terminal_test(
+                cx,
+                b"\x1b]8;;file:///tmp/a%20b.rs\x1b\\a.rs\x1b]8;;\x1b\\\r\n",
+            );
+
+            terminal.update(cx, |terminal, _| {
+                assert_eq!(
+                    terminal.link_at_position(point(px(2.5), px(2.5))),
+                    Some("/tmp/a b.rs".to_string())
+                );
+            });
+        }
+
+        #[gpui::test]
+        async fn test_link_at_position_returns_none_for_plain_word_and_outside_bounds(
+            cx: &mut TestAppContext,
+        ) {
+            let terminal = init_terminal_test(cx, b"plain word\r\n");
+
+            terminal.update(cx, |terminal, _| {
+                assert_eq!(terminal.link_at_position(point(px(15.0), px(2.5))), None);
+                assert_eq!(terminal.link_at_position(point(px(-10.0), px(2.5))), None);
+            });
+        }
+
         impl<T: AsRef<str>> From<(T, RangeInclusive<(i32, usize)>, usize)> for HoveredWord {
             fn from(value: (T, RangeInclusive<(i32, usize)>, usize)) -> Self {
                 let match_start = Point::new(value.1.start().0, value.1.start().1);
@@ -6787,6 +6863,187 @@ mod tests {
                 });
             }
         }
+    }
+
+    /// Changes into a subfolder in a real shell, runs `command`, which has to print `main.rs` in
+    /// the top left corner, and returns the folder in which a secondary click looks for the file.
+    #[cfg(unix)]
+    async fn directory_of_clicked_link_after(
+        command: &str,
+        cx: &mut TestAppContext,
+    ) -> (Option<PathBuf>, PathBuf) {
+        init_test(cx);
+        cx.executor().allow_parking();
+
+        let tree = TempTree::new(json!({ "nested": {} }));
+        let root = tree.path().canonicalize().unwrap();
+        let nested = root.join("nested");
+        let builder = cx
+            .update(|cx| {
+                TerminalBuilder::new(
+                    Some(root),
+                    TerminalMode::interactive(),
+                    Shell::Program("/bin/sh".to_string()),
+                    HashMap::default(),
+                    SettingsCursorShape::default(),
+                    AlternateScroll::On,
+                    None,
+                    vec!["[^ ]+".to_string()],
+                    Duration::from_secs(1),
+                    false,
+                    0,
+                    cx,
+                    vec![],
+                    PathStyle::local(),
+                )
+            })
+            .await
+            .unwrap();
+        let window = cx.add_empty_window();
+        let terminal = window.new(|cx| builder.subscribe(cx));
+        let opened = Arc::new(Mutex::new(None));
+        window
+            .update(|_, cx| {
+                let opened = opened.clone();
+                cx.subscribe(&terminal, move |_, event, _| {
+                    if let Event::Open(MaybeNavigationTarget::PathLike(target)) = event {
+                        *opened.lock() = Some(target.clone());
+                    }
+                })
+            })
+            .detach();
+        let run = |command: &str, window: &mut VisualTestContext| {
+            terminal.update(window, |terminal, _| {
+                terminal.input(format!("{command}\r").into_bytes())
+            });
+        };
+        let draw = |window: &mut VisualTestContext| {
+            terminal.update_in(window, |terminal, window, cx| terminal.sync(window, cx));
+        };
+
+        terminal.update(window, |terminal, _| {
+            terminal.set_size(TerminalBounds::new(
+                px(20.),
+                px(10.),
+                bounds(point(px(0.), px(0.)), size(px(800.), px(480.))),
+            ))
+        });
+        draw(window);
+        run("seq 1 60", window);
+        assert_content_eventually(&terminal, "59\n60", window).await;
+        run("cd nested", window);
+        run("echo moved", window);
+        for _ in 0..500 {
+            if terminal.read_with(window, |terminal, _| terminal.working_directory())
+                == Some(nested.clone())
+            {
+                break;
+            }
+            window
+                .background_executor
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        assert_eq!(
+            terminal.read_with(window, |terminal, _| terminal.working_directory()),
+            Some(nested.clone())
+        );
+        draw(window);
+
+        run(command, window);
+        for _ in 0..500 {
+            if terminal
+                .read_with(window, |terminal, _| terminal.get_content())
+                .starts_with("main.rs")
+            {
+                break;
+            }
+            window
+                .background_executor
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        draw(window);
+        assert!(
+            terminal
+                .read_with(window, |terminal, _| terminal.get_content())
+                .starts_with("main.rs")
+        );
+
+        let position = point(px(15.), px(10.));
+        terminal.update(window, |terminal, cx| {
+            terminal.mouse_down(
+                &MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::secondary_key(),
+                    click_count: 1,
+                    first_mouse: false,
+                },
+                MouseInputMode::ReportToTerminal,
+                cx,
+            );
+            terminal.mouse_up(
+                &MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::secondary_key(),
+                    click_count: 1,
+                },
+                cx,
+            );
+        });
+        draw(window);
+        window.run_until_parked();
+
+        let target = opened.lock().clone().expect("the click opens the file");
+        assert_eq!(target.maybe_path, "main.rs");
+        (target.working_directory, nested)
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_link_in_a_full_screen_program_resolves_in_its_directory(cx: &mut TestAppContext) {
+        let (directory, expected) =
+            directory_of_clicked_link_after("printf '\\033[?1049h\\033[Hmain.rs'; sleep 30", cx)
+                .await;
+        assert_eq!(directory, Some(expected));
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_link_after_a_program_cleared_the_scrollback_resolves_in_the_current_directory(
+        cx: &mut TestAppContext,
+    ) {
+        let (directory, expected) = directory_of_clicked_link_after(
+            "printf '\\033[H\\033[2J\\033[3Jmain.rs'; sleep 30",
+            cx,
+        )
+        .await;
+        assert_eq!(directory, Some(expected));
+    }
+
+    #[gpui::test]
+    async fn test_output_does_not_copy_the_selected_text_on_every_frame(cx: &mut TestAppContext) {
+        let (terminal, window) = init_terminal_test_with_window(cx, b"");
+        let lines = (0..2000).map(|line| format!("line {line}\n")).join("");
+        terminal.update_in(window, |terminal, window, cx| {
+            terminal.write_output(lines.as_bytes(), cx);
+            terminal.select_all();
+            terminal.sync(window, cx);
+        });
+
+        alacritty::SELECTION_COPIES.with(|copies| copies.set(0));
+        for _ in 0..10 {
+            terminal.update_in(window, |terminal, window, cx| {
+                terminal.write_output(b"more\n", cx);
+                terminal.sync(window, cx);
+            });
+        }
+        assert!(terminal.read_with(window, |terminal, _| {
+            terminal.last_content.selection.is_some()
+        }));
+        assert_eq!(alacritty::SELECTION_COPIES.with(|copies| copies.get()), 0);
     }
 
     /// Polls the terminal content until `expected` appears, or panics after ~1s.

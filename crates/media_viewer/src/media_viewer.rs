@@ -6,6 +6,8 @@ mod video_item;
 pub mod video_player;
 mod video_view;
 
+use std::path::{Path, PathBuf};
+
 pub use image_view::ImageView;
 pub use video_item::{VideoItem, is_video_file};
 pub use video_view::VideoView;
@@ -26,6 +28,21 @@ impl MediaViewerEvent {
             Self::UpdateTab => f(ItemEvent::UpdateTab),
         }
     }
+}
+
+// A file opened on its own is the root of its worktree, so its relative path is empty.
+pub(crate) fn file_tab_title(
+    path: &ProjectPath,
+    abs_path: Option<PathBuf>,
+    detail: usize,
+    cx: &App,
+) -> SharedString {
+    if path.path.is_empty()
+        && let Some(file_name) = abs_path.as_deref().and_then(Path::file_name)
+    {
+        return file_name.to_string_lossy().into_owned().into();
+    }
+    tab_title(Some(path), detail, cx)
 }
 
 pub(crate) fn tab_title(path: Option<&ProjectPath>, detail: usize, _cx: &App) -> SharedString {

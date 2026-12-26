@@ -260,7 +260,7 @@ fn localized_timestamp_absolute_and_medium_nonempty() {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "macos")]
 #[test]
 fn enhanced_absolute_today_and_yesterday_prefixes() {
     let reference = dt(2024, 6, 15, 12, 0);

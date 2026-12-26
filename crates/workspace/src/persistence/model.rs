@@ -1,4 +1,4 @@
-use super::{SerializedAxis, SerializedWindowBounds};
+use super::{SerializedAxis, SerializedWindowBounds, WorkspaceDb};
 use crate::{
     Member, Pane, PaneAxis, SerializableItemRegistry, Workspace, WorkspaceId, item::ItemHandle,
     multi_workspace::SerializedProjectGroupState, path_list::PathList,
@@ -122,6 +122,12 @@ pub struct SerializedMultiWorkspace {
     /// The other workspaces of the window, in the order of their project tabs.
     pub other_workspaces: Vec<SessionWorkspace>,
     pub state: MultiWorkspaceState,
+}
+
+impl SerializedMultiWorkspace {
+    pub(crate) fn workspaces(&self) -> impl Iterator<Item = &SessionWorkspace> {
+        std::iter::once(&self.active_workspace).chain(&self.other_workspaces)
+    }
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -343,19 +349,21 @@ impl SerializedPane {
         let mut item_tasks = Vec::new();
         let mut active_item_index = None;
         let mut preview_item_index = None;
-        for (index, item) in self.children.iter().enumerate() {
-            let project = project.clone();
-            item_tasks.push(pane.update_in(cx, |_, window, cx| {
+        let deserialize = |item: &SerializedItem, cx: &mut AsyncWindowContext| {
+            pane.update_in(cx, |_, window, cx| {
                 SerializableItemRegistry::deserialize(
                     &item.kind,
-                    project,
+                    project.clone(),
                     workspace.clone(),
                     workspace_id,
                     item.item_id,
                     window,
                     cx,
                 )
-            })?);
+            })
+        };
+        for (index, item) in self.children.iter().enumerate() {
+            item_tasks.push(deserialize(item, cx)?);
             if item.active {
                 active_item_index = Some(index);
             }
@@ -364,13 +372,37 @@ impl SerializedPane {
             }
         }
 
+        let stored_item_ids = cx
+            .update(|_, cx| WorkspaceDb::global(cx))?
+            .stored_item_ids(workspace_id)
+            .log_err()
+            .unwrap_or_default();
+        // Kept until all items are loaded, so that none of them gets such an ID again.
+        let mut items_with_stored_ids = Vec::new();
         let mut items = Vec::new();
-        for (index, item_handle) in futures::future::join_all(item_tasks)
-            .await
-            .into_iter()
+        for (index, (serialized_item, item_handle)) in self
+            .children
+            .iter()
+            .zip(futures::future::join_all(item_tasks).await)
             .enumerate()
         {
-            let item_handle = item_handle.log_err();
+            let mut item_handle = item_handle.log_err();
+            // Every launch counts IDs from the start, so an item can get the ID of a stored one.
+            // Storing it would replace the other before the panes no longer name it.
+            while let Some(item) =
+                item_handle.take_if(|item| stored_item_ids.contains(&item.item_id().as_u64()))
+            {
+                let reloaded_item = deserialize(serialized_item, cx)?.await.log_err();
+                let is_same_item = reloaded_item
+                    .as_ref()
+                    .is_some_and(|reloaded_item| reloaded_item.item_id() == item.item_id());
+                item_handle = reloaded_item;
+                // Some kinds of items could hand out one that exists already.
+                if is_same_item {
+                    break;
+                }
+                items_with_stored_ids.push(item);
+            }
             items.push(item_handle.clone());
 
             if let Some(item_handle) = item_handle {

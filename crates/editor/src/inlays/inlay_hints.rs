@@ -81,6 +81,9 @@ pub struct LspInlayHintData {
     hint_chunk_fetching: HashMap<BufferId, (Global, HashSet<Range<BufferRow>>)>,
     invalidate_hints_for_buffers: HashSet<BufferId>,
     pub added_hints: HashMap<InlayId, Option<InlayHintKind>>,
+    /// Displayed hints from before an edit, whose rows the server refused to answer for since.
+    /// They stay until those rows are fetched.
+    outdated_hints: HashSet<InlayId>,
     hovered_command: Option<HoveredInlayHintCommand>,
 }
 
@@ -92,6 +95,7 @@ impl LspInlayHintData {
             enabled_in_settings: settings.enabled,
             hint_refresh_tasks: HashMap::default(),
             added_hints: HashMap::default(),
+            outdated_hints: HashSet::default(),
             hint_chunk_fetching: HashMap::default(),
             invalidate_hints_for_buffers: HashSet::default(),
             invalidate_debounce: debounce_value(settings.edit_debounce_ms),
@@ -130,6 +134,7 @@ impl LspInlayHintData {
         self.hint_refresh_tasks.clear();
         self.hint_chunk_fetching.clear();
         self.added_hints.clear();
+        self.outdated_hints.clear();
         self.hovered_command = None;
     }
 
@@ -264,6 +269,7 @@ impl LspInlayHintData {
 
     pub(super) fn remove_inlay(&mut self, inlay_id: &InlayId) {
         self.added_hints.remove(inlay_id);
+        self.outdated_hints.remove(inlay_id);
         if self
             .hovered_command
             .as_ref()
@@ -761,6 +767,7 @@ impl Editor {
                                                             ..cached_hint.position,
                                                         lsp_action: LspAction::Command(command),
                                                         resolved: true,
+                                                        open_buffer_versions: None,
                                                     },
                                                 });
                                         }
@@ -922,6 +929,40 @@ impl Editor {
         };
 
         let mut hints_to_remove = Vec::new();
+
+        let is_failed_row = |row: BufferRow| {
+            new_hints
+                .iter()
+                .any(|(rows, hints)| hints.is_err() && rows.contains(&row))
+        };
+        let is_fetched_row = |row: BufferRow| {
+            new_hints
+                .iter()
+                .any(|(rows, hints)| hints.is_ok() && rows.contains(&row))
+        };
+        let displayed_hints_are_outdated = invalidate_cache.should_invalidate()
+            || inlay_hints
+                .invalidate_hints_for_buffers
+                .contains(&buffer_id);
+        let mut kept_hints = HashSet::default();
+        let visible_hints_for_buffer = visible_hints_for_buffer
+            .into_iter()
+            .filter(|(inlay, anchor)| {
+                let row = text::ToPoint::to_point(anchor, &buffer_snapshot).row;
+                if displayed_hints_are_outdated {
+                    if is_failed_row(row) {
+                        kept_hints.insert(inlay.id);
+                        return false;
+                    }
+                } else if inlay_hints.outdated_hints.contains(&inlay.id) {
+                    if is_fetched_row(row) {
+                        hints_to_remove.push(inlay.id);
+                    }
+                    return false;
+                }
+                true
+            })
+            .collect::<Vec<_>>();
 
         // If we've received hints from the cache, it means `invalidate_cache` had invalidated whatever possible there,
         // and most probably there are no more hints with IDs from `visible_inlay_hint_ids` in the cache.
@@ -1108,9 +1149,11 @@ impl Editor {
                                 invalidate_hints_for_buffers.contains(&anchor.buffer_id)
                             })
                     })
-                    .map(|inlay| inlay.id),
+                    .map(|inlay| inlay.id)
+                    .filter(|id| !kept_hints.contains(id)),
             );
         }
+        inlay_hints.outdated_hints.extend(kept_hints);
 
         self.splice_inlays(&hints_to_remove, hints_to_insert, cx);
 
@@ -1308,6 +1351,7 @@ pub mod tests {
                     arguments: None,
                 }),
                 resolved: true,
+                open_buffer_versions: None,
             },
         });
         let multi_buffer = cx.new(|_| MultiBuffer::new(Capability::ReadWrite));

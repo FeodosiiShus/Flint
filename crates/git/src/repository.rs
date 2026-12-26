@@ -11,7 +11,7 @@ use async_channel::Sender;
 use collections::HashMap;
 use file_content::{ByteContent, decode_byte_header};
 use futures::channel::oneshot;
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, Either};
 use futures::io::BufWriter;
 use futures::{AsyncWriteExt, FutureExt as _, StreamExt as _, TryStreamExt as _, select_biased};
 use gpui::{AppContext as _, AsyncApp, BackgroundExecutor, SharedString, Task};
@@ -729,6 +729,22 @@ fn probe_operation_in_progress(git_dir: &Path) -> Option<RepositoryOperation> {
     }
 }
 
+/// Committing a resolved conflict in the middle of a multi-commit cherry-pick or revert removes
+/// `CHERRY_PICK_HEAD`, but the sequencer still holds the remaining commits.
+fn sequencer_operation(git_dir: &Path) -> Option<RepositoryOperation> {
+    let todo = std::fs::read_to_string(git_dir.join("sequencer/todo")).ok()?;
+    let command = todo
+        .lines()
+        .find(|line| !line.is_empty() && !line.starts_with('#'))?
+        .split_whitespace()
+        .next()?;
+    match command {
+        "pick" => Some(RepositoryOperation::CherryPick),
+        "revert" => Some(RepositoryOperation::Revert),
+        _ => None,
+    }
+}
+
 /// Like IntelliJ's `GitRepositoryReader.readRebaseDirBranchFile`; `head-name` holds
 /// `detached HEAD` when the rebase started on a detached HEAD.
 fn read_rebased_branch(git_dir: &Path) -> Option<String> {
@@ -840,6 +856,8 @@ async fn has_unmerged_files(git: &GitBinary, env: &HashMap<String, String>) -> R
 const LITERAL_PATHSPECS_ENV: &str = "GIT_LITERAL_PATHSPECS";
 const KEEP_IGNORED_FILES: &str = "--no-overwrite-ignore";
 const MAX_CONCURRENT_REVISION_LOADS: usize = 8;
+/// Loading a batch takes two processes.
+const MAX_REVISIONS_LOADED_ONE_BY_ONE: usize = 2;
 const GIT_USAGE_ERROR_EXIT_CODE: i32 = 129;
 const ENGLISH_UTF8_LOCALE: &str = if cfg!(target_os = "macos") {
     "en_US.UTF-8"
@@ -974,14 +992,20 @@ fn is_missing_revision_error(message: &str) -> bool {
         || lowered.starts_with("error: cannot read object")
 }
 
-fn is_missing_diff_base_error(revision: &str, message: &str) -> bool {
+/// The path of a revision that names a file in HEAD or in the index.
+fn diff_base_path(revision: &str) -> Option<&str> {
+    if let Some(path) = revision.strip_prefix("HEAD:") {
+        return Some(path);
+    }
     let names_conflict_stage = [":1:", ":2:", ":3:"]
         .iter()
         .any(|stage| revision.starts_with(stage));
-    let names_diff_base =
-        revision.starts_with("HEAD:") || (revision.starts_with(':') && !names_conflict_stage);
+    revision.strip_prefix(':').filter(|_| !names_conflict_stage)
+}
+
+fn is_missing_diff_base_error(revision: &str, message: &str) -> bool {
     let message = message.trim().to_lowercase();
-    names_diff_base
+    diff_base_path(revision).is_some()
         && (message.starts_with("fatal: invalid object name 'head'")
             || (message.starts_with("fatal: path '")
                 && (message.contains("' exists on disk, but not in ")
@@ -1054,6 +1078,101 @@ async fn load_filtered_revision(
         return Ok(None);
     }
     Err(git_failure_from_output(&output))
+}
+
+/// Loads the revisions that name a file in HEAD or in the index with two processes. The others,
+/// and those whose path `git cat-file --batch` can't take, are missing in the result.
+async fn load_filtered_diff_bases(
+    git: &GitBinary,
+    disabled_filter_drivers: &[String],
+    revisions: &[String],
+) -> Result<HashMap<String, Option<Vec<u8>>>> {
+    let revisions = revisions
+        .iter()
+        .filter_map(|revision| Some((revision, diff_base_path(revision)?)))
+        .filter(|(_, path)| !path.contains(['\n', '\r']) && !path.starts_with([' ', '\t']))
+        .collect::<Vec<_>>();
+    let mut contents = HashMap::default();
+    if revisions.is_empty() {
+        return Ok(contents);
+    }
+
+    let input = revisions
+        .iter()
+        .map(|(revision, _)| format!("{revision}\n"))
+        .collect::<String>();
+    let output = ensure_git_success(
+        git.build_stable_command(&["cat-file", "--batch-check=%(objecttype) %(objectname)"])
+            .output_with_input(input.as_bytes())
+            .await?,
+    )?;
+    let output = String::from_utf8_lossy(&output.stdout);
+    let objects = output.lines().collect::<Vec<_>>();
+    anyhow::ensure!(
+        objects.len() == revisions.len(),
+        "git described {} of {} objects",
+        objects.len(),
+        revisions.len()
+    );
+
+    let mut blobs = Vec::new();
+    for ((revision, path), object) in revisions.iter().zip(objects) {
+        match object
+            .strip_prefix("blob ")
+            .filter(|object_name| object_name.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
+            Some(object_name) => blobs.push((revision, format!("{object_name} {path}\n"))),
+            None => {
+                contents.insert(revision.to_string(), None);
+            }
+        }
+    }
+    if blobs.is_empty() {
+        return Ok(contents);
+    }
+
+    // The size that git reports is the one before the filters, so it doesn't tell where the
+    // contents end. A header that no file contains does.
+    let header = Uuid::new_v4().to_string();
+    let batch = format!("--batch={header}");
+    let mut arguments = disabled_filter_drivers
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    arguments.extend(["cat-file", batch.as_str(), "--filters"]);
+    let input = blobs
+        .iter()
+        .map(|(_, line)| line.as_str())
+        .collect::<String>();
+    let output = ensure_git_success(
+        git.build_stable_command(&arguments)
+            .output_with_input(input.as_bytes())
+            .await?,
+    )?
+    .stdout;
+
+    let header = format!("{header}\n");
+    let mut starts = output
+        .windows(header.len())
+        .enumerate()
+        .filter(|(_, window)| *window == header.as_bytes())
+        .map(|(start, _)| start)
+        .collect::<Vec<_>>();
+    anyhow::ensure!(
+        starts.len() == blobs.len() && starts.first() == Some(&0),
+        "git returned {} of {} objects",
+        starts.len(),
+        blobs.len()
+    );
+    starts.push(output.len());
+    for ((revision, _), bounds) in blobs.iter().zip(starts.windows(2)) {
+        let blob = output
+            .get(bounds[0] + header.len()..bounds[1])
+            .and_then(|blob| blob.strip_suffix(b"\n"))
+            .context("git cut off the contents of an object")?;
+        contents.insert(revision.to_string(), Some(blob.to_vec()));
+    }
+    Ok(contents)
 }
 
 async fn resolve_commit(git: &GitBinary, revision: &str) -> Result<Option<String>> {
@@ -3841,7 +3960,8 @@ impl GitRepository for RealGitRepository {
                     ])
                     .output()
                     .await?;
-                let output = std::str::from_utf8(&output.stdout)?;
+                // Git passes on text in another encoding when the commit does not declare it.
+                let output = String::from_utf8_lossy(&output.stdout);
                 let fields = output.split('\0').collect::<Vec<_>>();
                 if fields.len() != 6 {
                     bail!("unexpected git-show output for {commit:?}: {output:?}")
@@ -5045,7 +5165,11 @@ impl GitRepository for RealGitRepository {
     fn operation_in_progress(&self) -> BoxFuture<'_, Result<Option<RepositoryOperation>>> {
         let git_dir = self.path();
         self.executor
-            .spawn(async move { anyhow::Ok(probe_operation_in_progress(&git_dir)) })
+            .spawn(async move {
+                anyhow::Ok(
+                    probe_operation_in_progress(&git_dir).or_else(|| sequencer_operation(&git_dir)),
+                )
+            })
             .boxed()
     }
 
@@ -5625,7 +5749,7 @@ impl GitRepository for RealGitRepository {
                     command.env(LITERAL_PATHSPECS_ENV, "1");
                 }
                 let output = ensure_git_success(command.output().await?)?;
-                let stdout = String::from_utf8(output.stdout)?;
+                let stdout = String::from_utf8_lossy(&output.stdout);
                 Ok(crate::status::parse_numstat(&stdout))
             })
             .boxed()
@@ -5748,13 +5872,34 @@ impl GitRepository for RealGitRepository {
     ) -> BoxFuture<'_, Result<Vec<Option<Vec<u8>>>>> {
         let git = self.git_binary();
         classify_task(self.executor.spawn(async move {
+            if revisions.is_empty() {
+                return Ok(Vec::new());
+            }
             let disabled_filter_drivers = disabled_filter_drivers(&git).await?;
             let git = &git;
             let disabled_filter_drivers = &disabled_filter_drivers;
+            let mut batch = if revisions.len() > MAX_REVISIONS_LOADED_ONE_BY_ONE {
+                load_filtered_diff_bases(git, disabled_filter_drivers, &revisions)
+                    .await
+                    .context("loading the diff bases in a batch")
+                    .log_err()
+                    .unwrap_or_default()
+            } else {
+                HashMap::default()
+            };
             let loads = revisions
                 .into_iter()
-                .map(|revision| async move {
-                    load_filtered_revision(git, disabled_filter_drivers, &revision).await
+                .map(|revision| {
+                    let batched = batch.remove(&revision);
+                    async move {
+                        match batched {
+                            Some(contents) => Ok(contents),
+                            None => {
+                                load_filtered_revision(git, disabled_filter_drivers, &revision)
+                                    .await
+                            }
+                        }
+                    }
                 })
                 .collect::<Vec<_>>();
             futures::stream::iter(loads)
@@ -6227,6 +6372,8 @@ impl GitRepository for RealGitRepository {
                 is_trusted,
             )
             .with_console(console);
+            // Git prefers a remote tag over a remote branch of the same name.
+            let branch_name = branch_name.map(|name| format!("refs/heads/{name}"));
             let preference = if rebase {
                 PullPreference::Rebase
             } else {
@@ -6256,8 +6403,13 @@ impl GitRepository for RealGitRepository {
                 use_askpass_session(&mut fetch, ask_pass, &env);
                 use_askpass_session(&mut pull, ask_pass, &env);
             }
+            let reuse_answers = ask_pass.as_ref().map(AskPassSession::reuse_answers);
             run_askpass_command(ask_pass, async {
                 let fetched = remote_command_output(fetch.output().await?)?;
+                // The pull connects to the remote again.
+                if let Some(reuse_answers) = reuse_answers {
+                    reuse_answers();
+                }
                 match preference {
                     PullPreference::Rebase => {
                         ensure_rebase_keeps_local_files(&git, "pull", "FETCH_HEAD", None, &env)
@@ -7850,7 +8002,12 @@ impl GitBinary {
                 working_directory: self.working_directory.clone(),
                 subcommand_index,
             });
-        GitCommand { command, console }
+        GitCommand {
+            command,
+            console,
+            executor: self.executor.clone(),
+            has_stdin: false,
+        }
     }
 
     fn build_stable_command<S>(&self, args: &[S]) -> GitCommand
@@ -7902,6 +8059,8 @@ struct GitBinaryCommandError {
 pub(crate) struct GitCommand {
     command: util::command::Command,
     console: Option<GitCommandConsole>,
+    executor: BackgroundExecutor,
+    has_stdin: bool,
 }
 
 struct GitCommandConsole {
@@ -7941,6 +8100,7 @@ impl GitCommand {
     }
 
     pub(crate) fn stdin(&mut self, configuration: Stdio) -> &mut Self {
+        self.has_stdin = true;
         self.command.stdin(configuration);
         self
     }
@@ -7970,7 +8130,11 @@ impl GitCommand {
         self.use_english_output();
         let console = self.start_console_run();
         let child = self.command.spawn()?;
-        Ok(GitChild { child, console })
+        Ok(GitChild {
+            child,
+            console,
+            executor: self.executor.clone(),
+        })
     }
 
     async fn output_with_input(&mut self, input: &[u8]) -> Result<Output> {
@@ -7993,13 +8157,14 @@ impl GitCommand {
     }
 
     pub(crate) async fn output(&mut self) -> std::io::Result<Output> {
-        self.use_english_output();
-        let console = self.start_console_run();
-        let output = self.command.output().await?;
-        if let Some(console) = console {
-            console.record_output(&output.stdout, &output.stderr);
+        if !self.has_stdin {
+            self.stdin(Stdio::null());
         }
-        Ok(output)
+        self.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?
+            .output()
+            .await
     }
 
     fn start_console_run(&self) -> Option<GitConsoleRecorder> {
@@ -8020,12 +8185,12 @@ impl GitCommand {
 pub(crate) struct GitChild {
     child: util::command::Child,
     console: Option<GitConsoleRecorder>,
+    executor: BackgroundExecutor,
 }
 
 impl GitChild {
     pub(crate) async fn output(self) -> std::io::Result<Output> {
-        let GitChild { child, console } = self;
-        let output = child.output().await?;
+        let (output, console) = self.collect_output(None).await?;
         if let Some(console) = console {
             console.record_output(&output.stdout, &output.stderr);
         }
@@ -8036,21 +8201,66 @@ impl GitChild {
         self,
         progress: Option<RemoteProgressSender>,
     ) -> std::io::Result<Output> {
-        let GitChild { mut child, console } = self;
-        let status = child.status();
-        let stdout = read_pipe(child.stdout.take());
-        let stderr = read_stderr_reporting_progress(child.stderr.take(), progress);
-        let (stdout, stderr) = futures::future::try_join(stdout, stderr).await?;
-        let status = status.await?;
-        let stderr = remote_progress::without_progress_rewrites(&stderr);
+        let (mut output, console) = self.collect_output(progress).await?;
+        output.stderr = remote_progress::without_progress_rewrites(&output.stderr);
         if let Some(console) = console {
-            console.record_output(&stdout, &stderr);
+            console.record_output(&output.stdout, &output.stderr);
         }
-        Ok(Output {
-            status,
-            stdout,
-            stderr,
-        })
+        Ok(output)
+    }
+
+    /// Waits until Git exits and returns what it printed. A program that a hook left running keeps
+    /// Git's output open, so the end of the output can come much later, or never.
+    async fn collect_output(
+        self,
+        progress: Option<RemoteProgressSender>,
+    ) -> std::io::Result<(Output, Option<GitConsoleRecorder>)> {
+        let GitChild {
+            mut child,
+            console,
+            executor,
+        } = self;
+        let status = child.status();
+        let mut stdout_pipe = child.stdout.take();
+        let mut stderr_pipe = child.stderr.take();
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let read = futures::future::try_join(
+            read_pipe(stdout_pipe.as_mut(), &mut stdout),
+            read_stderr_reporting_progress(stderr_pipe.as_mut(), progress, &mut stderr),
+        );
+        let (status, reached_end) =
+            match futures::future::select(Box::pin(read), Box::pin(status)).await {
+                Either::Left((read, status)) => {
+                    read?;
+                    (status.await?, true)
+                }
+                Either::Right((status, read)) => {
+                    // Everything that Git printed is in the pipes by now, and one poll reads until
+                    // they are empty.
+                    let read = read.now_or_never().transpose()?;
+                    (status?, read.is_some())
+                }
+            };
+        if !reached_end {
+            // Closing the pipes would end the program at its next line of output.
+            executor
+                .spawn(async move {
+                    futures::future::join(discard_pipe(stdout_pipe), discard_pipe(stderr_pipe))
+                        .await;
+                })
+                .detach();
+        }
+
+        Ok((
+            Output {
+                status,
+                stdout,
+                stderr,
+            },
+            console,
+        ))
     }
 }
 
@@ -8068,23 +8278,32 @@ impl std::ops::DerefMut for GitChild {
     }
 }
 
-async fn read_pipe(pipe: Option<impl AsyncRead + Unpin>) -> std::io::Result<Vec<u8>> {
-    let mut contents = Vec::new();
+async fn read_pipe(
+    pipe: Option<impl AsyncRead + Unpin>,
+    contents: &mut Vec<u8>,
+) -> std::io::Result<()> {
     if let Some(mut pipe) = pipe {
-        pipe.read_to_end(&mut contents).await?;
+        pipe.read_to_end(contents).await?;
     }
-    Ok(contents)
+    Ok(())
 }
 
 async fn read_stderr_reporting_progress(
     stderr: Option<impl AsyncRead + Unpin>,
     progress: Option<RemoteProgressSender>,
-) -> std::io::Result<Vec<u8>> {
+    contents: &mut Vec<u8>,
+) -> std::io::Result<()> {
     match (stderr, progress) {
         (Some(stderr), Some(progress)) => {
-            remote_progress::read_reporting_progress(stderr, progress).await
+            remote_progress::read_reporting_progress(stderr, progress, contents).await
         }
-        (stderr, _) => read_pipe(stderr).await,
+        (stderr, _) => read_pipe(stderr, contents).await,
+    }
+}
+
+async fn discard_pipe(pipe: Option<impl AsyncRead + Unpin>) {
+    if let Some(pipe) = pipe {
+        smol::io::copy(pipe, smol::io::sink()).await.log_err();
     }
 }
 
@@ -14834,6 +15053,78 @@ exit 2
     }
 
     #[gpui::test]
+    async fn test_a_commit_in_the_middle_of_a_sequence_keeps_the_operation_in_progress(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        init_repo_with_base_commit(path);
+        git_command(path, ["checkout", "-b", "topic"]);
+        commit_file(path, "file.txt", "topic\n", "topic change");
+        let first = git_command_output(path, ["rev-parse", "HEAD"]);
+        commit_file(path, "other.txt", "second\n", "second topic change");
+        let second = git_command_output(path, ["rev-parse", "HEAD"]);
+        git_command(path, ["checkout", "main"]);
+        commit_file(path, "file.txt", "main\n", "main change");
+        let repository = open_real_repository(path, cx);
+
+        git_command_expecting_failure(path, ["cherry-pick", first.as_str(), second.as_str()]);
+        fs::write(path.join("file.txt"), "resolved\n").unwrap();
+        git_command(path, ["add", "file.txt"]);
+        git_command(path, ["commit", "--no-edit"]);
+
+        assert_eq!(
+            repository.operation_in_progress().await.unwrap(),
+            Some(RepositoryOperation::CherryPick)
+        );
+        repository
+            .continue_cherry_pick(Arc::new(test_commit_envs()))
+            .await
+            .unwrap();
+        assert_eq!(repository.operation_in_progress().await.unwrap(), None);
+        assert_eq!(
+            fs::read_to_string(path.join("other.txt")).unwrap(),
+            "second\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_blame_messages_stay_with_their_commits_whatever_they_contain(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        git_init_repo(path);
+        commit_file(path, "file.txt", "one\n", "Explain <MARKER> tags");
+        let first = git_command_output(path, ["rev-parse", "HEAD"]);
+        commit_file(path, "file.txt", "one\ntwo\n", "Add the second line");
+        let second = git_command_output(path, ["rev-parse", "HEAD"]);
+        let repository = open_real_repository(path, cx);
+
+        let blame = repository
+            .blame(
+                repo_path("file.txt"),
+                Rope::from("one\ntwo\n"),
+                LineEnding::Unix,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            blame.messages.get(&first.parse().unwrap()).cloned(),
+            Some("Explain &lt;MARKER&gt; tags".to_string())
+        );
+        assert_eq!(
+            blame.messages.get(&second.parse().unwrap()).cloned(),
+            Some("Add the second line".to_string())
+        );
+    }
+
+    #[gpui::test]
     async fn test_abort_operation_stops_a_cherry_pick_and_a_revert(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
 
@@ -15287,6 +15578,157 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
             .await
             .expect_err("a revision that looks like an option must be rejected");
         assert!(error.to_string().contains("must not start with a dash"));
+    }
+
+    /// Runs git through a script that adds a line to the returned file for every process.
+    #[cfg(unix)]
+    fn open_repository_counting_processes(
+        path: &Path,
+        cx: &TestAppContext,
+    ) -> (RealGitRepository, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let log = path.join(".git/processes");
+        let script = path.join(".git/counting-git");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let repository =
+            RealGitRepository::new(&path.join(".git"), None, Some(script), cx.executor()).unwrap();
+        (repository, log)
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_diff_bases_of_many_files_are_read_with_a_few_processes(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let path = repo_dir.path();
+        git_init_repo(path);
+        write_bytes(path, ".gitattributes", b"*.crlf text eol=crlf\n");
+        write_bytes(path, "windows.crlf", b"one\ntwo\n");
+        write_bytes(path, "sp ace \u{e9}.txt", b"space\n");
+        write_bytes(path, "new\nline.txt", b"newline\n");
+        write_bytes(path, "binary.dat", b"a\0b\n\nmissing\n");
+        write_bytes(path, "empty.txt", b"");
+        write_bytes(path, "no newline.txt", b"no newline");
+        fs::create_dir(path.join("folder")).unwrap();
+        write_bytes(path, "folder/inside.txt", b"inside\n");
+        for index in 0..30 {
+            write_bytes(
+                path,
+                &format!("{index}.txt"),
+                format!("committed {index}\n").as_bytes(),
+            );
+        }
+        write_bytes(path, "removed.txt", b"removed\n");
+        write_bytes(path, "conflict.txt", b"base\n");
+        write_bytes(path, "partly staged.txt", b"one\ntwo\n");
+        git_command(path, ["add", "-A"]);
+        let submodule = "1234567890123456789012345678901234567890";
+        let cache_info = format!("160000,{submodule},submodule");
+        git_command(path, ["update-index", "--add", "--cacheinfo", &cache_info]);
+        git_command(path, ["commit", "-m", "base"]);
+        git_command(path, ["checkout", "-b", "theirs"]);
+        write_bytes(path, "conflict.txt", b"theirs\n");
+        git_command(path, ["commit", "-m", "theirs", "conflict.txt"]);
+        git_command(path, ["checkout", "main"]);
+        write_bytes(path, "conflict.txt", b"ours\n");
+        git_command(path, ["commit", "-m", "ours", "conflict.txt"]);
+        git_command_expecting_failure(path, ["merge", "theirs"]);
+        for index in 0..30 {
+            write_bytes(
+                path,
+                &format!("{index}.txt"),
+                format!("staged {index}\n").as_bytes(),
+            );
+        }
+        write_bytes(path, "added.txt", b"added\n");
+        write_bytes(path, "partly staged.txt", b"ONE\ntwo\n");
+        let staged = (0..30)
+            .map(|index| format!("{index}.txt"))
+            .chain(["added.txt".to_string(), "partly staged.txt".to_string()]);
+        git_command(
+            path,
+            ["add".to_string(), "--".to_string()]
+                .into_iter()
+                .chain(staged),
+        );
+        write_bytes(path, "partly staged.txt", b"ONE\nTWO\n");
+        git_command(path, ["rm", "--cached", "removed.txt"]);
+        write_bytes(path, "untracked.txt", b"untracked\n");
+
+        let mut expected = Vec::new();
+        for (file, committed, staged) in [
+            (
+                "windows.crlf",
+                Some("one\r\ntwo\r\n"),
+                Some("one\r\ntwo\r\n"),
+            ),
+            ("sp ace \u{e9}.txt", Some("space\n"), Some("space\n")),
+            ("new\nline.txt", Some("newline\n"), Some("newline\n")),
+            (
+                "binary.dat",
+                Some("a\0b\n\nmissing\n"),
+                Some("a\0b\n\nmissing\n"),
+            ),
+            ("empty.txt", Some(""), Some("")),
+            ("no newline.txt", Some("no newline"), Some("no newline")),
+            ("folder/inside.txt", Some("inside\n"), Some("inside\n")),
+            ("folder", None, None),
+            ("added.txt", None, Some("added\n")),
+            ("untracked.txt", None, None),
+            ("removed.txt", Some("removed\n"), None),
+            ("conflict.txt", Some("ours\n"), None),
+            ("submodule", None, None),
+            ("partly staged.txt", Some("one\ntwo\n"), Some("ONE\ntwo\n")),
+        ] {
+            expected.push((format!("HEAD:{file}"), committed.map(str::to_string)));
+            expected.push((format!(":{file}"), staged.map(str::to_string)));
+        }
+        for index in 0..30 {
+            expected.push((
+                format!("HEAD:{index}.txt"),
+                Some(format!("committed {index}\n")),
+            ));
+            expected.push((format!(":{index}.txt"), Some(format!("staged {index}\n"))));
+        }
+
+        let (repository, log) = open_repository_counting_processes(path, cx);
+        let loaded = repository
+            .load_revisions_filtered(
+                expected
+                    .iter()
+                    .map(|(revision, _)| revision.clone())
+                    .collect(),
+            )
+            .await
+            .unwrap();
+        let processes = fs::read_to_string(log).unwrap();
+
+        for ((revision, expected), loaded) in expected.iter().zip(loaded) {
+            assert_eq!(
+                loaded.map(|contents| String::from_utf8(contents).unwrap()),
+                *expected,
+                "{revision}"
+            );
+        }
+        // The name with a newline takes two lines.
+        let process_count = processes
+            .lines()
+            .filter(|line| line.starts_with("-c "))
+            .count();
+        assert!(
+            (1..=5).contains(&process_count),
+            "git was started {process_count} times:\n{processes}"
+        );
     }
 
     #[gpui::test]

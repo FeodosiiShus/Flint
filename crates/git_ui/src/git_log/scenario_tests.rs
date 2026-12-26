@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 
 use editor::Editor;
 use fs::RealFs;
+use git::repository::{LogFilter, LogOrder, LogSource};
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    Modifiers, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString, TestAppContext,
-    VisualTestContext, Window,
+    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point, Render,
+    SharedString, TestAppContext, VisualTestContext, Window,
 };
 use project::Project;
 use project::git_store::Repository;
@@ -364,6 +365,20 @@ impl Scenario {
             let focus_handle = tab.focus_handle(cx);
             window.focus(&focus_handle, cx);
         });
+        self.cx.run_until_parked();
+    }
+
+    fn activate_log(&mut self) {
+        let item = self
+            .workspace
+            .read_with(&self.cx, |workspace, cx| {
+                workspace.items_of_type::<LogItem>(cx).next()
+            })
+            .expect("the log item is open");
+        self.workspace
+            .update_in(&mut self.cx, |workspace, window, cx| {
+                workspace.activate_item(&item, true, true, window, cx);
+            });
         self.cx.run_until_parked();
     }
 
@@ -1543,6 +1558,76 @@ async fn a_diff_of_two_selected_commits_starts_before_the_older_one(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn a_file_opened_while_its_commits_load_shows_those_commits(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let repository = new_repository(&sandbox.root, "project");
+    write(&repository, "a.txt", "one\n");
+    write(&repository, "b.txt", "b one\n");
+    git(&repository, &["add", "--", "a.txt", "b.txt"]);
+    git(&repository, &["commit", "-q", "-m", "first"]);
+
+    write(&repository, "a.txt", "two\n");
+    write(&repository, "b.txt", "b two\n");
+    git(&repository, &["add", "--", "a.txt", "b.txt"]);
+    git(&repository, &["commit", "-q", "-m", "second"]);
+    let second = head(&repository);
+
+    write(&repository, "a.txt", "three\n");
+    write(&repository, "c.txt", "c three\n");
+    git(&repository, &["add", "--", "a.txt", "c.txt"]);
+    git(&repository, &["commit", "-q", "-m", "third"]);
+    let third = head(&repository);
+
+    let mut scenario = Scenario::open(cx, sandbox, &[&repository]).await;
+    scenario.click_commit(&third, Modifiers::none()).await;
+    scenario.click("CHANGE_ROW-a.txt", Modifiers::none()).await;
+
+    // Unlike a simulated click, this leaves no time for git to answer.
+    let click_at_once = |scenario: &mut Scenario, button, position, modifiers, click_count| {
+        scenario.cx.update(|window, cx| {
+            let down = MouseDownEvent {
+                position,
+                modifiers,
+                button,
+                click_count,
+                first_mouse: false,
+            };
+            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+            let up = MouseUpEvent {
+                position,
+                modifiers,
+                button,
+                click_count,
+            };
+            window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        });
+    };
+    let (left, right) = (MouseButton::Left, MouseButton::Right);
+    let none = Modifiers::none();
+
+    let second_row = scenario.center_of(&format!("COMMIT_ROW-{second}")).await;
+    let changed_file = scenario.center_of("CHANGE_ROW-a.txt").await;
+    click_at_once(&mut scenario, left, second_row, Modifiers::shift(), 1);
+    click_at_once(&mut scenario, left, changed_file, none, 1);
+    click_at_once(&mut scenario, left, changed_file, none, 2);
+
+    scenario.expect_diff_base("one\n").await;
+
+    scenario.activate_log();
+    let second_row = scenario.center_of(&format!("COMMIT_ROW-{second}")).await;
+    let changed_file = scenario.center_of("CHANGE_ROW-b.txt").await;
+    click_at_once(&mut scenario, left, second_row, none, 1);
+    click_at_once(&mut scenario, right, changed_file, none, 1);
+    scenario
+        .wait_for("the second commit's files", |scenario| {
+            scenario.bounds_center("CHANGE_ROW-c.txt").is_none()
+        })
+        .await;
+    scenario.choose("Show Diff").await;
+    scenario.expect_diff_base("b one\n").await;
+}
+
+#[gpui::test]
 async fn history_for_a_revision_stops_at_that_revision(cx: &mut TestAppContext) {
     let sandbox = Sandbox::new(cx);
     let repository = new_repository(&sandbox.root, "project");
@@ -1936,4 +2021,267 @@ async fn commit_view_matches_git_for_a_merge_commit(cx: &mut TestAppContext) {
     let mut scenario = Scenario::open(cx, sandbox, &[&repository]).await;
     let shown = scenario.open_commit_view(&repository, &commit).await;
     assert_commit_view_matches_git(&shown, &numstat, &hunks);
+}
+
+fn long_history(sandbox: &Sandbox, commit_count: usize) -> PathBuf {
+    let repository = new_repository(&sandbox.root, "project");
+    let mut stream = String::new();
+    for index in 1..=commit_count {
+        let timestamp = FIRST_COMMIT_TIMESTAMP - (commit_count - index) as i64;
+        let message = format!("commit {index}");
+        stream.push_str(&format!(
+            "commit refs/heads/main\nmark :{index}\n\
+             committer Test <test@example.com> {timestamp} +0000\ndata {}\n{message}\n",
+            message.len()
+        ));
+        if index > 1 {
+            stream.push_str(&format!("from :{}\n", index - 1));
+        }
+        let content = index.to_string();
+        stream.push_str(&format!(
+            "M 100644 inline a.txt\ndata {}\n{content}\n",
+            content.len()
+        ));
+    }
+    let history = sandbox.root.join("history");
+    std::fs::write(&history, stream).expect("the history is written");
+    git(
+        &repository,
+        &[
+            "-c",
+            &format!(
+                "alias.import-history=!git fast-import --quiet < '{}'",
+                history.display()
+            ),
+            "import-history",
+        ],
+    );
+    git(&repository, &["reset", "-q", "--hard", "main"]);
+    repository
+}
+
+#[gpui::test]
+async fn an_external_commit_leaves_the_scrolled_log_where_it_is(cx: &mut TestAppContext) {
+    const COMMIT_COUNT: usize = 2 * git::repository::GRAPH_CHUNK_SIZE + 500;
+
+    let sandbox = Sandbox::new(cx);
+    let repository = long_history(&sandbox, COMMIT_COUNT);
+    let oldest = git(&repository, &["rev-list", "--max-parents=0", "HEAD"]);
+    let mut scenario = Scenario::open(cx, sandbox, &[&repository]).await;
+    let displayed = |scenario: &mut Scenario| {
+        scenario.tab.read_with(&scenario.cx, |tab, cx| {
+            tab.commit_table().read(cx).displayed_commit_count()
+        })
+    };
+    scenario
+        .wait_for("the whole history", |scenario| {
+            displayed(scenario) == COMMIT_COUNT
+        })
+        .await;
+    scenario.focus_log();
+    scenario.cx.dispatch_action(menu::SelectLast);
+    let row = format!("COMMIT_ROW-{oldest}");
+    scenario.center_of(&row).await;
+
+    let table = scenario
+        .tab
+        .read_with(&scenario.cx, |tab, _| tab.commit_table().clone());
+    let displayed_counts = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _subscription = scenario.cx.update({
+        let displayed_counts = displayed_counts.clone();
+        |_, cx| {
+            cx.observe(&table, move |table, cx| {
+                displayed_counts
+                    .borrow_mut()
+                    .push(table.read(cx).displayed_commit_count());
+            })
+        }
+    });
+
+    commit_file(&repository, "b.txt", "agent\n", "commit by an agent");
+    scenario
+        .wait_for("the new commit", |scenario| {
+            displayed(scenario) == COMMIT_COUNT + 1
+        })
+        .await;
+
+    let mut displayed_counts = displayed_counts.take();
+    displayed_counts.dedup();
+    assert_eq!(displayed_counts, [COMMIT_COUNT, COMMIT_COUNT + 1]);
+    assert!(
+        scenario.bounds_center(&row).is_some(),
+        "the log scrolled away from the oldest commit"
+    );
+    assert_eq!(scenario.selected(), [oldest]);
+}
+
+#[gpui::test]
+async fn a_log_that_is_not_on_screen_reads_new_commits_once_it_is_shown(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let history = branched_history(&sandbox);
+    let mut scenario = Scenario::open(cx, sandbox, &[&history.repository]).await;
+    scenario
+        .expect_log(&[
+            &history.third,
+            &history.second,
+            &history.feature_second,
+            &history.feature_first,
+            &history.first,
+        ])
+        .await;
+    let repository = scenario.repository_at(&history.repository);
+    let history_is_loaded = |scenario: &Scenario| {
+        repository.read_with(&scenario.cx, |repository, _| {
+            repository
+                .get_graph_data(
+                    LogSource::Filtered(LogFilter::default()),
+                    LogOrder::DateOrder,
+                )
+                .is_some()
+        })
+    };
+    assert!(history_is_loaded(&scenario));
+
+    let workspace = scenario.workspace.clone();
+    workspace.update_in(&mut scenario.cx, |workspace, window, cx| {
+        Editor::new_file(workspace, &Default::default(), window, cx)
+    });
+    scenario.cx.run_until_parked();
+    let new_commit = commit_file(
+        &history.repository,
+        "c.txt",
+        "agent\n",
+        "commit by an agent",
+    );
+    scenario
+        .wait_for("the new head", |scenario| {
+            repository.read_with(&scenario.cx, |repository, _| {
+                repository
+                    .head_commit
+                    .as_ref()
+                    .is_some_and(|head| head.sha.as_ref() == new_commit)
+            })
+        })
+        .await;
+    assert!(!history_is_loaded(&scenario));
+
+    scenario.activate_log();
+    scenario
+        .expect_log(&[
+            &new_commit,
+            &history.third,
+            &history.second,
+            &history.feature_second,
+            &history.feature_first,
+            &history.first,
+        ])
+        .await;
+}
+
+#[gpui::test]
+async fn the_files_of_a_commit_are_listed_without_reading_their_contents(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let repository = new_repository(&sandbox.root, "project");
+    write(&repository, "changed.txt", "one\n");
+    write(&repository, "deleted.txt", "deleted\n");
+    git(&repository, &["add", "-A"]);
+    git(&repository, &["commit", "-q", "-m", "first"]);
+    let first = head(&repository);
+    write(&repository, "changed.txt", "two\n");
+    write(&repository, "added.txt", "added\n");
+    std::fs::remove_file(repository.join("deleted.txt")).expect("the file is removed");
+    git(&repository, &["add", "-A"]);
+    git(&repository, &["commit", "-q", "-m", "second"]);
+    let second = head(&repository);
+    commit_file(&repository, "changed.txt", "three\n", "third");
+    // Like a clone made with `--filter=blob:none` that has no connection.
+    for revision in [
+        format!("{first}:changed.txt"),
+        format!("{first}:deleted.txt"),
+        format!("{second}:changed.txt"),
+    ] {
+        let object = git(&repository, &["rev-parse", &revision]);
+        let (folder, name) = object.split_at(2);
+        std::fs::remove_file(repository.join(".git/objects").join(folder).join(name))
+            .expect("the object is removed");
+    }
+
+    let mut scenario = Scenario::open(cx, sandbox, &[&repository]).await;
+    scenario.click_commit(&second, Modifiers::none()).await;
+    for file in ["added.txt", "changed.txt", "deleted.txt"] {
+        scenario.center_of(&format!("CHANGE_ROW-{file}")).await;
+    }
+
+    scenario.click_commit(&first, Modifiers::none()).await;
+    scenario
+        .wait_for("the files of the first commit", |scenario| {
+            scenario.bounds_center("CHANGE_ROW-added.txt").is_none()
+                && ["changed.txt", "deleted.txt"].iter().all(|file| {
+                    scenario
+                        .bounds_center(&format!("CHANGE_ROW-{file}"))
+                        .is_some()
+                })
+        })
+        .await;
+}
+
+#[gpui::test]
+async fn the_log_stays_near_the_selected_commit_when_a_rewrite_removes_it(cx: &mut TestAppContext) {
+    const COMMIT_COUNT: usize = 2_000;
+
+    let sandbox = Sandbox::new(cx);
+    let repository = long_history(&sandbox, COMMIT_COUNT);
+    let mut scenario = Scenario::open(cx, sandbox, &[&repository]).await;
+    let displayed = |scenario: &mut Scenario| {
+        scenario.tab.read_with(&scenario.cx, |tab, cx| {
+            tab.commit_table().read(cx).displayed_commit_count()
+        })
+    };
+    scenario
+        .wait_for("the whole history", |scenario| {
+            displayed(scenario) == COMMIT_COUNT
+        })
+        .await;
+    let selected = git(&repository, &["rev-parse", "HEAD~1500"]);
+    let survivor = git(&repository, &["rev-parse", "HEAD~1501"]);
+    let table = scenario
+        .tab
+        .read_with(&scenario.cx, |tab, _| tab.commit_table().clone());
+    table.update_in(&mut scenario.cx, |table, window, cx| {
+        table.jump_to_revision(selected.clone().into(), window, cx)
+    });
+    let row = format!("COMMIT_ROW-{survivor}");
+    let before = scenario.center_of(&row).await;
+
+    // Like a rebase that rewrote the selected commit and squashed those after it.
+    let mut parent = survivor.clone();
+    for index in 0..3 {
+        parent = git(
+            &repository,
+            &[
+                "commit-tree",
+                &format!("{survivor}^{{tree}}"),
+                "-p",
+                &parent,
+                "-m",
+                &format!("rewritten {index}"),
+            ],
+        );
+    }
+    let kept = git(&repository, &["rev-list", "--count", &parent])
+        .parse::<usize>()
+        .expect("git counts commits");
+    git(&repository, &["reset", "-q", "--hard", &parent]);
+    scenario
+        .wait_for("the rewritten history", |scenario| {
+            displayed(scenario) == kept
+        })
+        .await;
+
+    assert!(scenario.selected().is_empty());
+    let after = scenario.bounds_center(&row);
+    assert!(
+        after.is_some_and(|after| after.y <= before.y),
+        "the commit next to the removed one moved from {before:?} to {after:?}"
+    );
 }

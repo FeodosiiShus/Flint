@@ -2,7 +2,7 @@
 
 ## Several projects in one window
 
-One Flint window can hold several projects, each as a tab in the title bar. A Git worktree is a project of its own. Opening a folder adds a tab to the current window, whether you use File → Open…, Open Recent, `flint <folder>` or Finder. Projects in background tabs keep their editors, terminals and language servers running.
+One Flint window can hold several projects, each as a tab in the title bar. A Git worktree is a project of its own. Opening a folder adds a tab to the current window, whether you use File → Open…, Open Recent, `flint <folder>` or Finder. Projects in background tabs keep their editors and terminals running. Their [language servers stop](languages.md#memory) after a while and start again when you open the tab.
 
 | Action                   | How                                 |
 | ------------------------ | ----------------------------------- |
@@ -64,11 +64,36 @@ To hide a tool window, click — in its header or its button in the bar. To show
 }
 ```
 
+### Terminal
+
+`⌥F12` opens the Terminal tool window, and `⌘T` opens a terminal in the editor area. While you are in a terminal, `⌘T` adds another tab next to the current one.
+
+If the folder of a terminal was deleted, for example a removed worktree, a restored or split terminal opens in the closest parent folder that still exists, and Flint tells you which one.
+
+`⌘`-click opens a link; a plain click never does. To copy a link's address, right-click it and choose Copy Link. In a program that uses the mouse itself, hold `⇧` while you right-click.
+
+"Open External Terminal" in the `+` menu and in the command palette opens the project's folder in a window of [Ghostty](https://ghostty.org), or of the macOS Terminal app if Ghostty isn't in an Applications folder.
+
+To make `⌘T`, `⌥F12` and Open in Terminal always open Ghostty, choose it in Settings → Terminal → Default Terminal, or:
+
+```json
+{
+  "terminal": { "default_app": "ghostty" }
+}
+```
+
+Flint looks for Ghostty when it starts. The built-in terminal is still there: `terminal panel: toggle focus` in the command palette opens it, and `⌘T` in it adds a tab.
+
 ### Search
 
 `⇧⌘F` opens the Search tool window on its Text tab. It has the same tabs as Search Everywhere, but stays open while you go through the results. "Find in Folder…" in the Project tool window limits the search to one folder.
 
 To replace text, or to search with a regular expression or file filters, use `pane: deploy search` from the command palette.
+
+- A folder name in the exclude filter, such as `generated`, leaves out every folder with that name, however deep it is.
+- With a regular expression, `$1` or `${name}` in the replacement stands for a group of the pattern: `$1rem` turns `10px` into `10rem` for the pattern `(\d+)px`. A reference to a group that the pattern doesn't have stays as you typed it. `$$` is always a dollar sign.
+- Replacing skips matches whose text changed after the search, for example because an agent edited the file, and tells you how many it skipped. Search again to include the new text.
+- If you change the query or a filter and then replace, Flint searches again first, so only files that match what you see are changed.
 
 ### Project Diagnostics
 

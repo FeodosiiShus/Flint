@@ -1,9 +1,11 @@
 use gpui::{
-    Action, Bounds, Context, Entity, Global, Pixels, VisualTestContext, Window, WindowHandle,
+    Action, Bounds, Context, Entity, Global, Modifiers, Pixels, VisualTestContext, Window,
+    WindowHandle,
 };
 use merge_diff::Side;
 
-use super::ConflictsDialog;
+use super::overlay::Overlay;
+use super::{ConflictsDialog, RESOLVE_ALL_DEBUG_SELECTOR};
 use crate::merge_tool::dialog_window::DialogWindowShell;
 
 pub(super) struct OpenedDialog {
@@ -69,6 +71,28 @@ impl OpenConflictsDialog {
 
     pub(crate) fn resolve_all_simple_conflicts(&mut self) {
         self.update_in(|dialog, window, cx| dialog.resolve_all_simple_conflicts(window, cx));
+    }
+
+    pub(crate) fn click_resolve_all(&mut self) {
+        self.cx.update(|window, cx| window.simulate_next_frame(cx));
+        self.cx.run_until_parked();
+        let button = self
+            .debug_bounds(RESOLVE_ALL_DEBUG_SELECTOR)
+            .expect("the button is drawn");
+        self.cx.simulate_click(button.center(), Modifiers::none());
+        self.cx.run_until_parked();
+    }
+
+    /// The text of the question that the dialog waits for an answer to.
+    pub(crate) fn question(&self) -> Option<String> {
+        self.read(|dialog| match dialog.overlay.as_ref() {
+            Some(Overlay::Confirm(confirmation)) => Some(confirmation.message.to_string()),
+            Some(Overlay::Progress(_) | Overlay::Check { .. }) | None => None,
+        })
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        self.read(|dialog| dialog.overlay.is_none())
     }
 
     pub(crate) fn review(&mut self) {

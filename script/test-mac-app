@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Tests the app inside a finished disk image: the exact files that are released.
+
+readonly timeout_seconds=240
+# The app logs here instead of to its output when that is not a terminal.
+readonly app_log="${HOME}/Library/Logs/Flint/Flint.log"
+
+fail() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+if [[ $# -lt 1 || $# -gt 2 ]]; then
+  echo "Usage: ${0##*/} DMG [OUTPUT_DIRECTORY]" >&2
+  exit 2
+fi
+
+dmg="$1"
+[[ -f "${dmg}" ]] || fail "DMG not found: ${dmg}"
+script_directory="$(cd "$(dirname "$0")" && pwd -P)"
+output="${2:-$(dirname "${dmg}")/app-test}"
+rm -rf "${output}"
+mkdir -p "${output}"
+output="$(cd "${output}" && pwd -P)"
+
+temporary_directory="$(mktemp -d)"
+mount_point="${temporary_directory}/image"
+app_process=""
+cleanup() {
+  [[ -z "${app_process}" ]] || kill -9 "${app_process}" 2>/dev/null || true
+  hdiutil detach -quiet -force "${mount_point}" 2>/dev/null || true
+  rm -rf "${temporary_directory}"
+}
+trap cleanup EXIT
+
+started="${temporary_directory}/started"
+touch "${started}"
+
+fail_with_logs() {
+  tail -n 50 "${output}/app.log" >&2
+  if [[ "${app_log}" -nt "${started}" ]]; then
+    cp "${app_log}" "${output}/Flint.log"
+    tail -n 50 "${output}/Flint.log" >&2
+  fi
+  [[ ! -e "${output}/error.txt" ]] || cat "${output}/error.txt" >&2
+  fail "$@"
+}
+
+hdiutil attach -quiet -nobrowse -readonly -mountpoint "${mount_point}" "${dmg}"
+apps=("${mount_point}/"*.app)
+[[ ${#apps[@]} -eq 1 && -d "${apps[0]}" ]] || fail "expected exactly one app in ${dmg}, found: ${apps[*]}"
+app="${temporary_directory}/${apps[0]##*/}"
+ditto "${apps[0]}" "${app}"
+
+echo "Checking the bundle"
+codesign --verify --deep --strict "${app}"
+"${script_directory}/verify-macos-document-icon" "${app}"
+"${app}/Contents/MacOS/git" --version
+"${app}/Contents/MacOS/cli" --version
+
+echo "Running the app"
+ui_script="${script_directory}/ui-scripts/surfaces.json"
+FLINT_UI_SCRIPT="${ui_script}" FLINT_UI_SCRIPT_OUTPUT="${output}" \
+  "${app}/Contents/MacOS/flint" --user-data-dir "${temporary_directory}/data" \
+  "${script_directory}/ui-scripts/fixture" >"${output}/app.log" 2>&1 &
+app_process=$!
+
+deadline=$((SECONDS + timeout_seconds))
+while kill -0 "${app_process}" 2>/dev/null; do
+  if ((SECONDS >= deadline)); then
+    fail_with_logs "the app did not finish the UI script within ${timeout_seconds} seconds"
+  fi
+  sleep 1
+done
+exit_status=0
+wait "${app_process}" || exit_status=$?
+app_process=""
+
+if [[ "${exit_status}" -ne 0 || -e "${output}/error.txt" ]]; then
+  fail_with_logs "the app failed the UI script, exit status ${exit_status}"
+fi
+
+captures="$(sed -n 's/.*"capture": {"name": "\([^"]*\)".*/\1/p' "${ui_script}")"
+[[ -n "${captures}" ]] || fail "${ui_script} takes no screenshots"
+for capture in ${captures}; do
+  compgen -G "${output}/${capture}*.png" >/dev/null || fail_with_logs "the app saved no screenshot named ${capture}"
+done
+
+echo "OK: ${dmg}. Screenshots are in ${output}"

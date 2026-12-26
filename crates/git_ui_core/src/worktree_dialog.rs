@@ -23,9 +23,9 @@ use project::project_settings::ProjectSettings;
 use serde::{Deserialize, Serialize};
 use settings::Settings as _;
 use ui::{
-    ContextMenu, DialogButton, DialogWidth, HighlightedLabel, ListItem, ListItemSpacing, Modal,
-    ModalFooter, ModalHeader, PopoverMenu, Section, ToggleButtonGroup, ToggleButtonGroupStyle,
-    ToggleButtonSimple, Tooltip, prelude::*,
+    ContextMenu, DialogButton, DialogWidth, HighlightedLabel, ListItem, ListItemSpacing,
+    LoadingGate, Modal, ModalFooter, ModalHeader, PopoverMenu, Section, ToggleButtonGroup,
+    ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 use util::paths::{PathExt as _, PathStyle};
@@ -961,6 +961,7 @@ pub struct NewWorktreeForm {
     prefill: Option<NewWorktreePrefill>,
     mode_chosen_while_loading: bool,
     path_status: PathStatus,
+    loading: LoadingGate,
     load_generation: usize,
     _load_refs: Task<()>,
     _check_path: Task<()>,
@@ -1081,6 +1082,7 @@ impl NewWorktreeForm {
             prefill: Some(prefill),
             mode_chosen_while_loading: false,
             path_status: PathStatus::Checking,
+            loading: LoadingGate::new(),
             load_generation: 0,
             _load_refs: Task::ready(()),
             _check_path: Task::ready(()),
@@ -1113,6 +1115,10 @@ impl NewWorktreeForm {
 
     pub fn is_loading(&self) -> bool {
         matches!(self.refs, RefsState::Loading)
+    }
+
+    pub fn is_settled(&self) -> bool {
+        !self.is_loading() && self.path_status != PathStatus::Checking
     }
 
     pub fn load_error(&self) -> Option<&SharedString> {
@@ -1216,6 +1222,7 @@ impl NewWorktreeForm {
         self.mode_chosen_while_loading = false;
         self.repository = Some(repository.clone());
         self.refs = RefsState::Loading;
+        self.loading.set_loading(true, cx);
         self.chosen_base = None;
         self.chosen_checkout = None;
         self.location_is_custom = false;
@@ -1257,6 +1264,7 @@ impl NewWorktreeForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.loading.set_loading(false, cx);
         let refs = match loaded {
             Ok(refs) => refs,
             Err(error) => {
@@ -1792,7 +1800,7 @@ impl NewWorktreeForm {
                 .w_full()
                 .items_start()
                 .gap_2()
-                .child(field_label(list_label))
+                .child(h_flex().flex_none().h_9().child(field_label(list_label)))
                 .child(self.render_branch_list(cx))
                 .into_any_element(),
         );
@@ -1848,9 +1856,10 @@ impl NewWorktreeForm {
     fn render_branch_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
         let status: Option<(SharedString, Color)> = match &self.refs {
-            RefsState::Loading => {
-                Some((SharedString::new_static("Loading branches…"), Color::Muted))
-            }
+            RefsState::Loading => self
+                .loading
+                .placeholder_visible()
+                .then(|| (SharedString::new_static("Loading branches…"), Color::Muted)),
             RefsState::Failed(error) => Some((
                 format!("Cannot read the branches: {error}").into(),
                 Color::Error,
@@ -1862,6 +1871,7 @@ impl NewWorktreeForm {
             RefsState::Loaded(_) => None,
         };
         v_flex()
+            .debug_selector(|| "worktree-branch-list".into())
             .flex_1()
             .min_w_0()
             .h(rems(BRANCH_LIST_HEIGHT))
@@ -1874,6 +1884,7 @@ impl NewWorktreeForm {
             .when_some(status, |this, (status, color)| {
                 this.child(
                     div()
+                        .debug_selector(|| "worktree-branches-status".into())
                         .px_2()
                         .py_1()
                         .child(Label::new(status).size(LabelSize::Small).color(color)),
@@ -1986,6 +1997,7 @@ fn other_ref(git_ref: &str) -> BranchEntry {
 
 fn field_label(label: &'static str) -> impl IntoElement {
     div()
+        .debug_selector(move || format!("new-worktree-label-{label}"))
         .flex_none()
         .w(rems(LABEL_COLUMN_WIDTH))
         .pt_0p5()
@@ -6067,6 +6079,53 @@ mod tests {
             let delegate = &picker.delegate;
             assert!(delegate.visible_entries()[delegate.selected_index()].is_remote());
         });
+    }
+
+    #[gpui::test]
+    async fn the_branch_list_label_is_level_with_the_search_line(cx: &mut TestAppContext) {
+        let (backend, _form, cx) = manual_form(&["/work/app"], cx);
+        assert!(backend.answer(
+            "/work/app",
+            refs_with_branches("/work/app", vec![branch("refs/heads/main", true, 1)]),
+        ));
+        cx.run_until_parked();
+
+        let label = cx
+            .debug_bounds("new-worktree-label-Based on")
+            .expect("the label is painted");
+        let list = cx
+            .debug_bounds("worktree-branch-list")
+            .expect("the list is painted");
+        let search_line = cx.update(|window, _| gpui::rems(2.25).to_pixels(window.rem_size()));
+        let search_text_middle = list.top() + gpui::px(1.) + search_line / 2.;
+        let label_text_middle = label.center().y + gpui::px(1.);
+        assert!(
+            (label_text_middle - search_text_middle).abs() <= gpui::px(1.),
+            "{label:?} is not level with the search of {list:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn only_a_slow_load_says_that_branches_are_loading(cx: &mut TestAppContext) {
+        let (backend, form, cx) = manual_form(&["/work/app", "/work/other"], cx);
+        cx.run_until_parked();
+        assert!(form.read_with(cx, |form, _| form.is_loading()));
+        assert_eq!(cx.debug_bounds("worktree-branches-status"), None);
+
+        cx.executor().advance_clock(ui::LOADING_SHOW_DELAY);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("worktree-branches-status").is_some());
+
+        assert!(backend.answer(
+            "/work/app",
+            refs_with_branches("/work/app", vec![branch("refs/heads/main", true, 1)]),
+        ));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("worktree-branches-status"),
+            None,
+            "the branches take the place of the text as soon as they are there"
+        );
     }
 
     #[gpui::test]

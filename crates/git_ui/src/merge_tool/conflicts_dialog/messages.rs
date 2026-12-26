@@ -21,6 +21,8 @@ pub(crate) const THIN_SPACE_SEPARATOR: &str = " \u{2009}";
 pub(crate) const CANCEL: &str = "Cancel";
 pub(crate) const OVERWRITE_TITLE: &str = "Overwrite Changes";
 pub(crate) const OVERWRITE_YES: &str = "Discard and Accept";
+pub(crate) const HAND_EDITS_TITLE: &str = "Overwrite Your Edits?";
+pub(crate) const HAND_EDITS_NO: &str = "Keep My Edits";
 pub(crate) const REVERT_TITLE: &str = "Confirm Revert";
 pub(crate) const REVERT_YES: &str = "Revert";
 pub(crate) const CLOSE_TITLE: &str = "Discard Changes?";
@@ -153,6 +155,52 @@ pub(crate) fn overwrite_message(files_with_model: usize, side_label: &str) -> St
     )
 }
 
+/// What would replace a file that was edited by hand.
+pub(crate) enum Replacement {
+    AutomaticResolution,
+    Side(String),
+    MergeResult,
+}
+
+pub(crate) fn hand_edits_yes(replacement: &Replacement) -> &'static str {
+    match replacement {
+        Replacement::AutomaticResolution => "Discard Edits and Resolve",
+        Replacement::Side(_) => "Discard Edits and Accept",
+        Replacement::MergeResult => "Discard Edits and Merge",
+    }
+}
+
+pub(crate) fn hand_edits_message(files: &[&str], replacement: &Replacement) -> String {
+    const LISTED_FILES: usize = 5;
+    let names = files
+        .iter()
+        .take(LISTED_FILES)
+        .map(|file| format!("\u{2018}{file}\u{2019}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = match files.len().saturating_sub(LISTED_FILES) {
+        0 => String::new(),
+        count => format!(" and {} more", grouped(count)),
+    };
+    let (looks, conflicts) = if singular_below_two(files.len()) {
+        ("looks", "its conflicts")
+    } else {
+        ("look", "their conflicts")
+    };
+    let consequence = match replacement {
+        Replacement::AutomaticResolution => {
+            format!("Resolving {conflicts} automatically will discard these edits.")
+        }
+        Replacement::Side(side_label) => {
+            format!("Accepting \u{2018}{side_label}\u{2019} will discard these edits.")
+        }
+        Replacement::MergeResult => {
+            "The merge result doesn't contain these edits and will replace them.".to_string()
+        }
+    };
+    format!("{names}{more} {looks} edited by hand. {consequence}")
+}
+
 pub(crate) fn revert_message(selected_files: usize) -> String {
     let subject = if singular_below_two(selected_files) {
         "file will return to its"
@@ -280,6 +328,29 @@ mod tests {
         assert_eq!(
             overwrite_message(3, "Yours"),
             "These files already contain merged changes. Accepting changes from \u{2018}Yours\u{2019} will discard and overwrite them."
+        );
+    }
+
+    #[test]
+    fn merge_tool_hand_edits_message_names_the_files() {
+        assert_eq!(
+            hand_edits_message(&["a.txt"], &Replacement::AutomaticResolution),
+            "\u{2018}a.txt\u{2019} looks edited by hand. Resolving its conflicts automatically will discard these edits."
+        );
+        assert_eq!(
+            hand_edits_message(
+                &["a", "b", "c", "d", "e", "f", "g"],
+                &Replacement::AutomaticResolution
+            ),
+            "\u{2018}a\u{2019}, \u{2018}b\u{2019}, \u{2018}c\u{2019}, \u{2018}d\u{2019}, \u{2018}e\u{2019} and 2 more look edited by hand. Resolving their conflicts automatically will discard these edits."
+        );
+        assert_eq!(
+            hand_edits_message(&["a.txt"], &Replacement::Side("Yours".to_string())),
+            "\u{2018}a.txt\u{2019} looks edited by hand. Accepting \u{2018}Yours\u{2019} will discard these edits."
+        );
+        assert_eq!(
+            hand_edits_message(&["a.txt"], &Replacement::MergeResult),
+            "\u{2018}a.txt\u{2019} looks edited by hand. The merge result doesn't contain these edits and will replace them."
         );
     }
 

@@ -7,15 +7,16 @@ use gpui::{
     WindowHandle, WindowId, actions, deferred, px,
 };
 pub use project::ProjectGroupKey;
-use project::{Project, Worktree};
+use project::{Project, Worktree, lsp_store::PauseScope, project_settings::ProjectSettings};
 pub use settings::SidebarSide;
 use settings::{DefaultOpenBehavior, Settings as _};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use theme::ClientDecorationsExt as _;
-use ui::prelude::*;
+use ui::{PanelEdge, SurfaceMotion, SurfacePresence, prelude::*};
 use util::ResultExt;
 use util::path_list::PathList;
 use util::paths::PathExt as _;
@@ -54,6 +55,108 @@ actions!(
 pub struct SidebarRenderState {
     pub open: bool,
     pub side: SidebarSide,
+}
+
+const BACKGROUND_LANGUAGE_SERVERS_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+/// How much longer the servers run that take long to load a project again: two hours by default.
+const SLOW_LANGUAGE_SERVER_TIMEOUT_FACTOR: u32 = 12;
+
+fn background_language_server_timeout(cx: &App) -> Option<Duration> {
+    ProjectSettings::get_global(cx)
+        .global_lsp_settings
+        .background_timeout()
+}
+
+fn resume_language_servers(workspace: &Entity<Workspace>, cx: &mut App) {
+    let lsp_store = workspace.read(cx).project().read(cx).lsp_store();
+    lsp_store.update(cx, |lsp_store, cx| lsp_store.resume_language_servers(cx));
+}
+
+fn pause_language_servers(workspace: &Entity<Workspace>, scope: PauseScope, cx: &mut App) -> bool {
+    let lsp_store = workspace.read(cx).project().read(cx).lsp_store();
+    lsp_store.update(cx, |lsp_store, cx| {
+        lsp_store.pause_language_servers(scope, cx)
+    })
+}
+
+#[cfg(test)]
+pub(crate) struct MemoryShortageForTest;
+
+#[cfg(test)]
+impl gpui::Global for MemoryShortageForTest {}
+
+#[cfg(test)]
+fn is_memory_short(cx: &App) -> bool {
+    cx.has_global::<MemoryShortageForTest>()
+}
+
+/// Whether macOS itself reports that memory is short, as Activity Monitor shows in yellow or red.
+#[cfg(all(target_os = "macos", not(test)))]
+fn is_memory_short(_: &App) -> bool {
+    const PRESSURE_WARNING: libc::c_int = 2;
+    let mut level: libc::c_int = 0;
+    let mut size = std::mem::size_of_val(&level);
+    // SAFETY: the name is a C string, and `size` is the size of `level`, which the call fills.
+    let status = unsafe {
+        libc::sysctlbyname(
+            c"kern.memorystatus_vm_pressure_level".as_ptr(),
+            (&raw mut level).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    status == 0 && level >= PRESSURE_WARNING
+}
+
+#[cfg(all(not(target_os = "macos"), not(test)))]
+fn is_memory_short(_: &App) -> bool {
+    false
+}
+
+/// Stops the slow servers of background projects beyond the number that the settings allow, over
+/// all windows. The projects that were shown last keep theirs, and nobody waits for a slow server
+/// after a short look at other projects. While memory is short, the project that was left longest
+/// ago loses its servers, one at a time until there is enough again.
+fn limit_slow_language_servers_in_background(cx: &mut App) {
+    let Some(timeout) = background_language_server_timeout(cx) else {
+        return;
+    };
+    let now = cx.background_executor().now();
+    let limit = ProjectSettings::get_global(cx)
+        .global_lsp_settings
+        .max_slow_servers_in_background as usize;
+    let mut hidden_projects = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<MultiWorkspace>())
+        .filter_map(|window| window.read(cx).ok())
+        .flat_map(|multi_workspace| &multi_workspace.held)
+        .filter_map(|held| Some((held.hidden_since?, held.workspace.clone())))
+        .collect::<Vec<_>>();
+    hidden_projects.sort_by_key(|(hidden_since, _)| std::cmp::Reverse(*hidden_since));
+    let slow_server_count = |workspace: &Entity<Workspace>, cx: &App| {
+        let lsp_store = workspace.read(cx).project().read(cx).lsp_store();
+        lsp_store.read(cx).slow_server_count()
+    };
+    let mut running = 0;
+    for (hidden_since, workspace) in &hidden_projects {
+        running += slow_server_count(workspace, cx);
+        if running > limit && now.saturating_duration_since(*hidden_since) >= timeout {
+            pause_language_servers(workspace, PauseScope::SlowServers, cx);
+        }
+    }
+
+    if is_memory_short(cx) {
+        for (hidden_since, workspace) in hidden_projects.iter().rev() {
+            if now.saturating_duration_since(*hidden_since) >= timeout
+                && slow_server_count(workspace, cx) > 0
+                && pause_language_servers(workspace, PauseScope::SlowServers, cx)
+            {
+                break;
+            }
+        }
+    }
 }
 
 pub enum MultiWorkspaceEvent {
@@ -221,6 +324,8 @@ struct HeldWorkspace {
     workspace: Entity<Workspace>,
     pinned: bool,
     activated_at: Option<u64>,
+    /// When the workspace went to the background, `None` while it is displayed.
+    hidden_since: Option<Instant>,
 }
 
 pub struct MultiWorkspace {
@@ -235,10 +340,11 @@ pub struct MultiWorkspace {
     /// `active_workspace`.
     active_workspace_id: Rc<Cell<EntityId>>,
     sidebar: Option<Box<dyn SidebarHandle>>,
-    sidebar_open: bool,
+    sidebar_presence: SurfacePresence,
     sidebar_overlay: Option<AnyView>,
     pending_removal_tasks: Vec<Task<()>>,
     _serialize_task: Option<Task<()>>,
+    _pause_language_servers: Task<()>,
     _subscriptions: Vec<Subscription>,
     previous_focus_handle: Option<FocusHandle>,
 }
@@ -274,20 +380,24 @@ impl MultiWorkspace {
         workspace.update(cx, |workspace, _cx| {
             workspace.set_multi_workspace(weak_self, active_workspace_id.clone());
         });
+        // A background tab can be moved to a window of its own, where it is displayed.
+        resume_language_servers(&workspace, cx);
         Self {
             window_id: window.window_handle().window_id(),
             held: vec![HeldWorkspace {
                 workspace,
                 pinned: false,
                 activated_at: Some(0),
+                hidden_since: None,
             }],
             project_groups: Vec::new(),
             active_workspace_id,
             sidebar: None,
-            sidebar_open: false,
+            sidebar_presence: SurfacePresence::new(),
             sidebar_overlay: None,
             pending_removal_tasks: Vec::new(),
             _serialize_task: None,
+            _pause_language_servers: Self::pause_language_servers_periodically(cx),
             _subscriptions: vec![release_subscription],
             previous_focus_handle: None,
         }
@@ -317,7 +427,7 @@ impl MultiWorkspace {
     }
 
     pub fn sidebar_open(&self) -> bool {
-        self.sidebar_open
+        self.sidebar_presence.is_shown()
     }
 
     pub fn multi_workspace_enabled(&self) -> bool {
@@ -390,7 +500,17 @@ impl MultiWorkspace {
     }
 
     pub fn open_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_open = true;
+        self.sidebar_presence.show();
+        self.sidebar_opened(cx);
+    }
+
+    /// Opens the sidebar the window had open when it was saved.
+    pub(crate) fn restore_open_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_presence.show_at_once();
+        self.sidebar_opened(cx);
+    }
+
+    fn sidebar_opened(&mut self, cx: &mut Context<Self>) {
         self.retain_active_workspace(cx);
         let sidebar_focus_handle = self.sidebar.as_ref().map(|s| s.focus_handle(cx));
         for workspace in self.workspaces().cloned().collect::<Vec<_>>() {
@@ -403,7 +523,10 @@ impl MultiWorkspace {
     }
 
     pub fn close_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_open = false;
+        self.sidebar_presence.hide(
+            SurfaceMotion::side_panel(panel_edge(self.sidebar_side(cx))),
+            cx,
+        );
         for workspace in self.workspaces().cloned().collect::<Vec<_>>() {
             workspace.update(cx, |workspace, _cx| {
                 workspace.set_sidebar_focus_handle(None);
@@ -633,6 +756,7 @@ impl MultiWorkspace {
             workspace,
             pinned: false,
             activated_at: None,
+            hidden_since: Some(cx.background_executor().now()),
         });
         self.held.len() - 1
     }
@@ -1069,9 +1193,49 @@ impl MultiWorkspace {
             return;
         }
         let key = workspace.read(cx).project_group_key(cx);
-        let index = self.hold(workspace, window, cx);
+        let index = self.hold(workspace.clone(), window, cx);
         self.pin(index, key, cx);
+        // A project that was never shown, such as one of several restored tabs, starts its
+        // servers when the user opens it.
+        if index != self.displayed_index() && background_language_server_timeout(cx).is_some() {
+            pause_language_servers(&workspace, PauseScope::AllServers, cx);
+        }
         cx.notify();
+    }
+
+    fn pause_language_servers_periodically(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(BACKGROUND_LANGUAGE_SERVERS_CHECK_INTERVAL)
+                    .await;
+                let checked = this.update(cx, |this, cx| {
+                    this.pause_language_servers_in_background(cx);
+                });
+                if checked.is_err() {
+                    return;
+                }
+                cx.update(limit_slow_language_servers_in_background);
+            }
+        })
+    }
+
+    fn pause_language_servers_in_background(&self, cx: &mut Context<Self>) {
+        let Some(timeout) = background_language_server_timeout(cx) else {
+            return;
+        };
+        let now = cx.background_executor().now();
+        for held in &self.held {
+            let Some(hidden_since) = held.hidden_since else {
+                continue;
+            };
+            let hidden_for = now.saturating_duration_since(hidden_since);
+            if hidden_for >= timeout * SLOW_LANGUAGE_SERVER_TIMEOUT_FACTOR {
+                pause_language_servers(&held.workspace, PauseScope::AllServers, cx);
+            } else if hidden_for >= timeout {
+                pause_language_servers(&held.workspace, PauseScope::FastServers, cx);
+            }
+        }
     }
 
     /// Ensures the workspace is in the multiworkspace and makes it the active one.
@@ -1135,6 +1299,11 @@ impl MultiWorkspace {
             .max()
             .map_or(0, |max| max + 1);
         self.held[displayed].activated_at = Some(stamp);
+        self.held[displayed].hidden_since = None;
+        if let Some(index) = self.held_index(&old_active_workspace) {
+            self.held[index].hidden_since = Some(cx.background_executor().now());
+        }
+        resume_language_servers(&workspace, cx);
 
         if !old_active_was_retained && !retain_old_active {
             self.detach_workspace(&old_active_workspace, cx);
@@ -1243,7 +1412,7 @@ impl MultiWorkspace {
                     )
                 })
                 .collect::<Vec<_>>(),
-            sidebar_open: self.sidebar_open,
+            sidebar_open: self.sidebar_open(),
             sidebar_state: self.sidebar.as_ref().and_then(|s| s.serialized_state(cx)),
             workspace_order: self
                 .held
@@ -1263,7 +1432,7 @@ impl MultiWorkspace {
     pub fn flush_serialization(&mut self, cx: &mut Context<Self>) -> Task<()> {
         self._serialize_task.take();
         let serialization = self.serialize_now(cx);
-        cx.spawn(async move |_, _| serialization.await)
+        cx.background_spawn(serialization)
     }
 
     pub fn flush_pending_serialization(
@@ -2153,7 +2322,7 @@ impl EventEmitter<SidebarEvent> for TestSidebar {}
 #[cfg(any(test, feature = "test-support"))]
 impl Render for TestSidebar {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
+        div().size_full().debug_selector(|| "test_sidebar".into())
     }
 }
 
@@ -2170,6 +2339,13 @@ impl Sidebar for TestSidebar {
     }
 }
 
+fn panel_edge(side: SidebarSide) -> PanelEdge {
+    match side {
+        SidebarSide::Left => PanelEdge::Left,
+        SidebarSide::Right => PanelEdge::Right,
+    }
+}
+
 pub const WINDOW_FRAME_DEBUG_SELECTOR: &str = "window_frame";
 
 impl Render for MultiWorkspace {
@@ -2178,65 +2354,76 @@ impl Render for MultiWorkspace {
         let sidebar_side = self.sidebar_side(cx);
         let sidebar_on_right = sidebar_side == SidebarSide::Right;
 
-        let sidebar: Option<AnyElement> = if multi_workspace_enabled && self.sidebar_open() {
-            self.sidebar.as_ref().map(|sidebar_handle| {
-                let weak = cx.weak_entity();
+        let sidebar_open = self.sidebar_open();
+        let sidebar: Option<AnyElement> =
+            if multi_workspace_enabled && self.sidebar_presence.is_mounted() {
+                self.sidebar.as_ref().map(|sidebar_handle| {
+                    let weak = cx.weak_entity();
 
-                let sidebar_width = sidebar_handle.width(cx);
-                let resize_handle = deferred(
-                    div()
-                        .id("sidebar-resize-handle")
-                        .absolute()
-                        .when(!sidebar_on_right, |el| {
-                            el.right(-SIDEBAR_RESIZE_HANDLE_SIZE / 2.)
-                        })
-                        .when(sidebar_on_right, |el| {
-                            el.left(-SIDEBAR_RESIZE_HANDLE_SIZE / 2.)
-                        })
-                        .top(px(0.))
-                        .h_full()
-                        .w(SIDEBAR_RESIZE_HANDLE_SIZE)
-                        .cursor_col_resize()
-                        .on_drag(DraggedSidebar, |dragged, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.new(|_| dragged.clone())
-                        })
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .on_mouse_up(MouseButton::Left, move |event, _, cx| {
-                            if event.click_count == 2 {
-                                weak.update(cx, |this, cx| {
-                                    if let Some(sidebar) = this.sidebar.as_mut() {
-                                        sidebar.set_width(None, cx);
-                                    }
-                                    this.serialize(cx);
-                                })
-                                .ok();
+                    let sidebar_width = sidebar_handle.width(cx);
+                    let resize_handle = deferred(
+                        div()
+                            .id("sidebar-resize-handle")
+                            .absolute()
+                            .when(!sidebar_on_right, |el| {
+                                el.right(-SIDEBAR_RESIZE_HANDLE_SIZE / 2.)
+                            })
+                            .when(sidebar_on_right, |el| {
+                                el.left(-SIDEBAR_RESIZE_HANDLE_SIZE / 2.)
+                            })
+                            .top(px(0.))
+                            .h_full()
+                            .w(SIDEBAR_RESIZE_HANDLE_SIZE)
+                            .cursor_col_resize()
+                            .on_drag(DraggedSidebar, |dragged, _, _, cx| {
                                 cx.stop_propagation();
-                            } else {
-                                weak.update(cx, |this, cx| {
-                                    this.serialize(cx);
-                                })
-                                .ok();
-                            }
-                        })
-                        .occlude(),
-                );
+                                cx.new(|_| dragged.clone())
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_mouse_up(MouseButton::Left, move |event, _, cx| {
+                                if event.click_count == 2 {
+                                    weak.update(cx, |this, cx| {
+                                        if let Some(sidebar) = this.sidebar.as_mut() {
+                                            sidebar.set_width(None, cx);
+                                        }
+                                        this.serialize(cx);
+                                    })
+                                    .ok();
+                                    cx.stop_propagation();
+                                } else {
+                                    weak.update(cx, |this, cx| {
+                                        this.serialize(cx);
+                                    })
+                                    .ok();
+                                }
+                            })
+                            .occlude(),
+                    );
 
-                div()
-                    .id("sidebar-container")
-                    .relative()
-                    .h_full()
-                    .w(sidebar_width)
-                    .flex_shrink_0()
-                    .child(sidebar_handle.to_any())
-                    .child(resize_handle)
-                    .into_any_element()
-            })
-        } else {
-            None
-        };
+                    div()
+                        .id("sidebar-container")
+                        .relative()
+                        .h_full()
+                        .w(if sidebar_open {
+                            sidebar_width
+                        } else {
+                            Pixels::ZERO
+                        })
+                        .flex_shrink_0()
+                        .child(self.sidebar_presence.present_side_panel(
+                            "sidebar",
+                            panel_edge(sidebar_side),
+                            sidebar_handle.to_any(),
+                            cx,
+                        ))
+                        .when(sidebar_open, |this| this.child(resize_handle))
+                        .into_any_element()
+                })
+            } else {
+                None
+            };
 
         let (left_sidebar, right_sidebar) = if sidebar_on_right {
             (None, sidebar)

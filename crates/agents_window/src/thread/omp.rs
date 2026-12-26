@@ -17,10 +17,73 @@ use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, OptionCategory, ThreadEvent, ThreadOption, ToolCallStatus, ToolEntry,
-    sessions::shell_quote,
+    AgentThread, FileDiff, OptionCategory, SubagentStatus, ThreadEntry, ThreadOption, ThreadStatus,
+    ToolCallStatus, ToolEntry,
+    activity::{Loading, LoadingEnd},
+    command_summary::{command_label, cut_to, first_line, name_list},
+    sessions::{AgentFeatures, SignIn, shell_quote},
 };
-use crate::acp::AgentCommand;
+use crate::{acp::AgentCommand, harness::Harness};
+
+pub(crate) mod catalog;
+pub(crate) mod change_log;
+pub(crate) mod session_file;
+mod settled_subagents;
+pub(crate) mod subagent_transcript;
+
+const APPROVAL_MODE_FLAG: &str = "--approval-mode=";
+const ASKING_APPROVAL_MODE: &str = "--approval-mode=write";
+pub(crate) const YOLO_APPROVAL_MODE: &str = "--approval-mode=yolo";
+
+fn asks_before_commands(command: &AgentCommand) -> Option<bool> {
+    command
+        .arguments
+        .iter()
+        .find(|argument| argument.starts_with(APPROVAL_MODE_FLAG))
+        .map(|argument| argument == ASKING_APPROVAL_MODE)
+}
+
+pub(super) fn starts_in_yolo(command: &AgentCommand) -> bool {
+    asks_before_commands(command) != Some(true)
+}
+
+pub(crate) fn set_approval_mode(command: &mut AgentCommand, approves_all_tools: bool) {
+    let mode = if approves_all_tools {
+        YOLO_APPROVAL_MODE
+    } else {
+        ASKING_APPROVAL_MODE
+    };
+    for argument in &mut command.arguments {
+        if argument.starts_with(APPROVAL_MODE_FLAG) {
+            *argument = mode.to_string();
+        }
+    }
+}
+
+impl AgentThread {
+    fn runs_in_other_approval_mode(&self) -> bool {
+        self.harness == Harness::Omp
+            && self.connection.is_some()
+            && !self.omp.in_terminal
+            && asks_before_commands(&self.agent_command) == Some(self.approves_all_tools)
+    }
+
+    pub(crate) fn should_restart_for_approvals(&self) -> bool {
+        self.runs_in_other_approval_mode()
+            && self.status == ThreadStatus::Idle
+            && self.loading.is_none()
+            && !self.has_unfinished_subagents()
+    }
+
+    pub(super) fn note_later_approval_mode(&mut self) {
+        if self.runs_in_other_approval_mode()
+            && !self.approves_all_tools
+            && !self.should_restart_for_approvals()
+        {
+            self.push_notice("omp asks before commands once this work is done.", false);
+        }
+    }
+}
 
 /// How one of omp's tools reads, as its terminal shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +92,39 @@ pub struct OmpTool {
     /// A short note after the label, such as `2 matches in 1 file`.
     pub summary: Option<SharedString>,
     pub body: OmpToolBody,
+}
+
+/// The line of one of omp's tool calls, without its body.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OmpToolHeader {
+    pub label: SharedString,
+    pub summary: Option<SharedString>,
+    pub has_body: bool,
+}
+
+struct OmpToolParts {
+    label: SharedString,
+    summary: Option<SharedString>,
+    has_body: bool,
+    body: OmpToolBody,
+}
+
+impl OmpToolParts {
+    fn into_header(self) -> OmpToolHeader {
+        OmpToolHeader {
+            label: self.label,
+            summary: self.summary,
+            has_body: self.has_body,
+        }
+    }
+
+    fn into_view(self) -> OmpTool {
+        OmpTool {
+            label: self.label,
+            summary: self.summary,
+            body: self.body,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -85,11 +181,109 @@ pub struct Source {
     pub url: SharedString,
 }
 
+pub(super) fn written_file(tool: &ToolEntry) -> Option<FileDiff> {
+    if tool.tool_name.as_deref() != Some("write") {
+        return None;
+    }
+    let input = tool.raw_input.as_ref();
+    let is_project_file = !string_at(input, "path")?.contains("://");
+    let details = tool.raw_output.as_ref()?.get("details");
+    let path = string_at(details, "resolvedPath").filter(|_| is_project_file)?;
+    let old_text = match details?.get("flintBefore")? {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => return None,
+    };
+    Some(FileDiff {
+        path: PathBuf::from(path),
+        old_text,
+        new_text: string_at(input, "content")?.to_string(),
+    })
+}
+
+pub(super) fn applied_in_part(tool: &ToolEntry) -> bool {
+    let details = tool
+        .raw_output
+        .as_ref()
+        .and_then(|output| output.get("details"));
+    tool.tool_name.as_deref() == Some("edit") && string_at(details, "rejected").is_some()
+}
+
+/// Whether omp's async job in `raw_output` still runs.
+pub(super) fn async_running(raw_output: &Value) -> bool {
+    let Some(details) = raw_output.get("details") else {
+        return false;
+    };
+    let Some(state) = details
+        .get("async")
+        .filter(|value| !value.is_null())
+        .map(|async_details| string_at(Some(async_details), "state"))
+    else {
+        return false;
+    };
+    !matches!(state, Some("completed" | "failed" | "cancelled"))
+}
+
+fn started_job(tool: &ToolEntry, job: &str) -> bool {
+    let Some(started) = tool
+        .raw_output
+        .as_ref()
+        .and_then(|output| output.get("details")?.get("async"))
+    else {
+        return false;
+    };
+    string_at(Some(started), "jobId") == Some(job)
+        || started
+            .get("jobIds")
+            .and_then(Value::as_array)
+            .is_some_and(|jobs| jobs.iter().any(|started| started.as_str() == Some(job)))
+}
+
+impl AgentThread {
+    pub(super) fn reports_omp_job(&self, text: &str) -> bool {
+        let Some((job, _)) = text
+            .strip_prefix("Background job ")
+            .and_then(|report| report.split_once(' '))
+        else {
+            return false;
+        };
+        self.entries
+            .iter()
+            .any(|entry| matches!(entry, ThreadEntry::Tool(tool) if started_job(tool, job)))
+    }
+
+    pub(super) fn settle_reported_job(&mut self, report: &str) {
+        let ended = report
+            .lines()
+            .filter_map(|line| line.strip_prefix("Background job ")?.split_once(' '))
+            .map(|(job, _)| job)
+            .collect::<Vec<_>>();
+        if ended.is_empty() {
+            return;
+        }
+        self.entries.update_each(|entry| match entry {
+            ThreadEntry::Tool(tool)
+                if tool.background && ended.iter().any(|job| started_job(tool, job)) =>
+            {
+                // One call can start several subagents, which are told about one by one.
+                tool.background = tool.subagents().iter().any(|subagent| {
+                    matches!(
+                        subagent.status,
+                        SubagentStatus::Pending | SubagentStatus::Running
+                    )
+                });
+                !tool.background
+            }
+            _ => false,
+        });
+    }
+}
+
 fn string_at<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> {
     value?.get(key)?.as_str()
 }
 
-fn file_name(path: &str) -> &str {
+pub(super) fn file_name(path: &str) -> &str {
     path.trim_end_matches('/')
         .rsplit(['/', '\\'])
         .next()
@@ -114,8 +308,68 @@ fn clean_result_text(text: String) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static RESULT_TEXT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_result_text_calls() {
+    RESULT_TEXT_CALLS.set(0);
+}
+
+#[cfg(test)]
+pub(crate) fn result_text_calls() -> usize {
+    RESULT_TEXT_CALLS.get()
+}
+
+fn has_clean_text(text: &str) -> bool {
+    text.lines()
+        .any(|line| !(line.starts_with("[took ") && line.ends_with(']')) && !line.trim().is_empty())
+}
+
+fn has_clean_text_in_blocks(blocks: &[Value]) -> bool {
+    let mut texts = blocks
+        .iter()
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .peekable();
+    while let Some(text) = texts.next() {
+        let is_last = texts.peek().is_none();
+        let mut lines = text.lines().peekable();
+        while let Some(line) = lines.next() {
+            let is_last_line = lines.peek().is_none();
+            let line = if is_last_line && !is_last && !text.ends_with('\n') {
+                line.strip_suffix('\r').unwrap_or(line)
+            } else {
+                line
+            };
+            if !(line.starts_with("[took ") && line.ends_with(']')) && !line.trim().is_empty() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_result_text(tool: &ToolEntry) -> bool {
+    if tool
+        .raw_output
+        .as_ref()
+        .and_then(|output| output.get("content"))
+        .and_then(Value::as_array)
+        .is_some_and(|blocks| has_clean_text_in_blocks(blocks))
+    {
+        return true;
+    }
+    tool.output
+        .as_ref()
+        .is_some_and(|output| has_clean_text(output))
+}
+
 /// The text omp returned to the model, without its `[took …]` notes.
 fn result_text(tool: &ToolEntry) -> Option<String> {
+    #[cfg(test)]
+    RESULT_TEXT_CALLS.set(RESULT_TEXT_CALLS.get() + 1);
     tool.raw_output
         .as_ref()
         .and_then(|output| output.get("content"))
@@ -152,27 +406,112 @@ fn split_range(path: &str) -> (&str, Option<&str>) {
     }
 }
 
+const MAX_JOB_NAME_CHARS: usize = 60;
+
+fn job_name(job: &Value) -> Option<String> {
+    let name = [string_at(Some(job), "label"), string_at(Some(job), "id")]
+        .into_iter()
+        .flatten()
+        .map(first_line)
+        .find(|name| !name.is_empty())?;
+    Some(cut_to(name.to_string(), MAX_JOB_NAME_CHARS))
+}
+
+fn job_outcome(job: &Value) -> Option<String> {
+    let outcome = match string_at(Some(job), "status")? {
+        "completed" => "finished",
+        "failed" => "failed",
+        "cancelled" => "cancelled",
+        _ => return None,
+    };
+    Some(format!("{} {outcome}", job_name(job)?))
+}
+
+fn waited_view(details: Option<&Value>, done: bool) -> (String, Option<String>) {
+    let jobs = details
+        .and_then(|details| details.get("jobs"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let names = jobs.iter().filter_map(job_name).collect::<Vec<_>>();
+    let verb = if done { "Waited" } else { "Waiting" };
+    if names.is_empty() {
+        return (verb.to_string(), None);
+    }
+    let outcome = done.then(|| {
+        let settled = jobs.iter().filter_map(job_outcome).collect::<Vec<_>>();
+        if settled.is_empty() {
+            "still running".to_string()
+        } else {
+            name_list(&settled)
+        }
+    });
+    (format!("{verb} for {}", name_list(&names)), outcome)
+}
+
+fn eval_view(tool: &ToolEntry, done: bool, with_body: bool) -> Option<OmpToolParts> {
+    let input = tool.raw_input.as_ref();
+    let code = string_at(input, "code")?.trim_end();
+    let title = string_at(input, "title")
+        .map(first_line)
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| first_line(code));
+    let language = match string_at(input, "language") {
+        Some("py") => Some("Python"),
+        Some("js") => Some("JavaScript"),
+        _ => None,
+    };
+    let verb = if done { "Ran" } else { "Running" };
+    Some(OmpToolParts {
+        label: format!("{verb} {title}").into(),
+        summary: language.map(Into::into),
+        has_body: true,
+        body: if with_body {
+            OmpToolBody::Command {
+                command: code.to_string().into(),
+                output: result_text(tool).map(Into::into),
+            }
+        } else {
+            OmpToolBody::Default
+        },
+    })
+}
+
+/// The line of one of omp's tool calls, without working out its body.
+pub fn tool_header(tool: &ToolEntry) -> Option<OmpToolHeader> {
+    parse_tool(tool, false).map(OmpToolParts::into_header)
+}
+
 /// Reads one of omp's tool calls the way its terminal shows it. Tools Flint
 /// knows nothing special about, and `edit` and `task`, whose diffs and
 /// subagents already show, read as every other agent's.
 pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
+    parse_tool(tool, true).map(OmpToolParts::into_view)
+}
+
+fn parse_tool(tool: &ToolEntry, with_body: bool) -> Option<OmpToolParts> {
     let name = tool.tool_name.as_deref()?;
     let input = tool.raw_input.as_ref();
     let details = tool
         .raw_output
         .as_ref()
         .and_then(|output| output.get("details"));
-    // A failed call reads in the past tense too, marked by its icon.
     let done = !matches!(
         tool.status,
         ToolCallStatus::Pending | ToolCallStatus::InProgress
     );
     let failed = tool.status == ToolCallStatus::Failed;
-    let view = |label: String, summary: Option<String>, body: OmpToolBody| OmpTool {
-        label: label.into(),
-        summary: summary.map(Into::into),
-        // A failed call shows the error omp gave, as any agent's does.
-        body: if failed { OmpToolBody::Default } else { body },
+    let view = |label: String,
+                summary: Option<String>,
+                has_body: bool,
+                body: OmpToolBody|
+     -> OmpToolParts {
+        OmpToolParts {
+            label: label.into(),
+            summary: summary.map(Into::into),
+            has_body: has_body && !failed,
+            body: if failed { OmpToolBody::Default } else { body },
+        }
     };
     match name {
         "bash" => {
@@ -196,15 +535,30 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                 .filter(|code| *code != 0)
                 .map(|code| format!("exit {code}"));
             let summary = [took, exit].into_iter().flatten().collect::<Vec<_>>();
-            let first_line = command.lines().next().unwrap_or_default();
-            Some(view(
-                format!("$ {first_line}"),
-                (!summary.is_empty()).then(|| summary.join(" · ")),
-                OmpToolBody::Command {
-                    command: command.clone().into(),
-                    output: result_text(tool).map(Into::into),
+            Some(OmpToolParts {
+                label: command_label(&command, done).into(),
+                summary: (!summary.is_empty()).then(|| summary.join(" · ").into()),
+                has_body: true,
+                body: if with_body {
+                    OmpToolBody::Command {
+                        command: command.into(),
+                        output: result_text(tool).map(Into::into),
+                    }
+                } else {
+                    OmpToolBody::Default
                 },
-            ))
+            })
+        }
+        "eval" => eval_view(tool, done, with_body),
+        "edit" if failed && &*tool.title == name => Some(view(
+            "Edit failed".into(),
+            None,
+            false,
+            OmpToolBody::Default,
+        )),
+        "wait" => {
+            let (label, outcome) = waited_view(details, done);
+            Some(view(label, outcome, false, OmpToolBody::Default))
         }
         "read" => {
             let path = string_at(input, "path")?;
@@ -226,10 +580,12 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                 .and_then(Value::as_u64)
                 .map(|total| plural(total, "line", "lines"));
             let display = details.and_then(|details| details.get("displayContent"));
-            let lines = display
+            let text = display
                 .and_then(|display| display.get("text"))
-                .and_then(Value::as_str)
-                .map(|text| {
+                .and_then(Value::as_str);
+            let has_body = text.is_some();
+            let lines = if with_body && !failed {
+                text.map(|text| {
                     let numbers = display
                         .and_then(|display| display.get("lineNumbers"))
                         .and_then(Value::as_array);
@@ -246,10 +602,14 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                             text: line.to_string().into(),
                         })
                         .collect::<Vec<_>>()
-                });
+                })
+            } else {
+                None
+            };
             Some(view(
                 format!("{verb} {}", file_name(file)),
                 range.or(total),
+                has_body,
                 lines.map_or(OmpToolBody::Default, OmpToolBody::Lines),
             ))
         }
@@ -259,19 +619,25 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
             let verb = if done { "Wrote" } else { "Writing" };
             let summary =
                 content.map(|content| plural(content.lines().count() as u64, "line", "lines"));
-            let lines = content.map(|content| {
-                content
-                    .lines()
-                    .enumerate()
-                    .map(|(index, line)| NumberedLine {
-                        number: Some(index as u64 + 1),
-                        text: line.to_string().into(),
-                    })
-                    .collect()
-            });
+            let has_body = content.is_some();
+            let lines = if with_body && !failed {
+                content.map(|content| {
+                    content
+                        .lines()
+                        .enumerate()
+                        .map(|(index, line)| NumberedLine {
+                            number: Some(index as u64 + 1),
+                            text: line.to_string().into(),
+                        })
+                        .collect()
+                })
+            } else {
+                None
+            };
             Some(view(
                 format!("{verb} {}", file_name(path)),
                 summary,
+                has_body,
                 lines.map_or(OmpToolBody::Default, OmpToolBody::Lines),
             ))
         }
@@ -303,23 +669,30 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                 (Some(matches), None) => Some(plural(matches, "match", "matches")),
                 _ => None,
             };
-            let display = details
+            let display_content = details
                 .and_then(|details| details.get("displayContent"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-                .or_else(|| result_text(tool));
-            let lines = display.map(|display| {
-                display
-                    .lines()
-                    .map(|line| NumberedLine {
-                        number: None,
-                        text: line.to_string().into(),
+                .and_then(Value::as_str);
+            let has_body = !failed && (display_content.is_some() || has_result_text(tool));
+            let lines = if with_body && !failed {
+                display_content
+                    .map(ToOwned::to_owned)
+                    .or_else(|| result_text(tool))
+                    .map(|display| {
+                        display
+                            .lines()
+                            .map(|line| NumberedLine {
+                                number: None,
+                                text: line.to_string().into(),
+                            })
+                            .collect()
                     })
-                    .collect()
-            });
+            } else {
+                None
+            };
             Some(view(
                 label,
                 summary,
+                has_body,
                 lines.map_or(OmpToolBody::Default, OmpToolBody::Lines),
             ))
         }
@@ -340,10 +713,17 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                 .and_then(|details| details.get("fileCount"))
                 .and_then(Value::as_u64)
                 .or_else(|| files.as_ref().map(|files| files.len() as u64));
+            let has_body = files.is_some();
+            let body = if with_body && !failed {
+                files.map_or(OmpToolBody::Default, OmpToolBody::Files)
+            } else {
+                OmpToolBody::Default
+            };
             Some(view(
                 format!("{verb} files matching {pattern}"),
                 count.map(|count| plural(count, "file", "files")),
-                files.map_or(OmpToolBody::Default, OmpToolBody::Files),
+                has_body,
+                body,
             ))
         }
         "todo" => {
@@ -368,14 +748,17 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                 (Some("append"), _) => "Added to the todo list".to_string(),
                 _ => "Updated the todo list".to_string(),
             };
+            let has_body = !phases.is_empty();
+            let body = if with_body && !failed && has_body {
+                OmpToolBody::Todo(phases)
+            } else {
+                OmpToolBody::Default
+            };
             Some(view(
                 label,
                 (total > 0).then(|| format!("{finished}/{total} done")),
-                if phases.is_empty() {
-                    OmpToolBody::Default
-                } else {
-                    OmpToolBody::Todo(phases)
-                },
+                has_body,
+                body,
             ))
         }
         "ask" => {
@@ -403,10 +786,17 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                         .collect::<Vec<_>>()
                 })
                 .filter(|answers| !answers.is_empty());
+            let has_body = answers.is_some();
+            let body = if with_body && !failed {
+                answers.map_or(OmpToolBody::Default, OmpToolBody::Answers)
+            } else {
+                OmpToolBody::Default
+            };
             Some(view(
                 if done { "Asked you" } else { "Asking you" }.to_string(),
                 None,
-                answers.map_or(OmpToolBody::Default, OmpToolBody::Answers),
+                has_body,
+                body,
             ))
         }
         "web_search" => {
@@ -440,7 +830,14 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
             } else {
                 "Searching the web for"
             };
-            Some(OmpTool {
+            let source_count = sources.len();
+            let has_body = !failed && source_count > 0;
+            let body = if with_body && has_body {
+                OmpToolBody::Sources(sources)
+            } else {
+                OmpToolBody::Default
+            };
+            Some(OmpToolParts {
                 label: format!("{verb} “{query}”").into(),
                 summary: if error {
                     Some("failed".into())
@@ -448,22 +845,24 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
                     string_at(response, "provider").map(|provider| {
                         format!(
                             "{} · {provider}",
-                            plural(sources.len() as u64, "source", "sources")
+                            plural(source_count as u64, "source", "sources")
                         )
                         .into()
                     })
                 },
-                body: if sources.is_empty() || failed {
-                    OmpToolBody::Default
-                } else {
-                    OmpToolBody::Sources(sources)
-                },
+                has_body,
+                body,
             })
         }
         "fetch" | "web_fetch" => {
             let url = string_at(input, "url")?;
             let verb = if done { "Fetched" } else { "Fetching" };
-            Some(view(format!("{verb} {url}"), None, OmpToolBody::Default))
+            Some(view(
+                format!("{verb} {url}"),
+                None,
+                false,
+                OmpToolBody::Default,
+            ))
         }
         _ => None,
     }
@@ -600,7 +999,9 @@ const DISABLED_AGENTS_KEY: &str = "task.disabledAgents";
 /// `:level` for the thinking it runs at.
 pub fn split_thinking(model: &str) -> (&str, Option<&str>) {
     match model.rsplit_once(':') {
-        Some((model, level)) if ROLE_THINKING_LEVELS.contains(&level) || level == "auto" => {
+        Some((model, level))
+            if ROLE_THINKING_LEVELS.contains(&level) || level == "auto" || level == "max" =>
+        {
             (model, Some(level))
         }
         _ => (model, None),
@@ -643,6 +1044,12 @@ impl OmpConfig {
         self.agent_models.get(agent).and_then(Value::as_str)
     }
 
+    pub fn follows_task_role(&self, agent: &TaskAgent) -> bool {
+        self.agent_override(&agent.name)
+            .or_else(|| agent.models.first().map(|model| model.as_ref()))
+            .is_some_and(|model| matches!(split_thinking(model).0, "@task" | "pi/task"))
+    }
+
     /// The model an agent runs on: its override, else the first model its
     /// file names, with `@role` read through the roles. `None` means the
     /// session's own model.
@@ -670,6 +1077,12 @@ pub trait OmpCli: Send + Sync {
         &self,
         directories: Vec<PathBuf>,
     ) -> BoxFuture<'static, Vec<(PathBuf, String, String)>>;
+    /// Opens a terminal that runs `command_line` in `directory`.
+    fn open_terminal(
+        &self,
+        directory: PathBuf,
+        command_line: Vec<String>,
+    ) -> BoxFuture<'static, Result<()>>;
 }
 
 /// Reading and writing settings is quick; an omp that takes longer waits
@@ -757,6 +1170,45 @@ impl OmpCli for ProcessOmpCli {
             files
         })
     }
+
+    fn open_terminal(
+        &self,
+        directory: PathBuf,
+        command_line: Vec<String>,
+    ) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move {
+            let is_macos = cfg!(target_os = "macos");
+            let ghostty_app = if is_macos {
+                [
+                    PathBuf::from("/Applications/Ghostty.app"),
+                    util::paths::home_dir().join("Applications/Ghostty.app"),
+                ]
+                .into_iter()
+                .find(|candidate| candidate.is_dir())
+            } else {
+                None
+            };
+            // Not finding Ghostty only means another terminal opens.
+            let ghostty_on_path = (!is_macos).then(|| which::which("ghostty").ok()).flatten();
+            let (program, arguments) = terminal_command(
+                ghostty_app,
+                ghostty_on_path,
+                &directory,
+                &command_line,
+                is_macos,
+            );
+            let status = util::command::new_command(&program)
+                .args(&arguments)
+                .current_dir(&directory)
+                .status()
+                .await
+                .with_context(|| format!("starting {program}"))?;
+            if !status.success() {
+                return Err(anyhow!("{program} exited with {status}"));
+            }
+            Ok(())
+        })
+    }
 }
 
 /// One of the rules, skills, commands, hooks, MCP servers and other context
@@ -808,16 +1260,51 @@ pub fn parse_extensions(response: &Value) -> Vec<OmpExtension> {
 
 pub fn decorate_options(options: &mut [ThreadOption]) {
     for option in options {
-        if option.id != "mode" && option.category != OptionCategory::Mode {
-            continue;
-        }
-        for choice in &mut option.choices {
-            if choice.value == "default" {
-                choice.name = "YOLO".into();
-                choice.description = Some("Auto-approve all tools".into());
+        if option.category == OptionCategory::Model {
+            option
+                .choices
+                .retain(|choice| is_offered_model(&choice.value));
+            for choice in &mut option.choices {
+                if let Some(provider) = offered_provider(&choice.value) {
+                    choice.group = Some(provider.into());
+                }
             }
         }
+        if option.id == "mode" || option.category == OptionCategory::Mode {
+            super::offer_yolo(
+                option,
+                "default",
+                "Ask before commands",
+                "Read and edit files, ask before running commands",
+            );
+        }
     }
+}
+
+/// The providers whose models Flint offers, by omp's ids for them (`@oh-my-pi/pi-catalog`), and
+/// what the lists call them. `openai-codex` is OpenAI too, signed in with a ChatGPT subscription.
+const OFFERED_PROVIDERS: [(&str, &str); 4] = [
+    ("anthropic", "Anthropic"),
+    ("openai", "OpenAI"),
+    ("openai-codex", "OpenAI (ChatGPT)"),
+    ("opencode-go", "OpenCode Go"),
+];
+
+fn offered_provider(model: &str) -> Option<&'static str> {
+    let (provider, _) = model.split_once('/')?;
+    OFFERED_PROVIDERS
+        .iter()
+        .find(|(id, _)| *id == provider)
+        .map(|(_, name)| *name)
+}
+
+/// Whether `model`, a `provider/id`, is offered. A session that runs another one goes on with it.
+pub(crate) fn is_offered_model(model: &str) -> bool {
+    !model.contains('/') || offered_provider(model).is_some()
+}
+
+pub(crate) fn offered_provider_names() -> impl Iterator<Item = &'static str> {
+    OFFERED_PROVIDERS.iter().map(|(_, name)| *name)
 }
 
 /// The roles panel's view of omp's settings, and the work that keeps it.
@@ -833,10 +1320,80 @@ pub struct OmpState {
     /// open the terminal for.
     pub wants_terminal: Option<SharedString>,
     pub extensions: Option<Vec<OmpExtension>>,
+    pub catalog: Option<Arc<[catalog::CatalogModel]>>,
+    pub catalog_error: Option<SharedString>,
+    catalog_loading: bool,
     /// What Flint's extension for omp read and left for the view.
     pub extension: extension::ExtensionState,
     pub scheduling: scheduling::SchedulingState,
+    /// Settings that still have to be written, oldest first.
+    unsaved_settings: Vec<OmpSettingChange>,
+    saves_settings: bool,
     _load: Option<Task<()>>,
+}
+
+#[derive(Debug, Clone)]
+struct OmpSettingChange {
+    key: &'static str,
+    entry: String,
+    value: Option<Value>,
+}
+
+impl OmpSettingChange {
+    fn apply(&self, current: Value) -> Value {
+        match self.key {
+            MODEL_ROLES_KEY | AGENT_MODELS_KEY => {
+                let mut entries = current.as_object().cloned().unwrap_or_default();
+                match &self.value {
+                    Some(value) => {
+                        entries.insert(self.entry.clone(), value.clone());
+                    }
+                    None => {
+                        entries.remove(&self.entry);
+                    }
+                }
+                Value::Object(entries)
+            }
+            DISABLED_AGENTS_KEY => {
+                let enabled = self.value.as_ref().and_then(Value::as_bool).unwrap_or(true);
+                let mut agents = current
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|agent| *agent != self.entry)
+                    .map(ToOwned::to_owned)
+                    .collect::<Vec<_>>();
+                if !enabled {
+                    agents.push(self.entry.clone());
+                }
+                json!(agents)
+            }
+            _ => Value::Null,
+        }
+    }
+}
+
+async fn write_omp_change(cli: Arc<dyn OmpCli>, change: OmpSettingChange) -> Result<()> {
+    let current = cli
+        .run(vec![
+            "config".into(),
+            "get".into(),
+            change.key.into(),
+            "--json".into(),
+        ])
+        .await?;
+    let current = config_value(&current)?;
+    let value = change.apply(current);
+    cli.run(vec![
+        "config".into(),
+        "set".into(),
+        change.key.into(),
+        value.to_string(),
+        "--json".into(),
+    ])
+    .await?;
+    Ok(())
 }
 
 impl OmpState {
@@ -998,6 +1555,8 @@ pub struct OmpAction {
     pub command: &'static str,
 }
 
+pub(crate) const MODELS_COMMAND: &str = "/model";
+
 /// omp's builtin commands, grouped as the session menu lists them. Each runs
 /// in omp itself, the same as typing it.
 pub const SESSION_ACTIONS: &[(&str, &[OmpAction])] = &[
@@ -1083,8 +1642,8 @@ pub const SESSION_ACTIONS: &[(&str, &[OmpAction])] = &[
         "Model",
         &[
             OmpAction {
-                label: "Current model",
-                command: "/model",
+                label: "Models…",
+                command: MODELS_COMMAND,
             },
             OmpAction {
                 label: "Model presets",
@@ -1174,6 +1733,16 @@ pub const TERMINAL_ONLY_COMMANDS: &[(&str, &str)] = &[
     ("cleanse", "Fix the project's diagnostics with subagents"),
 ];
 
+pub(crate) const FLINT_CHOOSER_COMMANDS: &[&str] = &["agents", "extensions"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OmpChooser {
+    Models,
+    Agents,
+    Extensions,
+    Effort,
+}
+
 /// The terminal's session commands Flint runs itself over ACP. The tree
 /// ones and `/btw` need Flint's extension, and go to the terminal without
 /// it.
@@ -1252,11 +1821,14 @@ pub fn local_commands() -> Vec<super::SlashCommand> {
     FLINT_RUN_COMMANDS
         .iter()
         .map(|(name, description)| (*name, (*description).to_string()))
-        .chain(
-            TERMINAL_ONLY_COMMANDS
-                .iter()
-                .map(|(name, description)| (*name, format!("{description} (in omp's terminal)"))),
-        )
+        .chain(TERMINAL_ONLY_COMMANDS.iter().map(|(name, description)| {
+            let description = if FLINT_CHOOSER_COMMANDS.contains(name) {
+                (*description).to_string()
+            } else {
+                format!("{description} (in omp's terminal)")
+            };
+            (*name, description)
+        }))
         .map(|(name, description)| super::SlashCommand {
             name: name.into(),
             description: description.into(),
@@ -1330,6 +1902,42 @@ pub fn is_command_report(entries: &[super::ThreadEntry], index: usize) -> bool {
         .is_some_and(|name| REPORT_COMMANDS.contains(&name))
 }
 
+/// omp names only the arguments of its sign-in in a terminal, not its program.
+/// Its other sign-in, "Use existing local credentials", does nothing, so it is
+/// left out beside this one.
+pub fn run_sign_in_in_terminal(
+    features: &mut AgentFeatures,
+    initialize: &schema::InitializeResponse,
+    program: &Path,
+) {
+    let program = shell_quote(&program.to_string_lossy());
+    let mut sign_ins = Vec::new();
+    for method in &initialize.auth_methods {
+        let schema::AuthMethod::Terminal(method) = method else {
+            continue;
+        };
+        let arguments = method.args.iter().map(|argument| shell_quote(argument));
+        let command = std::iter::once(program.clone())
+            .chain(arguments)
+            .collect::<Vec<_>>()
+            .join(" ");
+        sign_ins.extend(
+            features
+                .auth_methods
+                .iter()
+                .find(|sign_in| sign_in.id.as_ref() == method.id.0.as_ref())
+                .cloned()
+                .map(|sign_in| SignIn {
+                    terminal_command: Some(command.into()),
+                    ..sign_in
+                }),
+        );
+    }
+    if !sign_ins.is_empty() {
+        features.auth_methods = sign_ins;
+    }
+}
+
 /// The program and arguments that open a terminal running `command_line` in
 /// `directory`: Ghostty when it is installed, otherwise the system's
 /// terminal.
@@ -1391,30 +1999,55 @@ pub fn terminal_command(
 }
 
 impl AgentThread {
+    pub(crate) fn agent_lists_command(&self, name: &str) -> bool {
+        self.agent_commands
+            .iter()
+            .any(|command| command.name == name)
+    }
+
+    pub(crate) fn omp_chooser(&self, text: &str) -> Option<OmpChooser> {
+        let (typed, arguments) = parse_command(text)?;
+        if self.harness != Harness::Omp || !arguments.is_empty() {
+            return None;
+        }
+        let name = canonical_name(typed);
+        match name {
+            "model" | "models" => Some(OmpChooser::Models),
+            "effort" => Some(OmpChooser::Effort),
+            _ if self.agent_lists_command(typed) || self.agent_lists_command(name) => None,
+            "agents" => Some(OmpChooser::Agents),
+            "extensions" => Some(OmpChooser::Extensions),
+            _ => None,
+        }
+    }
+
+    /// Whether [`Self::run_omp_local_command`] runs `text`.
+    pub(super) fn is_omp_local_command(&self, text: &str) -> bool {
+        if self.harness != Harness::Omp {
+            return false;
+        }
+        let Some((typed, _)) = parse_command(text) else {
+            return false;
+        };
+        let name = canonical_name(typed);
+        let known = name == "resume"
+            || [FLINT_RUN_COMMANDS, APP_COMMANDS, TERMINAL_ONLY_COMMANDS]
+                .into_iter()
+                .flatten()
+                .any(|(command, _)| *command == name);
+        !self.agent_lists_command(typed) && !self.agent_lists_command(name) && known
+    }
+
     /// Runs a command of omp's terminal that its ACP server leaves out.
     /// Returns whether `text` was one.
-    pub(super) fn run_omp_local_command(
-        &mut self,
-        text: &str,
-        images: &mut Vec<schema::ImageContent>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.harness != super::Harness::Omp {
+    pub(super) fn run_omp_local_command(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        if !self.is_omp_local_command(text) {
             return false;
         }
         let Some((typed, arguments)) = parse_command(text) else {
             return false;
         };
         let name = canonical_name(typed);
-        // A command omp's server lists is one it runs, as for the adapters'
-        // own commands.
-        if self
-            .agent_commands
-            .iter()
-            .any(|command| command.name == typed || command.name == name)
-        {
-            return false;
-        }
         let has_extension = self.has_flint_extension();
         match name {
             "new" => self.new_conversation(cx),
@@ -1442,19 +2075,13 @@ impl AgentThread {
                     self.ask_omp_btw(text, arguments, cx);
                 }
             }
-            "loop" | "queue" | "schedule" => {
-                self.run_omp_schedule_command(name, arguments, images, cx)
-            }
+            "loop" | "queue" | "schedule" => self.run_omp_schedule_command(name, arguments, cx),
             "resume" => {
-                self.entries.push(super::ThreadEntry::User {
-                    text: text.to_string().into(),
-                });
+                self.push_user_entry(text.to_string());
                 self.push_notice("Pick the session to resume from /resume's list.", false);
             }
             _ if APP_COMMANDS.iter().any(|(command, _)| *command == name) => {
-                self.entries.push(super::ThreadEntry::User {
-                    text: text.to_string().into(),
-                });
+                self.push_user_entry(text.to_string());
                 if let Some((_, notice)) = APP_COMMANDS.iter().find(|(command, _)| *command == name)
                 {
                     self.push_notice(*notice, false);
@@ -1474,9 +2101,7 @@ impl AgentThread {
     }
 
     fn lead_to_terminal(&mut self, text: &str, name: &str) {
-        self.entries.push(super::ThreadEntry::User {
-            text: text.to_string().into(),
-        });
+        self.push_user_entry(text.to_string());
         self.push_notice(
             format!(
                 "/{name} runs only in omp's own terminal. Choose “Continue in omp's terminal” in the ⋯ menu to go on there, then pick the session back up here."
@@ -1517,32 +2142,46 @@ impl AgentThread {
         cx.notify();
     }
 
-    fn write_omp_setting(&mut self, key: &'static str, value: Value, cx: &mut Context<Self>) {
+    /// Saves a setting. omp rewrites its whole settings file each time, so
+    /// one write waits for the other, and only the newest value of a setting
+    /// is written.
+    fn write_omp_setting(&mut self, change: OmpSettingChange, cx: &mut Context<Self>) {
         let Some(cli) = self.omp.cli.clone() else {
             return;
         };
+        self.omp
+            .unsaved_settings
+            .retain(|queued| queued.key != change.key || queued.entry != change.entry);
+        self.omp.unsaved_settings.push(change);
+        if self.omp.saves_settings {
+            return;
+        }
+        self.omp.saves_settings = true;
+        self.omp.error = None;
         cx.spawn(async move |this, cx| {
-            let result = cli
-                .run(vec![
-                    "config".into(),
-                    "set".into(),
-                    key.into(),
-                    value.to_string(),
-                    "--json".into(),
-                ])
-                .await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(_) => this.omp.error = None,
-                    Err(error) => {
+            let mut failure = None;
+            loop {
+                let next = this.update(cx, |this, cx| {
+                    if !this.omp.unsaved_settings.is_empty() {
+                        return Some(this.omp.unsaved_settings.remove(0));
+                    }
+                    this.omp.saves_settings = false;
+                    if let Some(failure) = failure.take() {
                         // What omp keeps is shown again, not what was asked.
                         this.refresh_omp_config(cx);
-                        this.omp.error = Some(format!("Could not save {key}: {error:#}").into());
+                        this.omp.error = Some(failure);
                     }
+                    cx.notify();
+                    None
+                });
+                let Ok(Some(change)) = next else {
+                    return;
+                };
+                let key = change.key;
+                if let Err(error) = write_omp_change(cli.clone(), change).await {
+                    failure = Some(format!("Could not save {key}: {error:#}").into());
                 }
-                cx.notify();
-            })
-            .log_err();
+            }
         })
         .detach();
     }
@@ -1564,8 +2203,14 @@ impl AgentThread {
                 config.roles.remove(role);
             }
         }
-        let roles = Value::Object(config.roles.clone());
-        self.write_omp_setting(MODEL_ROLES_KEY, roles, cx);
+        self.write_omp_setting(
+            OmpSettingChange {
+                key: MODEL_ROLES_KEY,
+                entry: role.to_string(),
+                value: model.clone().map(Value::String),
+            },
+            cx,
+        );
         if role == "default"
             && let Some(model) = model
         {
@@ -1584,18 +2229,24 @@ impl AgentThread {
         let Some(config) = self.omp.config.as_mut() else {
             return;
         };
-        match model {
+        match &model {
             Some(model) => {
                 config
                     .agent_models
-                    .insert(agent.to_string(), Value::String(model));
+                    .insert(agent.to_string(), Value::String(model.clone()));
             }
             None => {
                 config.agent_models.remove(agent);
             }
         }
-        let overrides = Value::Object(config.agent_models.clone());
-        self.write_omp_setting(AGENT_MODELS_KEY, overrides, cx);
+        self.write_omp_setting(
+            OmpSettingChange {
+                key: AGENT_MODELS_KEY,
+                entry: agent.to_string(),
+                value: model.map(Value::String),
+            },
+            cx,
+        );
         cx.notify();
     }
 
@@ -1607,21 +2258,26 @@ impl AgentThread {
         if !enabled {
             config.disabled_agents.push(agent.to_string());
         }
-        let disabled = json!(config.disabled_agents);
-        self.write_omp_setting(DISABLED_AGENTS_KEY, disabled, cx);
+        self.write_omp_setting(
+            OmpSettingChange {
+                key: DISABLED_AGENTS_KEY,
+                entry: agent.to_string(),
+                value: Some(Value::Bool(enabled)),
+            },
+            cx,
+        );
         cx.notify();
     }
 
     /// Lists omp's extensions, as its `/extensions` dashboard does.
     pub fn refresh_omp_extensions(&mut self, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
+        let Some(connection) = &self.connection else {
             return;
         };
-        let directory = self.directory.clone();
+        let response =
+            connection.request::<_, Value>(EXTENSIONS_METHOD, json!({"cwd": self.directory}));
         cx.spawn(async move |this, cx| {
-            let response = connection
-                .request::<_, Value>(EXTENSIONS_METHOD, json!({"cwd": directory}))
-                .await;
+            let response = response.await;
             this.update(cx, |this, cx| {
                 match response {
                     Ok(response) => this.omp.extensions = Some(parse_extensions(&response)),
@@ -1640,17 +2296,16 @@ impl AgentThread {
     /// Turns every extension of one provider on or off, as the dashboard's
     /// provider switch does.
     pub fn toggle_omp_provider(&mut self, provider: &str, enabled: bool, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
+        let Some(connection) = &self.connection else {
             return;
         };
+        let response = connection.request::<_, Value>(
+            EXTENSIONS_TOGGLE_METHOD,
+            json!({"providerId": provider, "enabled": enabled}),
+        );
         let provider = provider.to_string();
         cx.spawn(async move |this, cx| {
-            let response = connection
-                .request::<_, Value>(
-                    EXTENSIONS_TOGGLE_METHOD,
-                    json!({"providerId": provider, "enabled": enabled}),
-                )
-                .await;
+            let response = response.await;
             this.update(cx, |this, cx| {
                 if let Err(error) = response {
                     this.omp.error = Some(format!("Could not switch {provider}: {error:#}").into());
@@ -1676,25 +2331,22 @@ impl AgentThread {
             cx.notify();
             return;
         }
-        let (Some(connection), Some(session_id)) =
-            (self.connection.clone(), self.session_id.clone())
-        else {
+        let (Some(connection), Some(session_id)) = (&self.connection, &self.session_id) else {
             return;
         };
-        let directory = self.directory.clone();
+        let response = connection.request::<_, Value>(
+            "session/fork",
+            json!({
+                "sessionId": session_id.0.as_ref(),
+                "cwd": self.directory,
+                "mcpServers": [],
+            }),
+        );
+        let loading = self.begin_loading(Loading::Fork, cx);
         cx.spawn(async move |this, cx| {
-            let response = connection
-                .request::<_, Value>(
-                    "session/fork",
-                    json!({
-                        "sessionId": session_id.0.as_ref(),
-                        "cwd": directory,
-                        "mcpServers": [],
-                    }),
-                )
-                .await;
+            let response = response.await;
             this.update(cx, |this, cx| {
-                match response.and_then(|response| {
+                let fork = response.and_then(|response| {
                     let id = response
                         .get("sessionId")
                         .and_then(Value::as_str)
@@ -1706,10 +2358,20 @@ impl AgentThread {
                         .map(serde_json::from_value::<Vec<schema::SessionConfigOption>>)
                         .transpose()
                         .context("reading the fork's options")?;
-                    anyhow::Ok((id, options))
-                }) {
+                    anyhow::Ok((schema::SessionId::new(id), options))
+                });
+                if this.loading_id != loading {
+                    if let Ok((id, _)) = fork
+                        && this.features.close
+                    {
+                        this.close_session(id, cx);
+                    }
+                    return;
+                }
+                match fork {
                     Ok((id, options)) => {
-                        this.session_id = Some(schema::SessionId::new(id));
+                        this.session_id = Some(id);
+                        this.pending_choices.clear();
                         if let Some(options) = options {
                             this.replace_config_options(&options);
                         }
@@ -1717,13 +2379,13 @@ impl AgentThread {
                             "Forked: this is a copy of the session. The original stays as it was.",
                             false,
                         );
+                        this.finish_loading(LoadingEnd::Opened, cx);
                     }
-                    Err(error) => {
-                        this.push_notice(format!("Could not fork the session: {error:#}"), true)
-                    }
+                    Err(error) => this.finish_loading(
+                        LoadingEnd::Failed(format!("Could not fork the session: {error:#}").into()),
+                        cx,
+                    ),
                 }
-                cx.emit(ThreadEvent::StatusChanged);
-                cx.notify();
             })
             .log_err();
         })
@@ -1748,19 +2410,8 @@ impl AgentThread {
             return None;
         }
         let command_line = self.omp_terminal_command_line(&self.agent_command)?;
-        if let (Some(connection), Some(session_id)) =
-            (self.connection.clone(), self.session_id.clone())
-        {
-            cx.spawn(async move |_, _| {
-                connection
-                    .request::<_, Value>(
-                        "session/close",
-                        json!({"sessionId": session_id.0.as_ref()}),
-                    )
-                    .await
-                    .log_err();
-            })
-            .detach();
+        if let Some(session_id) = self.session_id.clone() {
+            self.close_session(session_id, cx);
         }
         self.omp.in_terminal = true;
         self.omp.wants_terminal = None;
@@ -1775,10 +2426,12 @@ impl AgentThread {
     /// Picks the session back up after it went on in the terminal: omp
     /// replays it, with what was done there.
     pub fn pick_up_from_terminal(&mut self, cx: &mut Context<Self>) {
+        self.refresh_omp_config(cx);
         let Some(session_id) = self.session_id.clone() else {
             return;
         };
-        if self.status.is_running() || !self.can_resume() || self.connection.is_none() {
+        let can_load = self.features.load || self.features.resume;
+        if self.status.is_running() || !can_load || self.connection.is_none() {
             self.push_notice(
                 "Could not pick up the session because this agent cannot resume sessions.",
                 true,
@@ -1786,13 +2439,15 @@ impl AgentThread {
             cx.notify();
             return;
         }
-        self.resume_session_picking_up_terminal(
+        self.load_session(
             super::sessions::PastSession {
                 id: session_id.0.to_string().into(),
                 cwd: self.directory.clone(),
                 title: Some(self.title.clone()),
                 updated_at: None,
             },
+            true,
+            super::SessionChange::Switched,
             cx,
         );
     }
@@ -1800,7 +2455,7 @@ impl AgentThread {
 
 pub mod extension;
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 pub mod scheduling;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

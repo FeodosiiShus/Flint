@@ -320,13 +320,18 @@ fn consent_meta_uses_triggering_resource_when_resource_missing() {
 }
 
 #[test]
-fn consent_meta_prefers_resource_over_triggering_resource() {
+fn consent_meta_answers_for_the_part_of_a_command_kiro_asks_about() {
     let meta = json!({"kiro": {"consent": {
-        "resource": "primary",
-        "triggeringResource": "secondary",
+        "resource": "cd src && python3 sum.py",
+        "triggeringResource": "python3 sum.py",
     }}});
     let consent = Consent::from_request_meta(meta.as_object()).unwrap();
-    assert_eq!(consent.resource.as_deref(), Some("primary"));
+    assert_eq!(consent.resource.as_deref(), Some("python3 sum.py"));
+    let answer = consent.response_meta(
+        schema::PermissionOptionKind::AllowAlways,
+        ConsentScope::Session,
+    );
+    assert_eq!(answer["kiro"]["consent"]["resource"], "python3 sum.py");
 }
 
 #[test]
@@ -2309,7 +2314,7 @@ fn subtask_spawn_uses_title_when_name_missing() {
         "_meta": {"kiro": {"kind": "agent-subtask", "agentSubtaskId": "sub-1"}},
     }));
     let spawn = subtask_spawn(&call).unwrap();
-    assert_eq!(spawn.name.as_deref(), Some("Sub-agent: scan"));
+    assert_eq!(spawn.name.as_deref(), Some("scan"));
     assert_eq!(spawn.prompt.as_deref(), Some("Scan it"));
 }
 
@@ -2323,7 +2328,7 @@ fn subtask_spawn_uses_title_when_input_name_blank() {
     }));
     assert_eq!(
         subtask_spawn(&call).unwrap().name.as_deref(),
-        Some("Sub-agent: fallback")
+        Some("fallback")
     );
 }
 
@@ -2348,7 +2353,7 @@ fn subtask_spawn_input_not_object_uses_title() {
         "_meta": {"kiro": {"kind": "agent-subtask", "agentSubtaskId": "sub-1"}},
     }));
     let spawn = subtask_spawn(&call).unwrap();
-    assert_eq!(spawn.name.as_deref(), Some("Sub-agent: bare"));
+    assert_eq!(spawn.name.as_deref(), Some("bare"));
     assert_eq!(spawn.prompt, None);
 }
 
@@ -3036,28 +3041,33 @@ macro_rules! usage_lines_cases {
 
 usage_lines_cases! {
     usage_lines_empty_object: json!({}) => "";
-    usage_lines_root_string: json!("bare") => ": bare";
-    usage_lines_root_number: json!(5) => ": 5";
-    usage_lines_root_bool: json!(true) => ": true";
+    usage_lines_root_string: json!("bare") => "";
+    usage_lines_root_number: json!(5) => "";
+    usage_lines_root_bool: json!(true) => "";
     usage_lines_root_null: json!(null) => "";
-    usage_lines_single_field: json!({"plan": "Pro"}) => "plan: Pro";
-    usage_lines_nested_field: json!({"limits": {"used": 12}}) => "limits used: 12";
-    usage_lines_deep_nested: json!({"a": {"b": {"c": "d"}}}) => "a b c: d";
-    usage_lines_array_field: json!({"items": [{"kind": "chat"}, {"kind": "agent"}]}) => "items kind: chat\nitems kind: agent";
-    usage_lines_root_array: json!(["a", "b"]) => ": a\n: b";
+    usage_lines_single_field: json!({"plan": "Pro"}) => "";
+    usage_lines_nested_field: json!({"limits": {"used": 12}}) => "";
+    usage_lines_deep_nested: json!({"a": {"b": {"c": "d"}}}) => "";
+    usage_lines_array_field: json!({"items": [{"kind": "chat"}, {"kind": "agent"}]}) => "";
+    usage_lines_root_array: json!(["a", "b"]) => "";
     usage_lines_skips_nulls: json!({"a": null}) => "";
     usage_lines_empty_nested_object: json!({"a": {}}) => "";
-    usage_lines_negative_number: json!({"n": -3}) => "n: -3";
+    usage_lines_negative_number: json!({"n": -3}) => "";
+    usage_lines_plan_name: json!({"planName": "KIRO PRO", "unknown": true}) => "Plan: KIRO PRO";
+    usage_lines_credit_breakdown: json!({"usageBreakdowns": [
+        {"resourceType": "TOKEN", "used": 10, "limit": 50},
+        {"resourceType": "CREDIT", "displayName": "Credits", "used": 425, "limit": 1000, "percentage": 42.5},
+    ]}) => "Credits: 425 used of 1000 included (42.5%)";
+    usage_lines_reset_date: json!({"billingCycleReset": "2027-01-01"}) => "Resets: 2027-01-01";
+    usage_lines_bonus_credits: json!({"bonusCredits": [
+        {"name": "Trial credits", "used": 0, "total": 500, "daysUntilExpiry": 364},
+    ]}) => "Bonus credits: Trial credits — 0 used of 500 (364 days left)";
+    usage_lines_overage: json!({"overagesEnabled": true, "overageCapable": false, "userInfo": {"email": "hidden"}}) => "Overages: enabled\nOverage capable: no";
 }
 
 #[test]
 fn kiro_state_defaults_rewind_off() {
     assert!(!KiroState::default().can_rewind);
-}
-
-#[test]
-fn kiro_state_defaults_trust_on() {
-    assert!(KiroState::default().trust_all_tools);
 }
 
 #[test]
@@ -3246,7 +3256,6 @@ fn reset_session_keeps_static_fields() {
         enterprise: true,
         ..KiroState::default()
     };
-    state.trust_all_tools = false;
     state.powers.push("figma".into());
     state.mcp_servers.push(McpServer {
         name: "git".into(),
@@ -3258,7 +3267,6 @@ fn reset_session_keeps_static_fields() {
     state.reset_session();
     assert!(state.can_rewind);
     assert!(state.enterprise);
-    assert!(!state.trust_all_tools);
     assert_eq!(state.powers, ["figma"]);
     assert_eq!(state.mcp_servers.len(), 1);
 }
@@ -4033,10 +4041,12 @@ fn checkpoints_with_turns() -> Checkpoints {
     );
     checkpoints.turns.push(checkpoints::Turn {
         prompt: "one".into(),
+        messages: 1,
         tools: vec!["Edit".into(), "Read".into()],
     });
     checkpoints.turns.push(checkpoints::Turn {
         prompt: "two".into(),
+        messages: 2,
         tools: vec!["Run".into()],
     });
     checkpoints

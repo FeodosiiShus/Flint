@@ -177,7 +177,19 @@ pub struct ResetAllZoom {
 }
 
 pub mod agents_window {
-    use gpui::actions;
+    use gpui::{Action, actions};
+    use schemars::JsonSchema;
+    use serde::Deserialize;
+
+    /// Switches between sessions, the one used last first, for as long as the keys are held.
+    #[derive(PartialEq, Clone, Default, Debug, Deserialize, JsonSchema, Action)]
+    #[action(namespace = agents_window)]
+    #[serde(deny_unknown_fields)]
+    pub struct ToggleSessionSwitcher {
+        /// Starts from the session used longest ago.
+        #[serde(default)]
+        pub select_last: bool,
+    }
 
     actions!(
         agents_window,
@@ -185,7 +197,11 @@ pub mod agents_window {
             /// Opens the agents window, where coding agents run side by side.
             OpenAgentsWindow,
             /// Switches between the agents window and the code window used last.
-            ToggleAgentsWindow
+            ToggleAgentsWindow,
+            /// Switches to the next window. The agents window comes last and opens if needed.
+            NextWindow,
+            /// Switches to the previous window. The agents window comes last and opens if needed.
+            PreviousWindow
         ]
     );
 }
