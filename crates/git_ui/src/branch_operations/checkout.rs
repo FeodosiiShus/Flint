@@ -1,7 +1,9 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1846 lines")
+    expect(file_too_long, reason = "at most 1775 lines")
 )]
+mod force;
+
 use std::pin::pin;
 use std::time::Duration;
 
@@ -27,8 +29,8 @@ use crate::branch_operations::ongoing::{
 };
 use crate::branch_operations::ref_diff::display_ref_name;
 use crate::branch_operations::smart_operation::{
-    RestoreLabels, SmartChoice, SmartOperation, confirm_smart_operation, forget_operation_stash,
-    local_changes_not_restored_notice, restore_local_changes, stash_local_changes,
+    RestoreLabels, SmartOperation, forget_operation_stash, local_changes_not_restored_notice,
+    restore_local_changes, stash_local_changes,
 };
 use crate::branch_operations::{
     BranchContext, BranchNotice, checking_out_from_progress_title,
@@ -839,7 +841,7 @@ async fn run_step(context: BranchContext, run: StepRun, cx: &mut AsyncWindowCont
     if stashes_local_changes_first(&run.step) {
         return stash_and_retry(&context, &run, cx).await;
     }
-    match execute_step(&context.repository, &run.step, false, cx).await {
+    match execute_step(&context.repository, &run.step, cx).await {
         Ok(outcome) => {
             announce(&context, &run, outcome, None, None, cx).await == StepOutcome::Completed
         }
@@ -851,14 +853,9 @@ fn stashes_local_changes_first(step: &CheckoutStep) -> bool {
     matches!(step, CheckoutStep::RebaseOnto { .. })
 }
 
-fn force_resets_current_branch(name: &str, overwrite: bool, current: Option<&str>) -> bool {
-    overwrite && current == Some(name)
-}
-
 async fn execute_step(
     repository: &Entity<Repository>,
     step: &CheckoutStep,
-    force: bool,
     cx: &mut AsyncWindowContext,
 ) -> Result<StepOutcome> {
     match step {
@@ -868,10 +865,8 @@ async fn execute_step(
         } => {
             let receiver = if *ignore_other_worktrees {
                 repository.update(cx, |repository, _| {
-                    repository.checkout_ignoring_other_worktrees(name.clone(), force)
+                    repository.checkout_ignoring_other_worktrees(name.clone(), false)
                 })
-            } else if force {
-                repository.update(cx, |repository, _| repository.checkout_force(name.clone()))
             } else {
                 repository.update(cx, |repository, _| repository.change_branch(name.clone()))
             };
@@ -879,15 +874,9 @@ async fn execute_step(
             Ok(StepOutcome::Completed)
         }
         CheckoutStep::Detach { revision } => {
-            let receiver = if force {
-                repository.update(cx, |repository, _| {
-                    repository.checkout_force(format!("{revision}^0"))
-                })
-            } else {
-                repository.update(cx, |repository, _| {
-                    repository.checkout_detached(revision.clone())
-                })
-            };
+            let receiver = repository.update(cx, |repository, _| {
+                repository.checkout_detached(revision.clone())
+            });
             receive(receiver).await?;
             Ok(StepOutcome::Completed)
         }
@@ -898,52 +887,23 @@ async fn execute_step(
             overwrite,
             ignore_other_worktrees,
         } => {
-            if *ignore_other_worktrees {
-                let receiver = repository.update(cx, |repository, _| {
+            let receiver = repository.update(cx, |repository, _| {
+                if *ignore_other_worktrees {
                     repository.reset_and_checkout_ignoring_other_worktrees(
                         name.clone(),
                         start_point.clone(),
-                        force,
+                        false,
                     )
-                });
-                receive(receiver).await?;
-            } else if force && *checkout {
-                let current = repository.read_with(cx, |repository, _| {
-                    repository
-                        .branch
-                        .as_ref()
-                        .map(|branch| branch.name().to_string())
-                });
-                if force_resets_current_branch(name, *overwrite, current.as_deref()) {
-                    let reset = repository.update(cx, |repository, _| {
-                        repository.reset_hard(start_point.clone(), name.clone())
-                    });
-                    receive(reset).await?;
                 } else {
-                    let created = repository.update(cx, |repository, _| {
-                        repository.create_branch_at(
-                            name.clone(),
-                            start_point.clone(),
-                            false,
-                            *overwrite,
-                        )
-                    });
-                    receive(created).await?;
-                    let switched = repository
-                        .update(cx, |repository, _| repository.checkout_force(name.clone()));
-                    receive(switched).await?;
-                }
-            } else {
-                let receiver = repository.update(cx, |repository, _| {
                     repository.create_branch_at(
                         name.clone(),
                         start_point.clone(),
                         *checkout,
                         *overwrite,
                     )
-                });
-                receive(receiver).await?;
-            }
+                }
+            });
+            receive(receiver).await?;
             Ok(StepOutcome::Completed)
         }
         CheckoutStep::RebaseOnto { upstream, branch } => {
@@ -1091,17 +1051,7 @@ async fn recover(
             return false;
         }
     };
-    let operation = run.operation;
-    let Ok(decision) = cx.update(|window, cx| {
-        confirm_smart_operation(&context, operation, overwritten_files, window, cx)
-    }) else {
-        return false;
-    };
-    match decision.await {
-        SmartChoice::Cancel => false,
-        SmartChoice::Force => force_step(&context, &run, cx).await,
-        SmartChoice::Smart => stash_and_retry(&context, &run, cx).await,
-    }
+    force::ask(context, run, overwritten_files, cx).await
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1161,21 +1111,6 @@ async fn resolve_worktree_conflict(
     }
 }
 
-async fn force_step(context: &BranchContext, run: &StepRun, cx: &mut AsyncWindowContext) -> bool {
-    if run.operation != SmartOperation::Checkout {
-        return false;
-    }
-    match execute_step(&context.repository, &run.step, true, cx).await {
-        Ok(outcome) => {
-            announce(context, run, outcome, None, None, cx).await == StepOutcome::Completed
-        }
-        Err(error) => {
-            report_failure(context, run, &error, cx);
-            false
-        }
-    }
-}
-
 async fn stash_and_retry(
     context: &BranchContext,
     run: &StepRun,
@@ -1200,7 +1135,7 @@ async fn stash_and_retry(
     if stash.is_none() && matches!(run.step, CheckoutStep::RebaseOnto { .. }) {
         forget_stash_of_previous_operation(context, cx).await;
     }
-    let outcome = match execute_step(&context.repository, &run.step, false, cx).await {
+    let outcome = match execute_step(&context.repository, &run.step, cx).await {
         Ok(StepOutcome::Completed) => Some(StepOutcome::Completed),
         Ok(stopped @ (StepOutcome::RebaseStopped | StepOutcome::RebaseHalted { .. })) => {
             keep_stash_for_operation(context, stash, cx).await;
@@ -1381,6 +1316,8 @@ fn is_fresh_repository(repository: &Repository) -> bool {
             .is_none_or(|branch| branch.most_recent_commit.is_none())
 }
 
+#[cfg(test)]
+mod force_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1769,14 +1706,6 @@ mod tests {
             overwrite: false,
             ignore_other_worktrees: false,
         }));
-    }
-
-    #[test]
-    fn forcing_a_branch_creation_resets_only_when_it_overwrites_the_current_branch() {
-        assert!(force_resets_current_branch("main", true, Some("main")));
-        assert!(!force_resets_current_branch("main", false, Some("main")));
-        assert!(!force_resets_current_branch("main", true, Some("other")));
-        assert!(!force_resets_current_branch("main", true, None));
     }
 
     #[test]

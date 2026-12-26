@@ -4,6 +4,7 @@
 )]
 mod conflict_set;
 pub mod diff_buffer_list;
+mod forced_checkout;
 pub mod git_traversal;
 pub mod job_debug_queue;
 pub mod pending_op;
