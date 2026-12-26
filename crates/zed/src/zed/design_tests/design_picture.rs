@@ -124,6 +124,17 @@ async fn open_web_app(cx: &mut TestAppContext) -> (Project, Arc<FakeFs>) {
         diagnostics::init(cx);
         language_tools::init(cx);
         search_everywhere::init(cx);
+        markdown_preview::init(cx);
+        for keymap in [
+            "keymaps/default-macos.json",
+            "keymaps/macos/jetbrains.json",
+            "keymaps/specific-overrides-macos.json",
+        ] {
+            cx.bind_keys(
+                settings::KeymapFile::load_asset_allow_partial_failure(keymap, cx)
+                    .expect("the shipped keymap loads"),
+            );
+        }
         languages::init(
             app_state.languages.clone(),
             app_state.fs.clone(),
@@ -656,6 +667,21 @@ fn draws_the_windows_of_the_design_pictures() {
             13,
         )
         .await;
+        project
+            .cx
+            .dispatch_action(editor::actions::LayoutEditorOnly);
+        report_problems(&mut project);
+        // Opening the files under `src` unfolded it; the design shows it closed.
+        project
+            .cx
+            .simulate_click(gpui::point(px(100.), px(514.)), gpui::Modifiers::default());
+        settle(&mut project);
+        open_file(
+            &mut project,
+            ".agents/skills/css-best-practices/SKILL.md",
+            13,
+        )
+        .await;
         leave(&mut project);
         settle(&mut project);
         let editor = save(&mut project.cx, "editor");
@@ -666,9 +692,17 @@ fn draws_the_windows_of_the_design_pictures() {
             &[TITLE_ROW, SIDEBAR, FILE_TABS, (0, 1298, 1134, 120)],
         );
 
-        open_file(&mut project, "packages/ui/src/button.test.tsx", 1).await;
-        open_file(&mut project, "packages/ui/src/button.tsx", 14).await;
-        report_problems(&mut project);
+        preview_file(&mut project, "packages/ui/package.json").await;
+        project
+            .cx
+            .dispatch_action(workspace::CloseActiveItem::default());
+        for (file, line) in [
+            ("packages/ui/src/button.module.css", 1),
+            ("packages/ui/src/button.test.tsx", 1),
+            ("packages/ui/src/button.tsx", 14),
+        ] {
+            open_file(&mut project, file, line).await;
+        }
         focus_panel::<terminal_view::terminal_panel::TerminalPanel>(&mut project);
         settle(&mut project);
         write_to_terminal(&mut project);
@@ -821,18 +855,6 @@ fn draws_the_windows_of_the_design_pictures_with_search() {
 
     run_design_test_with_renderer(gpui_platform::current_headless_renderer, async |cx| {
         let (mut project, fs) = open_web_app(cx).await;
-        project.cx.update(|_, cx| {
-            for keymap in [
-                "keymaps/default-macos.json",
-                "keymaps/macos/jetbrains.json",
-                "keymaps/specific-overrides-macos.json",
-            ] {
-                cx.bind_keys(
-                    settings::KeymapFile::load_asset_allow_partial_failure(keymap, cx)
-                        .expect("the shipped keymap loads"),
-                );
-            }
-        });
         // Empty files, so that a query matches names only, as in the design.
         let components = [
             "packages/ui/src/button.tsx",
