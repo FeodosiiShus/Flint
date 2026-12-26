@@ -1240,8 +1240,6 @@ pub enum ThreadEvent {
     SubagentRanCommand,
     /// [`AgentThread::work_evidence`] is another.
     WorkingFolderMoved,
-    /// Claude Code has finished a command, whose hook has written where the shell is.
-    ShellCommandFinished,
     /// Kiro's `/spawn`: `prompt` runs in a new session with the same agent.
     SpawnSession {
         prompt: String,

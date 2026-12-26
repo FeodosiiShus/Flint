@@ -22,7 +22,7 @@ use fs::Fs;
 use gpui::{Context, SharedString};
 use serde_json::{Value, json};
 
-use super::{AgentThread, ThreadEvent, ToolEntry};
+use super::{AgentThread, ThreadEntry, ThreadEvent, ToolEntry};
 use crate::{harness::Harness, worktree};
 
 /// The newest thing that says where the agent works.
@@ -97,6 +97,22 @@ impl AgentThread {
         self.work_trail.shell_folder_file.as_deref()
     }
 
+    /// The file to read for where the shell is, once for each command of Claude Code that has
+    /// finished.
+    pub(crate) fn shell_folder_of_finished_command(&mut self, row: usize) -> Option<PathBuf> {
+        let file = self.work_trail.shell_folder_file.clone()?;
+        let ThreadEntry::Tool(tool) = self.shown_entries().get(row)? else {
+            return None;
+        };
+        let is_finished = tool.kind == ToolKind::Execute
+            && matches!(
+                tool.status,
+                ToolCallStatus::Completed | ToolCallStatus::Failed
+            );
+        let id = tool.id.clone();
+        (is_finished && self.work_trail.finished_commands.insert(id)).then_some(file)
+    }
+
     pub(super) fn note_working_folder(
         &mut self,
         id: &str,
@@ -108,11 +124,6 @@ impl AgentThread {
         };
         let reported = reported_by(self.harness, tool, meta);
         let edited = edited_file(tool).map(|file| self.directory.join(file));
-        let is_finished_command = tool.kind == ToolKind::Execute
-            && matches!(
-                tool.status,
-                ToolCallStatus::Completed | ToolCallStatus::Failed
-            );
         let id = SharedString::from(id.to_string());
         if let Some(folder) = reported
             && self.work_trail.reporting_calls.insert(id.clone())
@@ -120,15 +131,9 @@ impl AgentThread {
             self.note_reported_folder(folder, cx);
         }
         if let Some(file) = edited
-            && self.work_trail.editing_calls.insert(id.clone())
+            && self.work_trail.editing_calls.insert(id)
         {
             self.set_work_evidence(WorkEvidence::Edited(file), cx);
-        }
-        if is_finished_command
-            && self.work_trail.shell_folder_file.is_some()
-            && self.work_trail.finished_commands.insert(id)
-        {
-            cx.emit(ThreadEvent::ShellCommandFinished);
         }
     }
 

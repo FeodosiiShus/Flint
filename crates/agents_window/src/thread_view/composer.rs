@@ -568,8 +568,7 @@ impl ComposerArea {
             | ThreadEvent::TitleChanged
             | ThreadEvent::SpawnSession { .. }
             | ThreadEvent::SubagentRanCommand
-            | ThreadEvent::WorkingFolderMoved
-            | ThreadEvent::ShellCommandFinished => {}
+            | ThreadEvent::WorkingFolderMoved => {}
         }
     }
 

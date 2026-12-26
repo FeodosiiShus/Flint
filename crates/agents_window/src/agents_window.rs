@@ -5265,6 +5265,11 @@ impl AgentsWindow {
                     }
                     ThreadEvent::NewEntry(row) | ThreadEvent::EntryUpdated(row) => {
                         this.read_subagent_checkouts(id, cx);
+                        if let Some(file) = thread.update(cx, |thread, _| {
+                            thread.shell_folder_of_finished_command(*row)
+                        }) {
+                            this.read_shell_folder(id, file, cx);
+                        }
                         let entries = thread.read(cx).shown_entries();
                         if entries
                             .get(*row)
@@ -5278,10 +5283,6 @@ impl AgentsWindow {
                     ThreadEvent::WorkingFolderMoved => {
                         this.read_subagent_checkouts(id, cx);
                         this.locate_working_folder(id, cx);
-                        return;
-                    }
-                    ThreadEvent::ShellCommandFinished => {
-                        this.read_shell_folder(id, cx);
                         return;
                     }
                     ThreadEvent::SubagentRanCommand => {
@@ -5901,19 +5902,11 @@ impl AgentsWindow {
     }
 
     /// Reads the folder that Claude Code's hook wrote after its last command.
-    fn read_shell_folder(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+    fn read_shell_folder(&mut self, id: ThreadId, file: PathBuf, cx: &mut Context<Self>) {
         let Some(session) = self.session(id) else {
             return;
         };
         let thread = session.thread.downgrade();
-        let Some(file) = session
-            .thread
-            .read(cx)
-            .shell_folder_file()
-            .map(Path::to_path_buf)
-        else {
-            return;
-        };
         let fs = self.app_state.fs.clone();
         self.queue_git_work(id, cx, async move |_, cx| {
             let written = cx
