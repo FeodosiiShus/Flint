@@ -222,6 +222,31 @@ async fn the_first_message_is_not_sent_when_the_picked_mode_is_refused(cx: &mut 
 }
 
 #[gpui::test]
+async fn retry_after_a_refused_mode_still_holds_the_message_for_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    keep_modes(Harness::ClaudeCode, "default", CLAUDE_MODES, cx);
+    keep("agents_window_last_mode_claude", "default", cx);
+    let launcher = claude_agent();
+    let (_view, mut cx) =
+        open_start_page(Harness::ClaudeCode, launcher.clone(), &[], app_state, cx).await;
+
+    send_prompt(&mut cx);
+    let first = launcher.agent();
+    first.fail(&mode_request(&first), "not allowed");
+    cx.run_until_parked();
+    click("retry-session", &mut cx);
+
+    let agent = launcher.agent();
+    assert_eq!(told(&agent), ["mode=default"]);
+    agent.respond(
+        &mode_request(&agent),
+        json!({"configOptions": claude_mode("default")}),
+    );
+    cx.run_until_parked();
+    assert_eq!(told(&agent), ["mode=default", "prompt"]);
+}
+
+#[gpui::test]
 async fn a_remembered_mode_that_is_gone_gives_the_default_one(cx: &mut TestAppContext) {
     let app_state = init(cx);
     keep_modes(Harness::ClaudeCode, "default", CLAUDE_MODES, cx);

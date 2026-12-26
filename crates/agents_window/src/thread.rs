@@ -3276,6 +3276,13 @@ impl AgentThread {
     }
 
     pub fn set_option(&mut self, option_id: &str, value: SharedString, cx: &mut Context<Self>) {
+        // From here on the user's choice counts, not the one from the start page.
+        if self
+            .access_option()
+            .is_some_and(|option| option.id == option_id)
+        {
+            self.startup_mode = None;
+        }
         if let Some(change) = self.change_option(option_id, value.clone(), None, cx) {
             change.detach();
             self.auto_approve(cx);
@@ -3608,6 +3615,12 @@ impl AgentThread {
         access_option(self.harness, &self.options)
     }
 
+    /// The mode picked on the start page that the agent is not known to be in yet. A session
+    /// that takes this one's place has to start in it.
+    pub(crate) fn unapplied_mode(&self) -> Option<SharedString> {
+        self.startup_mode.clone()
+    }
+
     /// Puts the first session into the mode picked on the start page. Without one, or when the
     /// agent no longer offers it, into the default mode.
     fn startup_mode_request(
@@ -3615,15 +3628,25 @@ impl AgentThread {
         mode: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> Option<Task<bool>> {
-        let picked = mode.filter(|mode| mode != YOLO).and_then(|mode| {
+        let mode = mode.filter(|mode| mode != YOLO);
+        let picked = mode.as_ref().and_then(|mode| {
             let option = self.access_option()?;
             option
                 .choices
                 .iter()
-                .any(|choice| choice.value == mode)
-                .then(|| (option.id.clone(), mode))
+                .any(|choice| choice.value == *mode)
+                .then(|| (option.id.clone(), mode.clone()))
         });
         let Some((option_id, mode)) = picked else {
+            if let Some(mode) = mode {
+                self.push_notice(
+                    format!(
+                        "The agent no longer offers the access mode {mode}, so the session is in \
+                         the default one."
+                    ),
+                    false,
+                );
+            }
             return self.auto_approval_request(cx);
         };
         if asking_value(self.harness).is_some() {

@@ -2834,6 +2834,22 @@ async fn a_choice_made_before_kiros_late_options_stays(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn kiros_first_message_waits_for_the_picked_mode_among_late_options(cx: &mut TestAppContext) {
+    let options = Arc::new(Mutex::new(options_with_a_model()));
+    let launcher = late_options_agent(options.clone());
+    let mut start = start_options(None);
+    start.mode = Some("off".into());
+    let _thread =
+        cx.new(|cx| AgentThread::start(start, Some("go".into()), launcher.clone(), None, cx));
+    cx.run_until_parked();
+    assert!(requests(&launcher, "session/prompt").is_empty());
+
+    send_options(&launcher, &options, cx);
+    assert_eq!(options_set(&launcher), [(json!("autopilot"), json!("off"))]);
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+}
+
+#[gpui::test]
 async fn kiro_restores_supervised_once_its_options_arrive(cx: &mut TestAppContext) {
     let options = Arc::new(Mutex::new(options_with_a_model()));
     let launcher = late_options_agent(options.clone());

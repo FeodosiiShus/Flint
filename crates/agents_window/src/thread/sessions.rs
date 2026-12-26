@@ -945,15 +945,16 @@ impl AgentThread {
             && startup_mode.as_ref().is_some_and(|mode| {
                 self.harness != Harness::Omp || Some(mode.as_ref()) != asking_value(self.harness)
             });
-        let holds_for_mode = Rc::new(Cell::new(holds_for_mode));
-        let mode_is_missing = holds_for_mode.clone();
         let session_id = self.session_id.clone();
         let offers = |option_id: &str| self.options.iter().any(|option| option.id == option_id);
         let options_to_come = self.options_are_to_come();
         let lacks_kept = options_to_come && kept.iter().any(|choice| !offers(&choice.option_id));
         let lacks_approval =
             options_to_come && sets_approval && !offers(super::kiro::AUTOPILOT_OPTION);
-        let holds_for_options = is_first && options_to_come && lacks_kept;
+        let holds_for_options =
+            is_first && options_to_come && (lacks_kept || lacks_approval && holds_for_mode);
+        let holds_for_mode = Rc::new(Cell::new(holds_for_mode));
+        let mode_is_missing = holds_for_mode.clone();
         // Kiro takes a model before it has loaded the list, and says nothing
         // when it turns out not to have it.
         let (early_model, startup_model) = if options_to_come {
@@ -1069,15 +1070,24 @@ impl AgentThread {
                             if !may_choose(this, approval_option.as_ref()) {
                                 return None;
                             }
-                            this.startup_mode_request(startup_mode, cx)
+                            Some(this.startup_mode_request(startup_mode, cx))
                         })?;
-                        let is_set = match change {
-                            Some(change) => change.await,
-                            None => true,
-                        };
-                        if !is_set && mode_is_missing.get() {
-                            set_up_this
-                                .update(cx, |this, cx| this.fail(MODE_NOT_SET.into(), cx))?;
+                        // `None`: the user has chosen something else in the meantime.
+                        if let Some(change) = change {
+                            let is_set = match change {
+                                Some(change) => change.await,
+                                None => true,
+                            };
+                            set_up_this.update(cx, |this, cx| {
+                                if this.session_id != session_id {
+                                    return;
+                                }
+                                if is_set && !this.is_agent_gone() {
+                                    this.startup_mode = None;
+                                } else if mode_is_missing.get() {
+                                    this.fail(MODE_NOT_SET.into(), cx);
+                                }
+                            })?;
                         }
                         mode_is_missing.set(false);
                     }

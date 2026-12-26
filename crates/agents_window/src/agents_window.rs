@@ -5901,6 +5901,7 @@ impl AgentsWindow {
         let effort = thread.lasting_effort();
         let shown = TranscriptTail::of(thread.shown_entries());
         let approval = thread.chosen_approval();
+        let unapplied_mode = thread.unapplied_mode();
         let choices = match thread.chosen_options() {
             choices if choices.is_empty() => self
                 .store
@@ -5912,10 +5913,15 @@ impl AgentsWindow {
         };
         // A stored conversation is never given up for a new session, even by an agent that does
         // not say that it can load it.
-        let stored = thread.stored_session().or_else(|| {
-            let stored = self.store.read(cx).entry(id)?;
-            Some(PastSession::from(stored))
-        });
+        // Except one the agent was never told of, as it did not get into its mode: going on in
+        // it would leave the mode out.
+        let stored = thread
+            .stored_session()
+            .or_else(|| {
+                let stored = self.store.read(cx).entry(id)?;
+                Some(PastSession::from(stored))
+            })
+            .filter(|_| unapplied_mode.is_none());
         let composer_area = session.view.read(cx).composer_area.clone();
         let draft = composer_area.read(cx).draft(cx);
         composer_area.update(cx, |composer_area, cx| {
@@ -5938,14 +5944,16 @@ impl AgentsWindow {
             directory: directory.clone(),
             model,
             effort,
-            mode: None,
+            mode: unapplied_mode.clone(),
             client_version: release_channel::AppVersion::global(cx).to_string(),
         };
         let thread = match (message, stored) {
             // A message the agent never answered is sent again, to a new session.
             (Some(message), _) => {
                 let thread = self.start_with_message(options, message, cx);
-                thread.update(cx, |thread, _| thread.restore_options(approval));
+                if unapplied_mode.is_none() {
+                    thread.update(cx, |thread, _| thread.restore_options(approval));
+                }
                 thread
             }
             (None, Some(stored)) => {
