@@ -2164,6 +2164,35 @@ mod tests {
         );
     }
 
+    /// Some platforms show a window as soon as it exists, so its first frame already has to be
+    /// what stays there.
+    #[gpui::test]
+    async fn test_a_launch_without_a_project_shows_the_empty_file_at_once(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+
+        let launch = cx.spawn(async move |mut cx| {
+            crate::restore_or_create_workspace(app_state, &mut cx).await
+        });
+        while cx.windows().is_empty() {
+            assert!(cx.executor().tick(), "a window should open");
+        }
+
+        let window = cx.windows()[0]
+            .downcast::<MultiWorkspace>()
+            .expect("an editor window");
+        let has_item = window
+            .read_with(cx, |multi_workspace, cx| {
+                multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .active_item(cx)
+                    .is_some()
+            })
+            .expect("the window is open");
+        assert!(has_item, "instead of the start page");
+        launch.await.expect("the window opens");
+    }
+
     #[gpui::test]
     async fn test_e2e_new_window_setting_restores_workspace_when_no_paths(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
