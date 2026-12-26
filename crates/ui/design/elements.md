@@ -119,4 +119,3 @@ The picture is `RowTitle.webp`. From the left: the room for the window buttons o
 | `TreeViewItem` | `ListItem` | nothing uses it |
 | today's `Callout` | `Banner` | nothing uses it; the name goes to the callouts of Markdown, see `planned/planned.md` |
 | `CountBadge` | `Label` | nothing uses it, numbers have no fill |
-| `SpinnerLabel` | `Spinner` | nothing uses it |
