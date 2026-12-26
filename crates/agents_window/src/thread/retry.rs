@@ -28,10 +28,9 @@ fn claude_line(message: &Value) -> Option<String> {
         return None;
     }
     let mut line = "Retrying".to_string();
-    if let (Some(attempt), Some(attempts)) = (
-        message["attempt"].as_u64(),
-        message["max_retries"].as_u64(),
-    ) {
+    if let (Some(attempt), Some(attempts)) =
+        (message["attempt"].as_u64(), message["max_retries"].as_u64())
+    {
         line.push_str(&format!(" ({attempt}/{attempts})"));
     }
     if let Some(delay) = message["retry_delay_ms"].as_u64() {
@@ -79,11 +78,7 @@ impl AgentThread {
             .clone()
     }
 
-    pub(super) fn note_codex_retry(
-        &mut self,
-        meta: Option<&schema::Meta>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn note_codex_retry(&mut self, meta: Option<&schema::Meta>, cx: &mut Context<Self>) {
         if self.harness != Harness::Codex {
             return;
         }
