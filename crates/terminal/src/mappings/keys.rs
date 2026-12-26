@@ -105,65 +105,39 @@ pub(crate) fn to_esc_str(
         ("f20", TerminalModifiers::None) => Some("\x1b[34~"),
         // NumpadEnter, Action::Esc("\n".into());
         //Mappings for caret notation keys
-        ("a", TerminalModifiers::Ctrl) => Some("\x01"), //1
-        ("A", TerminalModifiers::CtrlShift) => Some("\x01"), //1
-        ("b", TerminalModifiers::Ctrl) => Some("\x02"), //2
-        ("B", TerminalModifiers::CtrlShift) => Some("\x02"), //2
-        ("c", TerminalModifiers::Ctrl) => Some("\x03"), //3
-        ("C", TerminalModifiers::CtrlShift) => Some("\x03"), //3
-        ("d", TerminalModifiers::Ctrl) => Some("\x04"), //4
-        ("D", TerminalModifiers::CtrlShift) => Some("\x04"), //4
-        ("e", TerminalModifiers::Ctrl) => Some("\x05"), //5
-        ("E", TerminalModifiers::CtrlShift) => Some("\x05"), //5
-        ("f", TerminalModifiers::Ctrl) => Some("\x06"), //6
-        ("F", TerminalModifiers::CtrlShift) => Some("\x06"), //6
-        ("g", TerminalModifiers::Ctrl) => Some("\x07"), //7
-        ("G", TerminalModifiers::CtrlShift) => Some("\x07"), //7
-        ("h", TerminalModifiers::Ctrl) => Some("\x08"), //8
-        ("H", TerminalModifiers::CtrlShift) => Some("\x08"), //8
-        ("i", TerminalModifiers::Ctrl) => Some("\x09"), //9
-        ("I", TerminalModifiers::CtrlShift) => Some("\x09"), //9
-        ("j", TerminalModifiers::Ctrl) => Some("\x0a"), //10
-        ("J", TerminalModifiers::CtrlShift) => Some("\x0a"), //10
-        ("k", TerminalModifiers::Ctrl) => Some("\x0b"), //11
-        ("K", TerminalModifiers::CtrlShift) => Some("\x0b"), //11
-        ("l", TerminalModifiers::Ctrl) => Some("\x0c"), //12
-        ("L", TerminalModifiers::CtrlShift) => Some("\x0c"), //12
-        ("m", TerminalModifiers::Ctrl) => Some("\x0d"), //13
-        ("M", TerminalModifiers::CtrlShift) => Some("\x0d"), //13
-        ("n", TerminalModifiers::Ctrl) => Some("\x0e"), //14
-        ("N", TerminalModifiers::CtrlShift) => Some("\x0e"), //14
-        ("o", TerminalModifiers::Ctrl) => Some("\x0f"), //15
-        ("O", TerminalModifiers::CtrlShift) => Some("\x0f"), //15
-        ("p", TerminalModifiers::Ctrl) => Some("\x10"), //16
-        ("P", TerminalModifiers::CtrlShift) => Some("\x10"), //16
-        ("q", TerminalModifiers::Ctrl) => Some("\x11"), //17
-        ("Q", TerminalModifiers::CtrlShift) => Some("\x11"), //17
-        ("r", TerminalModifiers::Ctrl) => Some("\x12"), //18
-        ("R", TerminalModifiers::CtrlShift) => Some("\x12"), //18
-        ("s", TerminalModifiers::Ctrl) => Some("\x13"), //19
-        ("S", TerminalModifiers::CtrlShift) => Some("\x13"), //19
-        ("t", TerminalModifiers::Ctrl) => Some("\x14"), //20
-        ("T", TerminalModifiers::CtrlShift) => Some("\x14"), //20
-        ("u", TerminalModifiers::Ctrl) => Some("\x15"), //21
-        ("U", TerminalModifiers::CtrlShift) => Some("\x15"), //21
-        ("v", TerminalModifiers::Ctrl) => Some("\x16"), //22
-        ("V", TerminalModifiers::CtrlShift) => Some("\x16"), //22
-        ("w", TerminalModifiers::Ctrl) => Some("\x17"), //23
-        ("W", TerminalModifiers::CtrlShift) => Some("\x17"), //23
-        ("x", TerminalModifiers::Ctrl) => Some("\x18"), //24
-        ("X", TerminalModifiers::CtrlShift) => Some("\x18"), //24
-        ("y", TerminalModifiers::Ctrl) => Some("\x19"), //25
-        ("Y", TerminalModifiers::CtrlShift) => Some("\x19"), //25
-        ("z", TerminalModifiers::Ctrl) => Some("\x1a"), //26
-        ("Z", TerminalModifiers::CtrlShift) => Some("\x1a"), //26
-        ("@", TerminalModifiers::Ctrl) => Some("\x00"), //0
-        ("[", TerminalModifiers::Ctrl) => Some("\x1b"), //27
-        ("\\", TerminalModifiers::Ctrl) => Some("\x1c"), //28
-        ("]", TerminalModifiers::Ctrl) => Some("\x1d"), //29
-        ("^", TerminalModifiers::Ctrl) => Some("\x1e"), //30
-        ("_", TerminalModifiers::Ctrl) => Some("\x1f"), //31
-        ("?", TerminalModifiers::Ctrl) => Some("\x7f"), //127
+        ("a", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x01"), //1
+        ("b", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x02"), //2
+        ("c", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x03"), //3
+        ("d", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x04"), //4
+        ("e", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x05"), //5
+        ("f", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x06"), //6
+        ("g", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x07"), //7
+        ("h", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x08"), //8
+        ("i", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x09"), //9
+        ("j", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x0a"), //10
+        ("k", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x0b"), //11
+        ("l", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x0c"), //12
+        ("m", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x0d"), //13
+        ("n", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x0e"), //14
+        ("o", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x0f"), //15
+        ("p", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x10"), //16
+        ("q", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x11"), //17
+        ("r", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x12"), //18
+        ("s", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x13"), //19
+        ("t", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x14"), //20
+        ("u", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x15"), //21
+        ("v", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x16"), //22
+        ("w", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x17"), //23
+        ("x", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x18"), //24
+        ("y", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x19"), //25
+        ("z", TerminalModifiers::Ctrl | TerminalModifiers::CtrlShift) => Some("\x1a"), //26
+        ("@", TerminalModifiers::Ctrl) => Some("\x00"),                                //0
+        ("[", TerminalModifiers::Ctrl) => Some("\x1b"),                                //27
+        ("\\", TerminalModifiers::Ctrl) => Some("\x1c"),                               //28
+        ("]", TerminalModifiers::Ctrl) => Some("\x1d"),                                //29
+        ("^", TerminalModifiers::Ctrl) => Some("\x1e"),                                //30
+        ("_", TerminalModifiers::Ctrl) => Some("\x1f"),                                //31
+        ("?", TerminalModifiers::Ctrl) => Some("\x7f"),                                //127
         ("/", TerminalModifiers::Ctrl) => Some("\x1f"), //31, as xterm does
         _ => None,
     };
@@ -330,26 +304,16 @@ mod test {
 
     #[test]
     fn test_ctrl_codes() {
-        let letters_lower = 'a'..='z';
-        let letters_upper = 'A'..='Z';
-        let mode = Modes::APP_CURSOR;
-
-        for (lower, upper) in letters_lower.zip(letters_upper) {
-            assert_eq!(
-                to_esc_str(
-                    &Keystroke::parse(&format!("ctrl-shift-{}", lower)).unwrap(),
-                    mode,
-                    false
-                ),
-                to_esc_str(
-                    &Keystroke::parse(&format!("ctrl-{}", upper)).unwrap(),
-                    mode,
-                    false
-                ),
-                "On letter: {}/{}",
-                lower,
-                upper
-            )
+        for (index, letter) in ('a'..='z').enumerate() {
+            let code = char::from(index as u8 + 1).to_string();
+            for modifiers in ["ctrl", "ctrl-shift"] {
+                let keystroke = Keystroke::parse(&format!("{modifiers}-{letter}")).unwrap();
+                assert_eq!(
+                    to_esc_str(&keystroke, Modes::APP_CURSOR, false).as_deref(),
+                    Some(code.as_str()),
+                    "{modifiers}-{letter}"
+                );
+            }
         }
     }
 

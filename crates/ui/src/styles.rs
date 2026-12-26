@@ -18,9 +18,11 @@ mod ui_standard;
 mod units;
 mod window_shell;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use animation::assert_hover_fades_in;
 pub use animation::{
     CONTROL_TRANSITION, PanelEdge, SurfaceMotion, SurfacePresence, enable_surface_motion,
-    field_focus_ring, surfaces_move, toggle_motion, transition_control,
+    fade_hover, field_focus_ring, surfaces_move, toggle_motion, transition_control,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use animation::{assert_fades_in, assert_outline_fades_in, assert_stands_still};
