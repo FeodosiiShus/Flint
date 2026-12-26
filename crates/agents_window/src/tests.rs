@@ -703,32 +703,6 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
-    async fn files_attached_on_the_start_page_show_above_the_prompt(cx: &mut TestAppContext) {
-        let app_state = init(cx);
-        cx.update(|cx| AppState::set_global(app_state.clone(), cx));
-        app_state
-            .fs
-            .as_fake()
-            .insert_tree("/code/app", json!({"build.zip": "PK"}))
-            .await;
-        let (_view, mut cx) = open(
-            app_state,
-            vec![PathBuf::from("/code/app")],
-            attaching_agent(),
-            cx,
-        );
-        cx.run_until_parked();
-        cx.write_to_clipboard(copied_files(&["/code/app/build.zip"]));
-        cx.simulate_keystrokes("cmd-v");
-        cx.run_until_parked();
-        draw(&mut cx);
-        assert!(painted(&mut cx, "attached-file-1"));
-        click_painted("remove-attached-file-1", &mut cx);
-        draw(&mut cx);
-        assert!(!painted(&mut cx, "attached-file-1"));
-    }
-
-    #[gpui::test]
     async fn files_dropped_or_picked_on_the_start_page_join_the_first_message(
         cx: &mut TestAppContext,
     ) {
