@@ -1251,6 +1251,118 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    async fn files_that_are_uncommitted_again_come_back(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.clone();
+        let fake_fs = fs.as_fake();
+        let dot_git = Path::new("/code/app/.git");
+        fake_fs
+            .insert_tree(
+                "/code/app",
+                json!({".git": {}, "a.rs": "one\ntwo\n", "new.rs": "new\n"}),
+            )
+            .await;
+        let set_head = |files: &[(&str, &str)]| {
+            let files = files
+                .iter()
+                .map(|(path, text)| (*path, text.to_string()))
+                .collect::<Vec<_>>();
+            fake_fs.set_head_and_index_for_repo(dot_git, &files);
+        };
+        set_head(&[("a.rs", "one\n")]);
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
+        let id = add_session(&view, Harness::ClaudeCode, "edit", &mut cx);
+        let agent = launcher.agent();
+        for (path, old_text, new_text) in [
+            ("/code/app/a.rs", "one\n", "one\ntwo\n"),
+            ("/code/app/new.rs", "", "new\n"),
+        ] {
+            agent.update(
+                "s",
+                json!({"sessionUpdate": "tool_call", "toolCallId": path, "title": "Edit",
+                    "kind": "edit", "status": "completed", "content": [{"type": "diff",
+                        "path": path, "oldText": old_text, "newText": new_text}]}),
+            );
+        }
+        crate::sidebar::tests::end_turn(&agent);
+        let mut calls = 0;
+        // As when the window notices what was done in a terminal.
+        let mut changed = |cx: &mut VisualTestContext| {
+            calls += 1;
+            let call = format!("command-{calls}");
+            cx.run_until_parked();
+            agent.update(
+                "s",
+                json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "git",
+                    "kind": "execute", "status": "in_progress"}),
+            );
+            agent.update(
+                "s",
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": call,
+                    "status": "completed"}),
+            );
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_secs(4));
+            cx.run_until_parked();
+            view.read_with(cx, |this, cx| {
+                let session = this.session(id).expect("the session is there");
+                let mut files = session
+                    .thread
+                    .read(cx)
+                    .changed_files()
+                    .into_iter()
+                    .map(|file| (file.path.display().to_string(), file.old_text))
+                    .collect::<Vec<_>>();
+                files.sort();
+                files
+            })
+        };
+        let file = |path: &str, old_text: &str| (path.to_string(), Some(old_text.to_string()));
+        let both = [
+            file("/code/app/a.rs", "one\n"),
+            file("/code/app/new.rs", ""),
+        ];
+        assert_eq!(changed(&mut cx), both);
+
+        // `git stash -u`
+        fake_fs
+            .insert_file("/code/app/a.rs", b"one\n".to_vec())
+            .await;
+        fs.remove_file(Path::new("/code/app/new.rs"), Default::default())
+            .await
+            .expect("the file is there");
+        assert_eq!(changed(&mut cx), []);
+
+        // The user's own change of a stashed file is not the agent's.
+        fake_fs
+            .insert_file("/code/app/a.rs", b"mine\n".to_vec())
+            .await;
+        assert_eq!(changed(&mut cx), []);
+
+        // `git stash pop`
+        fake_fs
+            .insert_file("/code/app/a.rs", b"one\ntwo\n".to_vec())
+            .await;
+        fake_fs
+            .insert_file("/code/app/new.rs", b"new\n".to_vec())
+            .await;
+        assert_eq!(changed(&mut cx), both);
+
+        // A commit stays a commit, whatever the user changes afterwards.
+        set_head(&[("a.rs", "one\ntwo\n"), ("new.rs", "new\n")]);
+        assert_eq!(changed(&mut cx), []);
+        fake_fs
+            .insert_file("/code/app/a.rs", b"one\ntwo\nmine\n".to_vec())
+            .await;
+        assert_eq!(changed(&mut cx), []);
+
+        // `git reset --soft HEAD~1`
+        set_head(&[("a.rs", "one\n")]);
+        assert_eq!(changed(&mut cx), both);
+    }
+
+    #[gpui::test]
     async fn committed_files_in_another_repository_leave_changes(cx: &mut TestAppContext) {
         let app_state = init(cx);
         let fs = app_state.fs.clone();

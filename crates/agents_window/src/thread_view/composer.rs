@@ -564,7 +564,8 @@ impl ComposerArea {
             | ThreadEvent::SessionChanged { .. }
             | ThreadEvent::StatusChanged
             | ThreadEvent::TitleChanged
-            | ThreadEvent::SpawnSession { .. } => {}
+            | ThreadEvent::SpawnSession { .. }
+            | ThreadEvent::SubagentRanCommand => {}
         }
     }
 
