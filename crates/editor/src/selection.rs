@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2797 lines")
+)]
 use super::*;
 use crate::columnar_selection::ColumnarSelectionRows;
 
@@ -1531,6 +1535,7 @@ impl Editor {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn selections_did_change(
         &mut self,
         local: bool,
@@ -2101,6 +2106,7 @@ impl Editor {
         result
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn add_selection(
         &mut self,
         above: bool,

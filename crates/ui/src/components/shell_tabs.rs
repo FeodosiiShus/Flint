@@ -286,6 +286,7 @@ impl RenderOnce for PillTab {
             .border_color(gpui::transparent_black())
             .rounded(PILL_TAB_RADIUS)
             .cursor_pointer()
+            .fade_hover_within(std::time::Duration::ZERO)
             .when_some(rest, |this, fill| this.bg(fill))
             .hover(move |style| match hovered {
                 Some(fill) => style.bg(fill),

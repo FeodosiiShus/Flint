@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1027 lines")
+)]
 use anyhow::{Context as _, Result, anyhow, bail};
 #[cfg(any(test, feature = "test-support"))]
 use async_pipe::{PipeReader, PipeWriter};
@@ -588,6 +592,7 @@ impl Transport for TcpTransport {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn connect(
         &mut self,
     ) -> Task<
@@ -759,6 +764,7 @@ pub enum FakeTransportKind {
 
 #[cfg(any(test, feature = "test-support"))]
 impl FakeTransport {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn on_request<R: dap_types::requests::Request, F>(&self, mut handler: F)
     where
         F: 'static
@@ -816,6 +822,7 @@ impl FakeTransport {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn handle_messages(
         request_handlers: Arc<Mutex<HashMap<&'static str, RequestHandler>>>,
         response_handlers: Arc<Mutex<HashMap<&'static str, ResponseHandler>>>,

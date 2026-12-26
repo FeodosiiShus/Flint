@@ -57,6 +57,7 @@ async fn test_load_plugin_queries(executor: BackgroundExecutor) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_extension_store(cx: &mut TestAppContext) {
     init_test(cx);
 

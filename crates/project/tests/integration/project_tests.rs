@@ -1,3 +1,8 @@
+#![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 24398 lines")
+)]
 #![allow(clippy::format_collect)]
 
 mod bookmark_store;
@@ -1048,6 +1053,7 @@ async fn test_managing_project_specific_settings(cx: &mut gpui::TestAppContext) 
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_running_multiple_instances_of_a_single_server_in_one_worktree(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -1267,6 +1273,7 @@ async fn test_running_multiple_instances_of_a_single_server_in_one_worktree(
 
 /// Opens a second project the way a window holding several projects does: every project
 /// shares the app's language registry but owns its own language server store.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn project_sharing_languages_with(
     project: &Entity<Project>,
     fs: Arc<FakeFs>,
@@ -1511,6 +1518,7 @@ async fn test_dropping_a_project_shuts_down_only_its_language_servers(
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_managing_language_servers(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -2318,6 +2326,7 @@ async fn test_rescan_fs_change_is_reported_to_language_servers_as_changed(
     );
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn publish_type_error(fake_server: &lsp::FakeLanguageServer, abs_path: &str) {
     fake_server.notify::<lsp::notification::PublishDiagnostics>(lsp::PublishDiagnosticsParams {
         uri: Uri::from_file_path(abs_path).unwrap(),
@@ -2656,6 +2665,7 @@ async fn test_excluded_directories_are_hidden_from_language_servers_and_search(
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_reporting_fs_changes_to_language_servers(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -3176,6 +3186,7 @@ async fn test_client_file_watchers_report_changes_the_server_never_registered_fo
     );
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn register_file_watchers(
     server: &lsp::FakeLanguageServer,
     watchers: Vec<lsp::FileSystemWatcher>,
@@ -3496,6 +3507,7 @@ struct TwoCheckers {
 }
 
 impl TwoCheckers {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn new(linter_settings: serde_json::Value, cx: &mut gpui::TestAppContext) -> Self {
         init_test(cx);
         cx.update(|cx| {
@@ -4965,6 +4977,7 @@ async fn test_updating_lsp_settings_sends_one_did_change_configuration(
 }
 
 #[gpui::test(iterations = 3)]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_transforming_diagnostics(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -8277,6 +8290,7 @@ async fn test_invalid_edits_from_lsp2(cx: &mut gpui::TestAppContext) {
     });
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn chunks_with_diagnostics<T: ToOffset + ToPoint>(
     buffer: &Buffer,
     range: Range<T>,
@@ -8723,6 +8737,7 @@ async fn test_completions_with_text_edit(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_dynamic_completion_registration_honors_document_selector(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -11000,6 +11015,7 @@ async fn test_buffer_deduping(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_buffer_is_dirty(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -11685,6 +11701,7 @@ async fn test_line_ending_initialization_for_new_buffers(cx: &mut gpui::TestAppC
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn assert_line_endings_after_format(
     cx: &mut gpui::TestAppContext,
     project: &Entity<Project>,
@@ -11724,6 +11741,7 @@ async fn assert_line_endings_after_format(
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_grouped_diagnostics(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -13769,6 +13787,157 @@ async fn test_rename_that_also_renames_file(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_rename_that_deletes_folders(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/dir"),
+        json!({
+            "one.rs": "const ONE: usize = 1;",
+            "old.rs": "",
+            "empty": {},
+            "full": { "nested": { "two.rs": "" } },
+        }),
+    )
+    .await;
+
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let mut fake_servers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            capabilities: lsp::ServerCapabilities {
+                rename_provider: Some(lsp::OneOf::Left(true)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+
+    let (buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/dir/one.rs"), cx)
+        })
+        .await
+        .unwrap();
+
+    let fake_server = fake_servers.next().await.unwrap();
+    cx.executor().run_until_parked();
+
+    let response = project.update(cx, |project, cx| {
+        project.perform_rename(buffer.clone(), 7, "THREE".to_string(), None, cx)
+    });
+    fake_server
+        .set_request_handler::<lsp::request::Rename, _, _>(|_params, _| async move {
+            let delete = |path: &str, recursive: bool| {
+                lsp::DocumentChangeOperation::Op(lsp::ResourceOp::Delete(lsp::DeleteFile {
+                    uri: Uri::from_file_path(path).unwrap(),
+                    options: Some(lsp::DeleteFileOptions {
+                        recursive: Some(recursive),
+                        ignore_if_not_exists: None,
+                        annotation_id: None,
+                    }),
+                }))
+            };
+            Ok(Some(lsp::WorkspaceEdit {
+                changes: None,
+                document_changes: Some(DocumentChanges::Operations(vec![
+                    delete(path!("/dir/old.rs"), false),
+                    delete(path!("/dir/empty"), false),
+                    delete(path!("/dir/full"), true),
+                ])),
+                change_annotations: None,
+            }))
+        })
+        .next()
+        .await
+        .unwrap();
+    response.await.unwrap();
+
+    assert_eq!(fs.files(), [PathBuf::from(path!("/dir/one.rs"))]);
+    assert!(!fs.is_dir(Path::new(path!("/dir/empty"))).await);
+    assert!(!fs.is_dir(Path::new(path!("/dir/full"))).await);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn test_rename_that_deletes_a_link_to_a_folder(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+    cx.executor().allow_parking();
+
+    let directory = TempTree::new(json!({
+        "project": { "one.rs": "const ONE: usize = 1;" },
+        "target": { "keep.rs": "" },
+    }));
+    let root = directory.path().canonicalize().unwrap();
+    let link = root.join("project/link");
+    std::os::unix::fs::symlink(root.join("target"), &link).unwrap();
+    // The slash says that this is a folder, and makes the system follow the link.
+    let link_uri: Uri = format!("{}/", Uri::from_file_path(&link).unwrap().as_str())
+        .parse()
+        .unwrap();
+
+    let fs = RealFs::new(None, cx.executor());
+    let project = Project::test(fs, [root.join("project").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let mut fake_servers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            capabilities: lsp::ServerCapabilities {
+                rename_provider: Some(lsp::OneOf::Left(true)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let (buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(root.join("project/one.rs"), cx)
+        })
+        .await
+        .unwrap();
+    let fake_server = fake_servers.next().await.unwrap();
+    cx.executor().run_until_parked();
+
+    let response = project.update(cx, |project, cx| {
+        project.perform_rename(buffer.clone(), 7, "THREE".to_string(), None, cx)
+    });
+    fake_server
+        .set_request_handler::<lsp::request::Rename, _, _>(move |_params, _| {
+            let uri = link_uri.clone();
+            async move {
+                Ok(Some(lsp::WorkspaceEdit {
+                    changes: None,
+                    document_changes: Some(DocumentChanges::Operations(vec![
+                        lsp::DocumentChangeOperation::Op(lsp::ResourceOp::Delete(
+                            lsp::DeleteFile {
+                                uri,
+                                options: Some(lsp::DeleteFileOptions {
+                                    recursive: Some(true),
+                                    ignore_if_not_exists: None,
+                                    annotation_id: None,
+                                }),
+                            },
+                        )),
+                    ])),
+                    change_annotations: None,
+                }))
+            }
+        })
+        .next()
+        .await
+        .unwrap();
+    let result = response.await;
+
+    assert!(root.join("target/keep.rs").exists(), "{result:?}");
+    result.unwrap();
+    assert!(link.symlink_metadata().is_err());
+}
+
+#[gpui::test]
 async fn test_search(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -14987,6 +15156,7 @@ async fn test_create_entry(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_multiple_language_server_hovers(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -17216,6 +17386,7 @@ async fn test_staged_diff_without_unstaged_diff(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_uncommitted_diff_for_buffer(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -17408,6 +17579,7 @@ async fn test_uncommitted_diff_for_buffer(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_staging_hunks(cx: &mut gpui::TestAppContext) {
     use DiffHunkSecondaryStatus::*;
     init_test(cx);
@@ -17786,6 +17958,7 @@ async fn test_uncommitted_diff_opened_before_unstaged_diff(cx: &mut gpui::TestAp
 }
 
 #[gpui::test(seeds(340, 472))]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_staging_hunks_with_delayed_fs_event(cx: &mut gpui::TestAppContext) {
     use DiffHunkSecondaryStatus::*;
     init_test(cx);
@@ -18324,6 +18497,7 @@ async fn test_staging_hunk_the_encoding_cannot_hold_leaves_index_alone(
 }
 
 #[gpui::test(iterations = 25)]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_staging_random_hunks(
     mut rng: StdRng,
     _executor: BackgroundExecutor,
@@ -18499,6 +18673,7 @@ async fn test_staging_random_hunks(
 }
 
 #[gpui::test(iterations = 25)]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_staging_random_hunks_with_edits(
     mut rng: StdRng,
     _executor: BackgroundExecutor,
@@ -19314,6 +19489,7 @@ async fn test_home_dir_as_git_repository(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_git_repository_status(cx: &mut gpui::TestAppContext) {
     init_test(cx);
     cx.executor().allow_parking();
@@ -20789,6 +20965,7 @@ async fn test_rename_work_directory(cx: &mut gpui::TestAppContext) {
 // See: https://stackoverflow.com/questions/41365318/access-is-denied-when-renaming-folder
 // See: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_file_status(cx: &mut gpui::TestAppContext) {
     init_test(cx);
     cx.executor().allow_parking();
@@ -21577,6 +21754,7 @@ async fn test_rescan_with_gitignore(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_git_worktrees_and_submodules(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -21909,6 +22087,7 @@ async fn test_buffer_changed_file_path_updates_git_diff(cx: &mut gpui::TestAppCo
     });
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn search(
     project: &Entity<Project>,
     query: SearchQuery,
@@ -21977,6 +22156,10 @@ async fn test_undo_encoding_change(cx: &mut gpui::TestAppContext) {
     cx.executor().run_until_parked();
 
     // Wait for reload to complete
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "The error has to be handled"
+    )]
     let _ = reload_receiver.await;
 
     // Verify the encoding changed, text is different, and still not dirty (we reloaded from disk)
@@ -22089,6 +22272,7 @@ async fn test_save_refuses_characters_the_encoding_cannot_hold(cx: &mut gpui::Te
     buffer.read_with(cx, |buffer, _| assert!(!buffer.is_dirty()));
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn open_file_with_bytes(
     bytes: &[u8],
     cx: &mut gpui::TestAppContext,
@@ -22106,6 +22290,7 @@ async fn open_file_with_bytes(
     (fs, project, buffer)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn save_and_read_bytes(
     fs: &Arc<FakeFs>,
     project: &Entity<Project>,
@@ -23534,6 +23719,7 @@ async fn test_initial_scan_completes_when_creation_caller_is_cancelled(
 /// while git still had it unstaged, and unstaging it inserted a duplicate
 /// copy of its contents into the index on every click.
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_staging_hunks_with_ambiguous_placement(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -23747,6 +23933,7 @@ fn expected_related_information(
     )
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn code_action_project_with(
     adapter: FakeLspAdapter,
     cx: &mut gpui::TestAppContext,
@@ -23784,6 +23971,7 @@ async fn code_action_project_with(
     (project, buffer, handle, fake_server)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn code_action_project(
     server_names: &[&'static str],
     cx: &mut gpui::TestAppContext,
@@ -24119,6 +24307,7 @@ async fn test_commit_reloads_the_repository_without_waiting_for_file_events(
     });
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn open_real_git_project(
     dir: &Path,
     cx: &mut gpui::TestAppContext,
@@ -24134,6 +24323,7 @@ async fn open_real_git_project(
     (project, tree, repository)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn commit_from_flint(
     repository: &Entity<Repository>,
     message: &'static str,

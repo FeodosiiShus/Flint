@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 10189 lines")
+)]
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -503,12 +507,7 @@ fn read_ranges_and_answers() {
         ]}})),
         raw_input: Some(json!({"html": "<form></form>"})),
         tool_name: Some("ask".into()),
-        failure: None,
-        background: false,
-        line: None,
-        images: Vec::new(),
-        files: Vec::new(),
-        readings: Default::default(),
+        ..crate::tests::simple_tool()
     };
     assert_eq!(
         tool_view(&ask).unwrap().body,

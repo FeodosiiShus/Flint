@@ -1,3 +1,8 @@
+#![forbid(clippy::mod_module_files)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6010 lines")
+)]
 pub mod components;
 mod page_data;
 
@@ -392,6 +397,7 @@ impl SettingFieldRenderer {
         )
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn add_renderer<T: 'static>(
         &mut self,
         renderer: impl Fn(
@@ -1075,6 +1081,7 @@ impl SettingsPageItem {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(
         &self,
         settings_window: &SettingsWindow,
@@ -1673,6 +1680,7 @@ impl SettingsUiFile {
 }
 
 impl SettingsWindow {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn new(
         original_window: Option<WindowHandle<MultiWorkspace>>,
         window: &mut Window,
@@ -2140,6 +2148,7 @@ impl SettingsWindow {
         self.scroll_content_to_best_match(&query_words);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_matches(&mut self, cx: &mut Context<SettingsWindow>) {
         self.search_task.take();
         let query = self.search_bar.read(cx).text(cx);
@@ -2871,6 +2880,7 @@ impl SettingsWindow {
             .into_any_element()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_nav(
         &self,
         sidebar_width: Pixels,
@@ -3456,6 +3466,7 @@ impl SettingsWindow {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_page(
         &mut self,
         window: &mut Window,
@@ -4032,7 +4043,7 @@ impl Render for SettingsWindow {
             .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
 
         client_side_decorations(
-            v_flex()
+            ui::fade_hover(v_flex(), cx)
                 .bg(cx.theme().colors().background)
                 .text_color(cx.theme().colors().text)
                 .size_full()
@@ -4308,6 +4319,10 @@ impl ProjectSettingsUpdateQueue {
                 .await
                 .context("Failed to open settings file")?;
 
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = settings_window.update(cx, |this, _cx| {
                 this.project_setting_file_buffers
                     .insert(project_path, buffer.clone());

@@ -11,6 +11,7 @@ pub struct VsSnippetsFile {
 }
 
 impl VsSnippetsFile {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn generate_json_schema() -> serde_json::Value {
         let schema = schemars::generate::SchemaSettings::draft2019_09()
             .with_transform(DefaultDenyUnknownFields)

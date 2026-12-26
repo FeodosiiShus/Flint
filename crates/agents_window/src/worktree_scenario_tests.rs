@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2386 lines")
+)]
 use super::*;
 use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};
 use git_ui_core::worktree_dialog::{BranchMode, WorktreeBranch};

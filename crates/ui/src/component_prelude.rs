@@ -1,5 +1,5 @@
 pub use component::{
-    Component, ComponentId, ComponentScope, ComponentStatus, example_group,
+    Component, ComponentId, ComponentScope, ComponentStatus, ExampleState, example_group,
     example_group_with_title, single_example,
 };
 pub use documented::Documented;

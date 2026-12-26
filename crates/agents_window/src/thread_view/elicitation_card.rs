@@ -1,6 +1,10 @@
 //! The card a form from the agent is answered in: omp's `ask` and plan
 //! approval, Claude Code's AskUserQuestion, and MCP servers' questions and
 //! sign-in pages.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1366 lines")
+)]
 
 use agent_client_protocol_schema::v1::{PermissionOptionKind, ToolKind};
 use editor::{Editor, EditorEvent};

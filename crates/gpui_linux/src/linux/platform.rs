@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2129 lines")
+)]
 use std::{
     cell::RefCell,
     env,
@@ -784,6 +788,10 @@ impl Platform for LinuxPlatform {
                             ashpd::Error::PortalNotFound(_) => anyhow!(FILE_PICKER_PORTAL_MISSING),
                             err => err.into(),
                         };
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "The error has to be handled"
+                        )]
                         let _ = done_tx.send(Err(result));
                         return;
                     }
@@ -801,6 +809,10 @@ impl Platform for LinuxPlatform {
                     Err(ashpd::Error::Response(_)) => Ok(None),
                     Err(e) => Err(e.into()),
                 };
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "The error has to be handled"
+                )]
                 let _ = done_tx.send(result);
             })
             .detach();
@@ -848,6 +860,10 @@ impl Platform for LinuxPlatform {
                                 }
                                 err => err.into(),
                             };
+                            #[expect(
+                                clippy::let_underscore_must_use,
+                                reason = "The error has to be handled"
+                            )]
                             let _ = done_tx.send(Err(result));
                             return;
                         }
@@ -862,6 +878,10 @@ impl Platform for LinuxPlatform {
                         Err(ashpd::Error::Response(_)) => Ok(None),
                         Err(e) => Err(e.into()),
                     };
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = done_tx.send(result);
                 }
             })

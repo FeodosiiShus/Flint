@@ -364,10 +364,10 @@ async-recursion = "1.0.0"
 async-tar = { git = "https://github.com/zed-industries/async-tar", rev = "bd3ad6f89df9a9da7a8535958756d6bf465936a0" }
 async-task = "4.7"
 async-trait = "0.1"
-async-tungstenite = "0.33"
+async-tungstenite = "0.35"
 async_zip = { version = "0.0.18", features = ["deflate", "deflate64"] }
 backtrace = "0.3"
-base64 = "0.22"
+base64 = "0.23"
 betlang = "0.1.1"
 bitflags = "2.6.0"
 block2 = "0.6"
@@ -419,6 +419,7 @@ derive_more = { version = "2.1.1", features = [
 ] }
 dialoguer = { version = "0.12", default-features = false }
 diffy = "0.4.2"
+dify = { version = "0.8", default-features = false }
 dirs = "6.0"
 dispatch2 = "0.3.1"
 documented = "0.10"
@@ -478,7 +479,7 @@ linkify = "0.10.0"
 log = { version = "0.4.16", features = ["kv_unstable_serde", "serde"] }
 lru = "0.19"
 lsp-types = { git = "https://github.com/zed-industries/lsp-types", rev = "f1783e63a7f4eb4397bf51d4148b4895a1f7ab16" }
-mach2 = "0.6"
+mach2 = "0.8"
 markup5ever_rcdom = "0.40"
 memchr = "2.8"
 metal = "0.33"
@@ -696,6 +697,7 @@ wasm-bindgen = "0.2.120"
 wasmtime-wasi = { version = "48", default-features = false, features = ["p2"] }
 wax = "0.7"
 web-time = "1.1.0"
+webp = { version = "0.3", default-features = false }
 webpki-roots = "1.0.8"
 which = "8"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
@@ -750,6 +752,7 @@ tree-sitter = { opt-level = 3 }
 # C code built through `cc` follows the profile's opt-level, so grammars and SQLite would
 # otherwise parse and query at -O0 in dev builds and tests.
 libsqlite3-sys = { opt-level = 3 }
+libwebp-sys = { opt-level = 3 }
 tree-sitter-bash = { opt-level = 3 }
 tree-sitter-c = { opt-level = 3 }
 tree-sitter-css = { opt-level = 3 }
@@ -825,6 +828,16 @@ todo = "deny"
 declare_interior_mutable_const = "deny"
 
 redundant_clone = "deny"
+
+# Keep code small and errors visible. Never allow or expect one of these in new code. What was
+# there before has an `expect`, which goes away with the refactoring. The length of a file is
+# checked by `file_too_long` in tooling/lints.
+excessive_nesting = "deny"
+let_underscore_must_use = "deny"
+mod_module_files = "deny"
+too_many_lines = "deny"
+unwrap_used = "deny"
+
 disallowed_methods = "deny"
 
 # The parts of Google's Rust style guide (https://google.github.io/styleguide/rustguide.html)

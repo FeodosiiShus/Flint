@@ -16,6 +16,7 @@ wow so cool
 
 ## Heading 2
 "#;
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn main() {
     env_logger::init();
 
@@ -32,6 +33,10 @@ pub fn main() {
         Assets.load_fonts(cx).unwrap();
 
         cx.activate(true);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = cx.open_window(WindowOptions::default(), |_, cx| {
             cx.new(|cx| {
                 let markdown = cx.new(|cx| Markdown::new(MARKDOWN_EXAMPLE.into(), None, None, cx));

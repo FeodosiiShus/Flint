@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1851 lines")
+)]
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::cmp::min;

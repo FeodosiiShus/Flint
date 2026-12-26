@@ -2,6 +2,10 @@
 //! subagents RFD describes them: `subagent_update` announces a child on its
 //! parent, `session_message` carries the task and the answer between them, and
 //! the child's own updates carry its session id.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2225 lines")
+)]
 
 use std::{
     collections::HashSet,

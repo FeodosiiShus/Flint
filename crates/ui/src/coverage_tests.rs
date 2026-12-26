@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2227 lines")
+)]
 use chrono::{Duration, NaiveDate, NaiveDateTime};
 use gpui::{Bounds, DevicePixels, Hsla, Size, hsla, point, px, rems, size};
 use theme::UiDensity;

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 5789 lines")
+)]
 use super::*;
 use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};
 use child_sessions::ChildState;
@@ -1178,12 +1182,7 @@ fn finished_subagents_take_their_results() {
                     "output": "", "aborted": true, "tokens": 0, "durationMs": 10},
             ],
         }})),
-        failure: None,
-        background: false,
-        line: None,
-        images: Vec::new(),
-        files: Vec::new(),
-        readings: Default::default(),
+        ..crate::tests::simple_tool()
     };
     let subagents = tool.subagents();
     assert_eq!(

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3923 lines")
+)]
 use std::sync::Arc;
 
 use collections::{HashMap, IndexMap};

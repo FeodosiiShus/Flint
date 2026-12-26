@@ -1,7 +1,12 @@
 //! A file an agent sent, however its harness sends it: a block of the protocol, a tool's own
 //! arguments, or the result of an MCP tool.
 
-use std::path::{Path, PathBuf};
+use agent_client_protocol_schema::v1::ToolCallContent;
+use gpui::Context;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    path::{Path, PathBuf},
+};
 
 use agent_client_protocol_schema::v1::{ContentBlock, EmbeddedResourceResource};
 use gpui::SharedString;
@@ -18,7 +23,55 @@ pub enum FileSource {
     /// Only opened when the user asks, never fetched.
     Remote(SharedString),
     /// The file came with the message.
-    Data { data: SharedString, is_base64: bool },
+    Data { data: FileData, is_base64: bool },
+}
+
+/// The bytes of a file that came with a message, megabytes of them at times. They are hashed once,
+/// because cards are compared and hashed for every frame.
+#[derive(Clone)]
+pub struct FileData {
+    text: SharedString,
+    hash: u64,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static HASHED_FILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl From<&str> for FileData {
+    fn from(text: &str) -> Self {
+        #[cfg(test)]
+        HASHED_FILES.set(HASHED_FILES.get() + 1);
+        let mut hasher = DefaultHasher::new();
+        text.hash(&mut hasher);
+        Self {
+            text: text.to_string().into(),
+            hash: hasher.finish(),
+        }
+    }
+}
+
+impl std::ops::Deref for FileData {
+    type Target = SharedString;
+
+    fn deref(&self) -> &SharedString {
+        &self.text
+    }
+}
+
+impl PartialEq for FileData {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash && self.text.len() == other.text.len()
+    }
+}
+
+impl Eq for FileData {}
+
+impl Hash for FileData {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.hash.hash(state);
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -93,7 +146,7 @@ impl AgentFile {
             Self {
                 name: format!("file.{}", extension_of_mime(mime)).into(),
                 source: FileSource::Data {
-                    data: data.to_string().into(),
+                    data: data.into(),
                     is_base64: true,
                 },
             }
@@ -120,7 +173,7 @@ impl AgentFile {
             ContentBlock::Audio(audio) => Some(Self {
                 name: format!("audio.{}", extension_of_mime(&audio.mime_type)).into(),
                 source: FileSource::Data {
-                    data: audio.data.clone().into(),
+                    data: audio.data.as_str().into(),
                     is_base64: true,
                 },
             }),
@@ -141,7 +194,7 @@ impl AgentFile {
                 Some(Self {
                     name: name_of(Path::new(uri)),
                     source: FileSource::Data {
-                        data: data.clone().into(),
+                        data: data.as_str().into(),
                         is_base64,
                     },
                 })
@@ -189,7 +242,7 @@ pub fn files_of_raw(
                 Ok(ContentBlock::Image(image)) => Some(AgentFile {
                     name: format!("image.{}", extension_of_mime(&image.mime_type)).into(),
                     source: FileSource::Data {
-                        data: image.data.into(),
+                        data: image.data.as_str().into(),
                         is_base64: true,
                     },
                 }),
@@ -227,4 +280,71 @@ fn extension_of_mime(mime: &str) -> &str {
             })
             .unwrap_or("bin"),
     }
+}
+
+use super::{AgentImage, AgentThread, ThreadEntry, ToolEntry};
+
+impl ToolEntry {
+    /// The files named in the tool's arguments or raw result.
+    pub fn sent_files(&self) -> Vec<AgentFile> {
+        files_of_raw(
+            self.tool_name.as_deref(),
+            self.raw_input.as_ref(),
+            self.raw_output.as_ref(),
+        )
+    }
+
+    pub fn has_files(&self) -> bool {
+        !self.files.is_empty() || !self.reading(Self::sent_files).is_empty()
+    }
+}
+
+impl AgentThread {
+    /// The files that came with an answer.
+    pub(crate) fn answer_files(&self, index: usize) -> &[AgentFile] {
+        if self.stored_tail.is_some() {
+            return &[];
+        }
+        self.entries.answer_files(index)
+    }
+
+    pub(super) fn add_answer_image(
+        &mut self,
+        image: AgentImage,
+        message_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_answer_for_attachment(message_id, cx);
+        self.entries.add_answer_image(image);
+    }
+
+    pub(super) fn add_answer_file(
+        &mut self,
+        file: AgentFile,
+        message_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_answer_for_attachment(message_id, cx);
+        self.entries.add_answer_file(file);
+    }
+
+    fn open_answer_for_attachment(&mut self, message_id: Option<String>, cx: &mut Context<Self>) {
+        let starts_message = message_id.is_some() && message_id != self.assistant_message_id;
+        if starts_message {
+            self.assistant_message_id = message_id;
+        }
+        if starts_message || !matches!(self.entries.last(), Some(ThreadEntry::Assistant { .. })) {
+            self.push_assistant_text("", cx);
+        }
+    }
+}
+
+pub(super) fn files_of(content: &[ToolCallContent]) -> Vec<AgentFile> {
+    content
+        .iter()
+        .filter_map(|content| match content {
+            ToolCallContent::Content(content) => AgentFile::of(&content.content),
+            _ => None,
+        })
+        .collect()
 }

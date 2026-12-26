@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2309 lines")
+)]
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ops::Range,
@@ -10,12 +14,13 @@ use std::{
 use anyhow::{Context as _, Result, anyhow};
 use editor::{Editor, EditorElement, EditorStyle};
 use file_icons::FileIcons;
-use fs::Fs;
+use fs::{Fs, MTime};
 use futures::{StreamExt as _, future::Either};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    ListAlignment, ListOffset, ListState, Pixels, ScrollHandle, ScrollStrategy, SharedString,
-    Stateful, Subscription, Task, UniformListScrollHandle, Window, list, px, uniform_list,
+    ImageSource, ListAlignment, ListOffset, ListState, Pixels, ScrollHandle, ScrollStrategy,
+    SharedString, Stateful, Subscription, Task, UniformListScrollHandle, Window, list, px,
+    uniform_list,
 };
 use language::{Buffer, LanguageRegistry, language_settings::SoftWrap};
 use media_viewer::{ImageView, VideoView};
@@ -39,6 +44,7 @@ use crate::{
     },
 };
 
+mod media;
 #[cfg(test)]
 mod tests;
 
@@ -105,6 +111,8 @@ enum FileContent {
 struct FileTab {
     path: PathBuf,
     content: FileContent,
+    /// When the shown picture or video was last written.
+    modified: Option<MTime>,
     _load: Task<()>,
 }
 
@@ -447,6 +455,7 @@ impl Inspector {
             self.tabs.push(FileTab {
                 path: path.clone(),
                 content: FileContent::Loading,
+                modified: None,
                 _load: load,
             });
             if self.shown_before.is_none() {
@@ -756,143 +765,6 @@ impl Inspector {
             self.rerun_filter(cx);
         }
         cx.notify();
-    }
-
-    /// Shows a picture or a video in the viewer the editor has for it, which reads the file itself.
-    fn load_media(&self, path: PathBuf, kind: FileKind, cx: &mut Context<Self>) -> Task<()> {
-        let fs = self.fs.clone();
-        cx.spawn(async move |this, cx| {
-            let metadata = fs.metadata(&path).await;
-            this.update(cx, |this, cx| {
-                // A file that is shown already goes on, as a video that plays.
-                let is_shown = this.tabs.iter().any(|tab| {
-                    tab.path == path
-                        && matches!(tab.content, FileContent::Image(_) | FileContent::Video(_))
-                });
-                let content = match metadata {
-                    Ok(Some(metadata)) if !metadata.is_dir => {
-                        if is_shown {
-                            return;
-                        }
-                        if kind == FileKind::Video {
-                            FileContent::Video(cx.new(|cx| VideoView::for_file(path.clone(), cx)))
-                        } else {
-                            FileContent::Image(cx.new(|cx| ImageView::for_file(path.clone(), cx)))
-                        }
-                    }
-                    Ok(_) => FileContent::Failed("The file no longer exists.".into()),
-                    Err(error) => FileContent::Failed(format!("{error:#}").into()),
-                };
-                this.set_content(&path, content, cx);
-            })
-            .ok();
-        })
-    }
-
-    /// A video that is out of sight would go on being heard.
-    fn pause_hidden_videos(&mut self, cx: &mut Context<Self>) {
-        for tab in &self.tabs {
-            if let FileContent::Video(view) = &tab.content
-                && self.active_file.as_ref() != Some(&tab.path)
-            {
-                view.update(cx, |view, cx| view.pause(cx));
-            }
-        }
-    }
-
-    fn load_file(&self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
-        match FileKind::of(&path) {
-            // An SVG is also read as the text it is.
-            kind @ (FileKind::Image | FileKind::Video)
-                if !path.extension().is_some_and(|extension| extension == "svg") =>
-            {
-                return self.load_media(path, kind, cx);
-            }
-            FileKind::Image | FileKind::Video | FileKind::Audio | FileKind::Other => {}
-        }
-        let fs = self.fs.clone();
-        let language_registry = self.language_registry.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let text = match load_text(fs.as_ref(), &path).await {
-                Ok(text) => text,
-                Err(error) => {
-                    this.update_in(cx, |this, window, cx| {
-                        if let Some(tab) = this.tabs.iter().find(|tab| tab.path == path) {
-                            this.keep_focus_of_content(&tab.content, window, cx);
-                        }
-                        this.set_content(
-                            &path,
-                            FileContent::Failed(format!("{error:#}").into()),
-                            cx,
-                        )
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            let shown = this
-                .read_with(cx, |this, _| {
-                    let tab = this.tabs.iter().find(|tab| tab.path == path)?;
-                    match &tab.content {
-                        FileContent::Loaded { buffer, .. } => Some(buffer.clone()),
-                        FileContent::Loading
-                        | FileContent::Image(_)
-                        | FileContent::Video(_)
-                        | FileContent::Failed(_) => None,
-                    }
-                })
-                .ok()
-                .flatten();
-            if let Some(buffer) = shown {
-                // Only what changed is replaced, so the rest keeps its colors and its place.
-                let diff = buffer.update(cx, |buffer, cx| buffer.diff(text, cx)).await;
-                buffer.update(cx, |buffer, cx| buffer.apply_diff(diff, cx));
-                return;
-            }
-
-            let buffer = cx.new(|cx| Buffer::local(text, cx));
-            let colored = cx.spawn({
-                let (buffer, path) = (buffer.clone(), path.clone());
-                async move |cx| {
-                    // Files of no known language stay plain text.
-                    let Some(language_registry) = language_registry
-                        .filter(|registry| registry.language_for_file_path(&path).is_some())
-                    else {
-                        return;
-                    };
-                    let Some(language) = language_registry
-                        .load_language_for_file_path(&path)
-                        .await
-                        .log_err()
-                    else {
-                        return;
-                    };
-                    buffer
-                        .update(cx, |buffer, cx| {
-                            buffer.set_language_registry(language_registry);
-                            buffer.set_language(Some(language), cx);
-                            buffer.parsing_idle()
-                        })
-                        .await;
-                }
-            });
-            // The colors come with the text unless they take longer than a reader would wait.
-            let deadline = cx.background_executor().timer(COLORS_DEADLINE);
-            let late_colors = match futures::future::select(colored, deadline).await {
-                Either::Left(_) => None,
-                Either::Right((_, colored)) => Some(colored),
-            };
-            this.update_in(cx, |this, window, cx| {
-                let editor = cx.new(|cx| read_only_editor(buffer.clone(), window, cx));
-                let content = FileContent::Loaded { buffer, editor };
-                this.set_content(&path, content, cx);
-            })
-            .ok();
-            // Not a part of this task, which ends early when the file is read again.
-            if let Some(colored) = late_colors {
-                colored.detach();
-            }
-        })
     }
 
     fn set_content(&mut self, path: &Path, content: FileContent, cx: &mut Context<Self>) {

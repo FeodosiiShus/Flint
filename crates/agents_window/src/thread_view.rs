@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1193 lines")
+)]
 use std::{cell::Cell, rc::Rc};
 
 use agent_client_protocol_schema::v1::PermissionOptionKind;
@@ -319,15 +323,7 @@ impl ThreadView {
                         }
                     }
                     TimelineEvent::TextsChanged => {}
-                    TimelineEvent::OpenFile(path) => {
-                        this.show_panel(window, cx);
-                        if let Some(inspector) = this.inspector.as_ref() {
-                            let path = path.clone();
-                            inspector.update(cx, move |inspector, cx| {
-                                inspector.open_file(path, window, cx)
-                            });
-                        }
-                    }
+                    TimelineEvent::OpenFile(path) => this.open_in_panel(path.clone(), window, cx),
                 },
             ),
             cx.observe(&composer_area, |this, _, cx| {
@@ -338,11 +334,7 @@ impl ThreadView {
                 this.layout.measured_for.set(None);
                 cx.notify();
             }),
-            cx.observe_window_visibility(window, |_, visibility, _, cx| {
-                if visibility.is_visible() {
-                    cx.notify();
-                }
-            }),
+            cx.observe_window_visibility(window, Self::window_visibility_changed),
         ];
         let directory = thread.read(cx).directory.clone();
         let fs = AppState::try_global(cx).map(|app_state| app_state.fs.clone());
@@ -523,6 +515,7 @@ impl ThreadView {
     pub fn toggle_review(&mut self, _: &ToggleReview, window: &mut Window, cx: &mut Context<Self>) {
         if self.review_open {
             self.review_open = false;
+            self.pause_media(cx);
             let was_covered = std::mem::take(&mut self.conversation_covered);
             // The panel takes what it has focused with it.
             if was_covered
@@ -768,6 +761,7 @@ impl Focusable for ThreadView {
 }
 
 impl Render for ThreadView {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         {

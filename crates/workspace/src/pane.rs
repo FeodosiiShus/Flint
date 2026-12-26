@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 11738 lines")
+)]
 use crate::{
     CloseWindow, OpenOptions, OpenVisible, SplitDirection, ToggleZoom, Workspace,
     WorkspaceItemBuilder, ZoomIn, ZoomOut,
@@ -2361,6 +2365,7 @@ impl Pane {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn try_save_item(
         project: Entity<Project>,
         pane: Entity<Pane>,
@@ -3020,6 +3025,7 @@ impl Pane {
             .is_some_and(|project_path| self.diagnostics.contains_key(&project_path))
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_tab(
         &self,
         ix: usize,
@@ -4457,6 +4463,8 @@ impl Focusable for Pane {
 }
 
 impl Render for Pane {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut key_context = KeyContext::new_with_defaults();
         key_context.add("Pane");

@@ -15,6 +15,17 @@ Every change goes the same way, on a Mac and in a cloud session. The `ship-chang
 - After a push GitHub still reports failures of the run that the push cancelled, most often "Checks result". Before acting on a CI notification, run `script/ci-watch status` and ignore every run that it calls OUT OF DATE.
 - Run cargo and `ci-watch` in the background and end your turn when nothing else is left to do: you are woken when they finish. Waiting in the foreground with `sleep` or a loop hides a failure until the wait ends, so a Claude Code hook refuses it.
 
+# Tools before scripts
+
+Don't invent a script for a job that existing tools do, such as linting, UI testing, coverage or comparing pictures. Go through these steps in order and stop at the first one that works:
+
+1. Search the web for how this is done properly today and which libraries and tools exist. Read their documentation and try the best candidates on this repository; a description alone isn't enough to choose.
+2. Add the tool and configure it the way its documentation says.
+3. If it lacks something, extend the tool itself: a rule, a plugin, a setting. A check that Clippy doesn't have becomes a lint in `tooling/lints` (skill `lint-creator`) or an ordinary test.
+4. Write your own script only when none of this works. Keep it as small as possible, and say in the pull request what you tried and why it didn't fit.
+
+If a script checks code or needs tests of its own, you most likely skipped a step. A short script that only starts a tool is fine.
+
 # Commands
 
 - Run a test here only to debug a failure that CI reported and its log doesn't explain, such as a flaky seed. Run only that test, with `bash script/local-ci-tests -p <crate> <test>` (for the app: `-p zed --bin flint`). It sets the feature unification, toolchains and `test-support` features that plain cargo leaves out. Its result doesn't replace CI.
@@ -26,6 +37,15 @@ Every change goes the same way, on a Mac and in a cloud session. The `ship-chang
 - Always pass `-p` or `--workspace`: at the repository root bare cargo commands select only `zed`.
 - `cargo check -p <crate>` doesn't check the crates that depend on it. After changing a public API also run `cargo check -p zed`, or `--workspace --all-targets`.
 - CI (`.github/workflows/checks.yml`) runs only for pull requests, only on Ubuntu, and never on pushes to `main`. It skips checks whose inputs are the same as on `main` or already passed in the same pull request. `script/ci-plan` works out the inputs; a file that a crate reads from outside its own folder has to be listed there.
+
+# Limits for code
+
+Clippy and our lints in `tooling/lints` allow at most 1000 lines in a file (1500 with tests), 150 lines in a function and 10 levels of nesting. They forbid `unwrap` outside tests, `let _ =` on a result, and `mod.rs`.
+
+- The linters run by themselves on the crates you changed: Clippy when you end your turn, and before a push also the check for long files. When they can't run, a note says so and CI does it.
+- Never add `#[allow]` or `#[expect]` for these rules, and never raise a limit or the number in a `reason`. Move one topic into a module of its own, or a step of the function into a function named after what it does. Replace `unwrap` with `?` or a handled case, or say with `.expect("why")` why it can't fail.
+- Older code has an `expect` for what it breaks. It also hides the same mistake in code you add there, so put new code into a function or file of its own. When the linter says that an `expect` is unfulfilled or not needed, remove it.
+- A crate without old problems has a `forbid` for these rules at its root. Keep it. In a new crate copy it from another one, and set `lints.workspace = true`.
 
 # Rust and GPUI traps
 
@@ -42,7 +62,7 @@ A change is done when CI is green for the final commit and the pull request is m
 
 - Bug fix: push a test that reproduces the bug, see it fail in CI for the reported reason, then fix the bug and keep the test.
 - New or changed action, button, menu item, keybinding, panel or dialog: test it by dispatching the real action or simulating real input, and assert what the user would see. The `gpui-test` skill has the patterns.
-- Visual change: look at the rendered surface, in the app or in a pixel test. Compiling is not proof.
+- Visual change: look at the rendered surface, in the app or in a pixel test. On Ubuntu, use the running app with the `ui-check` skill. Compiling is not proof.
 - Never delete, ignore or weaken an assertion to get green. If behavior changes on purpose, update its tests and say so. If a test was red before your change, report it.
 - Every new test must be reachable from `checks.yml`. A test behind `target_os = "macos"`, or one that asserts a macOS-only code path, needs a term in `[profile.macos]` in `.config/nextest.toml`; on Ubuntu it is compiled out or passes without testing anything. A test behind a feature that no CI job enables never runs.
 

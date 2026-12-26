@@ -1,3 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8363 lines")
+)]
 pub mod html;
 pub mod parser;
 mod path_range;
@@ -2016,6 +2025,7 @@ impl MarkdownElement {
         builder.pop_div();
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn paint_mouse_listeners(
         &mut self,
         hitbox: &Hitbox,
@@ -2254,6 +2264,7 @@ impl MarkdownElement {
         });
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn autoscroll(
         &self,
         rendered_text: &RenderedText,
@@ -2342,6 +2353,7 @@ impl Element for MarkdownElement {
         None
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn request_layout(
         &mut self,
         _id: Option<&GlobalElementId>,
@@ -3620,6 +3632,7 @@ impl MarkdownElementBuilder {
         self.div_stack.push(DivStackEntry::new(div));
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn push_image_child(&mut self, child: impl IntoElement) {
         let table_cell_alignment = self
             .table
@@ -3663,6 +3676,7 @@ impl MarkdownElementBuilder {
         self.push_text(" ", source_range);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn append_child(&mut self, child: AnyElement) {
         self.div_stack.last_mut().unwrap().div.extend([child]);
     }
@@ -3681,6 +3695,7 @@ impl MarkdownElementBuilder {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn pop_div(&mut self) {
         self.flush_text();
         let div = self.div_stack.pop().unwrap().div.into_any_element();
@@ -3841,6 +3856,7 @@ impl MarkdownElementBuilder {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn trim_trailing_newline(&mut self) {
         if self.pending_line.text.ends_with('\n') {
             self.pending_line
@@ -3948,6 +3964,7 @@ impl MarkdownElementBuilder {
         );
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build(mut self) -> RenderedMarkdown {
         debug_assert_eq!(self.div_stack.len(), 1);
         self.flush_text();
@@ -4641,6 +4658,7 @@ impl RenderedText {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn position_for_source_index(&self, source_index: usize) -> Option<(Point<Pixels>, Pixels)> {
         for line in self.lines.iter() {
             if source_index > line.source_end {
@@ -4656,6 +4674,7 @@ impl RenderedText {
         None
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn surrounding_word_range(&self, source_index: usize) -> Range<usize> {
         for line in self.lines.iter() {
             if source_index > line.source_end {
@@ -4703,6 +4722,7 @@ impl RenderedText {
         source_index..source_index
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn surrounding_line_range(&self, source_index: usize) -> Range<usize> {
         for line in self.lines.iter() {
             if source_index > line.source_end {
@@ -4715,6 +4735,7 @@ impl RenderedText {
         source_index..source_index
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn text_for_range(&self, range: Range<usize>) -> String {
         let mut accumulator = String::new();
 

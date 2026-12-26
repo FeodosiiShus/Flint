@@ -2,6 +2,10 @@
 //! sessions come from `session/list` and are replayed by `session/load` (or
 //! picked up by `session/resume`), a fresh conversation is a `session/new` on
 //! the same connection, and a missing login is `authenticate`.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2698 lines")
+)]
 
 use std::{
     cell::{Cell, RefCell},
@@ -937,6 +941,7 @@ impl AgentThread {
     /// model can change what the later ones offer. The first session gets the
     /// model picked for it. An agent that does not answer holds the session
     /// up no longer than [`SET_UP_TIME`].
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn set_up_session(
         &mut self,
         kept: Vec<KeptChoice>,
@@ -1806,14 +1811,12 @@ impl AgentThread {
         self.followed_changes = Default::default();
         let user_images = self.entries.take_user_images();
         let user_image_numbers = self.entries.take_user_image_numbers();
-        let answer_images = self.entries.take_answer_images();
-        let answer_files = self.entries.take_answer_files();
+        let attachments = self.entries.take_attachments();
         super::TranscriptState {
             entries: self.entries.take(),
             user_images,
             user_image_numbers,
-            answer_images,
-            answer_files,
+            attachments,
             plan: std::mem::take(&mut self.plan),
             permissions: std::mem::take(&mut self.permissions),
             elicitations: std::mem::take(&mut self.elicitations),
@@ -1842,8 +1845,7 @@ impl AgentThread {
         self.entries.replace_user_images(state.user_images);
         self.entries
             .replace_user_image_numbers(state.user_image_numbers);
-        self.entries.replace_answer_images(state.answer_images);
-        self.entries.replace_answer_files(state.answer_files);
+        self.entries.replace_attachments(state.attachments);
         self.plan = state.plan;
         self.permissions = state.permissions;
         self.elicitations = state.elicitations;

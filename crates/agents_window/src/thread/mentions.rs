@@ -1,5 +1,9 @@
 //! Files mentioned in a prompt as `@path`: finding them while the user types,
 //! and handing them to the agent the way it reads them best.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1505 lines")
+)]
 
 use std::{
     collections::{HashSet, VecDeque},

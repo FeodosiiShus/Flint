@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4169 lines")
+)]
 use std::path::{Path, PathBuf};
 
 use agent_client_protocol_schema::v1 as schema;

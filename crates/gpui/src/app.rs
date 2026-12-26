@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3719 lines")
+)]
 use scheduler::Instant;
 use std::{
     any::{TypeId, type_name},
@@ -681,6 +685,7 @@ impl SystemWindowTabController {
     }
 
     /// Selects the next tab in the tab group in the trailing direction.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn select_next_tab(cx: &mut App, id: WindowId) {
         let mut controller = cx.global_mut::<SystemWindowTabController>();
         let Some(tabs) = controller.tabs(id) else {
@@ -696,6 +701,7 @@ impl SystemWindowTabController {
     }
 
     /// Selects the previous tab in the tab group in the leading direction.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn select_previous_tab(cx: &mut App, id: WindowId) {
         let mut controller = cx.global_mut::<SystemWindowTabController>();
         let Some(tabs) = controller.tabs(id) else {
@@ -866,6 +872,7 @@ pub struct App {
 
 impl App {
     #[allow(clippy::new_ret_no_self)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(crate) fn new_app(
         platform: Rc<dyn Platform>,
         asset_source: Arc<dyn AssetSource>,
@@ -1440,6 +1447,7 @@ impl App {
     /// Opens a new window with the given option and the root view returned by the given function.
     /// The function is invoked with a `Window`, which can be used to interact with window-specific
     /// functionality.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn open_window<V: 'static + Render>(
         &mut self,
         options: crate::WindowOptions,
@@ -1900,6 +1908,10 @@ impl App {
     /// Called at the end of [`App::update`] to complete any side effects
     /// such as notifying observers, emitting events, etc. Effects can themselves
     /// cause effects, so we continue looping until all effects are processed.
+    #[cfg_attr(
+        any(test, feature = "test-support"),
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     fn flush_effects(&mut self) {
         loop {
             self.release_dropped_entities();
@@ -1994,6 +2006,7 @@ impl App {
     }
 
     /// Repeatedly called during `flush_effects` to handle a focused handle being dropped.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn release_dropped_focus_handles(&mut self) {
         self.focus_handles
             .clone()
@@ -2106,6 +2119,7 @@ impl App {
     }
 
     #[inline(always)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn update_window_id<T, F>(&mut self, id: WindowId, update: F) -> Result<T>
     where
         F: FnOnce(AnyView, &mut Window, &mut App) -> T,
@@ -2292,6 +2306,7 @@ impl App {
 
     /// Access the global of the given type. Panics if a global for that type has not been assigned.
     #[track_caller]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn global<G: Global>(&self) -> &G {
         self.globals_by_type
             .get(&TypeId::of::<G>())
@@ -2300,6 +2315,7 @@ impl App {
     }
 
     /// Access the global of the given type if a value has been assigned.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn try_global<G: Global>(&self) -> Option<&G> {
         self.globals_by_type
             .get(&TypeId::of::<G>())
@@ -2319,6 +2335,7 @@ impl App {
 
     /// Access the global of the given type mutably. A default value is assigned if a global of this type has not
     /// yet been assigned.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn default_global<G: Global + Default>(&mut self) -> &mut G {
         let global_type = TypeId::of::<G>();
         self.push_effect(Effect::NotifyGlobalObservers { global_type });
@@ -2343,6 +2360,7 @@ impl App {
     }
 
     /// Remove the global of the given type from the app context. Does not notify global observers.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn remove_global<G: Global>(&mut self) -> G {
         let global_type = TypeId::of::<G>();
         self.push_effect(Effect::NotifyGlobalObservers { global_type });
@@ -2372,6 +2390,7 @@ impl App {
 
     /// Move the global of the given type to the stack.
     #[track_caller]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn lease_global<G: Global>(&mut self) -> GlobalLease<G> {
         GlobalLease::new(
             self.globals_by_type
@@ -2401,6 +2420,7 @@ impl App {
 
     /// Arrange for the given function to be invoked whenever a view of the specified type is created.
     /// The function will be passed a mutable reference to the view along with an appropriate context.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn observe_new<T: 'static>(
         &self,
         on_new: impl 'static + Fn(&mut T, Option<&mut Window>, &mut Context<T>),
@@ -2454,6 +2474,10 @@ impl App {
     {
         let window_handle = window.handle;
         self.observe_release(handle, move |entity, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window_handle.update(cx, |_, window, cx| on_release(entity, window, cx));
         })
     }
@@ -2530,6 +2554,7 @@ impl App {
     /// Register a global handler for actions invoked via the keyboard. These handlers are run at
     /// the end of the bubble phase for actions, and so will only be invoked if there are no other
     /// handlers or if they called `cx.propagate()`.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn on_action<A: Action>(
         &mut self,
         listener: impl Fn(&A, &mut Self) + 'static,
@@ -3092,6 +3117,7 @@ impl App {
     }
 
     #[inline(never)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_window_erased(
         &mut self,
         window_id: WindowId,
@@ -3154,6 +3180,7 @@ impl App {
     }
 
     #[inline(never)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_entity_erased(
         &mut self,
         handle: &AnyEntity,
@@ -3217,6 +3244,7 @@ impl AppContext for App {
     /// Updates the entity referenced by the given handle. The function is passed a mutable reference to the
     /// entity along with a `Context` for the entity.
     #[inline(always)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_entity<T: 'static, R>(
         &mut self,
         handle: &Entity<T>,
@@ -3265,6 +3293,7 @@ impl AppContext for App {
         App::with_window(self, entity_id, f)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn read_window<T, R>(
         &self,
         window: &WindowHandle<T>,
@@ -3361,12 +3390,14 @@ impl<G: Global> GlobalLease<G> {
 impl<G: Global> Deref for GlobalLease<G> {
     type Target = G;
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn deref(&self) -> &Self::Target {
         self.global.downcast_ref().unwrap()
     }
 }
 
 impl<G: Global> DerefMut for GlobalLease<G> {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.global.downcast_mut().unwrap()
     }
@@ -3488,12 +3519,14 @@ impl<'a, T: 'static> GpuiBorrow<'a, T> {
 }
 
 impl<'a, T: 'static> std::borrow::Borrow<T> for GpuiBorrow<'a, T> {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn borrow(&self) -> &T {
         self.inner.as_ref().unwrap().borrow()
     }
 }
 
 impl<'a, T: 'static> std::borrow::BorrowMut<T> for GpuiBorrow<'a, T> {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn borrow_mut(&mut self) -> &mut T {
         self.inner.as_mut().unwrap().borrow_mut()
     }
@@ -3502,18 +3535,21 @@ impl<'a, T: 'static> std::borrow::BorrowMut<T> for GpuiBorrow<'a, T> {
 impl<'a, T: 'static> std::ops::Deref for GpuiBorrow<'a, T> {
     type Target = T;
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn deref(&self) -> &Self::Target {
         self.inner.as_ref().unwrap()
     }
 }
 
 impl<'a, T: 'static> std::ops::DerefMut for GpuiBorrow<'a, T> {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn deref_mut(&mut self) -> &mut T {
         self.inner.as_mut().unwrap()
     }
 }
 
 impl<'a, T> Drop for GpuiBorrow<'a, T> {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn drop(&mut self) {
         let lease = self.inner.take().unwrap();
         self.app.notify(lease.id);

@@ -189,18 +189,21 @@ impl BackgroundExecutor {
 
     /// In tests, run an arbitrary number of tasks (determined by the SEED environment variable)
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn simulate_random_delay(&self) -> impl Future<Output = ()> + use<> {
         self.dispatcher.as_test().unwrap().simulate_random_delay()
     }
 
     /// In tests, move time forward. This does not run any tasks, but does make `timer`s ready.
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn advance_clock(&self, duration: Duration) {
         self.dispatcher.as_test().unwrap().advance_clock(duration)
     }
 
     /// In tests, run one task.
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn tick(&self) -> bool {
         self.dispatcher.as_test().unwrap().scheduler().tick()
     }
@@ -212,6 +215,7 @@ impl BackgroundExecutor {
     /// drained. To preserve the historical semantics that tests relied on (drain all work that can
     /// make progress), we advance the clock to the next timer when no runnable tasks remain.
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn run_until_parked(&self) {
         let scheduler = self.dispatcher.as_test().unwrap().scheduler();
         scheduler.run();
@@ -219,6 +223,7 @@ impl BackgroundExecutor {
 
     /// In tests, prevents `run_until_parked` from panicking if there are outstanding tasks.
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn allow_parking(&self) {
         self.dispatcher
             .as_test()
@@ -233,6 +238,7 @@ impl BackgroundExecutor {
 
     /// Sets the range of ticks to run before timing out in block_on.
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_block_on_ticks(&self, range: std::ops::RangeInclusive<usize>) {
         self.dispatcher
             .as_test()
@@ -243,6 +249,7 @@ impl BackgroundExecutor {
 
     /// Undoes the effect of [`Self::allow_parking`].
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn forbid_parking(&self) {
         self.dispatcher
             .as_test()
@@ -253,6 +260,7 @@ impl BackgroundExecutor {
 
     /// In tests, returns the rng used by the dispatcher.
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn rng(&self) -> scheduler::SharedRng {
         self.dispatcher.as_test().unwrap().scheduler().rng()
     }
@@ -494,6 +502,7 @@ impl<'a> Scope<'a> {
 
     /// Spawn a future into this scope.
     #[track_caller]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn spawn<F>(&mut self, f: F)
     where
         F: Future<Output = ()> + Send + 'a,
@@ -517,6 +526,7 @@ impl<'a> Scope<'a> {
 
 #[cfg(not(target_family = "wasm"))]
 impl Drop for Scope<'_> {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn drop(&mut self) {
         self.tx.take().unwrap();
 

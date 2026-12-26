@@ -1,6 +1,10 @@
 //! What Kiro's terminal shows with `/context`, `/mcp`, `/tools`, `/hooks`,
 //! `/prompts`, `/knowledge` and `/rewind`, as one panel over the composer,
 //! and the consent scope of its permission prompts.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1535 lines")
+)]
 
 use gpui::{AnyElement, App, Context, Focusable as _, SharedString, WeakEntity, Window};
 use serde_json::json;
@@ -195,6 +199,7 @@ impl ComposerArea {
         )
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_kiro_context(&self, cx: &Context<Self>) -> AnyElement {
         let thread = self.thread.read(cx);
         let Some(kiro) = thread.kiro() else {

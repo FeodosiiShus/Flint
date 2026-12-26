@@ -74,6 +74,10 @@ impl VideoView {
         Self::with_player(VideoSource::File(path), player, cx)
     }
 
+    pub fn is_playing(&self) -> bool {
+        self.player.is_playing()
+    }
+
     pub fn pause(&mut self, cx: &mut Context<Self>) {
         if self.player.is_playing() {
             self.player.pause();

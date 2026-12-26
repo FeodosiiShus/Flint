@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "hook=\"$(git rev-parse --show-toplevel)/script/lint-changed\"; [ ! -f \"$hook\" ] || \"$hook\" push",
+            "timeout": 300
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "hook=\"$(git rev-parse --show-toplevel)/script/lint-changed\"; [ ! -f \"$hook\" ] || \"$hook\" turn",
+            "timeout": 150
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1530 lines")
+)]
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -536,6 +540,7 @@ impl WorktreeStore {
             .entry_for_path(&path.path)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn copy_entry(
         &mut self,
         entry_id: ProjectEntryId,
@@ -611,6 +616,7 @@ impl WorktreeStore {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn rename_entry(
         &mut self,
         entry_id: ProjectEntryId,
@@ -770,6 +776,7 @@ impl WorktreeStore {
             }
         }
     }
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn create_worktree(
         &mut self,
         abs_path: impl AsRef<Path>,

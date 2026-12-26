@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6328 lines")
+)]
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
@@ -63,7 +67,10 @@ use activity::{
     Generated, Loading, MidTurnMessages, RunningTurn, SentMessage, estimated_argument_tokens,
     estimated_tokens,
 };
-pub use agent_file::{AgentFile, FileKind, FileSource, files_of_raw};
+#[cfg(test)]
+pub(crate) use agent_file::HASHED_FILES;
+use agent_file::files_of;
+pub use agent_file::{AgentFile, FileKind, FileSource};
 pub use agent_image::{AgentImage, decode_picture};
 use child_sessions::ChildSessions;
 use mentions::MentionDelivery;
@@ -509,19 +516,6 @@ impl ToolEntry {
         subagents
     }
 
-    /// The files named in the tool's arguments or raw result.
-    pub fn sent_files(&self) -> Vec<AgentFile> {
-        files_of_raw(
-            self.tool_name.as_deref(),
-            self.raw_input.as_ref(),
-            self.raw_output.as_ref(),
-        )
-    }
-
-    pub fn has_files(&self) -> bool {
-        !self.files.is_empty() || !self.reading(Self::sent_files).is_empty()
-    }
-
     /// Returns whether the tool was open.
     fn cancel_if_open(&mut self) -> bool {
         // Agents report a command as completed once it is in the background.
@@ -604,6 +598,7 @@ pub struct Subagent {
     pub output: Option<String>,
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
     let Some(details) = raw_output.get("details") else {
         return Vec::new();
@@ -1615,8 +1610,7 @@ pub(in crate::thread) struct TranscriptState {
     entries: Vec<ThreadEntry>,
     user_images: HashMap<usize, Vec<Arc<Image>>>,
     user_image_numbers: HashMap<usize, Vec<usize>>,
-    answer_images: HashMap<usize, Vec<AgentImage>>,
-    answer_files: HashMap<usize, Vec<AgentFile>>,
+    attachments: transcript::AnswerAttachments,
     plan: Vec<PlanItem>,
     permissions: Vec<PendingPermission>,
     elicitations: Vec<elicitation::Elicitation>,
@@ -2098,6 +2092,7 @@ impl AgentThread {
         this
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn new(
         options: StartOptions,
         prompt: Option<UserMessage>,
@@ -2883,14 +2878,7 @@ impl AgentThread {
         self.entries.answer_images(index)
     }
 
-    /// The files that came with an answer.
-    pub(crate) fn answer_files(&self, index: usize) -> &[AgentFile] {
-        if self.stored_tail.is_some() {
-            return &[];
-        }
-        self.entries.answer_files(index)
-    }
-
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn finish_turn(&mut self, response: Result<schema::PromptResponse>, cx: &mut Context<Self>) {
         if response.is_err() && self.is_agent_gone() {
             // The connection's end follows, which says why and ends the rest.
@@ -4066,6 +4054,7 @@ impl AgentThread {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn apply_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
         self.end_retry(&update);
         match update {
@@ -4528,36 +4517,6 @@ impl AgentThread {
         }
     }
 
-    fn add_answer_image(
-        &mut self,
-        image: AgentImage,
-        message_id: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_answer_for_attachment(message_id, cx);
-        self.entries.add_answer_image(image);
-    }
-
-    fn add_answer_file(
-        &mut self,
-        file: AgentFile,
-        message_id: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_answer_for_attachment(message_id, cx);
-        self.entries.add_answer_file(file);
-    }
-
-    fn open_answer_for_attachment(&mut self, message_id: Option<String>, cx: &mut Context<Self>) {
-        let starts_message = message_id.is_some() && message_id != self.assistant_message_id;
-        if starts_message {
-            self.assistant_message_id = message_id;
-        }
-        if starts_message || !matches!(self.entries.last(), Some(ThreadEntry::Assistant { .. })) {
-            self.push_assistant_text("", cx);
-        }
-    }
-
     fn append_assistant_text(&mut self, text: &str, cx: &mut Context<Self>) {
         // Text after a picture belongs below it.
         if !matches!(self.entries.last(), Some(ThreadEntry::Assistant { .. }))
@@ -4907,6 +4866,7 @@ impl AgentThread {
 
     /// A file one tool changed keeps that tool's diff, and a file changed again
     /// only gets a new diff when one of its texts did.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn refresh_changed_files(&mut self, cx: &mut Context<Self>) {
         #[cfg(test)]
         {
@@ -6204,16 +6164,6 @@ fn images_of(content: &[ToolCallContent], known: &[AgentImage]) -> Vec<AgentImag
         .iter()
         .filter_map(|content| match content {
             ToolCallContent::Content(content) => AgentImage::of(&content.content, known),
-            _ => None,
-        })
-        .collect()
-}
-
-fn files_of(content: &[ToolCallContent]) -> Vec<AgentFile> {
-    content
-        .iter()
-        .filter_map(|content| match content {
-            ToolCallContent::Content(content) => AgentFile::of(&content.content),
             _ => None,
         })
         .collect()

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6798 lines")
+)]
 mod bracket_ranges;
 pub mod row_chunk;
 
@@ -746,6 +750,10 @@ impl HighlightedTextBuilder {
     /// `style`.
     pub fn push_styled(&mut self, value: impl std::fmt::Display, style: HighlightStyle) {
         let start = self.text.len();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = write!(&mut self.text, "{value}");
         let end = self.text.len();
         if end > start {
@@ -755,6 +763,10 @@ impl HighlightedTextBuilder {
 
     /// Append a displayable value to the text without any highlighting.
     pub fn push_plain(&mut self, value: impl std::fmt::Display) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = write!(&mut self.text, "{value}");
     }
 
@@ -1539,6 +1551,7 @@ impl Buffer {
     ///
     /// If `ranges` is empty, then all changes will be applied. This buffer must
     /// be a branch buffer to call this method.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn merge_into_base(&mut self, ranges: Vec<Range<usize>>, cx: &mut Context<Self>) {
         let Some(base_buffer) = self.base_buffer() else {
             debug_panic!("not a branch buffer");
@@ -2175,6 +2188,7 @@ impl Buffer {
     /// for the same buffer, we only initiate a new parse if we are not already
     /// parsing in the background.
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn reparse(&mut self, cx: &mut Context<Self>, may_block: bool) {
         if self.text.version() != *self.tree_sitter_data.version() {
             Self::invalidate_tree_sitter_data(&mut self.tree_sitter_data, self.text.snapshot());
@@ -2301,6 +2315,7 @@ impl Buffer {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn did_finish_parsing(
         &mut self,
         syntax_snapshot: SyntaxSnapshot,
@@ -2412,6 +2427,9 @@ impl Buffer {
         }
     }
 
+    #[expect(clippy::excessive_nesting, reason = "Has to be split")]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn compute_autoindents(
         &self,
     ) -> Option<impl Future<Output = BTreeMap<u32, IndentSize>> + use<>> {
@@ -2966,6 +2984,7 @@ impl Buffer {
         self.end_transaction_at_internal(now, BufferEditSource::User, cx)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn end_transaction_at_internal(
         &mut self,
         now: Instant,
@@ -3232,6 +3251,7 @@ impl Buffer {
         )
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn edit_internal<I, S, T>(
         &mut self,
         edits_iter: I,
@@ -4185,6 +4205,8 @@ impl BufferSnapshot {
         result
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn suggest_autoindents(
         &self,
         row_range: Range<u32>,
@@ -5163,6 +5185,7 @@ impl BufferSnapshot {
         items
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn outline_ranges_containing<T: ToOffset>(
         &self,
         range: Range<T>,
@@ -5253,6 +5276,7 @@ impl BufferSnapshot {
         )
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn outline_items_containing_internal<T: ToOffset, U>(
         &self,
         range: Range<T>,
@@ -5351,6 +5375,7 @@ impl BufferSnapshot {
         anchor_items
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn next_outline_item(
         &self,
         config: &OutlineConfig,
@@ -6315,6 +6340,7 @@ impl<'a> BufferChunks<'a> {
 impl<'a> Iterator for BufferChunks<'a> {
     type Item = Chunk<'a>;
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn next(&mut self) -> Option<Self::Item> {
         let mut next_capture_start = usize::MAX;
         let mut next_diagnostic_endpoint = usize::MAX;
@@ -6592,6 +6618,7 @@ impl File for TestFile {
 
 #[cfg(any(test, feature = "test-support"))]
 impl LocalFile for TestFile {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn abs_path(&self, _cx: &App) -> PathBuf {
         PathBuf::from(self.local_root.as_ref().unwrap())
             .join(&self.root_name)

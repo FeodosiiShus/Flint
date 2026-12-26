@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8963 lines")
+)]
 mod app_menus;
 #[cfg(test)]
 mod design_tests;
@@ -615,6 +619,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
     })
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn register_actions(
     app_state: Arc<AppState>,
     workspace: &mut Workspace,
@@ -748,6 +753,7 @@ fn register_actions(
                 if action.persist {
                     update_settings_file(fs.clone(), cx, move |settings, cx| {
                         let ui_font_size = ThemeSettings::get_global(cx).ui_font_size(cx) + px(1.0);
+                        #[expect(clippy::let_underscore_must_use, reason = "The error has to be handled")]
                         let _ = settings
                             .theme
                             .ui_font_size
@@ -764,6 +770,7 @@ fn register_actions(
                 if action.persist {
                     update_settings_file(fs.clone(), cx, move |settings, cx| {
                         let ui_font_size = ThemeSettings::get_global(cx).ui_font_size(cx) - px(1.0);
+                        #[expect(clippy::let_underscore_must_use, reason = "The error has to be handled")]
                         let _ = settings
                             .theme
                             .ui_font_size
@@ -793,6 +800,7 @@ fn register_actions(
                     update_settings_file(fs.clone(), cx, move |settings, cx| {
                         let buffer_font_size =
                             ThemeSettings::get_global(cx).buffer_font_size(cx) + px(1.0);
+                        #[expect(clippy::let_underscore_must_use, reason = "The error has to be handled")]
                         let _ = settings
                             .theme
                             .buffer_font_size
@@ -810,6 +818,7 @@ fn register_actions(
                     update_settings_file(fs.clone(), cx, move |settings, cx| {
                         let buffer_font_size =
                             ThemeSettings::get_global(cx).buffer_font_size(cx) - px(1.0);
+                        #[expect(clippy::let_underscore_must_use, reason = "The error has to be handled")]
                         let _ = settings
                             .theme
                             .buffer_font_size
@@ -1031,6 +1040,7 @@ fn initialize_pane(
     });
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn open_about_window(cx: &mut App) {
     fn about_window_icon(release_channel: ReleaseChannel) -> Arc<Image> {
         let bytes = match release_channel {
@@ -1577,6 +1587,7 @@ pub fn watch_settings_files(fs: Arc<dyn fs::Fs>, cx: &mut App) {
     });
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn handle_keymap_file_changes(
     mut user_keymap_file_rx: mpsc::UnboundedReceiver<String>,
     user_keymap_watcher: gpui::Task<()>,
@@ -1774,6 +1785,7 @@ fn reload_keymaps(cx: &mut App, mut user_key_bindings: Vec<KeyBinding>) {
     keymap_editor::KeymapEventChannel::trigger_keymap_changed(cx);
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn load_default_keymap(cx: &mut App) {
     let base_keymap = *BaseKeymap::get_global(cx);
     if base_keymap == BaseKeymap::None {
@@ -3193,6 +3205,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_open_paths(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         enable_project_panel_auto_reveal(cx);
@@ -4641,6 +4654,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_navigation(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         app_state
@@ -6045,6 +6059,10 @@ mod tests {
         });
 
         for window in [window_a, window_b, window_c] {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = cx.update_window(*window, |_, window, _| {
                 window.activate_window();
             });
@@ -6063,6 +6081,10 @@ mod tests {
             cx.update_window(*window, |_, window, _| assert!(window.is_window_active()))
                 .unwrap();
 
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.read_with(cx, |multi_workspace, cx| {
                 let pane = multi_workspace.workspace().read(cx).active_pane().read(cx);
                 let project_path = pane.active_item().unwrap().project_path(cx).unwrap();
@@ -6076,6 +6098,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_open_paths_switches_to_best_workspace(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
 
@@ -6528,6 +6551,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_quit_checks_all_workspaces_for_dirty_items(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         cx.update(init);
@@ -6968,6 +6992,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_multi_workspace_session_restore(cx: &mut TestAppContext) {
         use collections::HashMap;
         use session::Session;
@@ -7412,10 +7437,18 @@ mod tests {
 
     /// Ends the app without giving it a chance to store anything.
     fn start_again(app_state: &Arc<AppState>, cx: &mut TestAppContext) {
-        for window in workspace_windows(cx) {
-            window
-                .update(cx, |_, window, _| window.remove_window())
-                .unwrap();
+        // A process that ends opens no more windows. Here what it had started runs on, so also
+        // take away what it opens while the first windows are going.
+        let mut rounds = 0;
+        while !workspace_windows(cx).is_empty() {
+            rounds += 1;
+            assert!(rounds < 10, "the ended launch keeps opening windows");
+            for window in workspace_windows(cx) {
+                window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .unwrap();
+            }
+            cx.run_until_parked();
         }
         cx.run_until_parked();
         cx.update(|cx| {
@@ -7607,6 +7640,30 @@ mod tests {
         start_again(&app_state, cx);
         restore_last_session(&app_state, cx).await;
         assert_eq!(unsaved_texts(cx), ["more notes"]);
+    }
+
+    #[gpui::test]
+    async fn test_an_empty_window_of_a_project_does_not_hide_the_notes_of_another(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "second": { "b.txt": "b" } }))
+            .await;
+        let with_notes = open_in_new_window(path!("/root/second"), &app_state, cx).await;
+        write_untitled_file(with_notes, "notes of the second project", cx);
+        // Opened later, so it is the more recent of the two stored workspaces.
+        open_in_new_window(path!("/root/second"), &app_state, cx).await;
+        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+        cx.run_until_parked();
+
+        start_again(&app_state, cx);
+        restore_last_session(&app_state, cx).await;
+
+        assert_eq!(unsaved_texts(cx), ["notes of the second project"]);
+        assert_eq!(cx.windows().len(), 2);
     }
 
     #[gpui::test]

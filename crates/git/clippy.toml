@@ -1,5 +1,9 @@
 allow-private-module-inception = true
 avoid-breaking-exported-api = false
+# This file replaces clippy.toml at the root, so it repeats the three limits from there.
+allow-unwrap-in-tests = true
+excessive-nesting-threshold = 10
+too-many-lines-threshold = 150
 disallowed-methods = [
     { path = "std::process::Command::spawn", reason = "Spawning `std::process::Command` can block the current thread for an unknown duration", replacement = "smol::process::Command::spawn" },
     { path = "std::process::Command::output", reason = "Spawning `std::process::Command` can block the current thread for an unknown duration", replacement = "smol::process::Command::output" },
