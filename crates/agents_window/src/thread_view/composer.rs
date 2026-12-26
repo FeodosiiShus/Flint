@@ -32,11 +32,13 @@ use zed_actions::editor::{MoveDown, MoveUp};
 use super::{
     activity_bar::ActivitySection,
     attachments::{
-        Incoming, PastedImage, accept_file_drops, attached_images_strip, hide_image_markers,
-        image_marker, images_still_marked, next_image_number, pick_files, without_markers,
+        Incoming, PastedImage, accept_file_drops, attached_files_strip, attached_images_strip,
+        hide_image_markers, image_marker, images_still_marked, next_image_number, pick_files,
+        without_markers,
     },
     child_session_view::SubagentClocks,
     elicitation_card::{ElicitationCard, request_inset},
+    file_cards::OpenMedia,
     format::{
         format_cost, format_credits, format_duration, format_tokens, live_rate_label,
         turn_rate_label,
@@ -1089,6 +1091,15 @@ impl ComposerArea {
             .into_any_element()
     }
 
+    pub(super) fn open_media(&self, cx: &Context<Self>) -> OpenMedia {
+        let composer_area = cx.weak_entity();
+        Rc::new(move |path, _, cx| {
+            composer_area
+                .update(cx, |_, cx| cx.emit(ComposerEvent::OpenFile(path)))
+                .ok();
+        })
+    }
+
     /// Whether what is typed waits for the turn to end when it is sent now.
     fn sending_queues(&self, cx: &App) -> bool {
         let thread = self.thread.read(cx);
@@ -1293,6 +1304,15 @@ impl ComposerArea {
             .children(
                 attached_images_strip(&self.pasted_images, &self.composer, cx)
                     .map(|strip| strip.pt(px(12.)).px(px(12.))),
+            )
+            .children(
+                attached_files_strip(
+                    &self.composer,
+                    &self.thread.read(cx).directory,
+                    self.open_media(cx),
+                    cx,
+                )
+                .map(|strip| strip.pt(px(12.)).px(px(12.))),
             )
             .child(
                 div()
