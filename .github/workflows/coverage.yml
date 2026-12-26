@@ -153,7 +153,8 @@ jobs:
       - name: Write the report
         run: |
           mkdir "${RUNNER_TEMP}/coverage"
-          cat "${RUNNER_TEMP}"/shards/*/lcov.info > "${RUNNER_TEMP}/coverage/lcov.info"
+          # The files don't end with a line break, which `cat` would leave out.
+          awk 1 "${RUNNER_TEMP}"/shards/*/lcov.info > "${RUNNER_TEMP}/coverage/lcov.info"
           cd "${RUNNER_TEMP}/coverage"
           crap() {
             (cd "$GITHUB_WORKSPACE" && cargo crap --workspace --lcov "${RUNNER_TEMP}/coverage/lcov.info" "$@")
