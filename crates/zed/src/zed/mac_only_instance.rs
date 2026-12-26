@@ -1,6 +1,8 @@
 use std::{
     io::{Read, Write},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream},
+    path::Path,
+    sync::OnceLock,
     thread,
     time::Duration,
 };
@@ -62,24 +64,40 @@ pub enum IsOnlyInstance {
 }
 
 pub fn ensure_only_instance() -> IsOnlyInstance {
-    if check_got_handshake() {
-        return IsOnlyInstance::No;
+    static CLAIM: OnceLock<InstanceClaim> = OnceLock::new();
+    match claim_instance(address(), paths::data_dir()) {
+        Some(claim) => {
+            // Held until the process ends.
+            CLAIM.get_or_init(|| claim);
+            IsOnlyInstance::Yes
+        }
+        None => IsOnlyInstance::No,
+    }
+}
+
+/// What makes this process the one Flint that runs.
+pub(crate) struct InstanceClaim {}
+
+/// Returns `None` if another Flint runs already.
+pub(crate) fn claim_instance(address: SocketAddr, _data_dir: &Path) -> Option<InstanceClaim> {
+    if check_got_handshake(address) {
+        return None;
     }
 
-    let listener = match TcpListener::bind(address()) {
+    let listener = match TcpListener::bind(address) {
         Ok(listener) => listener,
 
         Err(err) => {
             log::warn!("Error binding to single instance port: {err}");
-            if check_got_handshake() {
-                return IsOnlyInstance::No;
+            if check_got_handshake(address) {
+                return None;
             }
 
             // Avoid failing to start when some other application by chance already has
             // a claim on the port. This is sub-par as any other instance that gets launched
             // will be unable to communicate with this instance and will duplicate
             log::warn!("Backup handshake request failed, continuing without handshake");
-            return IsOnlyInstance::Yes;
+            return Some(InstanceClaim {});
         }
     };
 
@@ -99,11 +117,11 @@ pub fn ensure_only_instance() -> IsOnlyInstance {
         })
         .unwrap();
 
-    IsOnlyInstance::Yes
+    Some(InstanceClaim {})
 }
 
-fn check_got_handshake() -> bool {
-    match TcpStream::connect_timeout(&address(), CONNECT_TIMEOUT) {
+fn check_got_handshake(address: SocketAddr) -> bool {
+    match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
         Ok(mut stream) => {
             let mut buf = vec![0u8; instance_handshake().len()];
 
@@ -130,6 +148,33 @@ fn check_got_handshake() -> bool {
 mod tests {
     use super::*;
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    /// A port that was free a moment ago.
+    fn free_address() -> SocketAddr {
+        SocketAddr::V4(SocketAddrV4::new(LOCALHOST, 0))
+    }
+
+    /// Takes connections and never answers, like a Flint that is busy or another program.
+    fn silent_listener() -> (TcpListener, SocketAddr) {
+        let listener = TcpListener::bind(free_address()).expect("a port is free");
+        let address = listener.local_addr().expect("the listener has an address");
+        (listener, address)
+    }
+
+    #[test]
+    fn a_second_flint_does_not_start_beside_a_busy_one() {
+        let data_dir = tempfile::tempdir().expect("a temporary directory can be made");
+        let _first = claim_instance(free_address(), data_dir.path()).expect("nothing runs yet");
+        let (_busy, address) = silent_listener();
+        assert!(claim_instance(address, data_dir.path()).is_none());
+    }
+
+    #[test]
+    fn another_program_on_the_port_does_not_keep_flint_from_starting() {
+        let data_dir = tempfile::tempdir().expect("a temporary directory can be made");
+        let (_other_program, address) = silent_listener();
+        assert!(claim_instance(address, data_dir.path()).is_some());
+    }
 
     /// Copies of different versions only find each other if they agree on the port.
     #[test]

@@ -15153,6 +15153,7 @@ dependencies = [
  "smol",
  "snippet_provider",
  "sysinfo",
+ "tempfile",
  "terminal",
  "terminal_view",
  "theme",
