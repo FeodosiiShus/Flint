@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
@@ -160,7 +160,78 @@ pub enum Committed {
     Text(String),
 }
 
+/// What the last commit has of those of `paths` that are not as the agent left them, each read in
+/// the repository that holds it, which need not be the one of the session's `folder`. A file
+/// in no repository whose own folder is gone, as with a removed worktree, is gone as a whole.
+/// Below the session's folder that only says that the agent deleted a folder, which stays listed,
+/// unless the file was seen in a repository before. Those are kept in `seen_repositories`.
 pub async fn committed_files(
+    fs: &dyn Fs,
+    folder: &Path,
+    git_binary: Option<&Path>,
+    paths: &[PathBuf],
+    seen_repositories: &mut HashSet<PathBuf>,
+) -> HashMap<PathBuf, Committed> {
+    let mut committed = HashMap::new();
+    let mut repositories = BTreeMap::<&Path, Vec<PathBuf>>::new();
+    // A disk that is not there says nothing about what was removed from it.
+    let is_folder_there = fs.is_dir(folder).await;
+    let is_disk_there = is_folder_there
+        || match folder.parent() {
+            Some(parent) => fs.is_dir(parent).await,
+            None => true,
+        };
+    for path in paths.iter().filter(|path| path.is_absolute()) {
+        let mut work_directory = None;
+        for directory in path.ancestors().skip(1) {
+            if fs
+                .metadata(&directory.join(".git"))
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                work_directory = Some(directory);
+                break;
+            }
+        }
+        if let Some(work_directory) = work_directory {
+            seen_repositories.insert(work_directory.to_path_buf());
+            repositories
+                .entry(work_directory)
+                .or_default()
+                .push(path.clone());
+        } else if is_disk_there
+            && (!(is_folder_there && path.starts_with(folder))
+                || seen_repositories
+                    .iter()
+                    .any(|repository| path.starts_with(repository)))
+            && let Some(parent) = path.parent()
+            && matches!(fs.metadata(parent).await, Ok(None))
+        {
+            committed.insert(path.clone(), Committed::Whole(None));
+        }
+    }
+    for (work_directory, paths) in repositories {
+        let read = async {
+            match repository_for_folder(fs, work_directory, git_binary).await? {
+                Some(found) => committed_in_repository(fs, &found, &paths).await,
+                None => Ok(HashMap::new()),
+            }
+        };
+        // One broken repository must not keep the files of the others.
+        match read.await {
+            Ok(found) => committed.extend(found),
+            Err(error) => log::debug!(
+                "reading what {} has committed: {error:#}",
+                work_directory.display()
+            ),
+        }
+    }
+    committed
+}
+
+async fn committed_in_repository(
     fs: &dyn Fs,
     found: &FolderRepository,
     paths: &[PathBuf],

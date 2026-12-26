@@ -1,3 +1,4 @@
+use crate::backdrop_blur::BackdropBlur;
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -225,6 +226,9 @@ struct WgpuRendererCore {
     adapter_info: wgpu::AdapterInfo,
     target_format: wgpu::TextureFormat,
     max_texture_size: u32,
+    /// Set by the headless renderer, whose render target can be sampled. A window's surface
+    /// can't, so there the surfaces over a backdrop keep their own fill.
+    backdrop_blur: Option<BackdropBlur>,
 }
 
 /// GPU resources of a windowed renderer. A surface is only ever configured against the
@@ -1403,6 +1407,7 @@ impl WgpuRendererCore {
             adapter_info: context.adapter.get_info(),
             target_format,
             max_texture_size,
+            backdrop_blur: None,
         }
     }
 
@@ -1504,7 +1509,7 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&gamma_params),
         );
 
-        self.record_frame(scene, target_view, clear_color)
+        self.record_frame(scene, target_view, size, clear_color)
             .inspect_err(|_| {
                 // Queue writes are staged before encoding; flush them even if the frame fails.
                 self.resources.queue.submit(std::iter::empty());
@@ -1515,6 +1520,7 @@ impl WgpuRendererCore {
         &mut self,
         scene: &Scene,
         frame_view: &wgpu::TextureView,
+        size: Size<DevicePixels>,
         clear_color: wgpu::Color,
     ) -> Result<wgpu::SubmissionIndex> {
         let mut instance_offset = 0;
@@ -1559,9 +1565,38 @@ impl WgpuRendererCore {
 
             for batch in scene.batches() {
                 match batch {
-                    // The Linux development build does not emulate glass; surfaces
-                    // over a backdrop keep their own fill.
-                    PrimitiveBatch::Backdrops(_) => {}
+                    PrimitiveBatch::Backdrops(range) => {
+                        if self.backdrop_blur.is_none() {
+                            continue;
+                        }
+                        drop(pass);
+                        if let (Some(blur), Some(backdrops)) =
+                            (&self.backdrop_blur, scene.backdrops.get(range))
+                        {
+                            blur.draw(
+                                &self.resources.device,
+                                &self.resources.queue,
+                                &mut encoder,
+                                frame_view,
+                                size,
+                                backdrops,
+                            );
+                        }
+                        pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("main_pass_continued"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: frame_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                                depth_slice: None,
+                            })],
+                            depth_stencil_attachment: None,
+                            ..Default::default()
+                        });
+                    }
                     PrimitiveBatch::Quads(range) => self.draw_instances(
                         &instance_bindings.quads,
                         &self.resources().pipelines.quads,
@@ -2367,12 +2402,13 @@ impl WgpuHeadlessRenderer {
         // here on, including any while this renderer builds its pipelines.
         let observed_error_generation = context.errors().current_generation();
         let atlas = Arc::new(WgpuAtlas::from_context(&context));
-        let core = WgpuRendererCore::new(
+        let mut core = WgpuRendererCore::new(
             &context,
             atlas,
             target_format,
             wgpu::CompositeAlphaMode::Opaque,
         );
+        core.backdrop_blur = Some(BackdropBlur::new(&context.device, target_format));
 
         Ok(Self {
             context,
@@ -2416,7 +2452,9 @@ impl WgpuHeadlessRenderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: self.core.target_format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
