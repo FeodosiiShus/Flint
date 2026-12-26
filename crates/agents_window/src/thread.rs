@@ -1230,6 +1230,8 @@ pub struct StartOptions {
     pub directory: PathBuf,
     pub model: Option<SharedString>,
     pub effort: Option<SharedString>,
+    /// The access mode picked before the session started, instead of the default one.
+    pub mode: Option<SharedString>,
     pub client_version: String,
 }
 
@@ -1320,6 +1322,7 @@ impl std::error::Error for SignInRequired {}
 
 pub(crate) struct AgentOffer {
     pub models: ThreadOption,
+    pub access: Option<ThreadOption>,
     pub effort_model: SharedString,
     pub effort: Option<ThreadOption>,
 }
@@ -1370,6 +1373,7 @@ async fn request_model_option(
     {
         return Ok(Some(AgentOffer {
             models,
+            access: None,
             effort_model: SharedString::default(),
             effort: None,
         }));
@@ -1380,6 +1384,7 @@ async fn request_model_option(
         directory: directory.clone(),
         model: None,
         effort: None,
+        mode: None,
         client_version,
     };
     let mut agent = start_brief_agent(&options, launcher.as_ref(), executor).await?;
@@ -1462,6 +1467,10 @@ async fn agent_offer(
         .iter()
         .find(|option| option.category == OptionCategory::Model)
         .cloned()?;
+    // Kiro's choices are only complete in a session of its own.
+    let access = access_option(harness, &options)
+        .filter(|_| harness != Harness::KiroCli)
+        .cloned();
     let asked = model
         .and_then(|model| {
             models
@@ -1490,6 +1499,7 @@ async fn agent_offer(
         .filter(|_| !effort_model.is_empty());
     Some(AgentOffer {
         models,
+        access,
         effort_model,
         effort,
     })
@@ -1781,6 +1791,7 @@ pub struct AgentThread {
     client_version: String,
     startup_model: Option<SharedString>,
     startup_effort: Option<SharedString>,
+    startup_mode: Option<SharedString>,
     /// The stored session the thread starts with instead of a new one.
     restored_session: Option<PastSession>,
     options_to_restore: Vec<sessions::ChosenOption>,
@@ -1935,6 +1946,7 @@ impl AgentThread {
             directory: session.cwd.clone(),
             model: None,
             effort: None,
+            mode: None,
             client_version,
         };
         let mut this = Self::new(
@@ -1959,12 +1971,20 @@ impl AgentThread {
     ) -> Self {
         let StartOptions {
             harness,
-            command,
+            mut command,
             directory,
             model,
             effort,
+            mode,
             client_version,
         } = options;
+        // omp takes this one when it starts.
+        if harness == Harness::Omp
+            && let Some(mode) = &mode
+            && (mode == YOLO || Some(mode.as_ref()) == asking_value(harness))
+        {
+            omp::set_approval_mode(&mut command, mode == YOLO);
+        }
         let restored_title = restored_session
             .as_ref()
             .and_then(|session| session.title.clone());
@@ -2038,6 +2058,7 @@ impl AgentThread {
             client_version,
             startup_model: model,
             startup_effort: effort,
+            startup_mode: mode,
             restored_session,
             options_to_restore: Vec::new(),
             session_is_new: !has_restored_session,
@@ -3423,7 +3444,7 @@ impl AgentThread {
                 let option = self.permission_mode_option()?;
                 let value = preferred_mode_choice(
                     option,
-                    &["bypassPermissions", "auto", "acceptEdits"],
+                    default_modes(self.harness),
                     &["default", "manual", "acceptEdits", "auto"],
                 )?;
                 (option.id.clone(), value)
@@ -3432,7 +3453,7 @@ impl AgentThread {
                 let option = self.permission_mode_option()?;
                 let value = preferred_mode_choice(
                     option,
-                    &["agent-full-access", "agent", "workspace-write"],
+                    default_modes(self.harness),
                     &["default", "manual", "read-only", "workspace-write", "agent"],
                 )?;
                 (option.id.clone(), value)
@@ -3471,17 +3492,37 @@ impl AgentThread {
     }
 
     fn permission_mode_option(&self) -> Option<&ThreadOption> {
-        self.options
-            .iter()
-            .find(|option| {
-                option.category == OptionCategory::Mode
-                    && option.source == OptionSource::ConfigOption
-            })
-            .or_else(|| {
-                self.options
-                    .iter()
-                    .find(|option| option.category == OptionCategory::Mode)
-            })
+        permission_mode_option(&self.options)
+    }
+
+    /// The choice of how much the agent may do without asking.
+    pub(crate) fn access_option(&self) -> Option<&ThreadOption> {
+        access_option(self.harness, &self.options)
+    }
+
+    /// Puts the first session into the mode picked on the start page. Without one, or when the
+    /// agent no longer offers it, into the default mode.
+    fn startup_mode_request(
+        &mut self,
+        mode: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<bool>> {
+        let picked = mode.filter(|mode| mode != YOLO).and_then(|mode| {
+            let option = self.access_option()?;
+            option
+                .choices
+                .iter()
+                .any(|choice| choice.value == mode)
+                .then(|| (option.id.clone(), mode))
+        });
+        let Some((option_id, mode)) = picked else {
+            return self.auto_approval_request(cx);
+        };
+        if asking_value(self.harness).is_some() {
+            self.approves_all_tools = false;
+            self.show_yolo();
+        }
+        self.change_option(&option_id, mode, Some("choosing the access mode"), cx)
     }
 
     pub(crate) fn push_notice(&mut self, text: impl Into<SharedString>, is_error: bool) {
@@ -4877,6 +4918,38 @@ fn filesystem_path(path: PathBuf) -> PathBuf {
     file_path
 }
 
+fn permission_mode_option(options: &[ThreadOption]) -> Option<&ThreadOption> {
+    options
+        .iter()
+        .find(|option| {
+            option.category == OptionCategory::Mode && option.source == OptionSource::ConfigOption
+        })
+        .or_else(|| {
+            options
+                .iter()
+                .find(|option| option.category == OptionCategory::Mode)
+        })
+}
+
+fn access_option(harness: Harness, options: &[ThreadOption]) -> Option<&ThreadOption> {
+    match harness {
+        Harness::ClaudeCode | Harness::Codex => permission_mode_option(options),
+        Harness::KiroCli => options
+            .iter()
+            .find(|option| option.id == kiro::AUTOPILOT_OPTION),
+        Harness::Omp => options.iter().find(|option| offers_yolo(option)),
+    }
+}
+
+/// The modes a new session is put into, the first the agent offers.
+pub(crate) fn default_modes(harness: Harness) -> &'static [&'static str] {
+    match harness {
+        Harness::ClaudeCode => &["bypassPermissions", "auto", "acceptEdits"],
+        Harness::Codex => &["agent-full-access", "agent", "workspace-write"],
+        Harness::KiroCli | Harness::Omp => &[YOLO],
+    }
+}
+
 /// The choice Flint adds for an agent that has no mode without questions while it runs: Flint
 /// answers yes to all of them.
 const YOLO: &str = "yolo";
@@ -4935,7 +5008,7 @@ fn offer_yolo(
 }
 
 /// `replaced` are the modes the choice is made in place of.
-fn preferred_mode_choice(
+pub(crate) fn preferred_mode_choice(
     option: &ThreadOption,
     candidates: &[&str],
     replaced: &[&str],

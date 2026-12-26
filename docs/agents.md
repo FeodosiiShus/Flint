@@ -78,7 +78,13 @@ A new session starts in the mode in which the agent does everything without aski
 | omp         | YOLO: every tool runs without a question                 |                                    |
 
 > [!WARNING]
-> In these modes nothing stops a command that deletes or publishes something. To be asked, choose another mode in the drop-down under the message field: Manual or Auto in Claude Code, Auto review or Read-only in Codex, Ask before commands in Kiro CLI and omp. That counts for this session only.
+> In these modes nothing stops a command that deletes or publishes something. To be asked, choose another mode: Manual or Auto in Claude Code, Auto review or Read-only in Codex, Ask before commands in Kiro CLI and omp.
+
+The page that starts a session has the same drop-down under its message field. The session starts in the mode you choose there, and your first message waits until the agent is in it. If the agent refuses the mode, the message is not sent. Flint remembers the choice for each agent. A mode that the agent doesn't offer any more gives way to the one in the table.
+
+The page shows the modes the agent offered last. For an agent that hasn't run yet, it has only the mode in the table.
+
+A mode you change in the drop-down under a conversation counts for that session only.
 
 Claude Code and Codex leave out the modes that your administrator doesn't allow. Claude Code still asks before a few commands in Bypass permissions, such as one that deletes your home folder, and the deny rules in its settings go on to apply.
 

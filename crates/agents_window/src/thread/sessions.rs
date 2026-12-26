@@ -50,6 +50,7 @@ const INVALID_PARAMS: i64 = -32602;
 const KIRO_RENAME_METHOD: &str = "_kiro/session/rename";
 /// How long setting a session's options may hold up its first prompt.
 const SET_UP_TIME: Duration = Duration::from_secs(20);
+const MODE_NOT_SET: &str = "The access mode could not be set, so the message was not sent.";
 
 /// A session the agent opened, with the options it runs.
 pub(super) struct OpenedSession {
@@ -929,6 +930,15 @@ impl AgentThread {
         let sets_approval = !is_restored && !keeps_approval && (is_first || !kept.is_empty());
         let startup_model = self.startup_model.clone().filter(|_| is_first);
         let startup_effort = self.startup_effort.clone().filter(|_| is_first);
+        let startup_mode = self.startup_mode.clone().filter(|_| is_first);
+        // The first message must not reach an agent that is not in the mode picked for it. omp
+        // was started in the asking one.
+        let holds_for_mode = sets_approval
+            && startup_mode.as_ref().is_some_and(|mode| {
+                self.harness != Harness::Omp || Some(mode.as_ref()) != asking_value(self.harness)
+            });
+        let holds_for_mode = Rc::new(Cell::new(holds_for_mode));
+        let mode_is_missing = holds_for_mode.clone();
         let session_id = self.session_id.clone();
         let offers = |option_id: &str| self.options.iter().any(|option| option.id == option_id);
         let options_to_come = self.options_are_to_come();
@@ -1051,11 +1061,16 @@ impl AgentThread {
                             if !may_choose(this, approval_option.as_ref()) {
                                 return None;
                             }
-                            this.auto_approval_request(cx)
+                            this.startup_mode_request(startup_mode, cx)
                         })?;
-                        if let Some(change) = change {
-                            change.await;
+                        let is_set = match change {
+                            Some(change) => change.await,
+                            None => true,
+                        };
+                        if !is_set && mode_is_missing.get() {
+                            set_up_this.update(cx, |this, cx| this.fail(MODE_NOT_SET.into(), cx))?;
                         }
+                        mode_is_missing.set(false);
                     }
                     anyhow::Ok(())
                 }
@@ -1083,7 +1098,11 @@ impl AgentThread {
             let timer = cx.background_executor().timer(SET_UP_TIME);
             let ended = futures::future::select(finished, timer).await;
             if matches!(ended, Either::Right(_)) {
-                this.update(cx, |this, _| {
+                this.update(cx, |this, cx| {
+                    if holds_for_mode.get() {
+                        this.fail(MODE_NOT_SET.into(), cx);
+                        return;
+                    }
                     options_when_released
                         .borrow_mut()
                         .get_or_insert_with(|| this.options.clone());

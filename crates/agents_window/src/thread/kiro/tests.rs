@@ -93,6 +93,7 @@ fn start_with_prompt(
                 directory: PathBuf::from("/code/app"),
                 model: None,
                 effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             prompt,
@@ -2478,6 +2479,7 @@ fn start_options(model: Option<&str>) -> StartOptions {
         directory: PathBuf::from("/code/app"),
         model: model.map(|model| model.to_string().into()),
         effort: None,
+        mode: None,
         client_version: "0.0.0".into(),
     }
 }

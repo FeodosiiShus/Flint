@@ -107,6 +107,7 @@ fn start_harness(
                 directory: PathBuf::from("/code/app"),
                 model: model.map(SharedString::from),
                 effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             prompt.map(ToOwned::to_owned),
@@ -1028,6 +1029,7 @@ async fn omp_reports_cost_turn_usage_and_subscription(cx: &mut TestAppContext) {
                 directory: PathBuf::from("/code/app"),
                 model: None,
                 effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             PastSession {

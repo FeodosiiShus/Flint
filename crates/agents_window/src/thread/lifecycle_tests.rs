@@ -112,6 +112,7 @@ fn options_for(harness: Harness, model: Option<&str>) -> StartOptions {
         directory: PathBuf::from("/code/app"),
         model: model.map(|model| SharedString::from(model.to_string())),
         effort: None,
+        mode: None,
         client_version: "0.0.0".into(),
     }
 }

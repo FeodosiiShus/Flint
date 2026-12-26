@@ -3961,6 +3961,7 @@ async fn omp_starts_again_in_its_session_when_its_approvals_change(cx: &mut Test
                 directory: PathBuf::from("/code/app"),
                 model: None,
                 effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             Some("fix the build".into()),

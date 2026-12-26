@@ -240,6 +240,7 @@ fn open<'a>(
                     directory: PathBuf::from("/code/app"),
                     model: None,
                     effort: None,
+                    mode: None,
                     client_version: "0.0.0".into(),
                 },
                 None,
