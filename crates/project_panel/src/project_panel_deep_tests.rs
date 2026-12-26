@@ -163,53 +163,117 @@ macro_rules! control_left_case {
 
 control_left_case!(control_left_compact_root, UiDensity::Compact, 16., 0, 15.);
 control_left_case!(
-    control_left_compact_depth_1, UiDensity::Compact, 16., 1, 31.
+    control_left_compact_depth_1,
+    UiDensity::Compact,
+    16.,
+    1,
+    31.
 );
 control_left_case!(
-    control_left_compact_depth_2, UiDensity::Compact, 16., 2, 47.
+    control_left_compact_depth_2,
+    UiDensity::Compact,
+    16.,
+    2,
+    47.
 );
 control_left_case!(
-    control_left_compact_depth_3, UiDensity::Compact, 16., 3, 63.
+    control_left_compact_depth_3,
+    UiDensity::Compact,
+    16.,
+    3,
+    63.
 );
 control_left_case!(
-    control_left_compact_depth_4, UiDensity::Compact, 16., 4, 79.
+    control_left_compact_depth_4,
+    UiDensity::Compact,
+    16.,
+    4,
+    79.
 );
 control_left_case!(control_left_default_root, UiDensity::Default, 16., 0, 15.);
 control_left_case!(
-    control_left_default_depth_1, UiDensity::Default, 16., 1, 31.
+    control_left_default_depth_1,
+    UiDensity::Default,
+    16.,
+    1,
+    31.
 );
 control_left_case!(
-    control_left_default_depth_2, UiDensity::Default, 16., 2, 47.
+    control_left_default_depth_2,
+    UiDensity::Default,
+    16.,
+    2,
+    47.
 );
 control_left_case!(
-    control_left_default_depth_3, UiDensity::Default, 16., 3, 63.
+    control_left_default_depth_3,
+    UiDensity::Default,
+    16.,
+    3,
+    63.
 );
 control_left_case!(
-    control_left_default_10px_root, UiDensity::Default, 10., 0, 15.
+    control_left_default_10px_root,
+    UiDensity::Default,
+    10.,
+    0,
+    15.
 );
 control_left_case!(
-    control_left_default_10px_depth_1, UiDensity::Default, 10., 1, 25.
+    control_left_default_10px_depth_1,
+    UiDensity::Default,
+    10.,
+    1,
+    25.
 );
 control_left_case!(
-    control_left_default_10px_depth_2, UiDensity::Default, 10., 2, 35.
+    control_left_default_10px_depth_2,
+    UiDensity::Default,
+    10.,
+    2,
+    35.
 );
 control_left_case!(
-    control_left_default_10px_depth_3, UiDensity::Default, 10., 3, 45.
+    control_left_default_10px_depth_3,
+    UiDensity::Default,
+    10.,
+    3,
+    45.
 );
 control_left_case!(
-    control_left_default_10px_depth_4, UiDensity::Default, 10., 4, 55.
+    control_left_default_10px_depth_4,
+    UiDensity::Default,
+    10.,
+    4,
+    55.
 );
 control_left_case!(
-    control_left_default_22px_depth_2, UiDensity::Default, 22., 2, 59.
+    control_left_default_22px_depth_2,
+    UiDensity::Default,
+    22.,
+    2,
+    59.
 );
 control_left_case!(
-    control_left_default_22px_depth_3, UiDensity::Default, 22., 3, 81.
+    control_left_default_22px_depth_3,
+    UiDensity::Default,
+    22.,
+    3,
+    81.
 );
 control_left_case!(
-    control_left_comfortable_12px_depth_5, UiDensity::Comfortable, 12., 5, 75.
+    control_left_comfortable_12px_depth_5,
+    UiDensity::Comfortable,
+    12.,
+    5,
+    75.
 );
 control_left_case!(
-    control_left_compact_fractional_depth, UiDensity::Compact, 7.5, 3, 37.5
+    control_left_compact_fractional_depth,
+    UiDensity::Compact,
+    7.5,
+    3,
+    37.5
 );
 control_left_case!(control_left_zero_indent, UiDensity::Default, 0., 5, 15.);
 control_left_case!(control_left_deep_depth, UiDensity::Compact, 16., 10, 175.);

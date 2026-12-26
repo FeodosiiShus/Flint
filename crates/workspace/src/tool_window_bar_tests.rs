@@ -557,7 +557,8 @@ async fn opening_switching_and_closing_a_side_is_done_in_one_frame(cx: &mut Test
     ];
     for selector in steps {
         click(cx, selector);
-        cx.simulate_mouse_move(point(px(600.), px(400.)), None, Modifiers::none());
+        // Away from anything that could light up under the mouse.
+        cx.simulate_mouse_move(point(px(900.), px(200.)), None, Modifiers::none());
         cx.run_until_parked();
         let first = cx.update(|window, _| window.painted_quads());
         cx.executor().advance_clock(Duration::from_secs(2));

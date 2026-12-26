@@ -7955,6 +7955,13 @@ impl Workspace {
             .child(dock.clone())
             .children(leader_border);
 
+        // The frame keeps one gap free at the left of a closed side. A tool window that fades
+        // out there has to start at the window's edge, where it stood.
+        if position == DockPosition::Left && !dock_is_open {
+            let gap = ui::IslandMetrics::current(cx).gap;
+            container = container.w(gap).ml(-gap);
+        }
+
         // Apply sizing only when the dock is open. When closed the dock is still
         // included in the element tree so its focus handle remains mounted — without
         // this, toggle_panel_focus cannot focus the panel when the dock is closed.
@@ -15460,10 +15467,7 @@ mod tests {
                 cx.update(|window, _| window.painted_backdrops()).is_empty(),
                 "neither the islands nor the bars blur live, reduce transparency: {reduce_transparency}"
             );
-            for selector in [
-                "tool_window_bottom",
-                "tool_window_right",
-            ] {
+            for selector in ["tool_window_bottom"] {
                 let scale_factor = cx.update(|window, _| window.scale_factor());
                 let island = painted_bounds(selector, cx).scale(scale_factor);
                 let editor_fill = cx

@@ -9043,7 +9043,7 @@ mod tests {
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
 
-        cx.simulate_resize(size(px(220.), px(300.)));
+        cx.simulate_resize(size(px(150.), px(300.)));
 
         add_labeled_item(&pane, "untitled", false, cx);
         add_labeled_item(&pane, "untitled", false, cx);
@@ -9142,7 +9142,7 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        cx.simulate_resize(size(px(300.), px(600.)));
+        cx.simulate_resize(size(px(200.), px(600.)));
 
         add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
 
@@ -9178,7 +9178,7 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        cx.simulate_resize(size(px(300.), px(600.)));
+        cx.simulate_resize(size(px(200.), px(600.)));
 
         add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
 
@@ -9236,7 +9236,7 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        cx.simulate_resize(size(px(300.), px(600.)));
+        cx.simulate_resize(size(px(200.), px(600.)));
 
         add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
         assert!(
@@ -9272,10 +9272,16 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        cx.simulate_resize(size(px(300.), px(600.)));
+        cx.simulate_resize(size(px(200.), px(600.)));
 
         add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
-        cx.update(|window, cx| window.blur(cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| {
+                crate::dock::test::TestPanel::new(crate::dock::DockPosition::Bottom, 100, cx)
+            });
+            workspace.add_panel(panel, window, cx);
+            workspace.toggle_panel_focus::<crate::dock::test::TestPanel>(window, cx);
+        });
         cx.run_until_parked();
 
         assert!(
@@ -9616,7 +9622,7 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        cx.simulate_resize(size(px(300.), px(600.)));
+        cx.simulate_resize(size(px(200.), px(600.)));
         set_pinned_tabs_separate_row(cx, true);
 
         add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
@@ -9898,7 +9904,7 @@ mod tests {
                     cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
                 let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
                 // One row also holds the buttons, so it needs more room than the second of two.
-                let width = if separate_rows { px(160.) } else { px(200.) };
+                let width = if separate_rows { px(130.) } else { px(160.) };
                 cx.simulate_resize(size(width, px(600.)));
                 add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
                 pane.update_in(cx, |pane, window, cx| {
@@ -10031,7 +10037,7 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        cx.simulate_resize(size(px(300.), px(600.)));
+        cx.simulate_resize(size(px(200.), px(600.)));
 
         add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
         let hidden_indices = painted_hidden_tab_indices(&pane, HIDDEN_TABS_LABELS.len(), cx);
@@ -10117,7 +10123,7 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        cx.simulate_resize(size(px(300.), px(600.)));
+        cx.simulate_resize(size(px(200.), px(600.)));
 
         add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
         let hidden_indices = painted_hidden_tab_indices(&pane, HIDDEN_TABS_LABELS.len(), cx);
@@ -10157,7 +10163,7 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        cx.simulate_resize(size(px(300.), px(600.)));
+        cx.simulate_resize(size(px(200.), px(600.)));
 
         for (index, label) in HIDDEN_TABS_LABELS.into_iter().enumerate() {
             add_described_items(&pane, &[label], cx);
