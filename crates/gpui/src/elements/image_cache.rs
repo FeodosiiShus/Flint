@@ -56,6 +56,7 @@ impl AnyImageCache {
 mod any_image_cache {
     use super::*;
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn load<I: 'static + ImageCache>(
         image_cache: &AnyEntity,
         resource: &Resource,

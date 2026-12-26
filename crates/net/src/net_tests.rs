@@ -256,6 +256,10 @@ fn unix_listener_can_be_rebound_after_drop() {
     {
         let _listener = UnixListener::bind(&path).unwrap();
     }
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "The error has to be handled"
+    )]
     let _ = std::fs::remove_file(&path);
     let _listener = UnixListener::bind(&path).unwrap();
     assert!(path.exists());

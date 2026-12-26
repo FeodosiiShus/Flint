@@ -14,6 +14,7 @@ pub struct TempTree {
 }
 
 impl TempTree {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new(tree: serde_json::Value) -> Self {
         let dir = TempDir::new().unwrap();
         let path = std::fs::canonicalize(dir.path()).unwrap();
@@ -30,6 +31,7 @@ impl TempTree {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn write_tree(path: &Path, tree: serde_json::Value) {
     use serde_json::Value;
     use std::fs;

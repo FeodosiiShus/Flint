@@ -1,6 +1,10 @@
 //! Words a harness treats specially when they stand in a prompt, such as
 //! `ultrathink`. The agent acts on them itself; Flint only paints them the way
 //! the harness's terminal does, so the user sees that the word was noticed.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1311 lines")
+)]
 
 use std::ops::Range;
 

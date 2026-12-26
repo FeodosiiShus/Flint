@@ -89,12 +89,14 @@ impl<'a> OffsetUnifiedDiffBuilder<'a> {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn print_tokens(&mut self, tokens: &[Token], prefix: char) {
         for &token in tokens {
             writeln!(&mut self.buffer, "{prefix}{}", self.interner[token]).unwrap();
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn flush(&mut self) {
         if self.before_hunk_len == 0 && self.after_hunk_len == 0 {
             return;

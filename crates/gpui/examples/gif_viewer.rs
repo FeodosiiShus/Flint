@@ -23,6 +23,7 @@ impl Render for GifViewer {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     application().run(|cx: &mut App| {
         let gif_path =

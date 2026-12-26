@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3501 lines")
+)]
 use anyhow::Context as _;
 use editor::Editor;
 use fuzzy_nucleo::StringMatchCandidate;
@@ -295,6 +299,10 @@ impl BranchList {
                 .flatten()
                 .flatten();
 
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = this.update_in(cx, |this, _window, cx| {
                 this.picker.update(cx, |picker, _cx| {
                     picker.delegate.default_branch = default_branch;
@@ -1181,6 +1189,7 @@ impl PickerDelegate for BranchListDelegate {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn render_editor(
         &self,
         editor: &Arc<dyn ErasedEditor>,
@@ -1540,6 +1549,7 @@ impl PickerDelegate for BranchListDelegate {
         cx.emit(DismissEvent);
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_match(
         &self,
         ix: usize,

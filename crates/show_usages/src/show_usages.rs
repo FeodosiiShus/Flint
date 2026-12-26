@@ -1,3 +1,13 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::unwrap_used
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1245 lines")
+)]
 mod collect;
 mod find_usages_dialog;
 mod hint;
@@ -453,6 +463,7 @@ fn cancel_search(workspace_id: EntityId, cx: &mut App) {
         .remove(&workspace_id);
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn search(mut session: UsagesSession, cx: &mut AsyncWindowContext) {
     let mut popup: Option<WeakEntity<ShowUsagesPopup>> = None;
     let mut popup_timer = cx.background_executor().timer(POPUP_DELAY).fuse();

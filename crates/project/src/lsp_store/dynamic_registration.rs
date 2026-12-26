@@ -5,6 +5,10 @@
 //! "active" and mirrored into the server's [`lsp::ServerCapabilities`], while the rest
 //! (including the statically declared capability, if any) are kept to be restored when
 //! the active registration is unregistered.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1298 lines")
+)]
 
 use anyhow::{Context as _, Result};
 use collections::{HashMap, HashSet, IndexMap};
@@ -375,6 +379,7 @@ impl LspStore {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(super) fn register_server_capabilities(
         &mut self,
         server_id: LanguageServerId,
@@ -932,6 +937,7 @@ impl LspStore {
         Ok(())
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(super) fn unregister_server_capabilities(
         &mut self,
         server_id: LanguageServerId,

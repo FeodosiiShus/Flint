@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2904 lines")
+)]
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -1713,6 +1717,7 @@ async fn do_switch_worktree(
 
 /// Core workspace opening logic shared by both create and switch flows.
 /// Returns the newly opened workspace entity.
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn open_worktree_workspace(
     all_paths: Vec<PathBuf>,
     path_remapping: Vec<(PathBuf, PathBuf)>,

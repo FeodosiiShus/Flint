@@ -42,6 +42,7 @@ pub struct EditorTestContext {
 }
 
 impl EditorTestContext {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn new(cx: &mut gpui::TestAppContext) -> EditorTestContext {
         let fs = FakeFs::new(cx.executor());
         let root = Self::root_path();
@@ -113,6 +114,7 @@ impl EditorTestContext {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn for_editor(editor: WindowHandle<Editor>, cx: &mut gpui::TestAppContext) -> Self {
         let editor_view = editor.root(cx).unwrap();
         Self {
@@ -124,6 +126,7 @@ impl EditorTestContext {
     }
 
     #[track_caller]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new_multibuffer<const COUNT: usize>(
         cx: &mut gpui::TestAppContext,
         excerpts: [&str; COUNT],
@@ -217,6 +220,7 @@ impl EditorTestContext {
         self.update_editor(|editor, _, cx| editor.display_text(cx))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn buffer<F, T>(&mut self, read: F) -> T
     where
         F: FnOnce(&Buffer, &App) -> T,
@@ -227,6 +231,7 @@ impl EditorTestContext {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn language_registry(&mut self) -> Arc<LanguageRegistry> {
         self.editor(|editor, _, cx| {
             editor
@@ -239,6 +244,7 @@ impl EditorTestContext {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn update_buffer<F, T>(&mut self, update: F) -> T
     where
         F: FnOnce(&mut Buffer, &mut Context<Buffer>) -> T,
@@ -263,6 +269,7 @@ impl EditorTestContext {
 
     // unlike cx.simulate_keystrokes(), this does not run_until_parked
     // so you can use it to test detailed timing
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn simulate_keystroke(&mut self, keystroke_text: &str) {
         let keystroke = Keystroke::parse(keystroke_text).unwrap();
         self.cx.dispatch_keystroke(self.window, keystroke);
@@ -292,6 +299,7 @@ impl EditorTestContext {
         self.pixel_position_for(display_point)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn pixel_position_for(&mut self, display_point: DisplayPoint) -> Point<Pixels> {
         self.update_editor(|editor, window, cx| {
             let newest_point = editor
@@ -328,6 +336,7 @@ impl EditorTestContext {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_head_text(&mut self, diff_base: &str) {
         self.cx.run_until_parked();
         let fs =
@@ -341,6 +350,7 @@ impl EditorTestContext {
         self.cx.run_until_parked();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn clear_index_text(&mut self) {
         self.cx.run_until_parked();
         let fs =
@@ -349,6 +359,7 @@ impl EditorTestContext {
         self.cx.run_until_parked();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_index_text(&mut self, diff_base: &str) {
         self.cx.run_until_parked();
         let fs =
@@ -362,6 +373,7 @@ impl EditorTestContext {
     }
 
     #[track_caller]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn assert_index_text(&mut self, expected: Option<&str>) {
         let fs =
             self.update_editor(|editor, _, cx| editor.project().unwrap().read(cx).fs().as_fake());
@@ -436,6 +448,7 @@ impl EditorTestContext {
     }
 
     #[track_caller]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn assert_excerpts_with_selections(&mut self, marked_text: &str) {
         let actual_text = self.to_format_multibuffer_as_marked_text();
         let fmt_additional_notes = || {
@@ -575,6 +588,7 @@ impl EditorTestContext {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn to_format_multibuffer_as_marked_text(&mut self) -> FormatMultiBufferAsMarkedText {
         let (multibuffer_snapshot, selections, excerpts) = self.update_editor(|editor, _, cx| {
             let multibuffer_snapshot = editor.buffer.read(cx).snapshot(cx);
@@ -716,6 +730,7 @@ struct FormatMultiBufferAsMarkedText {
 }
 
 impl std::fmt::Display for FormatMultiBufferAsMarkedText {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self {
             multibuffer_snapshot,

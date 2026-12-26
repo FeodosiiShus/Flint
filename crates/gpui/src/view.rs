@@ -163,6 +163,7 @@ impl std::fmt::Debug for AnyWeakView {
 mod any_view {
     use crate::{AnyElement, AnyView, App, IntoElement, Render, Window};
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn render<V: 'static + Render>(
         view: &AnyView,
         window: &mut Window,
@@ -328,6 +329,7 @@ impl<V: View> Element for ViewElement<V> {
         return None;
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn request_layout(
         &mut self,
         _id: Option<&GlobalElementId>,
@@ -357,6 +359,7 @@ impl<V: View> Element for ViewElement<V> {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn prepaint(
         &mut self,
         global_id: Option<&GlobalElementId>,
@@ -466,6 +469,7 @@ fn request_layout_component(
 }
 
 #[inline(never)]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn prepaint_view(
     entity_id: EntityId,
     global_id: Option<&GlobalElementId>,
@@ -556,6 +560,7 @@ fn prepaint_view(
 }
 
 #[inline(never)]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn prepaint_component(
     name: &'static str,
     element: &mut Option<AnyElement>,
@@ -569,6 +574,7 @@ fn prepaint_component(
 }
 
 #[inline(never)]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn paint_view(
     entity_id: EntityId,
     cached: bool,
@@ -608,6 +614,7 @@ fn paint_view(
 }
 
 #[inline(never)]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn paint_component(
     name: &'static str,
     element: &mut Option<AnyElement>,

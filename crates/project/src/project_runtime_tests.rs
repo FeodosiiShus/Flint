@@ -37,6 +37,7 @@ async fn project_with_tree(
     (project, fs)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn worktree_id(project: &Entity<Project>, cx: &mut TestAppContext) -> settings::WorktreeId {
     project.read_with(cx, |project, cx| {
         project.worktrees(cx).next().unwrap().read(cx).id()
@@ -684,6 +685,7 @@ async fn project_gitignored_entries_are_not_loaded(cx: &mut TestAppContext) {
     });
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn inclusion_fixture(cx: &mut TestAppContext) -> (Entity<Project>, Entity<Worktree>) {
     init_test(cx);
     let fs = FakeFs::new(cx.executor());
@@ -714,6 +716,7 @@ fn snapshot_and_settings(
     })
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn inclusion_entry(path: &str, kind: EntryKind, is_ignored: bool) -> Entry {
     Entry {
         id: ProjectEntryId::from_proto(1),
@@ -733,6 +736,7 @@ fn inclusion_entry(path: &str, kind: EntryKind, is_ignored: bool) -> Entry {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn inclusion_matcher(
     include_ignored: bool,
     include: &[&str],

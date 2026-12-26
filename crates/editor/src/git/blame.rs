@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1915 lines")
+)]
 use crate::Editor;
 use anyhow::{Context as _, Result};
 use collections::HashMap;

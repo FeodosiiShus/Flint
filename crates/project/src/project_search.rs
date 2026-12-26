@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1122 lines")
+)]
 use std::{
     cell::LazyCell,
     collections::BTreeSet,
@@ -140,6 +144,7 @@ impl Search {
     pub const MAX_SEARCH_RESULT_RANGES: usize = 10_000;
     /// Prepares a project search run. The resulting [`SearchResultsHandle`] has to be used to specify whether you're interested in matching buffers
     /// or full search results.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn into_handle(mut self, query: SearchQuery, cx: &mut App) -> SearchResultsHandle {
         let max_files = self.limit;
         // One more candidate tells whether the limit left out files.

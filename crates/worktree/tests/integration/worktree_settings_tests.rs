@@ -7,6 +7,7 @@ use util::{
 };
 use worktree::*;
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn make_settings_with_read_only(patterns: &[&str]) -> WorktreeSettings {
     WorktreeSettings {
         prevent_sharing_in_public_channels: false,
@@ -420,6 +421,7 @@ fn test_is_path_read_only_with_extension_pattern() {
     );
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn extra_matcher(patterns: &[&str]) -> PathMatcher {
     PathMatcher::new(
         patterns.iter().map(|pattern| pattern.to_string()),

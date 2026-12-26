@@ -123,14 +123,17 @@ impl PlayerColors {
 }
 
 impl PlayerColors {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn local(&self) -> PlayerColor {
         *self.0.first().unwrap()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn agent(&self) -> PlayerColor {
         *self.0.last().unwrap()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn absent(&self) -> PlayerColor {
         *self.0.last().unwrap()
     }

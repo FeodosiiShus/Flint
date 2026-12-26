@@ -22,6 +22,10 @@
 //!                             |                  V
 //!                             . --------  Project search tab
 //! ```
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1645 lines")
+)]
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -916,12 +920,20 @@ impl PickerDelegate for Delegate {
                 // `PickerDelegate::update_matches` to detect when we are done
                 // updating. So we have a placeholder task that completes when
                 // this signal is send.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "The error has to be handled"
+                )]
                 let _ = signal_done.send(());
                 res
             }));
 
         cx.notify();
         cx.spawn(async move |_, _| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = match_updating_done.await;
         })
     }

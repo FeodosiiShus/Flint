@@ -1,3 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8514 lines")
+)]
 mod anchor;
 #[cfg(test)]
 thread_local! {
@@ -2287,6 +2296,7 @@ impl MultiBuffer {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn is_parsing(&self, cx: &App) -> bool {
         self.as_singleton().unwrap().read(cx).is_parsing()
     }
@@ -2848,6 +2858,7 @@ impl MultiBuffer {
         output_edits
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn recompute_diff_transforms_for_edit(
         edit: &Edit<ExcerptOffset>,
         excerpts: &mut Cursor<Excerpt, ExcerptOffset>,
@@ -3274,6 +3285,7 @@ impl MultiBuffer {
         self.edit(edits, None, cx);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn randomly_edit_excerpts(
         &mut self,
         rng: &mut impl rand::Rng,
@@ -4368,6 +4380,7 @@ impl MultiBufferSnapshot {
     }
 
     #[instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn convert_dimension<MBR1, MBR2, BR1, BR2>(
         &self,
         key: MBR1,
@@ -5197,6 +5210,7 @@ impl MultiBufferSnapshot {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn dimensions_from_points<'a, MBD>(
         &'a self,
         points: impl 'a + IntoIterator<Item = Point>,
@@ -5604,6 +5618,7 @@ impl MultiBufferSnapshot {
         Some(excerpts.item()?.range.clone())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn excerpt_boundaries_in_range<R, T>(
         &self,
         range: R,
@@ -6172,6 +6187,7 @@ impl MultiBufferSnapshot {
         Some((start_row..end_row, indent))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn indent_guides_in_range<T: ToPoint>(
         &self,
         range: Range<T>,
@@ -8106,6 +8122,7 @@ impl<'a> MultiBufferChunks<'a> {
 impl<'a> Iterator for ReversedMultiBufferChunks<'a> {
     type Item = &'a str;
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn next(&mut self) -> Option<Self::Item> {
         let mut region = self.cursor.region()?;
         if self.offset == region.range.start {
@@ -8132,6 +8149,7 @@ impl<'a> Iterator for MultiBufferChunks<'a> {
     type Item = Chunk<'a>;
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn next(&mut self) -> Option<Chunk<'a>> {
         if self.range.start >= self.range.end {
             return None;
