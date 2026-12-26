@@ -15,7 +15,7 @@ use crate::remote_output::{self, RemoteAction, SuccessMessage};
 use crate::{picker_prompt, render_remote_button};
 use anyhow::Context as _;
 use askpass::AskPassDelegate;
-use collections::BTreeMap;
+use collections::{BTreeMap, HashMap};
 use db::kvp::KeyValueStore;
 use editor::{Editor, EditorMode, EditorStyle, MultiBuffer, MultiBufferOffset, RewrapOptions};
 use git::repository::{
@@ -30,8 +30,8 @@ use git::{
 };
 use gpui::{
     AbsoluteLength, Action, AnyElement, AnyView, AsyncWindowContext, DismissEvent, Entity,
-    EventEmitter, FocusHandle, Focusable, MouseButton, Pixels, PromptLevel, Subscription, Task,
-    TaskExt, TextStyle, WeakEntity, actions,
+    EntityId, EventEmitter, FocusHandle, Focusable, MouseButton, Pixels, PromptLevel, Subscription,
+    Task, TaskExt, TextStyle, WeakEntity, actions,
 };
 use itertools::Itertools;
 use language::{Buffer, BufferEvent, File};
@@ -315,6 +315,9 @@ pub struct GitPanel {
     pub(crate) project: Entity<Project>,
     update_status_entries_task: Task<()>,
     reopen_commit_buffer_task: Task<()>,
+    /// What the editor shows for a repository whose commit buffer is still loading, one per
+    /// repository, so that text typed for one can't reach another.
+    loading_commit_buffers: HashMap<EntityId, Entity<Buffer>>,
     pub(crate) pending_commit_modal: Option<(Entity<Repository>, ForceMode)>,
     pub(crate) workspace: WeakEntity<Workspace>,
     commit_template: Option<GitCommitTemplate>,
@@ -489,6 +492,7 @@ impl GitPanel {
                 project,
                 update_status_entries_task: Task::ready(()),
                 reopen_commit_buffer_task: Task::ready(()),
+                loading_commit_buffers: HashMap::default(),
                 pending_commit_modal: None,
                 workspace: workspace_handle,
                 commit_template: None,
@@ -551,13 +555,18 @@ impl GitPanel {
     }
 
     fn serialized_commit_messages(&self, cx: &App) -> BTreeMap<String, SerializedCommitMessage> {
-        let active_work_directory_abs_path = self.active_repository.as_ref().map(|repository| {
-            repository
-                .read(cx)
-                .work_directory_abs_path
-                .to_string_lossy()
-                .into_owned()
-        });
+        // A buffer that stands in while loading says nothing about the repository's draft.
+        let active_work_directory_abs_path = self
+            .active_repository
+            .as_ref()
+            .filter(|_| !self.is_loading_commit_message())
+            .map(|repository| {
+                repository
+                    .read(cx)
+                    .work_directory_abs_path
+                    .to_string_lossy()
+                    .into_owned()
+            });
         let git_store = self.project.read(cx).git_store().clone();
         let mut commit_messages = self.pending_commit_message_restores.clone();
         for repository in git_store.read(cx).repositories().values() {
@@ -585,11 +594,7 @@ impl GitPanel {
                 }
             }
         }
-        // A placeholder buffer says nothing about the repository's saved draft.
-        if let Some(work_directory_abs_path) = active_work_directory_abs_path
-            && (self._commit_message_buffer_subscription.is_some()
-                || !self.commit_message_buffer(cx).read(cx).is_empty())
-        {
+        if let Some(work_directory_abs_path) = active_work_directory_abs_path {
             let text = self.commit_message_buffer(cx).read(cx).text();
             let trimmed_text = text.trim();
             let use_buffer_text = !trimmed_text.is_empty()
@@ -937,7 +942,7 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) -> bool {
         if commit_editor_focus_handle.contains_focused(window, cx) {
-            if !self.has_commit_message(cx) {
+            if self.is_loading_commit_message() || !self.has_commit_message(cx) {
                 return false;
             }
             let options = self.commit_options();
@@ -1181,7 +1186,7 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<futures::channel::oneshot::Receiver<anyhow::Result<()>>> {
-        if self.pending_commit.is_some() {
+        if self.pending_commit.is_some() || self.is_loading_commit_message() {
             return None;
         }
         let Some(active_repository) = self.active_repository.clone() else {
@@ -1269,7 +1274,6 @@ impl GitPanel {
             commit_task.await?
         });
         let message_buffer = self.commit_message_buffer(cx);
-        let committed_before_load = self._commit_message_buffer_subscription.is_none();
         let (completion, receiver) = futures::channel::oneshot::channel();
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
@@ -1277,12 +1281,7 @@ impl GitPanel {
                 this.pending_commit.take();
 
                 match &result {
-                    Ok(())
-                        if this.commit_message_buffer(cx) == message_buffer
-                            || committed_before_load
-                                && this.commit_message_buffer(cx).read(cx).text()
-                                    == message_buffer.read(cx).text() =>
-                    {
+                    Ok(()) if this.commit_message_buffer(cx) == message_buffer => {
                         this.set_skip_hooks_enabled(false, cx);
                         if options.amend {
                             this.set_amend_pending(false, cx);
@@ -2071,18 +2070,7 @@ impl GitPanel {
             )
         });
         let load_template = self.load_commit_template(cx);
-        // Until this repository's buffer loads, the editor must not keep showing another's
-        // message: a commit would send it here.
-        if self._commit_message_buffer_subscription.is_some()
-            && active_repo.read(cx).commit_message_buffer() != Some(&self.commit_message_buffer(cx))
-        {
-            let placeholder = cx.new(|cx| Buffer::local("", cx));
-            let project = self.project.clone();
-            self.commit_editor =
-                cx.new(|cx| commit_message_editor(placeholder, project, window, cx));
-            self._commit_message_buffer_subscription = None;
-            cx.notify();
-        }
+        self.show_loading_commit_buffer(&active_repo, window, cx);
 
         self.reopen_commit_buffer_task = cx.spawn_in(window, async move |git_panel, cx| {
             let result = async {
@@ -2092,17 +2080,16 @@ impl GitPanel {
                 // commit editor from attaching to the shared buffer.
                 let buffer = load_buffer.await?;
                 git_panel.update_in(cx, |git_panel, window, cx| {
-                    // Until the first repository buffer is attached, the editor shows a
-                    // placeholder buffer, and whatever was typed into it has to move over.
-                    let typed_before_load = git_panel
-                        ._commit_message_buffer_subscription
-                        .is_none()
-                        .then(|| git_panel.commit_message_buffer(cx))
-                        .filter(|placeholder| {
-                            placeholder.read(cx).has_edits_since(&Default::default())
+                    // What was typed while the buffer loaded, and the text it started with.
+                    let typed_while_loading = git_panel
+                        .loading_commit_buffers
+                        .remove(&active_repo.entity_id())
+                        .filter(|loading| loading.read(cx).has_edits_since(&Default::default()))
+                        .map(|loading| {
+                            let loading = loading.read(cx);
+                            (loading.text(), loading.base_text().to_string())
                         })
-                        .map(|placeholder| placeholder.read(cx).text())
-                        .filter(|text| !text.trim().is_empty());
+                        .filter(|(typed, _)| !typed.trim().is_empty());
 
                     if git_panel
                         .commit_editor
@@ -2154,11 +2141,14 @@ impl GitPanel {
                         }
                     }
 
-                    if let Some(typed) = typed_before_load {
+                    if let Some((typed, started_with)) = typed_while_loading {
                         buffer.update(cx, |buffer, cx| {
                             // What was typed stays first, so that the cursor stays behind it.
+                            // A draft the typing started from was in view while it was edited.
                             let draft = buffer.text();
-                            let message = if draft.trim().is_empty() || typed.contains(draft.trim())
+                            let message = if draft.trim().is_empty()
+                                || draft == typed
+                                || draft == started_with
                             {
                                 typed
                             } else {
@@ -2210,6 +2200,53 @@ impl GitPanel {
                     .log_err();
             }
         });
+    }
+
+    /// Until a repository's commit buffer loads, the editor shows a buffer of that repository's
+    /// own, and nothing can be committed.
+    fn show_loading_commit_buffer(
+        &mut self,
+        repository: &Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.commit_message_buffer(cx);
+        let loaded = repository.read(cx).commit_message_buffer();
+        if loaded == Some(&current) {
+            return;
+        }
+        let repository_id = repository.entity_id();
+        if self.loading_commit_buffers.get(&repository_id) == Some(&current) {
+            return;
+        }
+        // The buffer the panel starts with belongs to the first repository it sees.
+        let unclaimed = self._commit_message_buffer_subscription.is_none()
+            && !self
+                .loading_commit_buffers
+                .values()
+                .any(|buffer| *buffer == current);
+        let buffer = self
+            .loading_commit_buffers
+            .entry(repository_id)
+            .or_insert_with(|| {
+                if unclaimed {
+                    current.clone()
+                } else {
+                    cx.new(|cx| Buffer::local("", cx))
+                }
+            })
+            .clone();
+        if buffer != current {
+            let project = self.project.clone();
+            self.commit_editor = cx.new(|cx| commit_message_editor(buffer, project, window, cx));
+        }
+        self._commit_message_buffer_subscription = None;
+        cx.notify();
+    }
+
+    /// Whether the editor doesn't show the active repository's commit message yet.
+    pub(crate) fn is_loading_commit_message(&self) -> bool {
+        self.active_repository.is_some() && self._commit_message_buffer_subscription.is_none()
     }
 
     fn update_status_entries(&mut self, cx: &mut Context<Self>) {
@@ -2514,6 +2551,8 @@ impl GitPanel {
             (false, "No changes to commit")
         } else if self.pending_commit.is_some() {
             (false, "Commit in progress")
+        } else if self.is_loading_commit_message() {
+            (false, "Loading the commit message")
         } else if !self.has_commit_message(cx) {
             (false, "No commit message")
         } else if !self.has_write_access(cx) {

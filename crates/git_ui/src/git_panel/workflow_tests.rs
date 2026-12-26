@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use editor::SelectionEffects;
@@ -314,16 +316,22 @@ impl Harness {
         .await;
     }
 
-    fn activate_repository(&mut self, name: &str) {
+    fn repository_at(&mut self, name: &str) -> Entity<Repository> {
         let root = self.path(name);
-        self.project.update(&mut self.cx, |project, cx| {
-            let repository = project
+        self.project.read_with(&self.cx, |project, cx| {
+            project
                 .repositories(cx)
                 .values()
                 .find(|repository| repository.read(cx).work_directory_abs_path.as_ref() == root)
                 .cloned()
-                .expect("the repository is open");
-            repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
+                .expect("the repository is open")
+        })
+    }
+
+    fn activate_repository(&mut self, name: &str) {
+        let repository = self.repository_at(name);
+        repository.update(&mut self.cx, |repository, cx| {
+            repository.set_as_active_repository(cx)
         });
         self.cx.run_until_parked();
     }
@@ -2321,54 +2329,101 @@ async fn open_two_repositories_with_a_draft_in_the_second(
     (harness, second)
 }
 
-/// Switches the active repository and returns before its commit buffer has loaded.
+/// Switches the active repository and runs `after_the_switch` once the panel and the dialog
+/// have followed, before the repository's commit buffer can load.
 fn switch_repository_without_loading(
     harness: &mut Harness,
     name: &str,
     after_the_switch: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
-    let root = harness.path(name);
-    let project = harness.project.clone();
+    let repository = harness.repository_at(name);
     harness.cx.update(|window, cx| {
-        let repository = project
-            .read(cx)
-            .repositories(cx)
-            .values()
-            .find(|repository| repository.read(cx).work_directory_abs_path.as_ref() == root)
-            .cloned()
-            .expect("the repository is open");
         repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
-        // The panel hears of the switch two effects after this one.
-        window.defer(cx, |window, cx| window.defer(cx, after_the_switch));
+        // The panel hears of the switch two effects later, and the dialog one after that.
+        window.defer(cx, |window, cx| {
+            window.defer(cx, |window, cx| window.defer(cx, after_the_switch));
+        });
     });
 }
 
 #[gpui::test]
-async fn a_commit_right_after_a_repository_switch_leaves_the_other_message(
-    cx: &mut TestAppContext,
-) {
+async fn nothing_is_committed_while_a_switched_repository_loads(cx: &mut TestAppContext) {
     let (mut harness, second) = open_two_repositories_with_a_draft_in_the_second(cx).await;
     harness.cx.simulate_input("For the first");
+    let second_head = head(&second);
 
     switch_repository_without_loading(&mut harness, "second", |window, cx| {
         window.dispatch_action(Box::new(git::Commit), cx);
     });
     harness.cx.run_until_parked();
+    harness.wait_for_commit_buffer().await;
     harness.wait_for_idle().await;
 
-    assert_ne!(git(&second, &["log", "-1", "--format=%s"]), "For the first");
+    assert_eq!(head(&second), second_head);
+    harness.wait_for_button(COMMIT_BUTTON).await;
+    assert_eq!(harness.message(), "Draft of the second");
     harness.activate_repository("project");
     harness.wait_for_commit_buffer().await;
     assert_eq!(harness.message(), "For the first");
 }
 
 #[gpui::test]
-async fn text_typed_before_a_switched_repository_loads_keeps_its_draft(cx: &mut TestAppContext) {
+async fn text_typed_for_a_loading_repository_stays_with_it(cx: &mut TestAppContext) {
     let (mut harness, _) = open_two_repositories_with_a_draft_in_the_second(cx).await;
+    harness.cx.simulate_input("For the first");
+    let first = harness.repository_at("project");
+    let panel = harness.panel.clone();
 
-    switch_repository_without_loading(&mut harness, "second", |_, _| {});
-    harness.cx.simulate_input("New");
+    switch_repository_without_loading(&mut harness, "second", move |_, cx| {
+        panel.update(cx, |panel, cx| {
+            panel
+                .commit_message_buffer(cx)
+                .update(cx, |buffer, cx| buffer.set_text("For the second", cx));
+        });
+        first.update(cx, |repository, cx| repository.set_as_active_repository(cx));
+    });
+    harness.cx.run_until_parked();
+    harness.wait_for_commit_buffer().await;
+    assert_eq!(harness.message(), "For the first");
+
+    harness.activate_repository("second");
+    harness.wait_for_commit_buffer().await;
+    assert_eq!(harness.message(), "For the second\n\nDraft of the second");
+}
+
+#[gpui::test]
+async fn a_draft_contained_in_the_typed_text_is_kept(cx: &mut TestAppContext) {
+    let (mut harness, _) = open_two_repositories_with_a_draft_in_the_second(cx).await;
+    harness.activate_repository("second");
+    harness.wait_for_commit_buffer().await;
+    harness.set_message("a");
+    harness.activate_repository("project");
     harness.wait_for_commit_buffer().await;
 
-    assert_eq!(harness.message(), "New\n\nDraft of the second");
+    switch_repository_without_loading(&mut harness, "second", |_, _| {});
+    harness.cx.simulate_input("add");
+    harness.wait_for_commit_buffer().await;
+
+    assert_eq!(harness.message(), "add\n\na");
+}
+
+#[gpui::test]
+async fn saving_drafts_while_a_repository_loads_keeps_its_draft(cx: &mut TestAppContext) {
+    let (mut harness, second) = open_two_repositories_with_a_draft_in_the_second(cx).await;
+    let panel = harness.panel.clone();
+    let saved = Rc::new(RefCell::new(None));
+
+    switch_repository_without_loading(&mut harness, "second", {
+        let saved = saved.clone();
+        move |_, cx| {
+            *saved.borrow_mut() = Some(panel.read(cx).serialized_commit_messages(cx));
+        }
+    });
+    harness.cx.run_until_parked();
+
+    let saved = saved.borrow_mut().take().expect("the drafts were saved");
+    let draft = saved
+        .get(second.to_string_lossy().as_ref())
+        .and_then(|draft| draft.message.as_deref());
+    assert_eq!(draft, Some("Draft of the second"));
 }

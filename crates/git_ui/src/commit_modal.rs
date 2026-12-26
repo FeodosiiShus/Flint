@@ -623,6 +623,10 @@ impl CommitModal {
     }
 
     fn on_commit(&mut self, _: &git::Commit, window: &mut Window, cx: &mut Context<Self>) {
+        // Closing the dialog would look like a commit, and in a batch would end it.
+        if self.git_panel.read(cx).is_loading_commit_message() {
+            return;
+        }
         if self.completion.is_some() {
             if self
                 .message_focus_handle(window, cx)
