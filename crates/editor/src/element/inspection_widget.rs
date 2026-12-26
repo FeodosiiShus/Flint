@@ -20,8 +20,8 @@ use crate::{
 const STATUS_ICON_CELL_SIZE: Pixels = px(18.);
 const TOOLBAR_BORDER: Pixels = px(2.);
 /// Where the widget stands from the top right corner of the text.
-const WIDGET_TOP_MARGIN: Pixels = px(4.);
-const WIDGET_RIGHT_MARGIN: Pixels = px(9.);
+const WIDGET_TOP_MARGIN: Pixels = px(6.);
+const WIDGET_RIGHT_MARGIN: Pixels = px(11.);
 const WIDGET_GROUP: &str = "inspection-widget";
 const CORNER_RADIUS: Pixels = px(4.);
 const BUTTON_INSET: Pixels = px(2.);
@@ -49,11 +49,10 @@ enum SeverityGroup {
 }
 
 impl SeverityGroup {
-    fn icon(self, full_highlighting: bool) -> IconName {
+    fn icon(self) -> IconName {
         match self {
-            Self::Errors if full_highlighting => IconName::InspectionsError,
             Self::Errors => IconName::InspectionsErrorEmpty,
-            Self::Warnings | Self::WeakWarnings => IconName::InspectionsWarning,
+            Self::Warnings | Self::WeakWarnings => IconName::Warning,
         }
     }
 
@@ -123,7 +122,7 @@ fn inspection_widget_model(
     let full_highlighting = level == HighlightLevel::AllProblems;
     let severities = severity_groups(counts)
         .map(|(group, count)| SeverityItem {
-            icon: group.icon(full_highlighting),
+            icon: group.icon(),
             color: group.color(),
             count,
         })
@@ -564,7 +563,11 @@ fn render_inspection_widget(
             h_flex()
                 .items_stretch()
                 .rounded(CORNER_RADIUS)
-                .bg(cx.theme().colors().editor_background)
+                // At rest the counts lie straight on the code; under the mouse they get a
+                // ground, so that a long line behind them doesn't get in the way.
+                .group_hover(WIDGET_GROUP, |style| {
+                    style.bg(cx.theme().colors().editor_background.alpha(1.))
+                })
                 .children(navigation)
                 .child(status_button),
         )
@@ -744,9 +747,9 @@ mod tests {
         assert_eq!(
             model.status,
             StatusContent::Severities(SmallVec::from_vec(vec![
-                severity(IconName::InspectionsError, Color::Error, 2),
-                severity(IconName::InspectionsWarning, Color::Warning, 3),
-                severity(IconName::InspectionsWarning, Color::Info, 4),
+                severity(IconName::InspectionsErrorEmpty, Color::Error, 2),
+                severity(IconName::Warning, Color::Warning, 3),
+                severity(IconName::Warning, Color::Info, 4),
             ])),
             "errors, warnings and weak warnings are shown in IntelliJ order, each tinted with its severity colour"
         );
@@ -760,7 +763,7 @@ mod tests {
         assert_eq!(
             model.status,
             StatusContent::Severities(SmallVec::from_vec(vec![severity(
-                IconName::InspectionsWarning,
+                IconName::Warning,
                 Color::Warning,
                 1
             )])),
@@ -1041,8 +1044,8 @@ mod tests {
     fn inspection_widget_severity_icons_are_16_px_without_padding(cx: &mut TestAppContext) {
         init_test(cx, |_| {});
         let cx = cx.add_empty_window();
-        let error = severity(IconName::InspectionsError, Color::Error, 1);
-        let warning = severity(IconName::InspectionsWarning, Color::Warning, 1);
+        let error = severity(IconName::InspectionsErrorEmpty, Color::Error, 1);
+        let warning = severity(IconName::Warning, Color::Warning, 1);
         let mut widths = None;
         cx.draw(
             point(px(0.), px(0.)),
