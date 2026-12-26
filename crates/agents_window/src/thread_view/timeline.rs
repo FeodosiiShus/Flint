@@ -25,7 +25,7 @@ use util::paths::PathWithPosition;
 
 use super::{
     TextMetrics,
-    attachments::{sent_files, sent_images, shown_text},
+    attachments::{sent_images, shown_text},
     child_session_view::{OpenedSubagent, SubagentClocks},
     code_blocks::{MAX_SHOWN_LINES, PreparedOutput, copy_button, copyable, render_output},
     file_cards,
@@ -1800,8 +1800,7 @@ impl Timeline {
                             .w_full()
                             .min_w_0()
                             .child(
-                                StyledText::new(shown.clone())
-                                    .with_highlights(keyword_highlights(letters)),
+                                StyledText::new(shown).with_highlights(keyword_highlights(letters)),
                             )
                             .into_any_element()
                     }
@@ -1818,17 +1817,6 @@ impl Timeline {
                     body
                 };
                 let images = shown_images.map(|images| sent_images(index, images));
-                let timeline = cx.weak_entity();
-                let files = sent_files(
-                    index,
-                    &shown,
-                    &self.thread.read(cx).directory,
-                    Rc::new(move |path, _, cx| {
-                        timeline
-                            .update(cx, |_, cx| cx.emit(TimelineEvent::OpenFile(path)))
-                            .ok();
-                    }),
-                );
                 let key = self.row_key(index);
                 let toggle = is_long.then(|| {
                     let selector = if is_open {
@@ -1876,7 +1864,6 @@ impl Timeline {
                             .max_w(relative(design::BUBBLE_MAX_FRACTION))
                             .min_w_0()
                             .children(images)
-                            .children(files)
                             .children(bubble),
                     )
                     .into_any_element()

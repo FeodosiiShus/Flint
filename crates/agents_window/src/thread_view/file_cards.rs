@@ -4,7 +4,6 @@
 use std::{
     hash::{DefaultHasher, Hash as _, Hasher as _},
     path::{Path, PathBuf},
-    rc::Rc,
     sync::Arc,
 };
 
@@ -26,9 +25,7 @@ use super::{
     timeline::{Timeline, TimelineEvent},
 };
 use crate::{
-    design::{
-        BUBBLE_RADIUS, FILE_CARD_WIDTH, FILE_CHIP_WIDTH, THUMBNAIL_HEIGHT, THUMBNAIL_MAX_WIDTH,
-    },
+    design::{BUBBLE_RADIUS, FILE_CARD_WIDTH, THUMBNAIL_HEIGHT, THUMBNAIL_MAX_WIDTH},
     inspector, open_in_editor,
     thread::{AgentFile, FileKind, FileSource, decode_picture},
 };
@@ -299,21 +296,20 @@ fn is_media(kind: FileKind) -> bool {
     matches!(kind, FileKind::Image | FileKind::Video)
 }
 
-/// Shows a picture or a video beside the conversation.
-pub(crate) type OpenMedia = Rc<dyn Fn(PathBuf, &mut Window, &mut App)>;
-
 /// Pictures and videos open in the panel beside the conversation, the rest in the editor.
-fn open_path(path: PathBuf, open_media: &OpenMedia, window: &mut Window, cx: &mut App) {
+fn open_path(path: PathBuf, timeline: &WeakEntity<Timeline>, window: &mut Window, cx: &mut App) {
     if is_media(FileKind::of(&path)) {
-        open_media(path, window, cx);
+        timeline
+            .update(cx, |_, cx| cx.emit(TimelineEvent::OpenFile(path)))
+            .ok();
     } else {
         links::open_file(util::paths::PathWithPosition::from_path(path), window, cx);
     }
 }
 
-fn open(file: &AgentFile, open_media: &OpenMedia, window: &mut Window, cx: &mut App) {
+fn open(file: &AgentFile, timeline: &WeakEntity<Timeline>, window: &mut Window, cx: &mut App) {
     match &file.source {
-        FileSource::Local(path) => open_path(path.clone(), open_media, window, cx),
+        FileSource::Local(path) => open_path(path.clone(), timeline, window, cx),
         FileSource::Remote(url) => {
             // Other schemes could start a program.
             if ["http://", "https://", "mailto:"]
@@ -328,7 +324,7 @@ fn open(file: &AgentFile, open_media: &OpenMedia, window: &mut Window, cx: &mut 
                 return;
             };
             let (data, is_base64, name) = (data.clone(), *is_base64, file.name.clone());
-            let open_media = open_media.clone();
+            let timeline = timeline.clone();
             window
                 .spawn(cx, async move |cx| {
                     let path = cx
@@ -336,7 +332,7 @@ fn open(file: &AgentFile, open_media: &OpenMedia, window: &mut Window, cx: &mut 
                             save(data, is_base64, &name, app_state.fs.clone()).await
                         })
                         .await?;
-                    cx.update(|window, cx| open_path(path, &open_media, window, cx))
+                    cx.update(|window, cx| open_path(path, &timeline, window, cx))
                 })
                 .detach_and_log_err(cx);
         }
@@ -388,14 +384,12 @@ fn file_menu(
 }
 
 #[derive(IntoElement)]
-pub(super) struct FileCard {
-    pub(super) selector: String,
-    pub(super) file: AgentFile,
+struct FileCard {
+    selector: String,
+    file: AgentFile,
     /// The agent may still be writing the file, so it is read again once the turn ends.
-    pub(super) is_working: bool,
-    /// A card of the message field, which is narrow.
-    pub(super) is_compact: bool,
-    pub(super) open_media: OpenMedia,
+    is_working: bool,
+    timeline: WeakEntity<Timeline>,
 }
 
 impl RenderOnce for FileCard {
@@ -404,8 +398,7 @@ impl RenderOnce for FileCard {
             selector,
             file,
             is_working,
-            is_compact,
-            open_media,
+            timeline,
         } = self;
         let mut hasher = DefaultHasher::new();
         (&file, is_working).hash(&mut hasher);
@@ -447,7 +440,7 @@ impl RenderOnce for FileCard {
             .relative()
             .flex_none()
             .h_full()
-            .w(if is_media(kind) && !is_compact {
+            .w(if is_media(kind) {
                 THUMBNAIL_MAX_WIDTH
             } else {
                 THUMBNAIL_HEIGHT
@@ -475,11 +468,7 @@ impl RenderOnce for FileCard {
             .debug_selector(move || selector)
             .flex()
             .flex_none()
-            .w(if is_compact {
-                FILE_CHIP_WIDTH
-            } else {
-                FILE_CARD_WIDTH
-            })
+            .w(FILE_CARD_WIDTH)
             .max_w_full()
             .h(THUMBNAIL_HEIGHT)
             .overflow_hidden()
@@ -506,7 +495,7 @@ impl RenderOnce for FileCard {
             )
             .on_click({
                 let file = file.clone();
-                move |_, window, cx| open(&file, &open_media, window, cx)
+                move |_, window, cx| open(&file, &timeline, window, cx)
             });
         right_click_menu(key)
             .trigger(move |_, _, _| card)
@@ -521,11 +510,6 @@ pub(super) fn render_file_cards(
     is_working: bool,
     timeline: WeakEntity<Timeline>,
 ) -> Option<AnyElement> {
-    let open_media: OpenMedia = Rc::new(move |path, _, cx| {
-        timeline
-            .update(cx, |_, cx| cx.emit(TimelineEvent::OpenFile(path)))
-            .ok();
-    });
     (!files.is_empty()).then(|| {
         v_flex()
             .w_full()
@@ -536,8 +520,7 @@ pub(super) fn render_file_cards(
                 selector: format!("{prefix}-file-{index}"),
                 file: file.clone(),
                 is_working,
-                is_compact: false,
-                open_media: open_media.clone(),
+                timeline: timeline.clone(),
             }))
             .into_any_element()
     })

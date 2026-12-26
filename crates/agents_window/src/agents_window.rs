@@ -88,8 +88,8 @@ use thread::{
 use thread_store::{ModelCatalog, ThreadId, ThreadMetadata, ThreadStore, WindowState};
 use thread_view::attachments::{
     Attachment, Incoming, PastedImage, accept_file_drops, append_written, attach, attach_button,
-    attached_files_strip, attached_images_strip, hide_image_markers, images_still_marked,
-    insert_written, pick_files, written_attachments,
+    attached_images_strip, hide_image_markers, images_still_marked, insert_written, pick_files,
+    written_attachments,
 };
 use thread_view::composer::ComposerDraft;
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
@@ -3614,14 +3614,6 @@ impl AgentsWindow {
         }
     }
 
-    /// The folder that the start page's prompt is about.
-    fn prompt_directory(&self) -> Option<&Path> {
-        match self.checkout_mode {
-            CheckoutMode::ExistingWorktree => self.selected_worktree.as_deref(),
-            CheckoutMode::Local | CheckoutMode::NewWorktree => self.selected_folder.as_deref(),
-        }
-    }
-
     fn paste_into_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(incoming) = cx
             .read_from_clipboard()
@@ -3649,13 +3641,11 @@ impl AgentsWindow {
             cx,
             |this, attachments, window, cx| {
                 let directory = match this.checkout_mode {
+                    CheckoutMode::Local => this.selected_folder.as_deref(),
+                    CheckoutMode::ExistingWorktree => this.selected_worktree.as_deref(),
                     CheckoutMode::NewWorktree => None,
-                    CheckoutMode::Local | CheckoutMode::ExistingWorktree => {
-                        this.prompt_directory().map(Path::to_path_buf)
-                    }
                 };
-                let written =
-                    written_attachments(attachments, &mut this.prompt_images, directory.as_deref());
+                let written = written_attachments(attachments, &mut this.prompt_images, directory);
                 insert_written(&this.prompt_editor, written, window, cx);
                 hide_image_markers(&this.prompt_editor, &this.prompt_images, window, cx);
                 window.focus(&this.prompt_editor.focus_handle(cx), cx);
@@ -6937,17 +6927,6 @@ impl AgentsWindow {
             .children(
                 attached_images_strip(&self.prompt_images, &self.prompt_editor, cx)
                     .map(|strip| strip.px(px(12.)).pt(px(12.))),
-            )
-            .children(
-                attached_files_strip(
-                    &self.prompt_editor,
-                    self.prompt_directory().unwrap_or(Path::new("")),
-                    Rc::new(|path, window, cx| {
-                        open_in_editor::show_file_in_editor(path, window, cx)
-                    }),
-                    cx,
-                )
-                .map(|strip| strip.px(px(12.)).pt(px(12.))),
             )
             .child(
                 start_prompt::capture_keys(&self.start_prompt, div())

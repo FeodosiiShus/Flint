@@ -20,16 +20,8 @@ use ui::{CloseButton, CloseButtonSize, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{AppState, notifications::DetachAndPromptErr as _};
 
-use super::{
-    composer::ComposerArea,
-    file_cards::{FileCard, OpenMedia},
-    named,
-    pictures::Thumbnail,
-};
-use crate::thread::{
-    AgentFile,
-    mentions::{mention_text, mentions},
-};
+use super::{composer::ComposerArea, named, pictures::Thumbnail};
+use crate::thread::mentions::mention_text;
 
 const ATTACH_FAILED: &str = "Could not attach the files";
 const REMOVE_INSET: Pixels = px(4.);
@@ -318,12 +310,7 @@ pub(crate) fn written_attachments(
                 written.push(' ');
             }
             Attachment::File(path) => {
-                let mut mentioned = mentioned_path(&path, directory);
-                // Says that a bare name is a file, which a card above the message needs to know.
-                if !is_file_mention(&mentioned) {
-                    mentioned = format!("./{mentioned}").into();
-                }
-                written.push_str(&mention_text(&mentioned))
+                written.push_str(&mention_text(&mentioned_path(&path, directory)))
             }
             Attachment::Text(text) => written.push_str(&text),
         }
@@ -337,128 +324,6 @@ fn mentioned_path<'a>(path: &'a Path, directory: Option<&Path>) -> Cow<'a, str> 
         .filter(|relative| !relative.as_os_str().is_empty())
         .unwrap_or(path)
         .to_string_lossy()
-}
-
-/// Whether a mention names a file rather than a person or a package.
-fn is_file_mention(path: &str) -> bool {
-    Path::new(path).extension().is_some()
-        || path.starts_with('/')
-        || path.starts_with("./")
-        || path.ends_with('/')
-}
-
-/// The files a message mentions, each once, as they are written and as they are on the disk.
-pub(crate) fn mentioned_files(text: &str, directory: &Path) -> Vec<(String, AgentFile)> {
-    let mut files: Vec<(String, AgentFile)> = Vec::new();
-    for mention in mentions(text) {
-        if !is_file_mention(&mention.path) {
-            continue;
-        }
-        let path = directory
-            .join(&mention.path)
-            .components()
-            .collect::<PathBuf>();
-        let file = AgentFile::local(path);
-        if files.iter().all(|(_, known)| known.source != file.source) {
-            files.push((mention.path, file));
-        }
-    }
-    files
-}
-
-/// The files of the message being written, each with a button that takes it out.
-pub(crate) fn attached_files_strip(
-    editor: &Entity<Editor>,
-    directory: &Path,
-    open_media: OpenMedia,
-    cx: &App,
-) -> Option<Div> {
-    let files = mentioned_files(&editor.read(cx).text(cx), directory);
-    if files.is_empty() {
-        return None;
-    }
-    let backdrop = cx
-        .theme()
-        .colors()
-        .elevated_surface_background
-        .opacity(0.85);
-    let cards = files
-        .into_iter()
-        .enumerate()
-        .map(|(index, (mentioned, file))| {
-            let number = index + 1;
-            let editor = editor.clone();
-            div()
-                .relative()
-                .flex_none()
-                .max_w_full()
-                .child(FileCard {
-                    selector: format!("attached-file-{number}"),
-                    file,
-                    is_working: false,
-                    is_compact: true,
-                    open_media: open_media.clone(),
-                })
-                .child(remove_button(
-                    format!("remove-attached-file-{number}"),
-                    ("remove-attached-file", number),
-                    "Remove File",
-                    backdrop,
-                    move |window, cx| {
-                        remove_mentions(&editor, &mentioned, cx);
-                        window.focus(&editor.focus_handle(cx), cx);
-                    },
-                ))
-        });
-    Some(h_flex().flex_wrap().gap_2().children(cards))
-}
-
-/// The files of a sent message.
-pub(super) fn sent_files(
-    row: usize,
-    text: &str,
-    directory: &Path,
-    open_media: OpenMedia,
-) -> Option<Div> {
-    let files = mentioned_files(text, directory);
-    (!files.is_empty()).then(|| {
-        h_flex()
-            .flex_wrap()
-            .justify_end()
-            .gap_2()
-            .children(
-                files
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (_, file))| FileCard {
-                        selector: format!("sent-file-{row}-file-{index}"),
-                        file,
-                        is_working: false,
-                        is_compact: true,
-                        open_media: open_media.clone(),
-                    }),
-            )
-    })
-}
-
-fn remove_mentions(editor: &Entity<Editor>, mentioned: &str, cx: &mut App) {
-    editor.update(cx, |editor, cx| {
-        let text = editor.text(cx);
-        let removals = mentions(&text)
-            .into_iter()
-            .filter(|mention| mention.path == mentioned)
-            .map(|mention| {
-                let end = mention.range.end;
-                let end =
-                    end + usize::from(text.get(end..).is_some_and(|rest| rest.starts_with(' ')));
-                (
-                    MultiBufferOffset(mention.range.start)..MultiBufferOffset(end),
-                    "",
-                )
-            })
-            .collect::<Vec<_>>();
-        editor.edit(removals, cx);
-    });
 }
 
 fn mention_needs_space(preceding: &str, written: &str) -> bool {
@@ -628,47 +493,28 @@ fn thumbnail(pasted: &PastedImage, editor: Entity<Editor>, backdrop: Hsla) -> Di
         .relative()
         .flex_none()
         .child(Thumbnail::new(pasted.image.clone()))
-        .child(remove_button(
-            format!("remove-attached-image-{number}"),
-            ("remove-attached-image", number),
-            "Remove Image",
-            backdrop,
-            move |window, cx| {
-                remove_marker(&editor, number, cx);
-                window.focus(&editor.focus_handle(cx), cx);
-            },
-        ))
-}
-
-/// The cross in the corner of a picture or a file of the message being written.
-fn remove_button(
-    selector: String,
-    (id, number): (&'static str, usize),
-    label: &'static str,
-    backdrop: Hsla,
-    on_remove: impl Fn(&mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let described = match id {
-        "remove-attached-image" => format!("Remove Image #{number}"),
-        _ => format!("{label} {number}"),
-    };
-    named(
-        selector,
-        CloseButton::new((id, number), CloseButtonSize::Inline)
-            .icon_color(Color::Default)
-            .aria_label(described)
-            .tooltip(Tooltip::text(label))
-            .on_click(move |_, window, cx| on_remove(window, cx)),
-    )
-    .absolute()
-    .top(REMOVE_INSET)
-    .right(REMOVE_INSET)
-    .size(REMOVE_BACKDROP_SIZE)
-    .rounded_full()
-    .flex()
-    .items_center()
-    .justify_center()
-    .bg(backdrop)
+        .child(
+            named(
+                format!("remove-attached-image-{number}"),
+                CloseButton::new(("remove-attached-image", number), CloseButtonSize::Inline)
+                    .icon_color(Color::Default)
+                    .aria_label(format!("Remove Image #{number}"))
+                    .tooltip(Tooltip::text("Remove Image"))
+                    .on_click(move |_, window, cx| {
+                        remove_marker(&editor, number, cx);
+                        window.focus(&editor.focus_handle(cx), cx);
+                    }),
+            )
+            .absolute()
+            .top(REMOVE_INSET)
+            .right(REMOVE_INSET)
+            .size(REMOVE_BACKDROP_SIZE)
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(backdrop),
+        )
 }
 
 fn remove_marker(editor: &Entity<Editor>, number: usize, cx: &mut App) {

@@ -281,22 +281,13 @@ fn copy_files(paths: &[&str], cx: &mut VisualTestContext) {
 #[gpui::test]
 async fn attached_files_show_above_the_field_and_above_the_sent_message(cx: &mut TestAppContext) {
     let app_state = init(cx);
-    write(
-        &app_state,
-        Path::new("/code/app/docs/report.pdf"),
-        &[0x25, 0xff],
-    )
-    .await;
+    write(&app_state, Path::new("/code/app/docs/report.pdf"), &[0x25, 0xff]).await;
     write(&app_state, Path::new("/outside/build.zip"), b"PK").await;
     write(&app_state, Path::new("/code/app/Makefile"), b"all:").await;
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     copy_files(
-        &[
-            "/code/app/docs/report.pdf",
-            "/outside/build.zip",
-            "/code/app/Makefile",
-        ],
+        &["/code/app/docs/report.pdf", "/outside/build.zip", "/code/app/Makefile"],
         cx,
     );
 

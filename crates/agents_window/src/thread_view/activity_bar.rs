@@ -17,8 +17,7 @@ use workspace::AppState;
 
 use super::{
     attachments::{
-        PastedImage, attached_files_strip, attached_images_strip, hide_image_markers,
-        images_still_marked, mentioned_files, shown_text,
+        PastedImage, attached_images_strip, hide_image_markers, images_still_marked, shown_text,
     },
     child_session_view::{ListedSubagent, SubagentState, listed_subagents},
     composer::{ComposerArea, ComposerDraft, ComposerEvent},
@@ -65,7 +64,6 @@ impl ActivitySection {
 struct QueuedRow {
     text: SharedString,
     pictures: usize,
-    files: usize,
     /// When the agent gets it.
     label: &'static str,
     /// Set while the message is still here to be changed.
@@ -718,12 +716,10 @@ impl ComposerArea {
             .map(|(_, text)| QueuedRow {
                 text: shown_text(text, 0),
                 pictures: 0,
-                files: 0,
                 label: "Joins this turn",
                 id: None,
                 is_edited: false,
             });
-        let directory = thread.directory.clone();
         let queue = thread.queue();
         let is_paused = queue.is_paused();
         let waiting = queue.iter().enumerate().map(move |(index, queued)| {
@@ -736,7 +732,6 @@ impl ComposerArea {
             QueuedRow {
                 text: shown_text(&queued.message.text, pictures),
                 pictures,
-                files: mentioned_files(&queued.message.text, &directory).len(),
                 label,
                 id: Some(queued.id),
                 is_edited: queue.edited() == Some(queued.id),
@@ -766,14 +761,7 @@ impl ComposerArea {
                             match (row.is_edited, &self.queued_edit) {
                                 (true, Some((editor, _))) => {
                                     let images = &self.queued_edit_images;
-                                    let files = attached_files_strip(
-                                        editor,
-                                        &self.thread.read(cx).directory,
-                                        self.open_media(cx),
-                                        cx,
-                                    );
-                                    render_queued_edit(index, editor, images, files, cx)
-                                        .into_any_element()
+                                    render_queued_edit(index, editor, images, cx).into_any_element()
                                 }
                                 _ => {
                                     let waits = |row: &QueuedRow| row.id.is_some();
@@ -940,7 +928,6 @@ fn render_queued_edit(
     index: usize,
     editor: &Entity<Editor>,
     images: &[PastedImage],
-    files: Option<Div>,
     cx: &Context<ComposerArea>,
 ) -> impl IntoElement {
     h_flex()
@@ -970,7 +957,6 @@ fn render_queued_edit(
                 .min_w_0()
                 .gap_1()
                 .children(attached_images_strip(images, editor, cx))
-                .children(files)
                 .child(text_field(editor, AgentText::Body, cx)),
         )
         .child(named(
@@ -1109,25 +1095,6 @@ fn render_queued_row(
                     .truncate(),
                 ),
         )
-        .when(row.files > 0, |this| {
-            let files = row.files;
-            this.child(
-                h_flex()
-                    .flex_none()
-                    .gap_1()
-                    .debug_selector(move || format!("thread-queue-files-{index}"))
-                    .child(
-                        Icon::new(IconName::File)
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .child(
-                        Label::new(files.to_string())
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    ),
-            )
-        })
         .children(buttons);
     let Some(id) = row.id else {
         return element.into_any_element();
