@@ -211,6 +211,14 @@ impl CommitModal {
         cx.observe_in(&git_panel, window, Self::follow_git_panel)
             .detach();
 
+        // The modal layer focuses the dialog in a deferred call. `on_focus` runs only after
+        // the next frame, and what is typed until then has to reach the message already.
+        cx.defer_in(window, |_, window, cx| {
+            cx.defer_in(window, |this, window, cx| {
+                this.commit_editor.focus_handle(cx).focus(window, cx);
+            });
+        });
+
         let properties = ModalContainerProperties::new(window, 50);
 
         let mut this = Self {
