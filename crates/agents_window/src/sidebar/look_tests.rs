@@ -28,6 +28,17 @@ async fn session_rows_are_one_line_with_state_time_and_action_at_the_right(
         first_row.contains(&state.center()) && state.center().x > first_row.center().x,
         "the state sits at the right of the row: {state:?} in {first_row:?}"
     );
+    let ring = window.cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let centre = state.center().scale(scale);
+        window.painted_quads().into_iter().any(|quad| {
+            quad.bounds.contains(&centre)
+                && quad.background.is_transparent()
+                && !quad.border_color.is_transparent()
+                && quad.bounds.size.width == state.size.width.scale(scale)
+        })
+    });
+    assert!(ring, "a working session turns a ring, as in the design");
 
     window.hover(&format!("agent-session-row-{first}"));
     let stop = window.expect_bounds(&format!("agent-session-stop-{first}"));
@@ -155,4 +166,16 @@ async fn the_start_page_column_is_the_card_width_with_the_pills_above_it(cx: &mu
         assert!(pill.left() > left, "{selector} follows the pill before it");
         left = pill.left();
     }
+}
+
+#[gpui::test]
+async fn the_sidebar_is_as_wide_as_in_the_design(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "first");
+    window.draw();
+
+    let conversation = window.expect_bounds("thread-island");
+    assert_eq!(conversation.left(), px(260.));
+    let search = window.expect_bounds("agents-sidebar-filter");
+    assert_eq!((search.left(), search.right()), (px(8.), px(252.)));
 }

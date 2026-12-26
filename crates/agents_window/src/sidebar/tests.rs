@@ -1126,7 +1126,7 @@ async fn the_start_page_offers_a_hidden_sidebar(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn dragging_the_edge_resizes_the_sidebar(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
-    assert_eq!(window.sidebar_width(), px(260.));
+    assert_eq!(window.sidebar_width(), px(252.));
     window.drag_sidebar_edge_to(px(320.));
     let gap = window
         .cx
@@ -1178,7 +1178,7 @@ async fn the_width_outlives_the_window_until_it_is_reset(cx: &mut TestAppContext
             click_count,
         });
     }
-    assert_eq!(restarted.sidebar_width(), px(260.));
+    assert_eq!(restarted.sidebar_width(), px(252.));
     restarted
         .cx
         .executor()

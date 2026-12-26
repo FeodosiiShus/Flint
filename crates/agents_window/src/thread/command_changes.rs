@@ -1,7 +1,8 @@
 //! Files that something else than an edit tool changed while the agent worked: a formatter, a
 //! generator, `mv` or `rm`. Agents don't tell about these, so what Git reports at the start of a
-//! turn is compared with what it reports after a command and at the end of the turn. What the
-//! user changes in the meantime can't be told apart, so it counts too.
+//! turn is compared with the disk after a command and at the end of the turn: the files that Git
+//! reports then, and those it reported at the start, which a command may have taken back. What
+//! the user changes in the meantime can't be told apart, so it counts too.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -35,6 +36,9 @@ pub(super) struct CommandChanges {
     pub files: Vec<CommandChange>,
     /// The changes that are committed, kept because a commit can be taken back.
     pub(super) committed: Vec<CommandChange>,
+    /// The edits of tools whose text a command took back and someone then replaced by the one of
+    /// before the turn.
+    pub(super) undone: Vec<Arc<FileDiff>>,
 }
 
 #[derive(Clone)]
@@ -47,6 +51,18 @@ pub(super) struct CommandChange {
     pub after: Option<Arc<FileDiff>>,
     pub writes: usize,
     turn: Instant,
+    /// Set if Git no longer reported the file when the change was found, as after
+    /// `git checkout -- .`. It is as in this commit without having been committed.
+    clean_at: Option<Option<String>>,
+}
+
+/// A file that was left as in the last commit without a commit.
+pub(crate) struct TakenBack {
+    pub path: PathBuf,
+    /// HEAD at that time.
+    pub head: Option<String>,
+    /// The text before the turn.
+    pub before: Option<String>,
 }
 
 /// A turn that has just started.
@@ -254,7 +270,20 @@ impl CommandCheck {
         };
         let mut bytes_left = MAX_BYTES;
         let mut written = Vec::new();
-        for path in worktree::changed_paths(&found).await? {
+        let reported = worktree::changed_paths(&found)
+            .await?
+            .into_iter()
+            .collect::<HashSet<_>>();
+        let mut paths = reported.iter().cloned().collect::<Vec<_>>();
+        paths.extend(
+            start
+                .files
+                .keys()
+                .filter(|path| !reported.contains(*path))
+                .cloned(),
+        );
+        paths.sort();
+        for path in paths {
             if written.len() == MAX_FILES {
                 break;
             }
@@ -283,6 +312,7 @@ impl CommandCheck {
                 .map(|(path, ..)| format!("{revision}:{}", path.as_unix_str()))
                 .collect::<Vec<_>>()
         };
+        // Compared as they are stored: filtering an older commit fails for a file it lacks.
         let committed = found.repository.load_revisions(revisions("HEAD")).await?;
         let had_changes = written
             .iter()
@@ -300,6 +330,9 @@ impl CommandCheck {
             None => vec![None; committed.len()],
         };
 
+        let checked_out =
+            worktree::load_as_checked_out(found.repository.as_ref(), revisions("HEAD")).await?;
+
         let edited = self
             .files
             .iter()
@@ -313,25 +346,36 @@ impl CommandCheck {
             .into_iter()
             .map(|(path, repo_path)| (repo_path, path.clone()))
             .collect::<HashMap<_, _>>();
-        for (((path, absolute, now), committed), committed_before) in
-            written.into_iter().zip(committed).zip(committed_before)
+        for ((((path, absolute, now), committed), committed_before), checked_out) in written
+            .into_iter()
+            .zip(committed)
+            .zip(committed_before)
+            .zip(checked_out)
         {
             let is_committed_since = committed != committed_before;
+            // Its line endings need not be the ones a checkout would write.
+            if is_committed_since && !reported.contains(&path) {
+                continue;
+            }
             let before = match start.files.get(&path).map(|before| &before.text) {
                 Some(FileText::Text(text)) if !is_committed_since => Some(text.clone()),
                 Some(FileText::Missing) if !is_committed_since => None,
                 Some(FileText::Unknown) => continue,
                 Some(FileText::Text(_) | FileText::Missing) | None => {
-                    match committed.map(text_of) {
+                    match checked_out.map(text_of) {
                         Some(Some(text)) => Some(text),
                         Some(None) => continue,
                         None => None,
                     }
                 }
             };
+            let clean_at = (!reported.contains(&path)).then(|| head.clone());
             let path = edited.get(&path).cloned().unwrap_or(absolute);
             if !is_claude_plan(&path) {
-                changes.extend(self.change_of(path, before, now));
+                changes.extend(
+                    self.change_of(path, before, now)
+                        .map(|change| CommandChange { clean_at, ..change }),
+                );
             }
         }
         Ok(changes)
@@ -423,6 +467,7 @@ impl CommandCheck {
             after,
             writes,
             turn: self.start.started,
+            clean_at: None,
         })
     }
 }
@@ -501,6 +546,33 @@ impl AgentThread {
         }
     }
 
+    pub(crate) fn taken_back(&self) -> Vec<TakenBack> {
+        self.command_changes
+            .files
+            .iter()
+            .filter_map(|change| {
+                Some(TakenBack {
+                    path: change.diff.path().to_path_buf(),
+                    head: change.clean_at.clone()?,
+                    before: change.diff.file.old_text.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Drops the changes of the files whose text of before the turn is back.
+    pub(crate) fn note_put_back(&mut self, paths: &HashSet<PathBuf>, cx: &mut Context<Self>) {
+        let changes = &mut self.command_changes;
+        changes.files.retain(|change| {
+            let keep = change.clean_at.is_none() || !paths.contains(change.diff.path());
+            if !keep {
+                changes.undone.extend(change.covers.iter().cloned());
+            }
+            keep
+        });
+        self.refresh_changed_files(cx);
+    }
+
     pub(crate) fn command_check(&self) -> Option<CommandCheck> {
         let start = self.command_changes.start.clone()?;
         let committed = self.committed_edit_pointers();
@@ -562,5 +634,133 @@ impl AgentThread {
         if !is_as_before {
             self.refresh_changed_files(cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[allow(clippy::disallowed_methods)]
+    fn git(directory: &Path, arguments: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(arguments)
+            .current_dir(directory)
+            .env("GIT_CONFIG_GLOBAL", "")
+            .env("GIT_CONFIG_SYSTEM", "")
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@zed.dev")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@zed.dev")
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {arguments:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// A real repository with these files committed, whose text files are checked out with CRLF.
+    fn repository(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let folder = directory
+            .path()
+            .canonicalize()
+            .expect("the directory exists");
+        write(&folder, ".gitattributes", "*.txt text eol=crlf\n");
+        for (path, text) in files {
+            write(&folder, path, text);
+        }
+        git(&folder, &["init", "-b", "main"]);
+        git(&folder, &["add", "-A"]);
+        git(&folder, &["commit", "-m", "first"]);
+        (directory, folder)
+    }
+
+    fn write(folder: &Path, path: &str, text: &str) {
+        std::fs::write(folder.join(path), text).expect("the file is written");
+    }
+
+    /// The changes of a turn in which `command` runs.
+    async fn changes_of(
+        folder: &Path,
+        command: impl FnOnce(),
+        cx: &mut TestAppContext,
+    ) -> Vec<(Option<String>, usize, usize)> {
+        let fs = fs::RealFs::new(None, cx.executor());
+        let git_binary = which::which("git").expect("git is installed");
+        let start = NewTurn {
+            started: Instant::now(),
+            earlier_edits: Vec::new(),
+            subagent_folders: Vec::new(),
+        }
+        .read_checkouts(fs.as_ref(), folder, Some(&git_binary))
+        .await
+        .expect("the repository is read");
+        command();
+        let found = CommandCheck {
+            start: Arc::new(start),
+            is_last: true,
+            files: Vec::new(),
+            known: Vec::new(),
+        }
+        .run(fs.as_ref(), folder, Some(&git_binary))
+        .await
+        .expect("the changes are found");
+        found
+            .files
+            .iter()
+            .map(|change| {
+                (
+                    change.diff.file.old_text.clone(),
+                    change.diff.added,
+                    change.diff.removed,
+                )
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    async fn committed_texts_have_the_line_endings_of_the_checkout(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, folder) = repository(&[("a.txt", "one\r\ntwo\r\n")]);
+
+        let changes = changes_of(&folder, || write(&folder, "a.txt", "one\r\nTWO\r\n"), cx).await;
+
+        assert_eq!(changes, [(Some("one\r\ntwo\r\n".to_string()), 1, 1)]);
+    }
+
+    #[gpui::test]
+    async fn a_new_file_removed_along_with_a_commit_is_a_change(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, folder) = repository(&[("a.txt", "one\r\n")]);
+        write(&folder, "notes.txt", "note\n");
+
+        let command = || {
+            std::fs::remove_file(folder.join("notes.txt")).expect("the file is there");
+            write(&folder, "a.txt", "two\r\n");
+            git(&folder, &["commit", "-am", "second"]);
+        };
+        let changes = changes_of(&folder, command, cx).await;
+
+        assert_eq!(changes, [(Some("note\n".to_string()), 0, 1)]);
+    }
+
+    #[gpui::test]
+    async fn a_commit_of_other_line_endings_is_not_a_change(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, folder) = repository(&[("a.txt", "one\r\n")]);
+        write(&folder, "new.txt", "new\n");
+
+        let command = || {
+            git(&folder, &["add", "-A"]);
+            git(&folder, &["commit", "-m", "second"]);
+        };
+        let changes = changes_of(&folder, command, cx).await;
+
+        assert_eq!(changes, []);
     }
 }
