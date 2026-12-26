@@ -2441,32 +2441,7 @@ mod design_pixels {
         settle_window(agents);
     }
 
-    fn save_design_states(project: &mut Project, agents: &mut VisualTestContext) {
-        let pictures = || {
-            vec![
-                design_picture([70, 100, 160]),
-                design_picture([120, 80, 140]),
-                design_picture([60, 130, 115]),
-            ]
-        };
-        *agents = open_design_conversation(
-            project,
-            "See what else in the repo we can prepare and update",
-            pictures(),
-        );
-        save_both_themes(project, agents, "working");
-        for picture in pictures() {
-            agents.write_to_clipboard(gpui::ClipboardItem::new_image(&picture));
-            agents.simulate_keystrokes("cmd-v");
-            settle_window(agents);
-        }
-        agents.simulate_input("Suggest design improvements for our app");
-        settle_window(agents);
-        save_both_themes(project, agents, "composer-pictures");
-        agents.simulate_keystrokes("enter");
-        settle_window(agents);
-        save_both_themes(project, agents, "queued");
-
+    fn scroll_to_the_top(agents: &mut VisualTestContext) {
         let conversation = agents_bounds(agents, "thread-timeline");
         agents.simulate_event(ScrollWheelEvent {
             position: conversation.center(),
@@ -2474,13 +2449,55 @@ mod design_pixels {
             ..ScrollWheelEvent::default()
         });
         settle_window(agents);
-        save_both_themes(project, agents, "top");
-        click_if_drawn(agents, "thread-steps-1");
-        click_if_drawn(agents, "thread-tool-header-1");
-        save_both_themes(project, agents, "opened-steps");
+    }
+
+    fn save_design_states(project: &mut Project, agents: &mut VisualTestContext) {
+        let code_window = project.cx.update(|window, _| window.window_handle());
+        for (title, running) in [
+            ("Pull latest main", false),
+            ("Fix agents window issues", false),
+            ("Agents window redesign", true),
+        ] {
+            TestAppContext::update(&mut project.cx, |cx| {
+                agents_window::test_support::add_design_session(title, running, code_window, cx)
+            })
+            .expect("the session is added");
+            settle_window(agents);
+        }
+
+        *agents = open_design_conversation(
+            project,
+            "See what else in the repo we can prepare and update\n\
+             https://github.com/example/project/pull/40",
+            Vec::new(),
+        );
+        save_both_themes(project, agents, "working");
+
+        let pictures = [
+            design_picture([70, 100, 160]),
+            design_picture([120, 80, 140]),
+            design_picture([60, 130, 115]),
+        ];
+        for picture in pictures {
+            agents.write_to_clipboard(gpui::ClipboardItem::new_image(&picture));
+            agents.simulate_keystrokes("cmd-v");
+            settle_window(agents);
+        }
+        agents.simulate_input(
+            "Suggest design improvements for our app, take the Claude and Codex apps as the base",
+        );
+        settle_window(agents);
+        save_both_themes(project, agents, "composer-pictures");
+        agents.simulate_keystrokes("enter");
+        settle_window(agents);
+        save_both_themes(project, agents, "queued");
 
         *agents = open_design_conversation(project, "Push the branch", Vec::new());
         save_both_themes(project, agents, "permission");
+        scroll_to_the_top(agents);
+        click_if_drawn(agents, "thread-steps-1");
+        click_if_drawn(agents, "thread-tool-header-1");
+        save_both_themes(project, agents, "opened-steps");
     }
 
     #[test]

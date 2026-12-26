@@ -125,15 +125,49 @@ fn design_replies_to(message: &Value) -> Vec<Value> {
             json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": title,
             "kind": kind, "status": status, "rawInput": {"command": title},
             "content": [{"type": "content", "content": {"type": "text",
-                "text": "Finished `dev` profile [unoptimized + debuginfo] target(s) in 2m 54s\n0 errors"}}]}),
+                "text": "Finished `dev` profile [unoptimized + debuginfo] target(s) in 2m 54s\n\
+                    0 errors, 1 future-incompat warning"}}]}),
         )
+    };
+    let edit = || {
+        update(json!({"sessionUpdate": "tool_call", "toolCallId": "edit",
+            "title": "Edit Cargo.toml", "kind": "edit", "status": "completed",
+            "locations": [{"path": "/project/Cargo.toml"}],
+            "content": [{"type": "diff", "path": "/project/Cargo.toml",
+                "oldText": "[workspace.dependencies]\ncocoa = \"=0.26.0\"\n\
+                    core-graphics = \"=0.24.0\"\ncore-text = \"=21.0.0\"\n",
+                "newText": "[workspace.dependencies]\ncocoa = \"=0.26.1\"\n\
+                    core-graphics = \"=0.25.0\"\ncore-text = \"=22.0.0\"\n"}]}))
     };
     match message["method"].as_str() {
         Some("initialize") => vec![answer(json!({"protocolVersion": 1,
             "agentCapabilities": {"promptCapabilities": {"image": true}}}))],
         Some("session/new") => vec![answer(json!({"sessionId": SESSION_ID}))],
         Some("session/prompt") if message.to_string().contains("Push") => vec![
+            tool("run", "cargo check -p gpui --tests", "execute", "completed"),
+            tool("read", "Read 3.log", "read", "completed"),
+            update(
+                json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text",
+                "text": "The macOS compile finished cleanly in about three minutes"}}),
+            ),
+            tool(
+                "search",
+                "Searched for core-graphics",
+                "search",
+                "completed",
+            ),
+            text("The build passed. I run the three checks again."),
+            tool("check-1", "cargo fmt", "execute", "completed"),
+            tool("check-2", "cargo clippy", "execute", "failed"),
+            tool("check-3", "cargo test", "execute", "completed"),
             text("The branch is ready."),
+            update(json!({"sessionUpdate": "plan", "entries": [
+                {"content": "List the open pull requests", "priority": "medium",
+                    "status": "completed"},
+                {"content": "Read diffs, reviews and CI", "priority": "medium",
+                    "status": "in_progress"},
+                {"content": "Estimate the work for each", "priority": "medium",
+                    "status": "pending"}]})),
             json!({"jsonrpc": "2.0", "id": "ask-1", "method": "session/request_permission",
             "params": {"sessionId": SESSION_ID,
                 "toolCall": {"toolCallId": "push", "title": "git push origin main",
@@ -147,32 +181,27 @@ fn design_replies_to(message: &Value) -> Vec<Value> {
         ],
         Some("session/prompt") => vec![
             tool("run-1", "git status", "execute", "completed"),
-            tool("read-1", "Read 3.log", "read", "completed"),
-            tool(
-                "search-1",
-                "Searched for core-graphics",
-                "search",
-                "completed",
-            ),
+            tool("run-2", "git log", "execute", "completed"),
             text(
                 "The macOS build is queued for `127bf4fda5`. I put the workflow back and look \
-                 at how the local compile ended. See https://github.com/example/project/pull/40",
+                 at how the local compile ended.",
             ),
-            tool("run-2", "cargo fmt", "execute", "completed"),
-            tool("run-3", "cargo clippy", "execute", "failed"),
-            text("I change the versions in the draft worktree only: `cocoa` and `core-text`."),
-            update(
-                json!({"sessionUpdate": "tool_call", "toolCallId": "edit", "title": "Edit Cargo.toml",
-                "kind": "edit", "status": "completed", "locations": [{"path": "Cargo.toml"}],
-                "content": [{"type": "diff", "path": "/Cargo.toml",
-                    "oldText": "[workspace.dependencies]\ncocoa = \"=0.26.0\"\n",
-                    "newText": "[workspace.dependencies]\ncocoa = \"=0.26.1\"\n"}]}),
+            tool("read", "Read 3.log", "read", "completed"),
+            tool("run-3", "cargo check", "execute", "completed"),
+            text(
+                "The local macOS build passed without errors, and the tree of the pull request \
+                 is the same as the merge commit. While the Ubuntu checks run on the final \
+                 commit, I prepare a draft worktree for the three updates that are left.",
             ),
-            update(json!({"sessionUpdate": "plan", "entries": [
-                {"content": "List the open pull requests", "priority": "medium", "status": "completed"},
-                {"content": "Read diffs, reviews and CI", "priority": "medium", "status": "in_progress"},
-                {"content": "Estimate the work for each", "priority": "medium", "status": "pending"}]})),
-            tool("run-4", "cargo check", "execute", "in_progress"),
+            tool("run-4", "git worktree add", "execute", "completed"),
+            tool("run-5", "git switch", "execute", "completed"),
+            text(
+                "I change the versions in the draft worktree only: `cocoa`, `core-graphics` \
+                 and `core-text` go together with the new revision of `zed-font-kit`, and \
+                 `mach2` gets a check of its own.",
+            ),
+            edit(),
+            tool("run-6", "cargo check", "execute", "in_progress"),
         ],
         _ => Vec::new(),
     }
@@ -192,6 +221,31 @@ pub fn open_with_design_conversation(
         }),
         prompt,
         pictures,
+        PathBuf::from("/project"),
+        code_window,
+        cx,
+    )
+}
+
+/// One more row for the sidebar, of a session whose turn still runs or has ended.
+pub fn add_design_session(
+    title: &str,
+    running: bool,
+    code_window: AnyWindowHandle,
+    cx: &mut App,
+) -> anyhow::Result<AnyWindowHandle> {
+    let launcher: Arc<dyn AgentLauncher> = if running {
+        Arc::new(SilentLauncher)
+    } else {
+        Arc::new(ConversationLauncher {
+            replies: replies_to,
+        })
+    };
+    open_with(
+        launcher,
+        title,
+        Vec::new(),
+        PathBuf::from("/project"),
         code_window,
         cx,
     )
@@ -205,6 +259,7 @@ pub fn open_with_working_agent(
         Arc::new(SilentLauncher),
         "work",
         Vec::new(),
+        PathBuf::from("/"),
         code_window,
         cx,
     )
@@ -220,6 +275,7 @@ pub fn open_with_conversation(
         }),
         "Fix the sum and run the tests",
         Vec::new(),
+        PathBuf::from("/"),
         code_window,
         cx,
     )
@@ -229,6 +285,7 @@ fn open_with(
     launcher: Arc<dyn AgentLauncher>,
     prompt: &str,
     pictures: Vec<Arc<Image>>,
+    directory: PathBuf,
     code_window: AnyWindowHandle,
     cx: &mut App,
 ) -> anyhow::Result<AnyWindowHandle> {
@@ -237,7 +294,6 @@ fn open_with(
     agents_window.update(cx, |this, window, cx| {
         this.services.launcher = launcher;
         let harness = Harness::Omp;
-        let directory = PathBuf::from("/");
         let thread = this.start_thread(
             StartOptions {
                 harness,
