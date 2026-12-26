@@ -7,6 +7,7 @@ use serde_json::Value;
 use ui::{ContextMenu, prelude::*};
 
 use super::{
+    file_cards::file_menu,
     links::link_entries,
     timeline::Timeline,
     tool_body::{ToolLook, ToolSection, tool_sections},
@@ -116,11 +117,14 @@ pub(super) fn copy(text: String, cx: &mut App) {
 
 impl Timeline {
     pub(super) fn row_menu(
-        &self,
+        &mut self,
         row: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ContextMenu> {
+        if let Some((file, is_missing)) = self.pressed_file.take() {
+            return file_menu(&file, is_missing, window, cx);
+        }
         let thread = self.thread.read(cx);
         let entry = thread.shown_entries().get(row);
         let markdown = match entry {

@@ -146,6 +146,8 @@ pub(crate) struct Timeline {
     pub(super) messages: Vec<Option<UserMessageText>>,
     /// The files of each answer, with the length of its text and the number of files sent with it.
     text_files: RefCell<HashMap<EntityId, AnswerFiles>>,
+    /// The file card under the right click that is being handled, and whether its file is gone.
+    pub(super) pressed_file: Option<(AgentFile, bool)>,
     /// What the rows show of a stored conversation until all of it is there.
     stored_tail: Option<Rc<[ThreadEntry]>>,
     /// How many thoughts started at each instant.
@@ -244,6 +246,7 @@ impl Timeline {
             waited_tools: existing_waited_tools,
             messages: Vec::new(),
             text_files: RefCell::default(),
+            pressed_file: None,
             stored_tail,
             thoughts_started: HashMap::default(),
             messages_sent: HashMap::default(),
