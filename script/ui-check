@@ -17,6 +17,7 @@ Flint as the target. Flint gets a home, settings and a project of its own, only 
 and no network.
 """
 
+import argparse
 import json
 import os
 import re
@@ -123,7 +124,7 @@ def start(arguments):
     desktop = flint_app.start_desktop(scale)
     opened = [] if options["start_page"] else paths or None
     settings = json.loads(options["settings"])
-    flint = flint_app.start(desktop, binary, OUTPUT / "flint.log", settings, opened, scale)
+    flint = flint_app.start(desktop, binary, OUTPUT / "output.log", settings, opened, scale)
     state = {
         "desktop": str(desktop.folder),
         "environment": desktop.environment,
@@ -132,8 +133,8 @@ def start(arguments):
         "project": str(flint.project),
     }
     STATE.write_text(json.dumps(state, indent=2))
-    # The tree of Flint can be read as soon as its window is there.
-    shown = flint_app.wait_until(lambda: not flint.is_running or xa11y(["windows"], quiet=True) == 0, 60)
+    first = ["windows"] if opened is not None else ["find", flint_app.PROJECT_IS_OPEN]
+    shown = flint_app.wait_until(lambda: not flint.is_running or xa11y(first, quiet=True) == 0, 60)
     if not shown or not flint.is_running:
         reason = flint.why_it_ended()
         stop([])
@@ -147,7 +148,7 @@ def session():
     state = json.loads(STATE.read_text())
     desktop = flint_app.Desktop(Path(state["desktop"]), state["environment"])
     flint = flint_app.Flint(
-        Path(state["flint"]), OUTPUT / "flint.log", state["process_id"], Path(state["project"])
+        Path(state["flint"]), OUTPUT / "output.log", state["process_id"], Path(state["project"])
     )
     return desktop, flint
 
@@ -203,8 +204,13 @@ def click(arguments):
 def run_tests(arguments):
     """test [PYTEST ARGUMENTS]. Builds Flint first, unless --flint names a binary."""
     install_missing_packages()
-    if not any(argument.startswith("--flint") for argument in arguments):
-        arguments = [f"--flint={build()}", *arguments]
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--flint", type=Path)
+    options, arguments = parser.parse_known_args(arguments)
+    # pytest runs in another folder, so a path from here has to be absolute.
+    arguments = [f"--flint={(options.flint or build()).resolve()}", *arguments]
+    if "--image-snapshot-update" not in arguments:
+        arguments.append("--image-snapshot-fail-if-missing")
     return subprocess.run([python(), "-B", "-m", "pytest", *arguments], cwd=UI_TESTS).returncode
 
 

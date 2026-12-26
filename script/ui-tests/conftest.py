@@ -95,7 +95,7 @@ def start_flint(request, desktop, results):
     started = []
 
     def start(settings=None, paths=None):
-        flint = flint_app.start(desktop, request.config.getoption("--flint"), results / "flint.log", settings, paths)
+        flint = flint_app.start(desktop, request.config.getoption("--flint"), results / "output.log", settings, paths)
         started.append(flint)
         app = App(flint)
         request.node.flint_app = app
@@ -108,7 +108,10 @@ def start_flint(request, desktop, results):
 
 @pytest.fixture
 def app(start_flint):
-    return start_flint()
+    """Flint with the demo project open."""
+    app = start_flint()
+    app.see(flint_app.PROJECT_IS_OPEN)
+    return app
 
 
 @pytest.fixture
@@ -116,6 +119,7 @@ def looks_like(image_snapshot):
     """Compares a picture with the approved one in `pictures/`."""
 
     def compare(picture, name):
+        PICTURES.mkdir(exist_ok=True)
         image_snapshot(picture, PICTURES / f"{name}.png", threshold=PICTURE_THRESHOLD)
 
     return compare

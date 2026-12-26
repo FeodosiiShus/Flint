@@ -25,6 +25,10 @@ MARKER = "FLINT_UI_CHECK"
 WINDOW_SIZE = "1512x945"
 SYSTEM_PATH = "/usr/bin:/bin"
 
+# The branch in the title bar shows last. Before that Flint may bring its first window to the front
+# once more, over one that was opened meanwhile.
+PROJECT_IS_OPEN = 'switch[name="main"]'
+
 SETTINGS = {
     "auto_update": False,
     "auto_install_extensions": {"html": False, "java": False, "csharp": False},
@@ -87,8 +91,13 @@ class Flint:
         if self.is_running:
             os.kill(self.process_id, signal.SIGTERM)
             wait_until(lambda: not self.is_running, 5)
+        # What Flint started sees its input end and needs a moment to end as well.
+        wait_until(lambda: not marked_processes(self.folder), 5)
         left_behind = [name for _, name in marked_processes(self.folder)]
         end_processes(self.folder)
+        app_log = self.folder / "data" / "logs" / "Flint.log"
+        if app_log.exists():
+            shutil.copy(app_log, self.log.with_name("Flint.log"))
         shutil.rmtree(self.folder, ignore_errors=True)
         return left_behind
 
@@ -274,12 +283,16 @@ def start(desktop, binary, log, settings=None, paths=None, scale=1):
     project = folder / "weather"
     make_project(project)
     opened = [str(project)] if paths is None else [str(path) for path in paths]
-    with log.open("w") as output:
-        process = spawn(
-            [str(binary), "--user-data-dir", str(folder / "data"), *opened],
-            flint_environment(desktop, folder, home, programs, scale),
-            cwd=home,
-            stdout=output,
-            stderr=subprocess.STDOUT,
-        )
+    try:
+        with log.open("w") as output:
+            process = spawn(
+                [str(binary), "--user-data-dir", str(folder / "data"), *opened],
+                flint_environment(desktop, folder, home, programs, scale),
+                cwd=home,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            )
+    except OSError as error:
+        shutil.rmtree(folder)
+        raise FlintError(f"{binary} doesn't start: {error}") from error
     return Flint(folder, log, process.pid, project)

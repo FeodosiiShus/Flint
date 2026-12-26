@@ -36,7 +36,7 @@ Look at the pictures too. Decide each step by what the last one showed.
 - `click` waits until the element holds still. It takes `--button right`, `--count 2` and `--held Meta`.
 - Shortcuts are those of the Mac app, with Cmd as `Meta`: `key p --held Meta,Shift`.
 - All other commands are those of xa11y. `script/ui-check guide` explains them and the selectors.
-- If Flint ends, the next command says why. Its log is `target/ui-check/flint.log`.
+- If Flint ends, the next command says why. What it printed is in `target/ui-check/output.log`; after `stop` its log is beside it as `Flint.log`.
 
 The agent in the Agents window is "Claude Code". What it does depends on a word in the message: `question`, `permission`, `slow` or `fail`. With anything else it reads a file and answers.
 
