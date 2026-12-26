@@ -181,7 +181,10 @@ impl Timeline {
             ),
             None => ("Copy Message", None),
         };
-        let text = group.or(text);
+        let (copy_label, text) = match group {
+            Some(group) => ("Copy Output", Some(group)),
+            None => (copy_label, text),
+        };
         let timeline = cx.weak_entity();
         ContextMenu::build(window, cx, move |menu, _, _| {
             let to_top = timeline.clone();

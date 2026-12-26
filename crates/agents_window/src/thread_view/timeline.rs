@@ -1101,10 +1101,13 @@ impl Timeline {
                 .iter()
                 .any(|entry| matches!(entry, ThreadEntry::Thought { duration: None, .. }))
             || (matches!(thread.status, ThreadStatus::Working { .. })
+                // The same steps as `live_line` shows as running.
                 && thread
                     .shown_entries()
-                    .last()
-                    .is_some_and(steps::is_unfinished))
+                    .iter()
+                    .rev()
+                    .take_while(|entry| !matches!(entry, ThreadEntry::User { .. }))
+                    .any(steps::is_unfinished))
             || self.opened_subagent_is_running(cx);
         if has_clock {
             cx.notify();
