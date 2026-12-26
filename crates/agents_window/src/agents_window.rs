@@ -21,6 +21,7 @@ mod thread_view;
 mod usage;
 mod worktree;
 
+use crate::thread::working_folder::{self, WorkingFolder};
 use std::{
     cell::Cell,
     collections::{BTreeSet, HashMap, HashSet},
@@ -544,6 +545,10 @@ struct AgentSession {
     project: Arc<Path>,
     directory: PathBuf,
     branch: Option<SharedString>,
+    /// Where the agent works, when that is outside the session's checkout.
+    working: Option<WorkingFolder>,
+    /// Reads again when the head of [`Self::working`] moves.
+    _working_head_watch: Task<()>,
     /// The checkout the sidebar names, when it is a linked worktree.
     worktree: Option<SessionWorktree>,
     history: SessionHistory,
@@ -572,6 +577,14 @@ struct CheckoutRead {
 }
 
 impl AgentSession {
+    /// The folder and branch to name: where the agent works.
+    fn shown_checkout(&self) -> (&Path, Option<SharedString>) {
+        match &self.working {
+            Some(working) => (&working.folder, working.branch.clone()),
+            None => (&self.project, self.branch.clone()),
+        }
+    }
+
     /// What the user wrote in the session that no agent took.
     fn unsent(&self, cx: &App) -> ComposerDraft {
         self.view.read(cx).composer_area.read(cx).unsent(cx)
@@ -2920,7 +2933,12 @@ impl AgentsWindow {
             activity: cx
                 .try_global::<AgentActivity>()
                 .and_then(|activity| activity.session_activity(session.activity_id)),
-            worktree: session.worktree.clone(),
+            worktree: match &session.working {
+                Some(working) => working
+                    .is_linked_worktree
+                    .then(|| session_worktree(&working.folder, working.branch.as_ref())),
+                None => session.worktree.clone(),
+            },
             lines_added,
             lines_removed,
             last_interaction: session.history.last_interaction,
@@ -5255,6 +5273,11 @@ impl AgentsWindow {
                         return;
                     }
                     ThreadEvent::EntriesRemoved(_) | ThreadEvent::EntriesReset => return,
+                    ThreadEvent::WorkingFolderMoved => {
+                        this.read_subagent_checkouts(id, cx);
+                        this.read_checkout(id, Duration::ZERO, cx);
+                        return;
+                    }
                     ThreadEvent::SubagentRanCommand => {
                         this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                         return;
@@ -5431,6 +5454,8 @@ impl AgentsWindow {
                 opened_session: None,
                 checkout_read: None,
                 checkout_read_is_queued: false,
+                working: None,
+                _working_head_watch: Task::ready(()),
                 _head_watch: head_watch,
                 changed_repositories: HashSet::default(),
                 git_work: Task::ready(()),
@@ -5657,6 +5682,42 @@ impl AgentsWindow {
                     log::debug!("reading the checkout of {}: {error:#}", directory.display())
                 }
             }
+            let Ok(evidence) = thread.read_with(cx, |thread, _| thread.work_evidence().cloned())
+            else {
+                return;
+            };
+            let Ok(current) = this.read_with(cx, |this, _| {
+                let working = this
+                    .session(id)
+                    .and_then(|session| session.working.as_ref());
+                working.map(|working| working.folder.clone())
+            }) else {
+                return;
+            };
+            let working = cx
+                .background_spawn({
+                    let fs = fs.clone();
+                    let directory = directory.clone();
+                    let git_binary = git_binary.clone();
+                    async move {
+                        working_folder::locate(
+                            fs.as_ref(),
+                            &directory,
+                            git_binary.as_deref(),
+                            evidence.as_ref(),
+                            current.as_deref(),
+                        )
+                        .await
+                    }
+                })
+                .await;
+            match working {
+                Ok(working) => {
+                    this.update(cx, |this, cx| this.set_working_folder(id, working, cx))
+                        .ok();
+                }
+                Err(error) => log::debug!("finding where the agent works: {error:#}"),
+            }
             let Ok(Some(check)) = thread.read_with(cx, |thread, _| thread.command_check()) else {
                 return;
             };
@@ -5810,6 +5871,39 @@ impl AgentsWindow {
         });
         self.store
             .update(cx, |store, cx| store.set_branch(id, branch, cx));
+        self.sync_changed_session(id, cx);
+        cx.notify();
+    }
+
+    fn set_working_folder(
+        &mut self,
+        id: ThreadId,
+        working: Option<WorkingFolder>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        if session.working == working {
+            return;
+        }
+        let folder = working.as_ref().map(|working| working.folder.clone());
+        let is_other_folder =
+            session.working.as_ref().map(|working| &working.folder) != folder.as_ref();
+        let composer_area = session.view.read(cx).composer_area.clone();
+        composer_area.update(cx, |composer_area, cx| {
+            composer_area.set_working_folder(working.clone(), cx)
+        });
+        let head_watch = is_other_folder.then(|| match folder {
+            Some(folder) => self.watch_head(id, folder, cx),
+            None => Task::ready(()),
+        });
+        if let Some(session) = self.session_mut(id) {
+            session.working = working;
+            if let Some(head_watch) = head_watch {
+                session._working_head_watch = head_watch;
+            }
+        }
         self.sync_changed_session(id, cx);
         cx.notify();
     }
@@ -6229,12 +6323,10 @@ impl AgentsWindow {
 
     fn render_session_title(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (icon, title, project, branch) = match self.active_session() {
-            Some(session) => (
-                session.harness.icon(),
-                session.title(cx),
-                session.project.as_ref(),
-                session.branch.clone(),
-            ),
+            Some(session) => {
+                let (folder, branch) = session.shown_checkout();
+                (session.harness.icon(), session.title(cx), folder, branch)
+            }
             None => {
                 let stored = self.store.read(cx).entry(self.active_session?)?;
                 (
@@ -7453,7 +7545,8 @@ fn missing_harness_message(harness: Harness) -> SharedString {
 
 #[cfg(test)]
 fn session_subtitle(session: &AgentSession) -> String {
-    folder_and_branch(&session.project, session.branch.as_ref())
+    let (folder, branch) = session.shown_checkout();
+    folder_and_branch(folder, branch.as_ref())
 }
 
 fn folder_and_branch(project: &Path, branch: Option<&SharedString>) -> String {

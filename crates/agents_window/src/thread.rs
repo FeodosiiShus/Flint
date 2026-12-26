@@ -56,6 +56,7 @@ mod streaming_text;
 mod text_search;
 mod transcript;
 pub(crate) mod transcript_tail;
+pub(crate) mod working_folder;
 
 use activity::{
     Generated, Loading, MidTurnMessages, RunningTurn, SentMessage, estimated_argument_tokens,
@@ -1237,6 +1238,8 @@ pub enum ThreadEvent {
     TurnFinished,
     /// A subagent has finished a command or its work, which may have changed files.
     SubagentRanCommand,
+    /// [`AgentThread::work_evidence`] is another.
+    WorkingFolderMoved,
     /// Kiro's `/spawn`: `prompt` runs in a new session with the same agent.
     SpawnSession {
         prompt: String,
@@ -1925,6 +1928,7 @@ pub struct AgentThread {
     recorded_changes: omp::change_log::RecordedChanges,
     command_changes: command_changes::CommandChanges,
     committed_edits: HashMap<PathBuf, CommittedFile>,
+    work_trail: working_folder::WorkTrail,
     followed_changes: omp::change_log::FollowedChanges,
     #[cfg(test)]
     changed_file_refreshes: usize,
@@ -2191,6 +2195,7 @@ impl AgentThread {
             recorded_changes: Default::default(),
             command_changes: Default::default(),
             committed_edits: HashMap::default(),
+            work_trail: Default::default(),
             followed_changes: Default::default(),
             #[cfg(test)]
             changed_file_refreshes: 0,
@@ -4135,6 +4140,8 @@ impl AgentThread {
                         self.tool(&tool_call.tool_call_id.0).is_none(),
                     )
                 });
+                let meta = tool_call.meta.clone();
+                let call_id = tool_call.tool_call_id.clone();
                 if !self.apply_kiro_tool_call(&tool_call, cx) {
                     let id = tool_call.tool_call_id.0.to_string();
                     let entry = tool_from_call(tool_call, self.tool(&id));
@@ -4148,6 +4155,9 @@ impl AgentThread {
                     };
                     self.changed_files_are_stale |= changes_files || changed_files;
                     self.followed_changes.fall_behind();
+                }
+                if !is_child_tool {
+                    self.note_working_folder(&call_id.0, meta.as_ref(), cx);
                 }
                 if let Some((id, status, input_tokens, is_new_call)) = measured {
                     self.measure_generation(cx, |generation, now| {
@@ -4165,6 +4175,7 @@ impl AgentThread {
                     self.note_kiro_tool(&update.tool_call_id.0, cx);
                 }
                 if !is_child_tool {
+                    self.note_working_folder(&update.tool_call_id.0, update.meta.as_ref(), cx);
                     self.measure_tool_update(&update, is_new_call, cx);
                 }
             }

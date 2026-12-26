@@ -61,6 +61,7 @@ use crate::{
     harness::Harness,
     shell_environment,
     text_style::{AgentText, text_field},
+    thread::working_folder::WorkingFolder,
     thread::{
         AgentThread, OptionCategory, PendingPermission, PlanItem, ThreadEvent, ThreadOption,
         ThreadStatus,
@@ -229,6 +230,8 @@ pub(crate) struct ComposerArea {
     pub(super) settled_plan: Vec<PlanItem>,
     branch: Option<SharedString>,
     is_linked_worktree: bool,
+    /// Set while the agent works outside the session's checkout.
+    working: Option<WorkingFolder>,
     /// Subscription numbers of harnesses that report them outside the
     /// session; omp's come from the session itself.
     pub(super) usage: Entity<UsageMonitor>,
@@ -356,6 +359,7 @@ impl ComposerArea {
             placeholder_shown: placeholder,
             settled_plan: Vec::new(),
             branch,
+            working: None,
             is_linked_worktree,
             usage,
             max_height,
@@ -563,7 +567,8 @@ impl ComposerArea {
             | ThreadEvent::StatusChanged
             | ThreadEvent::TitleChanged
             | ThreadEvent::SpawnSession { .. }
-            | ThreadEvent::SubagentRanCommand => {}
+            | ThreadEvent::SubagentRanCommand
+            | ThreadEvent::WorkingFolderMoved => {}
         }
     }
 
@@ -578,6 +583,15 @@ impl ComposerArea {
         if matches!(thread.status, ThreadStatus::Working { .. }) || thread.children.any_running() {
             cx.notify();
         }
+    }
+
+    pub(crate) fn set_working_folder(
+        &mut self,
+        working: Option<WorkingFolder>,
+        cx: &mut Context<Self>,
+    ) {
+        self.working = working;
+        cx.notify();
     }
 
     pub(crate) fn set_branch(&mut self, branch: Option<SharedString>, cx: &mut Context<Self>) {
@@ -1638,12 +1652,19 @@ impl ComposerArea {
                 tooltip,
             })
         };
-        let folder: SharedString = thread
-            .directory
+        let shown_folder = self
+            .working
+            .as_ref()
+            .map_or(&thread.directory, |working| &working.folder);
+        let folder: SharedString = shown_folder
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| thread.directory.to_string_lossy().into_owned())
+            .unwrap_or_else(|| shown_folder.to_string_lossy().into_owned())
             .into();
+        let branch = match &self.working {
+            Some(working) => working.branch.clone(),
+            None => self.branch.clone(),
+        };
         push(
             FooterRank::Folder,
             "footer-folder",
@@ -1651,18 +1672,26 @@ impl ComposerArea {
             folder,
             Color::Placeholder,
             false,
-            None,
+            self.working
+                .as_ref()
+                .map(|working| working.folder.to_string_lossy().into_owned().into()),
         );
         push(
             FooterRank::Branch,
             "footer-branch",
             Some(IconName::GitBranch),
-            self.branch.clone().unwrap_or_else(|| "Local".into()),
+            branch.unwrap_or_else(|| "Local".into()),
             Color::Placeholder,
             false,
             None,
         );
-        if self.is_linked_worktree {
+        let is_linked_worktree = self
+            .working
+            .as_ref()
+            .map_or(self.is_linked_worktree, |working| {
+                working.is_linked_worktree
+            });
+        if is_linked_worktree {
             push(
                 FooterRank::Worktree,
                 "footer-worktree",

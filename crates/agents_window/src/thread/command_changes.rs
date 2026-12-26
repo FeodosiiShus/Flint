@@ -634,6 +634,7 @@ impl AgentThread {
                     .iter()
                     .filter(|child| child.is_running())
                     .filter_map(|child| child.cwd.clone())
+                    .chain(self.reported_folder().cloned())
                     .collect(),
                 earlier_edits: self
                     .uncommitted_files()
@@ -659,11 +660,13 @@ impl AgentThread {
         if self.command_changes.start.is_none() {
             return Vec::new();
         }
+        let reported = self.reported_folder().cloned();
         let asked = &mut self.command_changes.subagent_folders;
         self.children
             .iter()
             .filter(|child| child.is_running())
             .filter_map(|child| child.cwd.as_ref())
+            .chain(reported.as_ref())
             .filter(|folder| **folder != self.directory && asked.insert((*folder).clone()))
             .cloned()
             .collect()
