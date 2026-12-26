@@ -28,6 +28,7 @@ mod text_style;
 mod thread;
 mod thread_store;
 mod thread_view;
+mod title_row;
 mod usage;
 mod worktree;
 
