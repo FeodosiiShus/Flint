@@ -3964,6 +3964,16 @@ mod tests {
             cx.set_global(settings);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
+            // The smooth caret runs on the real clock and would ask for frames after typing.
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .editor
+                        .cursor_animation
+                        .get_or_insert_default()
+                        .enabled = Some(false);
+                });
+            });
             ui::enable_surface_motion(true, cx);
             cx.theme().colors().border_focused
         });
