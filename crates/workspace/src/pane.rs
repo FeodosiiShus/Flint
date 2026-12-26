@@ -3269,6 +3269,7 @@ impl Pane {
         );
         let pane_tab_content = h_flex()
             .id(("pane-tab-content", ix))
+            .debug_selector(move || format!("TAB_CONTENT-{ix}"))
             .gap(TAB_ICON_LABEL_GAP)
             .children(icon)
             .child(label)
@@ -5204,6 +5205,8 @@ impl Render for DraggedTab {
 
 #[cfg(test)]
 mod tests {
+    mod close_room;
+
     use std::{cell::Cell, iter::zip, num::NonZero, rc::Rc};
 
     use super::*;

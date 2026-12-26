@@ -790,6 +790,22 @@ fn activity_indicators_move_without_redrawing_the_window() {
     });
 }
 
+#[track_caller]
+fn assert_snake_beside_the_cross(project: &mut Project) {
+    let tab = painted(project, "PROJECT_TAB-ui-standard");
+    project
+        .cx
+        .simulate_mouse_move(tab.center(), None, Modifiers::none());
+    settle(project);
+    let snake = painted(project, "PROJECT_TAB_SNAKE-ui-standard");
+    let close = painted(project, "PROJECT_TAB_CLOSE-ui-standard");
+    assert!(
+        snake.right() <= close.left(),
+        "the cross stands beside the snake: {snake:?}, {close:?}"
+    );
+    leave(project);
+}
+
 #[test]
 fn an_agent_in_a_terminal_tab_shows_on_its_project_tab() {
     run_design_test(async |cx| {
@@ -814,6 +830,7 @@ fn an_agent_in_a_terminal_tab_shows_on_its_project_tab() {
             "the project without an agent stays quiet"
         );
         painted(&mut project, "TAB_ACTIVITY-Running");
+        assert_snake_beside_the_cross(&mut project);
 
         click_project_tab(&mut project, "second-project");
         assert_eq!(active_workspace(&mut project), second);

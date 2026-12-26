@@ -1585,6 +1585,8 @@ fn incoming_outgoing_tooltip(incoming: u32, outgoing: u32) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    mod close_room;
+
     use super::*;
     use git::repository::{UpstreamTracking, UpstreamTrackingStatus};
     use gpui::{
