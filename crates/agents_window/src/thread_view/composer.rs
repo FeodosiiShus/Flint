@@ -1845,9 +1845,10 @@ impl ComposerArea {
             .min_w_0()
             .items_center()
             .when(!details.is_empty(), |this| {
-                this.tooltip(Tooltip::element(move |_, _| {
-                    usage_details_table(&tooltip_rows)
-                }))
+                this.tooltip(move |_, cx| {
+                    let rows = tooltip_rows.clone();
+                    cx.new(|_| UsageCard { rows }).into()
+                })
             })
             .child(footer_parts_row(right, true));
         h_flex()
@@ -2319,9 +2320,31 @@ fn footer_parts_row(parts: Vec<FooterPart>, with_separators: bool) -> Div {
         .children(elements)
 }
 
+/// The card has room to spell out the short names of the line under the message field.
+fn limit_name(label: &SharedString) -> SharedString {
+    match label.as_ref() {
+        "5h" => "5 hours".into(),
+        "7d" => "7 days".into(),
+        _ => label.clone(),
+    }
+}
+
+/// The card of the limits. A plain tooltip stops at the width of a sentence, which cuts it off.
+struct UsageCard {
+    rows: Vec<(SharedString, SharedString)>,
+}
+
+impl Render for UsageCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ui::tooltip_container(cx, |container, _| {
+            container.child(usage_details_table(&self.rows))
+        })
+    }
+}
+
 fn usage_details_table(rows: &[(SharedString, SharedString)]) -> AnyElement {
     v_flex()
-        .w(px(330.))
+        .w(px(306.))
         .gap(px(2.))
         .children(rows.iter().map(|(label, value)| {
             if value.is_empty() {
@@ -2329,6 +2352,11 @@ fn usage_details_table(rows: &[(SharedString, SharedString)]) -> AnyElement {
                     .color(Color::Default)
                     .into_any_element()
             } else {
+                // A limit reads "3% · resets in 2h": the reset stands alone at the right.
+                let (amount, reset) = match value.split_once(" · ") {
+                    Some((amount, reset)) => (SharedString::from(amount.to_string()), Some(reset)),
+                    None => (value.clone(), None),
+                };
                 h_flex()
                     .w_full()
                     .gap(px(10.))
@@ -2336,15 +2364,11 @@ fn usage_details_table(rows: &[(SharedString, SharedString)]) -> AnyElement {
                         div()
                             .w(px(92.))
                             .flex_none()
-                            .child(Label::new(label.clone()).color(Color::Muted)),
+                            .child(Label::new(limit_name(label)).color(Color::Muted)),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .justify_end()
-                            .child(Label::new(value.clone()).color(Color::Placeholder)),
+                    .child(div().flex_1().min_w_0().child(Label::new(amount)))
+                    .children(
+                        reset.map(|reset| Label::new(reset.to_string()).color(Color::Placeholder)),
                     )
                     .into_any_element()
             }
