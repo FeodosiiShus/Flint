@@ -242,7 +242,11 @@ async fn there_are_no_icon_bars_and_every_side_has_tabs(cx: &mut TestAppContext)
         cx,
     )
     .await;
-    for position in [DockPosition::Left, DockPosition::Bottom, DockPosition::Right] {
+    for position in [
+        DockPosition::Left,
+        DockPosition::Bottom,
+        DockPosition::Right,
+    ] {
         open(&setup, position, cx);
     }
 
@@ -276,7 +280,11 @@ async fn the_sidebar_has_the_sizes_of_the_design(cx: &mut TestAppContext) {
     assert_eq!(button.size.height, px(32.));
     assert_eq!(button.left() - sidebar.left(), px(8.));
     assert_eq!(button.bottom(), editor.bottom());
-    assert_eq!(editor.left(), sidebar.right(), "no second gap beside the sidebar");
+    assert_eq!(
+        editor.left(),
+        sidebar.right(),
+        "no second gap beside the sidebar"
+    );
 }
 
 #[gpui::test]
@@ -302,7 +310,10 @@ async fn the_tabs_stand_in_the_order_of_the_design(cx: &mut TestAppContext) {
             "tool_window_tab_bottom_4",
         ],
     );
-    assert!(bottom.is_sorted(), "Terminal, Search, Problems, Git, Services: {bottom:?}");
+    assert!(
+        bottom.is_sorted(),
+        "Terminal, Search, Problems, Git, Services: {bottom:?}"
+    );
     let left = lefts(cx, &["tool_window_tab_left_0", "tool_window_tab_left_1"]);
     assert!(left.is_sorted(), "Project, Changes: {left:?}");
 }
@@ -344,7 +355,10 @@ async fn the_bottom_side_is_opened_by_its_button_and_closed_again(cx: &mut TestA
     assert_eq!(shown_panel(&setup, DockPosition::Bottom, cx), None);
     cx.update(|window, cx| {
         let editor = setup.workspace.read(cx).active_pane().focus_handle(cx);
-        assert!(editor.contains_focused(window, cx), "the editor has the focus again");
+        assert!(
+            editor.contains_focused(window, cx),
+            "the editor has the focus again"
+        );
     });
 
     click(cx, "tool_windows_button");
@@ -375,7 +389,10 @@ async fn the_button_and_the_problems_tab_count_the_errors(cx: &mut TestAppContex
     cx.run_until_parked();
 
     bounds(cx, "tool_windows_button_errors");
-    assert!(tab_width(cx) > without_count, "Problems 2 is wider than Problems");
+    assert!(
+        tab_width(cx) > without_count,
+        "Problems 2 is wider than Problems"
+    );
 }
 
 #[gpui::test]
@@ -385,10 +402,18 @@ async fn a_right_click_on_a_tab_shows_where_its_window_can_go(cx: &mut TestAppCo
 
     right_click(cx, "tool_window_tab_left_0");
 
-    for entry in ["MENU_ITEM-Dock Left", "MENU_ITEM-Dock Right", "MENU_ITEM-Dock Bottom"] {
+    for entry in [
+        "MENU_ITEM-Dock Left",
+        "MENU_ITEM-Dock Right",
+        "MENU_ITEM-Dock Bottom",
+    ] {
         bounds(cx, entry);
     }
-    assert_eq!(cx.debug_bounds("MENU_ITEM-Hide"), None, "that is the row's menu");
+    assert_eq!(
+        cx.debug_bounds("MENU_ITEM-Hide"),
+        None,
+        "that is the row's menu"
+    );
 }
 
 #[gpui::test]

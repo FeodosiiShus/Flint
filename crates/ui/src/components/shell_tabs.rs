@@ -6,7 +6,8 @@ use smallvec::SmallVec;
 
 use crate::prelude::*;
 use crate::{
-    IconButton, IconButtonShape, GLASS_RADIUS_XSMALL, PILL_TAB_HEIGHT, PILL_TAB_PADDING, PILL_TAB_RADIUS, window_fills,
+    GLASS_RADIUS_XSMALL, IconButton, IconButtonShape, PILL_TAB_HEIGHT, PILL_TAB_PADDING,
+    PILL_TAB_RADIUS, window_fills,
 };
 
 const SIDE_TAB_HEIGHT: Pixels = px(24.);
@@ -242,12 +243,7 @@ impl RenderOnce for PillTab {
                         linear_color_stop(fill, 1.),
                     ),
                 ))
-                .child(
-                    div()
-                        .rounded(GLASS_RADIUS_XSMALL)
-                        .bg(fill)
-                        .child(element),
-                )
+                .child(div().rounded(GLASS_RADIUS_XSMALL).bg(fill).child(element))
         });
         let rest = Self::fill(self.selected, self.tint, cx);
         let hovered = if self.selected {
@@ -503,6 +499,8 @@ mod tests {
         });
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
+        let keystroke = gpui::Keystroke::parse("enter").expect("enter is a key");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
 
         assert_eq!(probe.read_with(cx, |probe, _| probe.open), 1);
     }

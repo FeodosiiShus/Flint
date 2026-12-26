@@ -39,6 +39,7 @@ Press `Shift` twice to search files, classes, symbols, actions and text in one p
 - In Files, `name:line` opens the file at that line.
 - In Actions, `⌥Enter` changes the key of the selected action.
 - `⌥⌘P` shows a preview.
+- The tabs stand under the search field. A list that holds more than one kind of result has a label above each kind.
 - "Include non-project items" adds ignored files and symbols from outside the project. `Shift` `Shift` on the All tab switches it.
 
 Classes and Symbols come from the language server, so they stay empty for languages without one. Text finds at most 100 matches; its last row opens the full text search.
@@ -104,7 +105,7 @@ Lists the running [language servers](languages.md) with their status, version an
 
 ### Project
 
-The name of the project stands above its files; click it to close or open the whole tree. The colour of a name says its state: changed, new, or ignored or excluded.
+The name of the project stands above its files; click it to close or open the whole tree. The colour of a name says its state: changed, new, or ignored or excluded. An open folder stays plain, because its files show their own state; a closed one is coloured when something inside is new or changed.
 
 - The ⌖ button selects the current file in the tree. To do that automatically, set `"project_panel": { "auto_reveal_entries": true }`.
 - Right-click a folder and choose Mark Directory As → Excluded to keep Flint from scanning, searching and checking it. Cancel Exclusion undoes it. `node_modules` is excluded by default through the `excluded_directories` setting, which takes more patterns.

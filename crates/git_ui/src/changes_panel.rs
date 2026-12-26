@@ -231,6 +231,7 @@ impl ChangesPanel {
             .debug_selector(|| "git_changes_summary".into())
             .flex_none()
             .h(ROW_HEIGHT)
+            .mb(px(3.))
             .px(ui::SIDEBAR_INSET + TEXT_INSET)
             .gap_2()
             .overflow_hidden()
@@ -353,7 +354,7 @@ impl Focusable for ChangesPanel {
 impl EventEmitter<PanelEvent> for ChangesPanel {}
 
 impl Render for ChangesPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if self.entries.is_empty() {
             div()
                 .px(ui::SIDEBAR_INSET + TEXT_INSET)
@@ -395,10 +396,6 @@ impl Render for ChangesPanel {
             .key_context("GitChangesPanel")
             .track_focus(&self.focus_handle)
             .size_full()
-            .when(
-                !ui::has_background_image(ui::BackgroundImageTarget::EditorAndTools, window, cx),
-                |this| this.bg(cx.theme().colors().panel_background),
-            )
             .child(body)
     }
 }

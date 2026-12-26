@@ -17,7 +17,7 @@ use gpui::{
 };
 use picker::{Direction, PanelPreviewPosition, Picker};
 use project::Project;
-use ui::{FluentBuilder, IntoElement, v_flex};
+use ui::{FluentBuilder, IntoElement, rems, v_flex};
 use workspace::{ModalView, Workspace};
 use zed_actions::search_everywhere::{
     NextSection, NextTab, PreviousSection, PreviousTab, Tab, Toggle, ToggleNonProjectItems,
@@ -26,6 +26,9 @@ use zed_actions::search_everywhere::{
 use delegate::{Presentation, SearchEverywhereDelegate, TextScope, activate_tab, adjacent_tab};
 
 pub use panel::{SearchPanel, SearchPanelSettings};
+
+/// With its border the window is 640 px wide at the default UI font size.
+const MODAL_WIDTH_REMS: f32 = 638. / 15.;
 
 pub fn init(cx: &mut App) {
     cx.observe_new(SearchEverywhere::register).detach();
@@ -120,7 +123,9 @@ impl SearchEverywhere {
         );
         let preview = picker_preview::editor_preview(project, window, cx);
         let picker = cx.new(|cx| {
-            let picker = Picker::uniform_list_with_preview(delegate, preview, window, cx);
+            let picker = Picker::uniform_list_with_preview(delegate, preview, window, cx)
+                .shell_style()
+                .initial_width(rems(MODAL_WIDTH_REMS));
             match presentation {
                 Presentation::Modal => picker,
                 Presentation::Panel => picker.fill_container().reopenable(false, cx),

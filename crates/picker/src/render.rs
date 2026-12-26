@@ -25,6 +25,8 @@ use ui_input::ErasedEditor;
 
 pub mod window_controls;
 
+use super::{SHELL_LIST_PADDING, SHELL_RADIUS, SHELL_ROW_HEIGHT, SHELL_TEXT_INSET};
+
 const PANEL_PREVIEW_HEIGHT_FRACTION: f32 = 0.4;
 const PANEL_PREVIEW_WIDTH_FRACTION: f32 = 0.5;
 
@@ -79,6 +81,10 @@ impl<D: PickerDelegate> Render for Picker<D> {
         let is_panel = self.is_panel();
         let content = div()
             .when(self.draws_own_container(), |this| this.popup_surface(cx))
+            .when(self.draws_own_container() && self.shell_style, |this| {
+                this.rounded(SHELL_RADIUS)
+                    .debug_selector(|| "picker_shell_surface".into())
+            })
             .when(has_preview, |this| this.overflow_hidden())
             .when(is_panel, |this| this.size_full())
             .child(content);
@@ -278,6 +284,18 @@ impl<D: PickerDelegate> Picker<D> {
             })
             .when(self.delegate.match_count() == 0, |el| {
                 el.when_some(self.delegate.no_matches_text(window, cx), |el, text| {
+                    if self.shell_style {
+                        return el.child(
+                            v_flex().flex_grow_1().py(SHELL_LIST_PADDING).child(
+                                h_flex()
+                                    .debug_selector(|| "picker_shell_empty".into())
+                                    .h(SHELL_ROW_HEIGHT)
+                                    .flex_none()
+                                    .px(SHELL_TEXT_INSET)
+                                    .child(Label::new(text).color(Color::Placeholder)),
+                            ),
+                        );
+                    }
                     el.child(
                         v_flex().flex_grow_1().py_2().child(
                             ListItem::new("empty_state")

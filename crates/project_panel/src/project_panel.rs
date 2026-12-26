@@ -750,6 +750,22 @@ const PROJECT_PANEL_CONTENT_TOP_INSET_COMPACT: Pixels = px(2.);
 const PROJECT_PANEL_CONTENT_BOTTOM_INSET: Pixels = px(4.);
 const PROJECT_PANEL_CONTENT_BOTTOM_INSET_COMPACT: Pixels = px(2.);
 
+/// What colours a directory's name. An open one leaves it to the rows below it, and a closed
+/// one only says whether something inside is new or changed.
+fn directory_label_status(mut status: GitSummary, is_expanded: bool) -> GitSummary {
+    for tracked in [&mut status.index, &mut status.worktree] {
+        if is_expanded {
+            *tracked = Default::default();
+        } else {
+            tracked.modified += std::mem::take(&mut tracked.deleted);
+        }
+    }
+    if is_expanded {
+        status.untracked = 0;
+    }
+    status
+}
+
 /// 12 px at the default interface font size.
 fn root_header_size() -> LabelSize {
     LabelSize::Custom(rems(0.8))
@@ -880,7 +896,8 @@ fn get_item_color(has_background_image: bool, cx: &App) -> ItemColors {
         default: if has_background_image {
             gpui::transparent_black()
         } else {
-            colors.panel_background
+            // The panel lies on the window's frame.
+            colors.background
         },
         hover: fills.hover,
         marked: fills.open,
@@ -6778,7 +6795,18 @@ impl ProjectPanel {
                     cx.stop_propagation();
                 }),
             )
-            .when(is_sticky, |this| this.child(ui::island_cover_layer()))
+            .when(is_sticky, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(cx.theme().colors().background)
+                        // The frame is a glass surface, which would drop this fill and let
+                        // the rows below show through.
+                        .keep_glass_fill()
+                        .child(ui::frame_image_layer(gpui::Corners::default())),
+                )
+            })
             .child(
                 div()
                     .absolute()
@@ -7016,6 +7044,10 @@ impl ProjectPanel {
                                     ),
                                 }
                             })
+                        })
+                        // The header's smaller text sits a pixel higher than a name in a row.
+                        .when(is_root_header && !show_editor, |this| {
+                            this.relative().top(px(-1.))
                         })
                         .debug_selector(move || {
                             format!("project_panel_entry_label_{}", entry_id.to_usize())
@@ -7424,6 +7456,11 @@ impl ProjectPanel {
         let filename_text_color = if is_root_header {
             Color::Placeholder
         } else {
+            let git_status = if entry.is_dir() {
+                directory_label_status(git_status, is_expanded)
+            } else {
+                git_status
+            };
             entry_git_aware_label_color(git_status, entry.is_ignored, is_marked)
         };
 
@@ -8338,16 +8375,6 @@ impl Render for ProjectPanel {
                         .pt(content_metrics.inset_top)
                         .pb(content_metrics.inset_bottom),
                 )
-                .child(
-                    div()
-                        .debug_selector(|| "project_panel_header_hairline".into())
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(1.))
-                        .bg(cx.theme().colors().border_variant),
-                )
                 .custom_scrollbars(
                     {
                         let mut scrollbars =
@@ -8356,7 +8383,7 @@ impl Render for ProjectPanel {
                         if horizontal_scroll {
                             scrollbars = scrollbars.with_track_along(
                                 ScrollAxes::Horizontal,
-                                cx.theme().colors().panel_background,
+                                cx.theme().colors().background,
                             );
                         }
                         scrollbars.notify_content()
