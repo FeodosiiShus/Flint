@@ -2672,3 +2672,5 @@ mod tool_window_film {
         });
     }
 }
+
+mod design_picture;

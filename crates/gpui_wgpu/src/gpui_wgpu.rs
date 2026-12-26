@@ -1,6 +1,7 @@
 // Flint ships for macOS only; this renderer serves the Linux build used in
 // development containers.
 #![cfg(target_os = "linux")]
+mod backdrop_blur;
 mod cosmic_text_system;
 mod wgpu_atlas;
 mod wgpu_context;

@@ -127,6 +127,10 @@ pub enum ThreadEntry {
 }
 
 impl ThreadEntry {
+    pub(crate) fn may_have_run_a_command(&self) -> bool {
+        matches!(self, ThreadEntry::Tool(tool) if tool.may_have_run_a_command())
+    }
+
     pub(crate) fn holds_subagents(&self) -> bool {
         match self {
             ThreadEntry::Tool(tool) => !tool.reading(ToolEntry::subagents).is_empty(),
@@ -137,15 +141,6 @@ impl ThreadEntry {
             | ThreadEntry::Notice { .. }
             | ThreadEntry::TurnEnd(_) => false,
         }
-    }
-
-    pub(crate) fn may_have_run_a_command(&self) -> bool {
-        matches!(
-            self,
-            ThreadEntry::Tool(tool)
-                if matches!(tool.kind, ToolKind::Execute | ToolKind::Other)
-                    && matches!(tool.status, ToolCallStatus::Completed | ToolCallStatus::Failed)
-        )
     }
 }
 
@@ -472,6 +467,14 @@ impl ToolEntry {
         if is_empty {
             self.output = None;
         }
+    }
+
+    fn may_have_run_a_command(&self) -> bool {
+        matches!(self.kind, ToolKind::Execute | ToolKind::Other)
+            && matches!(
+                self.status,
+                ToolCallStatus::Completed | ToolCallStatus::Failed
+            )
     }
 
     pub fn subagents(&self) -> Vec<Subagent> {
@@ -1199,6 +1202,8 @@ pub enum ThreadEvent {
     StatusChanged,
     TitleChanged,
     TurnFinished,
+    /// A subagent has finished a command or its work, which may have changed files.
+    SubagentRanCommand,
     /// Kiro's `/spawn`: `prompt` runs in a new session with the same agent.
     SpawnSession {
         prompt: String,
@@ -1865,6 +1870,9 @@ pub struct AgentThread {
     changed_file_sources: Vec<ChangedFileSource>,
     /// Whether a tool changed so that the changed files may be others now.
     changed_files_are_stale: bool,
+    subagents_changed: bool,
+    /// How many commands of subagents, and how many subagents, had finished when last told.
+    finished_subagent_work: (usize, usize),
     recorded_changes: omp::change_log::RecordedChanges,
     command_changes: command_changes::CommandChanges,
     committed_edits: HashMap<PathBuf, CommittedFile>,
@@ -2112,6 +2120,8 @@ impl AgentThread {
             changed_files: Vec::new(),
             changed_file_sources: Vec::new(),
             changed_files_are_stale: false,
+            subagents_changed: false,
+            finished_subagent_work: (0, 0),
             recorded_changes: Default::default(),
             command_changes: Default::default(),
             committed_edits: HashMap::default(),
@@ -3614,6 +3624,9 @@ impl AgentThread {
             self.refresh_changed_files(cx);
         }
         self.follow_change_log(cx);
+        if std::mem::take(&mut self.subagents_changed) {
+            self.tell_of_finished_subagent_work(cx);
+        }
         if self.stored_tail.is_some() && self.loading.is_none() && !self.entries.is_empty() {
             self.stored_tail = None;
             self.entries.tell_again();
@@ -3628,6 +3641,25 @@ impl AgentThread {
         }
         if self.queue.take_change() {
             cx.emit(ThreadEvent::QueueChanged);
+        }
+    }
+
+    fn tell_of_finished_subagent_work(&mut self, cx: &mut Context<Self>) {
+        let commands = self
+            .children
+            .iter()
+            .flat_map(|child| child.tools())
+            .filter(|tool| tool.may_have_run_a_command())
+            .count();
+        let subagents = self
+            .children
+            .iter()
+            .filter(|child| !child.is_running())
+            .count();
+        if std::mem::replace(&mut self.finished_subagent_work, (commands, subagents))
+            != (commands, subagents)
+        {
+            cx.emit(ThreadEvent::SubagentRanCommand);
         }
     }
 
@@ -3726,6 +3758,7 @@ impl AgentThread {
     /// Notes that the subagent `id` changed, which shows in its own entry or in
     /// the one of the subagent that started it.
     fn note_child_update(&mut self, id: &str) {
+        self.subagents_changed = true;
         let shown = self
             .children
             .with_ancestors(id)

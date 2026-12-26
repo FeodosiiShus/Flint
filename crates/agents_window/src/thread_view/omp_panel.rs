@@ -24,7 +24,7 @@ use crate::{
         AgentThread, OptionCategory, ThreadOption,
         omp::{
             AgentSource, MODELS_COMMAND, ROLE_THINKING_LEVELS, ROLES, SESSION_ACTIONS,
-            extension::TreeEntryKind, split_thinking,
+            extension::TreeEntryKind, follows_default, split_thinking,
         },
     },
 };
@@ -359,7 +359,12 @@ impl ComposerArea {
                 .map_or((None, None), |(model, level)| {
                     (Some(model.to_string()), level)
                 });
+            let follows_main = model.as_deref().is_some_and(follows_default);
             let model_label = match (&model, &model_option) {
+                (Some(_), _) if follows_main => ModelButtonLabel {
+                    name: "Same as the main model".into(),
+                    provider: None,
+                },
                 (Some(model), Some(option)) => model_button_label(&option.choices, model),
                 (Some(model), None) => ModelButtonLabel {
                     name: model.clone().into(),
@@ -421,16 +426,17 @@ impl ComposerArea {
                                     .chain(ROLE_THINKING_LEVELS.iter().copied())
                                 {
                                     let weak_thread = weak_thread.clone();
-                                    let value = if level == "default" {
-                                        model.clone()
+                                    // The alias alone says nothing that an unset role doesn't.
+                                    let value = if level != "default" {
+                                        Some(format!("{model}:{level}"))
                                     } else {
-                                        format!("{model}:{level}")
+                                        (!follows_default(&model)).then(|| model.clone())
                                     };
                                     menu = menu.entry(level, None, move |_, cx| {
                                         let value = value.clone();
                                         weak_thread
                                             .update(cx, |thread, cx| {
-                                                thread.set_model_role(role, Some(value), cx)
+                                                thread.set_model_role(role, value, cx)
                                             })
                                             .ok();
                                     });
@@ -481,7 +487,16 @@ impl ComposerArea {
                                 .color(Color::Placeholder),
                         ),
                 )
-                .child(h_flex().flex_1().min_w_0().child(picker))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(picker)
+                        .when(follows_main, |this| {
+                            let id = role.id;
+                            this.debug_selector(move || format!("omp-role-{id}-follows-main"))
+                        }),
+                )
                 .children(thinking)
                 .children(clear)
         });

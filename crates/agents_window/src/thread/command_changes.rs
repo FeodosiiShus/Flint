@@ -14,6 +14,7 @@ use anyhow::Result;
 use fs::{Fs, MTime};
 use git::repository::RepoPath;
 use gpui::Context;
+use util::ResultExt as _;
 
 use super::{
     AgentThread, ComputedDiff, DiffState, FileDiff, MAX_DIFF_BYTES, UncommittedFile,
@@ -27,8 +28,10 @@ const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct CommandChanges {
-    /// How the checkout was when the turn started, until the turn's last changes are known.
+    /// How the checkouts were when the turn started, until the turn's last changes are known.
     start: Option<Arc<TurnStart>>,
+    /// The folders of subagents that were already asked to be read.
+    subagent_folders: HashSet<PathBuf>,
     pub files: Vec<CommandChange>,
     /// The changes that are committed, kept because a commit can be taken back.
     pub(super) committed: Vec<CommandChange>,
@@ -50,10 +53,21 @@ pub(super) struct CommandChange {
 pub(crate) struct NewTurn {
     started: Instant,
     earlier_edits: Vec<Arc<FileDiff>>,
+    /// Where subagents that still run work.
+    subagent_folders: Vec<PathBuf>,
 }
 
+#[derive(Clone)]
 pub(crate) struct TurnStart {
-    turn: NewTurn,
+    started: Instant,
+    earlier_edits: Vec<Arc<FileDiff>>,
+    /// The session's, and those in which subagents work, such as a worktree of their own.
+    checkouts: Vec<Arc<Checkout>>,
+}
+
+pub(crate) struct Checkout {
+    folder: PathBuf,
+    work_directory: PathBuf,
     head: Option<String>,
     /// The files that were changed already.
     files: HashMap<RepoPath, FileState>,
@@ -87,12 +101,53 @@ pub(crate) struct FoundChanges {
 }
 
 impl NewTurn {
-    pub(crate) async fn read_checkout(
+    pub(crate) async fn read_checkouts(
         self,
         fs: &dyn Fs,
         folder: &Path,
         git_binary: Option<&Path>,
-    ) -> Result<Option<TurnStart>> {
+    ) -> Result<TurnStart> {
+        let mut start = TurnStart {
+            started: self.started,
+            earlier_edits: self.earlier_edits,
+            checkouts: Vec::new(),
+        };
+        if let Some(checkout) = Checkout::read(fs, folder, git_binary).await? {
+            start.add(Arc::new(checkout));
+        }
+        for folder in &self.subagent_folders {
+            if let Some(checkout) = Checkout::read(fs, folder, git_binary)
+                .await
+                .log_err()
+                .flatten()
+            {
+                start.add(Arc::new(checkout));
+            }
+        }
+        // Kept even without a checkout: a subagent may work in one below the session's folder.
+        Ok(start)
+    }
+}
+
+impl TurnStart {
+    /// Keeps the first reading of a checkout, which is the older one.
+    fn add(&mut self, checkout: Arc<Checkout>) {
+        let is_known = self
+            .checkouts
+            .iter()
+            .any(|known| known.work_directory == checkout.work_directory);
+        if !is_known {
+            self.checkouts.push(checkout);
+        }
+    }
+}
+
+impl Checkout {
+    pub(crate) async fn read(
+        fs: &dyn Fs,
+        folder: &Path,
+        git_binary: Option<&Path>,
+    ) -> Result<Option<Self>> {
         let Some(found) = worktree::repository_for_folder(fs, folder, git_binary).await? else {
             return Ok(None);
         };
@@ -111,8 +166,11 @@ impl NewTurn {
             };
             files.insert(path, state);
         }
-        Ok(Some(TurnStart {
-            turn: self,
+        // A folder reached through a link is the same checkout.
+        let work_directory = fs.canonicalize(&found.work_directory).await?;
+        Ok(Some(Self {
+            folder: folder.to_path_buf(),
+            work_directory,
             head,
             files,
         }))
@@ -171,8 +229,27 @@ impl CommandCheck {
             is_last: self.is_last,
             files: Vec::new(),
         };
-        let start = self.start.as_ref();
-        let Some(found) = worktree::repository_for_folder(fs, folder, git_binary).await? else {
+        for checkout in &self.start.checkouts {
+            let found = self.run_in(checkout, fs, git_binary).await;
+            if checkout.folder == folder {
+                changes.files.extend(found?);
+            } else {
+                // A broken or removed worktree must not keep the changes of the session's folder.
+                changes.files.extend(found.log_err().unwrap_or_default());
+            }
+        }
+        Ok(changes)
+    }
+
+    async fn run_in(
+        &self,
+        start: &Checkout,
+        fs: &dyn Fs,
+        git_binary: Option<&Path>,
+    ) -> Result<Vec<CommandChange>> {
+        let mut changes = Vec::new();
+        let Some(found) = worktree::repository_for_folder(fs, &start.folder, git_binary).await?
+        else {
             return Ok(changes);
         };
         let mut bytes_left = MAX_BYTES;
@@ -254,7 +331,7 @@ impl CommandCheck {
             };
             let path = edited.get(&path).cloned().unwrap_or(absolute);
             if !is_claude_plan(&path) {
-                changes.files.extend(self.change_of(path, before, now));
+                changes.extend(self.change_of(path, before, now));
             }
         }
         Ok(changes)
@@ -276,7 +353,7 @@ impl CommandCheck {
         let known = self
             .known
             .iter()
-            .find(|change| change.turn == self.start.turn.started && change.diff.path() == path);
+            .find(|change| change.turn == self.start.started && change.diff.path() == path);
         let change_with = |edit: &Arc<FileDiff>| {
             self.known
                 .iter()
@@ -284,7 +361,6 @@ impl CommandCheck {
         };
         let earlier_edits = self
             .start
-            .turn
             .earlier_edits
             .iter()
             .map(Arc::as_ptr)
@@ -346,7 +422,7 @@ impl CommandCheck {
             covers,
             after,
             writes,
-            turn: self.start.turn.started,
+            turn: self.start.started,
         })
     }
 }
@@ -378,6 +454,12 @@ impl AgentThread {
             Harness::Omp => None,
             Harness::ClaudeCode | Harness::Codex | Harness::KiroCli => Some(NewTurn {
                 started: self.turn_started()?,
+                subagent_folders: self
+                    .children
+                    .iter()
+                    .filter(|child| child.is_running())
+                    .filter_map(|child| child.cwd.clone())
+                    .collect(),
                 earlier_edits: self
                     .uncommitted_files()
                     .into_iter()
@@ -388,14 +470,43 @@ impl AgentThread {
     }
 
     pub(crate) fn remember_turn_start(&mut self, start: TurnStart) {
+        self.command_changes.subagent_folders.clear();
         self.command_changes.start = Some(Arc::new(start));
+    }
+
+    /// Whether changes may still be looked for, as after a turn that left subagents running.
+    pub(crate) fn keeps_turn_start(&self) -> bool {
+        self.command_changes.start.is_some()
+    }
+
+    /// The folders of running subagents that have not been read yet, each told once.
+    pub(crate) fn take_subagent_folders(&mut self) -> Vec<PathBuf> {
+        if self.command_changes.start.is_none() {
+            return Vec::new();
+        }
+        let asked = &mut self.command_changes.subagent_folders;
+        self.children
+            .iter()
+            .filter(|child| child.is_running())
+            .filter_map(|child| child.cwd.as_ref())
+            .filter(|folder| **folder != self.directory && asked.insert((*folder).clone()))
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn remember_subagent_checkout(&mut self, checkout: Checkout) {
+        // Reading and comparing take turns, so no comparison of the old start is under way.
+        if let Some(start) = &mut self.command_changes.start {
+            Arc::make_mut(start).add(Arc::new(checkout));
+        }
     }
 
     pub(crate) fn command_check(&self) -> Option<CommandCheck> {
         let start = self.command_changes.start.clone()?;
         let committed = self.committed_edit_pointers();
         Some(CommandCheck {
-            is_last: self.turn_started() != Some(start.turn.started),
+            // Subagents in the background go on changing files without the turn.
+            is_last: self.turn_started() != Some(start.started) && !self.children.any_running(),
             start,
             files: self.uncommitted_files(),
             known: self
@@ -439,7 +550,7 @@ impl AgentThread {
         let mut retired = Vec::new();
         self.command_changes.files.retain(|change| {
             let is_committed = committed.contains(&Arc::as_ptr(&change.diff.file));
-            let keep = change.turn != found.start.turn.started && !is_committed;
+            let keep = change.turn != found.start.started && !is_committed;
             if !keep && is_committed {
                 retired.push(change.clone());
             }

@@ -238,6 +238,50 @@ async fn the_changed_files_are_those_of_omp_and_all_its_subagents(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn changes_of_a_background_subagent_are_read_after_the_turn(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) == Some("session/prompt") {
+            agent.update(
+                &session_id(),
+                json!({"sessionUpdate": "tool_call", "toolCallId": "task", "name": "task",
+                "title": "task", "kind": "other", "status": "completed",
+                "rawOutput": {"details": {
+                    "async": {"state": "running", "jobId": "Scout", "type": "task"},
+                    "progress": [{"id": "Scout", "status": "running"}],
+                }}}),
+            );
+            agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    let mut session = Session::new(&launcher, cx).await;
+    let fs = session.fs.clone();
+    thread.update(cx, |thread, cx| {
+        thread.fs = Some(fs);
+        thread.send("go".into(), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(changes(&thread, cx), []);
+
+    session
+        .record(
+            "Scout",
+            "write",
+            "/code/app/new.rs",
+            json!({"base": null, "edit": [[0, 0, ["fn new() {}", ""]]]}),
+        )
+        .await;
+    assert_eq!(
+        changes(&thread, cx),
+        [(
+            "/code/app/new.rs".to_string(),
+            None,
+            "fn new() {}\n".to_string()
+        )]
+    );
+}
+
+#[gpui::test]
 async fn a_committed_file_comes_back_with_only_what_is_new(cx: &mut TestAppContext) {
     let launcher = omp_agent(|_, _| {});
     let thread = start_omp(&launcher, cx);
