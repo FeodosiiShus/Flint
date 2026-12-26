@@ -7721,8 +7721,6 @@ pub(crate) mod shell {
 
     #[gpui::test]
     async fn a_focused_harness_button_shows_a_ring_not_the_selection_fill(cx: &mut TestAppContext) {
-        use theme::ActiveTheme as _;
-
         let mut window = TestWindow::new(cx);
         install_every_harness(&mut window);
         window.view.update(&mut window.cx, |this, cx| {
@@ -7734,35 +7732,23 @@ pub(crate) mod shell {
         window.draw();
         window.press("tab");
         window.press("tab");
-        let bounds = window.expect_bounds("harness-pill-omp");
-        let center = bounds.center();
-        let (quads, scale_factor, focus_color, hover_color) = window.cx.update(|window, cx| {
-            let colors = cx.theme().colors();
+        assert!(
+            has_focus_ring(&mut window, "harness-pill-omp"),
+            "focus draws a ring inside the harness button"
+        );
+        let center = window.expect_bounds("harness-pill-omp").center();
+        let (quads, scale_factor, fills) = window.cx.update(|window, cx| {
+            let fills = [ui::HOVER_FILL_OPACITY, ui::OPEN_FILL_OPACITY];
             (
                 window.painted_quads(),
                 window.scale_factor(),
-                colors.border_focused,
-                colors.ghost_element_hover,
+                fills.map(|opacity| Some(ui::light_fill(opacity, cx))),
             )
         });
-        let contains = |bounds: &gpui::Bounds<gpui::ScaledPixels>| {
-            let left = bounds.origin.x.as_f32();
-            let top = bounds.origin.y.as_f32();
-            let right = left + bounds.size.width.as_f32();
-            let bottom = top + bounds.size.height.as_f32();
-            let x = center.x.as_f32() * scale_factor;
-            let y = center.y.as_f32() * scale_factor;
-            left <= x && x <= right && top <= y && y <= bottom
-        };
-        assert!(
-            quads
-                .iter()
-                .any(|quad| quad.border_color == focus_color && contains(&quad.bounds)),
-            "focus draws a ring around the harness button"
-        );
         assert!(
             !quads.iter().any(|quad| {
-                quad.background.as_solid() == Some(hover_color) && contains(&quad.bounds)
+                fills.contains(&quad.background.as_solid())
+                    && quad.bounds.contains(&center.scale(scale_factor))
             }),
             "focus does not fill the harness button like a selection"
         );
@@ -7976,32 +7962,19 @@ pub(crate) mod shell {
         assert_eq!(window.active(), Some(first));
     }
 
+    /// The ring lies inside the edge of the control, see `ui::keyboard_focus_ring`.
     fn has_focus_ring(window: &mut TestWindow, selector: &str) -> bool {
-        use theme::ActiveTheme as _;
-
         let bounds = window.expect_bounds(selector);
-        let (quads, scale_factor, focus_color) = window.cx.update(|window, cx| {
-            (
-                window.painted_quads(),
-                window.scale_factor(),
-                cx.theme().colors().border_focused,
-            )
-        });
-        let center = bounds.center();
-        let x = center.x.as_f32() * scale_factor;
-        let y = center.y.as_f32() * scale_factor;
-        let widest_ring = (bounds.size.width.as_f32() + 4.) * scale_factor + 1.;
-        quads.iter().any(|quad| {
-            let left = quad.bounds.origin.x.as_f32();
-            let top = quad.bounds.origin.y.as_f32();
-            let width = quad.bounds.size.width.as_f32();
-            let height = quad.bounds.size.height.as_f32();
-            quad.border_color == focus_color
-                && width <= widest_ring
-                && left <= x
-                && x <= left + width
-                && top <= y
-                && y <= top + height
+        window.cx.update(|window, _| {
+            let scale_factor = window.scale_factor();
+            let center = bounds.center().scale(scale_factor);
+            let widest_ring = (bounds.size.width + px(4.)).scale(scale_factor);
+            window.painted_shadows().iter().any(|shadow| {
+                shadow.inset == 1
+                    && shadow.color.a > 0.
+                    && shadow.element_bounds.size.width <= widest_ring
+                    && shadow.element_bounds.contains(&center)
+            })
         })
     }
 

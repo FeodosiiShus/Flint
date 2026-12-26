@@ -34,7 +34,7 @@ What only one screen has, such as the graph of the Git log or the text of the ed
 - **Outlines.** Only floating surfaces, checkboxes, and cards that hold a field have one.
 - **Text** is 13 px. Counts, folders, captions and hints are 12 px. Nothing is smaller. Headings are 14, 16, 18 or 22 px. Only what people read and write in the Agents window is 15 px.
 - **Radii** are 4, 6, 8, 12 and 16 px (`GLASS_RADIUS_*`): a checkbox 4, a row 6, a button, field or tab 8, a menu 12, a dialog 16. The approved windows have three more: islands 10 (`IslandMetrics`), Search Everywhere 14 and the user's message in the Agents window 14 (`BUBBLE_RADIUS`). Don't use these for anything else.
-- **Focus** by keyboard is a 2 px ring in `border_focused`. A click shows none.
+- **Focus** by keyboard is a 2 px ring inside the edge of the control (`keyboard_focus_ring`), so it takes no room and nothing cuts it off. A click shows none.
 - **Disabled** is the same shape with `text_disabled`. It never reacts to the mouse.
 - **Errors** are said in words. Red alone is not enough.
 - **Motion.** Fills fade in 90 ms, a toggle moves in 110 ms, surfaces come and go with `SurfaceMotion`. Only what works right now moves all the time. With Reduce Motion nothing moves.

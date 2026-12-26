@@ -11,6 +11,7 @@ const EXAMPLE_GAP: Pixels = px(24.);
 const CAPTION_GAP: Pixels = px(8.);
 const TITLE_SIZE: Pixels = px(13.);
 const CAPTION_SIZE: Pixels = px(12.);
+const LINE_OPACITY: f32 = 0.1;
 const CAPTION_LINE_HEIGHT: Pixels = px(17.);
 
 /// What the mouse or the keyboard does to an example while its picture is taken. The example is
@@ -61,6 +62,8 @@ impl RenderOnce for ComponentExample {
                     .flex_col()
                     .items_start()
                     .when_some(self.state, |this, state| {
+                        // The mouse goes to the middle of it, which has to be on the element.
+                        let this = this.when(self.width.is_none(), |this| this.self_start());
                         this.debug_selector(|| format!("{}{name}", state.selector_prefix()))
                     })
                     .child(self.element),
@@ -122,7 +125,11 @@ impl RenderOnce for ComponentExampleGroup {
             .gap(TITLE_COLUMN_GAP)
             .py(SECTION_PADDING)
             .border_t_1()
-            .border_color(colors.border_variant)
+            .border_color(if cx.theme().appearance().is_light() {
+                gpui::black().opacity(LINE_OPACITY)
+            } else {
+                gpui::white().opacity(LINE_OPACITY)
+            })
             .child(
                 div()
                     .flex_none()
@@ -206,4 +213,9 @@ pub fn example_group_with_title(
     examples: Vec<ComponentExample>,
 ) -> ComponentExampleGroup {
     ComponentExampleGroup::with_title(title, examples)
+}
+
+/// An element id for the example of `element` in `state`.
+pub fn example_id(element: &str, state: &str) -> SharedString {
+    format!("{element}-{state}").into()
 }

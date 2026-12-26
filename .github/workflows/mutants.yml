@@ -4,14 +4,16 @@ name: Mutants
 # that fails without any mutation does. It is a workflow of its own so that nobody has to wait for it
 # before merging.
 #
-# It runs only after the checks of a commit passed, so that it doesn't compete with them for runners.
+# It runs only after the checks of a commit passed, and waits while other pull requests are being
+# checked, so that it doesn't compete with them for runners. Every run of the checks that begins or
+# ends looks for commits that still wait, and cancels the runs of replaced commits.
 # "workflow_run" runs with the rights of the default branch, where its caches are written, so that
 # part never checks out or runs code of the pull request. It only starts this workflow again on the
 # branch, with "workflow_dispatch", and there the code has the rights of its own branch.
 on:
   workflow_run:
     workflows: [Checks]
-    types: [completed]
+    types: [requested, completed]
   workflow_dispatch:
     inputs:
       commit:
@@ -24,10 +26,10 @@ on:
 permissions:
   contents: read
 
+# One job at a time looks for waiting commits, so that none is started twice.
 concurrency:
-  group: >-
-    ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.workflow_run.head_branch || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_run' && 'start' || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 defaults:
   run:
@@ -35,12 +37,8 @@ defaults:
 
 jobs:
   start:
-    name: Start on the branch
-    if: >-
-      github.event_name == 'workflow_run'
-      && github.event.workflow_run.conclusion == 'success'
-      && github.event.workflow_run.event == 'pull_request'
-      && github.event.workflow_run.head_repository.full_name == github.repository
+    name: Start on the branches
+    if: github.event_name == 'workflow_run'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -54,7 +52,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Start mutation testing of this commit
+      - name: Start and cancel mutation testing
         env:
           GH_TOKEN: ${{ github.token }}
         run: script/ci-mutants gate --event "$GITHUB_EVENT_PATH"

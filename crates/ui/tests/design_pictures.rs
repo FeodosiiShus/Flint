@@ -48,11 +48,7 @@ fn compare(theme: &str, folder: &str) {
         theme_settings::reload_theme(cx);
         component::init();
     });
-    let elements = component::components()
-        .sorted_components()
-        .into_iter()
-        .filter(|component| component.id().0.starts_with("ui::"))
-        .collect();
+    let elements = component::components().sorted_components();
     assert_design_pictures(elements, folder, &mut cx);
     cx.quit();
     cx.run_until_parked();

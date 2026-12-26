@@ -10,6 +10,7 @@ from script_loader import load_script
 ci_watch = load_script("ci-watch")
 
 OLD, NEW = "a" * 40, "b" * 40
+FULL, DRAFT = "Checks result", "Draft checks result"
 NOW = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
 
 
@@ -26,8 +27,17 @@ def job(name, status="completed", conclusion="success", runner=1, minutes_ago=0,
     }
 
 
-def run(status="in_progress", conclusion=None, attempt=1, commit=OLD, branch="topic", id=1):
+def run(
+    status="in_progress",
+    conclusion=None,
+    attempt=1,
+    commit=OLD,
+    branch="topic",
+    id=1,
+    event="pull_request",
+):
     return {
+        "event": event,
         "id": id,
         "status": status,
         "conclusion": conclusion,
@@ -41,10 +51,12 @@ def run(status="in_progress", conclusion=None, attempt=1, commit=OLD, branch="to
 class FakeGitHub:
     """Answers with one snapshot of the run and its jobs after another."""
 
-    def __init__(self, snapshots, head=OLD, newest=None):
+    def __init__(self, snapshots, head=OLD, newest=None, draft=True, mergeable=True):
         self.snapshots = snapshots
         self.head = head
         self.newest = newest
+        self.draft = draft
+        self.mergeable = mergeable
         self.posts = []
 
     def __call__(self, *arguments):
@@ -59,6 +71,14 @@ class FakeGitHub:
             if self.head:
                 references.append({"ref": "refs/heads/topic", "object": {"sha": self.head}})
             return json.dumps(references)
+        if "/commits/" in path:
+            # The checks of a pull request that is ready appear a moment later.
+            if not self.draft and len(self.snapshots) > 1:
+                self.snapshots.pop(0)
+            pull = {"number": 5, "state": "open", "draft": self.draft, "head": {"sha": OLD}}
+            return json.dumps([pull])
+        if path.endswith("/pulls/5"):
+            return json.dumps({"mergeable": self.mergeable})
         if "/workflows/" in path:
             return json.dumps({"workflow_runs": [self.newest or current]})
         if "/jobs?" in path:
@@ -115,12 +135,51 @@ class ReportTest(unittest.TestCase):
         return watch(lambda repository: repository.wait_for_build(1), github)
 
     def test_a_pass_names_the_commit_to_merge(self):
-        state, output = self.checks([(run(), []), (run("completed", "success"), [job("Clippy")])])
+        state, output = self.checks([(run(), []), (run("completed", "success"), [job(FULL)])])
         self.assertEqual(state, ci_watch.State.PASSED)
         self.assertIn(
             "Result: passed, commit aaaaaaa (the latest commit of topic), run 1, attempt 1", output
         )
         self.assertIn(f"Next: script/ci-watch merge <pull request> merges commit {OLD}", output)
+
+    def test_a_pass_of_a_draft_does_not_offer_the_merge(self):
+        state, output = self.checks([(run("completed", "success"), [job(DRAFT)])])
+        self.assertEqual(state, ci_watch.State.PASSED)
+        self.assertIn("Result: passed (draft checks only), commit aaaaaaa", output)
+        self.assertIn("mark the pull request as ready", output)
+        self.assertNotIn("script/ci-watch merge", output)
+
+    def test_waits_for_the_full_checks_of_a_pull_request_that_is_ready(self):
+        draft = (run("completed", "success"), [job(DRAFT)])
+        full = (run("completed", "success", id=2), [job(FULL)])
+        state, output = self.checks([draft, full], draft=False)
+        self.assertEqual(state, ci_watch.State.PASSED)
+        self.assertIn("Result: passed, commit aaaaaaa (the latest commit of topic), run 2", output)
+
+    def test_follows_the_newer_run_of_the_same_commit(self):
+        full = (run("completed", "success", id=2), [job(FULL)])
+        state, output = self.checks([(run(), []), full])
+        self.assertEqual(state, ci_watch.State.PASSED)
+        self.assertIn("run 2, attempt 1", output)
+
+    def test_draft_checks_do_not_pass_when_the_full_ones_never_start(self):
+        with mock.patch.object(ci_watch, "RUN_START_TIMEOUT", timedelta(0)):
+            state, output = self.checks([(run("completed", "success"), [job(DRAFT)])], draft=False)
+        self.assertEqual(state, ci_watch.State.FAILED)
+        self.assertIn("no full checks started", output)
+
+    def test_says_at_once_that_a_conflict_keeps_the_checks_from_starting(self):
+        draft = (run("completed", "success"), [job(DRAFT)])
+        for snapshot, is_draft in (((None, []), True), (draft, False)):
+            state, output = self.checks([snapshot], draft=is_draft, mergeable=False)
+            self.assertEqual(state, ci_watch.State.FAILED)
+            self.assertIn("#5 conflicts with its base", output)
+            self.assertIn("Next: merge origin/main into the branch and push", output)
+
+    def test_status_names_the_checks_of_a_draft(self):
+        github = FakeGitHub([(run("completed", "success"), [job(DRAFT)])])
+        _, output = watch(lambda repository: repository.show_status("topic"), github)
+        self.assertIn("Checks: passed (draft checks only), commit aaaaaaa", output)
 
     def test_a_failure_shows_the_log_and_the_next_step(self):
         state, output = self.checks([(run(), [job("Clippy", conclusion="failure")])])
@@ -139,7 +198,7 @@ class ReportTest(unittest.TestCase):
             self.assertNotIn("error: the reason", output)
 
     def test_a_deleted_branch_does_not_replace_its_run(self):
-        state, output = self.checks([(run("completed", "success"), [])], head=None)
+        state, output = self.checks([(run("completed", "success"), [job(FULL)])], head=None)
         self.assertEqual(state, ci_watch.State.PASSED)
         self.assertIn("topic no longer exists", output)
 
@@ -185,7 +244,7 @@ class ReportTest(unittest.TestCase):
 
 
 class MergeTest(unittest.TestCase):
-    def merge(self, run_, state="open", draft=False, base="main"):
+    def merge(self, *runs, state="open", draft=False, base="main", jobs=(job(FULL),)):
         pull = {
             "state": state,
             "draft": draft,
@@ -201,8 +260,13 @@ class MergeTest(unittest.TestCase):
                 return json.dumps({"sha": "c" * 40})
             if "/pulls/" in path:
                 return json.dumps(pull)
+            if "/jobs?" in path:
+                self.assertIn("filter=latest", path)
+                return json.dumps({"jobs": list(jobs)})
             self.assertIn(f"head_sha={NEW}", path)
-            return json.dumps({"workflow_runs": [run_] if run_ else []})
+            self.assertIn("event=pull_request", path)
+            found = [run_ for run_ in runs if run_["event"] == "pull_request"]
+            return json.dumps({"workflow_runs": found})
 
         merged, output = watch(lambda repository: repository.merge(5), github)
         return merged, merges, output
@@ -222,10 +286,52 @@ class MergeTest(unittest.TestCase):
             run("completed", "failure"),
             run("completed", "cancelled"),
         ):
-            merged, merges, output = self.merge(run_)
+            merged, merges, output = self.merge(*([run_] if run_ else []))
             self.assertFalse(merged)
             self.assertEqual(merges, [])
             self.assertIn("not merged", output)
+
+    def test_never_merges_after_a_run_without_the_full_result(self):
+        green = run("completed", "success", commit=NEW)
+        for jobs in (
+            [],
+            [job("Plan"), job(DRAFT)],
+            [job(DRAFT), job(FULL, conclusion="skipped")],
+            [job(FULL, conclusion="cancelled")],
+            [job(FULL, status="queued")],
+        ):
+            merged, merges, output = self.merge(green, jobs=jobs)
+            self.assertFalse(merged)
+            self.assertEqual(merges, [])
+            self.assertIn("only the draft checks ran", output)
+
+    def test_an_older_green_run_does_not_replace_the_newest_one(self):
+        green = run("completed", "success", commit=NEW)
+        for newest in (
+            run("queued", commit=NEW, id=2),
+            run("in_progress", commit=NEW, id=2),
+            run("completed", "cancelled", commit=NEW, id=2),
+            run("completed", "failure", commit=NEW, id=2),
+        ):
+            merged, merges, output = self.merge(newest, green)
+            self.assertFalse(merged)
+            self.assertEqual(merges, [])
+            self.assertIn("are not green", output)
+
+    def test_a_run_started_by_hand_does_not_allow_a_merge(self):
+        by_hand = run("completed", "success", commit=NEW, event="workflow_dispatch")
+        merged, merges, output = self.merge(by_hand)
+        self.assertFalse(merged)
+        self.assertEqual(merges, [])
+        self.assertIn("no checks ran", output)
+
+    def test_a_partial_rerun_counts_only_once_its_result_is_there(self):
+        repeated = [job("Plan"), job("Clippy"), job("Tests (editor)")]
+        running = run("in_progress", attempt=2, commit=NEW)
+        self.assertFalse(self.merge(running, jobs=[*repeated, job(FULL)])[0])
+        finished = run("completed", "success", attempt=2, commit=NEW)
+        self.assertFalse(self.merge(finished, jobs=repeated)[0])
+        self.assertTrue(self.merge(finished, jobs=[*repeated, job(FULL)])[0])
 
     def test_never_merges_a_closed_pull_request_a_draft_or_another_base(self):
         green = run("completed", "success", commit=NEW)
