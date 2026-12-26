@@ -879,7 +879,7 @@ impl LocalBufferStore {
         cx.spawn(async move |_, cx| {
             let mut project_transaction = ProjectTransaction::default();
             for (buffer, reload) in reloads {
-                let transaction = reload.await?;
+                let transaction = reload.await??;
                 buffer.update(cx, |buffer, cx| {
                     if let Some(transaction) = transaction {
                         if !push_to_history {
