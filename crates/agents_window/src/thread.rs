@@ -7,7 +7,7 @@ use std::{
     ops::{Deref, Range},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, Weak},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -4586,11 +4586,7 @@ impl AgentThread {
     }
 
     /// Lists again what [`HiddenFile::uncommitted_again`] found to be no longer committed.
-    pub(crate) fn note_uncommitted(
-        &mut self,
-        files: Vec<UncommittedFile>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn note_uncommitted(&mut self, files: Vec<UncommittedFile>, cx: &mut Context<Self>) {
         for file in files {
             if file.edits.is_empty() {
                 self.committed_edits.remove(&file.path);
