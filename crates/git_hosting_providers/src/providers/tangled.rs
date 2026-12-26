@@ -19,6 +19,7 @@ impl Tangled {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn public_instance() -> Self {
         Self::new("Tangled", Url::parse("https://tangled.org").unwrap())
     }
@@ -29,6 +30,7 @@ impl Tangled {
     /// Protocol DIDs (e.g., `did:plc:abc123`). Passing a path starting with
     /// `did:` to `Url::join` would otherwise be interpreted as an absolute URL
     /// with a `did:` scheme.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn join_path(&self, path: &str) -> Url {
         self.base_url().join(&format!("/{path}")).unwrap()
     }

@@ -1,6 +1,10 @@
 //! What floats over the end of the transcript: the box to answer the agent in, what the agent
 //! waits on above it, and the session's numbers below it. It is a view of its own, so typing
 //! draws nothing of the transcript, and the transcript growing nothing of it.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2505 lines")
+)]
 
 use std::{
     cell::{Cell, RefCell},
@@ -1586,6 +1590,7 @@ impl ComposerArea {
             .collect()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn footer_parts(&self, cx: &App) -> Vec<FooterPart> {
         let thread = self.thread.read(cx);
         let now = Utc::now();

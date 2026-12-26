@@ -168,6 +168,7 @@ pub struct SearchSettings {
 }
 
 impl Settings for EditorSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let editor = content.editor.clone();
         let cursor_animation = editor.cursor_animation.unwrap();

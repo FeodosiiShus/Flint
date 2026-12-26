@@ -732,6 +732,7 @@ fn display_modifiers(modifiers: &Modifiers, f: &mut std::fmt::Formatter<'_>) -> 
     Ok(())
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn display_key(key: &str, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     let key = match key {
         #[cfg(target_os = "macos")]

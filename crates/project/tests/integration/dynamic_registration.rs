@@ -1,5 +1,9 @@
 //! Tests for dynamic (un)registration of language server capabilities, handled in
 //! `project::lsp_store::dynamic_registration`.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3303 lines")
+)]
 
 use std::collections::BTreeMap;
 
@@ -1875,6 +1879,7 @@ async fn test_multi_registration_diagnostics(cx: &mut gpui::TestAppContext) {
 /// at the data level that per-server refreshes never disturb other servers:
 /// neither the second server on the same buffer, nor a server of an unrelated language.
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_per_server_refreshes_keep_other_servers_data(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -2084,6 +2089,7 @@ async fn test_per_server_refreshes_keep_other_servers_data(cx: &mut gpui::TestAp
 /// static and dynamic capabilities (e.g. completion trigger characters), and which
 /// servers get [re-]queried after the capability changes.
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_dynamic_registration_refreshes_lsp_data(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -2755,6 +2761,7 @@ async fn test_multiple_did_change_watched_files_registrations(cx: &mut gpui::Tes
     );
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn setup_dynamic_registration_test(
     cx: &mut gpui::TestAppContext,
     capabilities: lsp::ServerCapabilities,
@@ -2789,6 +2796,7 @@ async fn setup_dynamic_registration_test(
     (project, fake_server)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn register_capability(
     fake_server: &lsp::FakeLanguageServer,
     method: &str,
@@ -2811,6 +2819,7 @@ async fn register_capability(
         .unwrap();
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn unregister_capabilities(
     fake_server: &lsp::FakeLanguageServer,
     method: &str,
@@ -2834,6 +2843,7 @@ async fn unregister_capabilities(
         .unwrap();
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn server_capabilities(
     project: &Entity<Project>,
     server_id: LanguageServerId,
@@ -2991,6 +3001,7 @@ type LspRequestCounts = Arc<Mutex<BTreeMap<&'static str, usize>>>;
 /// Serves distinct data, derived from `index`, for every LSP data kind, and counts the
 /// requests served per kind. [`lsp_data_labels`] builds the expected fetch results for
 /// the same `index`.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn serve_lsp_data(fake_server: &lsp::FakeLanguageServer, index: u8) -> LspRequestCounts {
     let counts = LspRequestCounts::default();
     fake_server.set_request_handler::<lsp::request::DocumentColor, _, _>({
@@ -3162,6 +3173,7 @@ fn lsp_data_labels(servers: &[(LanguageServerId, u8)]) -> LspDataLabels {
     labels
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn fetch_all_lsp_data(
     project: &Entity<Project>,
     buffer: &Entity<Buffer>,

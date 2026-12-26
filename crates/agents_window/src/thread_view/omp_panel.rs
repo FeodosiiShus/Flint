@@ -356,6 +356,7 @@ impl ComposerArea {
         )
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_roles(
         &self,
         model_option: Option<ThreadOption>,

@@ -421,6 +421,7 @@ impl DebugAdapter for FakeAdapter {
         DebugAdapterName(Self::ADAPTER_NAME.into())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn request_kind(
         &self,
         config: &serde_json::Value,
@@ -440,6 +441,7 @@ impl DebugAdapter for FakeAdapter {
         None
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn config_from_zed_format(&self, zed_scenario: ZedDebugConfig) -> Result<DebugScenario> {
         let config = serde_json::to_value(zed_scenario.request).unwrap();
 

@@ -1,5 +1,9 @@
 //! The transcript of a session: one row per entry, of which only those on screen are drawn. It is
 //! a view of its own, drawn again only when the transcript or how it is shown changed.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2433 lines")
+)]
 
 use std::{
     cell::Cell,
@@ -1721,6 +1725,7 @@ impl Timeline {
             .into_any_element()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_entry(
         &self,
         index: usize,

@@ -1,3 +1,8 @@
+#![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8036 lines")
+)]
 mod ignore;
 mod worktree_settings;
 
@@ -546,6 +551,7 @@ pub enum Event {
 impl EventEmitter<Event> for Worktree {}
 
 impl Worktree {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn local(
         path: impl Into<Arc<Path>>,
         visible: bool,
@@ -679,6 +685,7 @@ impl Worktree {
         }))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn remote(
         project_id: u64,
         replica_id: ReplicaId,
@@ -820,6 +827,10 @@ impl Worktree {
                         while let Some((scan_id, _)) = this.snapshot_subscriptions.front() {
                             if this.observed_snapshot(*scan_id) {
                                 let (_, tx) = this.snapshot_subscriptions.pop_front().unwrap();
+                                #[expect(
+                                    clippy::let_underscore_must_use,
+                                    reason = "The error has to be handled"
+                                )]
                                 let _ = tx.send(());
                             } else {
                                 break;
@@ -1051,6 +1062,7 @@ impl Worktree {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn create_entry(
         &mut self,
         path: Arc<RelPath>,
@@ -1181,6 +1193,7 @@ impl Worktree {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn expand_entry(
         &mut self,
         entry_id: ProjectEntryId,
@@ -1207,6 +1220,7 @@ impl Worktree {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn expand_all_for_entry(
         &mut self,
         entry_id: ProjectEntryId,
@@ -1375,6 +1389,7 @@ impl Worktree {
 
     /// For visible worktrees, returns the path with the worktree name as the first component.
     /// Otherwise, returns an absolute path.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn full_path(&self, worktree_relative_path: &RelPath) -> PathBuf {
         if self.is_visible() {
             self.root_name()
@@ -1452,6 +1467,7 @@ impl LocalWorktree {
         self.refresh_entries_for_paths(always_included_entries);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn start_background_scanner(
         &mut self,
         scan_requests_rx: async_channel::Receiver<ScanRequest>,
@@ -1567,6 +1583,7 @@ impl LocalWorktree {
         *self.is_scanning.0.borrow_mut() = true;
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn set_snapshot(
         &mut self,
         mut new_snapshot: LocalSnapshot,
@@ -1915,6 +1932,7 @@ impl LocalWorktree {
         self.create_entry_with_policy(path, is_dir, content, ExistingPathPolicy::Preserve, cx)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn create_entry_with_policy(
         &self,
         path: Arc<RelPath>,
@@ -1986,6 +2004,7 @@ impl LocalWorktree {
     }
 
     /// Writes the file unless `expected` is given and the file on disk differs from it.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn write_file(
         &self,
         path: Arc<RelPath>,
@@ -2119,6 +2138,7 @@ impl LocalWorktree {
         }))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn trash_entry(&self, entry: Entry, cx: &Context<Worktree>) -> Task<Result<TrashId>> {
         let abs_path = self.absolutize(&entry.path);
         let fs = self.fs.clone();
@@ -2149,6 +2169,7 @@ impl LocalWorktree {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn delete_entry(&self, entry: Entry, cx: &Context<Worktree>) -> Task<Result<()>> {
         let abs_path = self.absolutize(&entry.path);
         let fs = self.fs.clone();
@@ -2179,6 +2200,7 @@ impl LocalWorktree {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn restore_entry(
         &mut self,
         trash_id: TrashId,
@@ -2308,6 +2330,7 @@ impl LocalWorktree {
         }))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn expand_all_for_entry(
         &self,
         entry_id: ProjectEntryId,
@@ -2425,6 +2448,10 @@ impl LocalWorktree {
                 };
 
                 for update in proto::split_worktree_update(update) {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = resume_updates_rx.try_recv();
                     loop {
                         let result = callback(update.clone());
@@ -2454,6 +2481,7 @@ impl LocalWorktree {
         self.restart_background_scanners(cx);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn update_abs_path_and_refresh(
         &mut self,
         new_path: Arc<SanitizedPath>,
@@ -2509,6 +2537,7 @@ impl RemoteWorktree {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn observe_updates<F, Fut>(&mut self, project_id: u64, cx: &Context<Worktree>, callback: F)
     where
         F: 'static + Send + Fn(proto::UpdateWorktree) -> Fut,
@@ -2556,6 +2585,10 @@ impl RemoteWorktree {
     ) -> impl Future<Output = Result<()>> + use<> {
         let (tx, rx) = oneshot::channel();
         if self.observed_snapshot(scan_id) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = tx.send(());
         } else if self.disconnected {
             drop(tx);
@@ -2574,6 +2607,7 @@ impl RemoteWorktree {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn insert_entry(
         &mut self,
         entry: proto::Entry,
@@ -2593,6 +2627,7 @@ impl RemoteWorktree {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn trash_entry(
         &self,
         entry_id: ProjectEntryId,
@@ -2624,6 +2659,7 @@ impl RemoteWorktree {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn delete_entry(&self, entry_id: ProjectEntryId, cx: &Context<Worktree>) -> Task<Result<()>> {
         let response = self.client.request(proto::DeleteProjectEntry {
             project_id: self.project_id,
@@ -2652,6 +2688,7 @@ impl RemoteWorktree {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn restore_entry(&mut self, trash_id: TrashId, cx: &Context<Worktree>) -> Task<Result<Entry>> {
         let project_id = self.project_id();
         let worktree_id = self.id().to_proto();
@@ -3301,6 +3338,7 @@ impl LocalSnapshot {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn insert_entry(&mut self, mut entry: Entry, fs: &dyn Fs) -> Entry {
         log::trace!("insert entry {:?}", entry.path);
         if entry.is_file() && entry.path.file_name() == Some(&GITIGNORE) {
@@ -3472,6 +3510,7 @@ impl LocalSnapshot {
     }
 
     #[cfg(feature = "test-support")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn check_invariants(&self, git_state: bool) {
         use pretty_assertions::assert_eq;
 
@@ -3565,6 +3604,7 @@ impl LocalSnapshot {
 }
 
 impl BackgroundScannerState {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn enqueue_scan_dir(
         &self,
         abs_path: Arc<Path>,
@@ -3807,6 +3847,7 @@ impl BackgroundScannerState {
             });
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn remove_path_from_snapshot(
         &mut self,
         path: &RelPath,
@@ -4217,6 +4258,7 @@ impl language::LocalFile for File {
         self.worktree.read(cx).absolutize(&self.path)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn load(&self, cx: &App) -> Task<Result<String>> {
         let worktree = self.worktree.read(cx).as_local().unwrap();
         let abs_path = worktree.absolutize(&self.path);
@@ -4224,6 +4266,7 @@ impl language::LocalFile for File {
         cx.background_spawn(async move { fs.load(&abs_path).await })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn load_bytes(&self, cx: &App) -> Task<Result<Vec<u8>>> {
         let worktree = self.worktree.read(cx).as_local().unwrap();
         let abs_path = worktree.absolutize(&self.path);
@@ -4717,6 +4760,7 @@ enum BackgroundScannerPhase {
 }
 
 impl BackgroundScanner {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn run(&mut self, mut fs_events_rx: Pin<Box<dyn Send + Stream<Item = Vec<PathEvent>>>>) {
         let root_abs_path;
         let scanning_enabled;
@@ -5205,6 +5249,7 @@ impl BackgroundScanner {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn process_events(&self, mut events: Vec<PathEvent>) {
         let root_path = self.state.lock().await.snapshot.abs_path.clone();
         let root_canonical_path = match self.fs.canonicalize(root_path.as_path()).await {
@@ -5784,6 +5829,8 @@ impl BackgroundScanner {
             .is_ok()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn scan_dir(&self, job: &ScanJob) -> Result<()> {
         let root_abs_path;
         let root_char_bag;
@@ -6087,6 +6134,7 @@ impl BackgroundScanner {
     }
 
     /// All list arguments should be sorted before calling this function
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn reload_entries_for_paths(
         &self,
         root_abs_path: &SanitizedPath,
@@ -6290,6 +6338,7 @@ impl BackgroundScanner {
         Some(())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn update_ignore_statuses_for_paths(
         &self,
         scan_job_tx: Sender<ScanJob>,
@@ -6339,6 +6388,7 @@ impl BackgroundScanner {
             .await;
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn ignores_needing_update(&self) -> Vec<Arc<Path>> {
         let mut ignores_to_update = Vec::new();
         let mut excludes_to_load: Vec<(Arc<Path>, PathBuf)> = Vec::new();
@@ -6432,6 +6482,7 @@ impl BackgroundScanner {
         ignores_to_update
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn order_ignores(&self, mut ignores: Vec<Arc<Path>>) -> Vec<(Arc<Path>, IgnoreStack)> {
         let fs = self.fs.clone();
         let snapshot = self.state.lock().await.snapshot.clone();
@@ -6455,6 +6506,7 @@ impl BackgroundScanner {
         result
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn update_ignore_status(&self, job: UpdateIgnoreStatusJob, snapshot: &LocalSnapshot) {
         log::trace!("update ignore status {:?}", job.abs_path);
 
@@ -6559,6 +6611,7 @@ impl BackgroundScanner {
         state.snapshot.entries_by_id.edit(entries_by_id_edits, ());
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn update_git_repositories(&self, dot_git_paths: Vec<PathBuf>) -> Vec<Arc<Path>> {
         log::trace!("reloading repositories: {dot_git_paths:?}");
         let mut state = self.state.lock().await;
@@ -6723,6 +6776,7 @@ impl BackgroundScanner {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn discover_ancestor_git_repo(
     fs: Arc<dyn Fs>,
     root_abs_path: &SanitizedPath,
@@ -6971,6 +7025,7 @@ fn is_inside_excluded_directory(
     false
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn swap_to_front(child_paths: &mut Vec<PathBuf>, file: &str) {
     let position = child_paths
         .iter()
@@ -7026,6 +7081,7 @@ impl WorktreeModelHandle for Entity<Worktree> {
     // This function mutates the worktree's directory and waits for those mutations to be picked up,
     // to ensure that all redundant FS events have already been processed.
     #[cfg(feature = "test-support")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn flush_fs_events<'a>(
         &self,
         cx: &'a mut gpui::TestAppContext,
@@ -7108,6 +7164,7 @@ impl WorktreeModelHandle for Entity<Worktree> {
     // In order to flush those, we need to create artificial events in the .git folder and wait
     // for the repository to be reloaded.
     #[cfg(feature = "test-support")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn flush_fs_events_in_root_git_repository<'a>(
         &self,
         cx: &'a mut gpui::TestAppContext,
@@ -7203,6 +7260,7 @@ const SENTINEL_RETRY_TICKS: usize = 10;
 // event would park the test forever, so touch the sentinel again to emit a fresh
 // event on the current stream.
 #[cfg(feature = "test-support")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn retouch_sentinel(fs: &dyn Fs, abs_path: &std::path::Path) {
     fs.create_file(
         abs_path,
@@ -7216,6 +7274,7 @@ async fn retouch_sentinel(fs: &dyn Fs, abs_path: &std::path::Path) {
 }
 
 #[cfg(feature = "test-support")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn retouch_and_remove_sentinel(fs: &dyn Fs, abs_path: &std::path::Path) {
     retouch_sentinel(fs, abs_path).await;
     fs.remove_file(

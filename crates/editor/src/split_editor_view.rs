@@ -143,6 +143,7 @@ fn render_resize_handle(
 }
 
 impl RenderOnce for SplitEditorView {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let splittable_editor = self.splittable_editor.read(cx);
 

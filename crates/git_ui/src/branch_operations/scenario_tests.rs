@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2565 lines")
+)]
 use std::path::{Path, PathBuf};
 
 use gpui::{AnyWindowHandle, Entity, Modifiers, TestAppContext};

@@ -1,3 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4455 lines")
+)]
 mod content_digest;
 pub mod fs_watcher;
 mod git_clone_progress;
@@ -1807,6 +1816,7 @@ impl FakeFsState {
         inode
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn canonicalize(&self, target: &Path, follow_symlink: bool) -> Option<PathBuf> {
         let mut canonical_path = PathBuf::new();
         let mut path = target.to_path_buf();
@@ -1878,6 +1888,7 @@ impl FakeFsState {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn try_entry(
         &mut self,
         target: &Path,
@@ -1946,6 +1957,7 @@ impl FakeFsState {
         anyhow::bail!("too many levels of symbolic links: {path:?}")
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn write_path<Fn, T>(&mut self, path: &Path, callback: Fn) -> Result<T>
     where
         Fn: FnOnce(btree_map::Entry<String, FakeFsEntry>) -> Result<T>,
@@ -2159,6 +2171,7 @@ impl FakeFs {
         state.get_and_increment_mtime()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn touch_path(&self, path: impl AsRef<Path>) {
         let mut state = self.state.lock();
         let path = path.as_ref();
@@ -2188,10 +2201,12 @@ impl FakeFs {
         state.emit_event([(path.to_path_buf(), Some(PathEventKind::Changed))]);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn insert_file(&self, path: impl AsRef<Path>, content: Vec<u8>) {
         self.write_file_internal(path, content, true).unwrap()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn insert_symlink(&self, path: impl AsRef<Path>, target: PathBuf) {
         let mut state = self.state.lock();
         let path = path.as_ref();
@@ -2391,6 +2406,7 @@ impl FakeFs {
         use futures::FutureExt as _;
         use serde_json::Value::*;
 
+        #[expect(clippy::unwrap_used, reason = "Has to return an error")]
         fn inner<'a>(
             this: &'a FakeFs,
             path: Arc<Path>,
@@ -2422,6 +2438,7 @@ impl FakeFs {
         inner(self, Arc::from(path.as_ref()), tree)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn insert_tree_from_real_fs<'a>(
         &'a self,
         path: impl 'a + AsRef<Path> + Send,
@@ -2446,6 +2463,7 @@ impl FakeFs {
         .boxed()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn with_git_state_and_paths<T, F>(
         &self,
         dot_git: &Path,
@@ -2547,6 +2565,7 @@ impl FakeFs {
         self.with_git_state_and_paths(dot_git, emit_git_event, |state, _, _| f(state))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_branch_name(&self, dot_git: &Path, branch: Option<impl Into<String>>) {
         self.with_git_state(dot_git, true, |state| {
             let branch = branch.map(Into::into);
@@ -2556,6 +2575,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_remote_for_repo(
         &self,
         dot_git: &Path,
@@ -2568,6 +2588,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn insert_branches(&self, dot_git: &Path, branches: &[&str]) {
         self.with_git_state(dot_git, true, |state| {
             if let Some(first) = branches.first()
@@ -2582,6 +2603,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn insert_tags(&self, dot_git: &Path, tags: &[(&str, &str)]) {
         self.with_git_state(dot_git, true, |state| {
             for (name, commit_sha) in tags {
@@ -2596,6 +2618,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_upstream_for_repo(
         &self,
         dot_git: &Path,
@@ -2616,6 +2639,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn clear_upstream_for_repo(&self, dot_git: &Path, branch: &str) {
         self.with_git_state(dot_git, true, |state| {
             state.upstreams.remove(branch);
@@ -2625,6 +2649,7 @@ impl FakeFs {
 
     /// Reports `added` and `deleted` lines for `path`, which has to be changed, instead of
     /// the fake's own counts.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_diff_stat_for_repo(&self, dot_git: &Path, path: &str, added: u32, deleted: u32) {
         self.with_git_state(dot_git, true, |state| {
             state.diff_stat_overrides.insert(
@@ -2635,6 +2660,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_recent_branches_for_repo(&self, dot_git: &Path, branches: &[&str]) {
         self.with_git_state(dot_git, true, |state| {
             state.recent_branches = branches.iter().map(ToString::to_string).collect();
@@ -2642,6 +2668,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_ref_for_repo(&self, dot_git: &Path, ref_name: &str, sha: &str) {
         self.with_git_state(dot_git, true, |state| {
             state.refs.insert(ref_name.to_string(), sha.to_string());
@@ -2649,6 +2676,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_ref_history_for_repo(
         &self,
         dot_git: &Path,
@@ -2664,6 +2692,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_merge_conflict_for_repo(
         &self,
         dot_git: &Path,
@@ -2688,6 +2717,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_rebase_conflict_for_repo(
         &self,
         dot_git: &Path,
@@ -2712,6 +2742,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn clear_conflict_plans_for_repo(&self, dot_git: &Path) {
         self.with_git_state(dot_git, false, |state| {
             state.merge_conflicts.clear();
@@ -2720,6 +2751,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_operation_in_progress_for_repo(
         &self,
         dot_git: &Path,
@@ -2759,6 +2791,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_simulated_git_failure_for_repo(
         &self,
         dot_git: &Path,
@@ -2782,11 +2815,13 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn pushed_tags_for_repo(&self, dot_git: &Path) -> Vec<(String, String)> {
         self.with_git_state(dot_git, false, |state| state.pushed_tags.clone())
             .unwrap()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn add_linked_worktree_for_repo(
         &self,
         dot_git: &Path,
@@ -2850,6 +2885,7 @@ impl FakeFs {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn remove_worktree_for_repo(
         &self,
         dot_git: &Path,
@@ -2897,6 +2933,7 @@ impl FakeFs {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_unmerged_paths_for_repo(
         &self,
         dot_git: &Path,
@@ -2913,6 +2950,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_conflict_for_repo(
         &self,
         dot_git: &Path,
@@ -2966,6 +3004,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_merge_message_for_repo(&self, dot_git: &Path, message: Option<&str>) {
         self.with_git_state(dot_git, true, |state| {
             state.merge_message = message.map(str::to_string);
@@ -2973,6 +3012,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_index_for_repo(&self, dot_git: &Path, index_state: &[(&str, String)]) {
         self.with_git_state(dot_git, true, |state| {
             state.index_contents.clear();
@@ -2985,6 +3025,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_head_for_repo(
         &self,
         dot_git: &Path,
@@ -3003,6 +3044,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_head_and_index_for_repo(&self, dot_git: &Path, contents_by_path: &[(&str, String)]) {
         self.with_git_state(dot_git, true, |state| {
             state.head_contents.clear();
@@ -3016,6 +3058,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_merge_base_content_for_repo(
         &self,
         dot_git: &Path,
@@ -3039,6 +3082,7 @@ impl FakeFs {
         .unwrap()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_merge_base_commit_for_repo(
         &self,
         dot_git: &Path,
@@ -3055,6 +3099,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn install_blob_read_gate_for_repo(&self, dot_git: &Path) -> FakeBlobReadGate {
         let gate = FakeBlobReadGate::default();
         self.with_git_state(dot_git, false, |state| {
@@ -3064,6 +3109,7 @@ impl FakeFs {
         gate
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_blame_for_repo(&self, dot_git: &Path, blames: Vec<(RepoPath, git::blame::Blame)>) {
         self.with_git_state(dot_git, true, |state| {
             state.blames.clear();
@@ -3072,6 +3118,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_graph_commits(&self, dot_git: &Path, commits: Vec<Arc<InitialGraphCommitData>>) {
         self.with_git_state(dot_git, true, |state| {
             state.graph_commits = commits;
@@ -3079,6 +3126,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_graph_error(&self, dot_git: &Path, error: Option<String>) {
         self.with_git_state(dot_git, true, |state| {
             state.simulated_graph_error = error;
@@ -3086,6 +3134,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_commit_data(
         &self,
         dot_git: &Path,
@@ -3111,6 +3160,7 @@ impl FakeFs {
 
     /// Put the given git repository into a state with the given status,
     /// by mutating the head, index, and unmerged state.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_status_for_repo(&self, dot_git: &Path, statuses: &[(&str, FileStatus)]) {
         let workdir_path = dot_git.parent().unwrap();
         let workdir_contents = self.files_with_contents(workdir_path);
@@ -3198,6 +3248,7 @@ impl FakeFs {
         }).unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_error_message_for_index_write(&self, dot_git: &Path, message: Option<String>) {
         self.with_git_state(dot_git, true, |state| {
             state.simulated_index_write_error_message = message;
@@ -3205,6 +3256,7 @@ impl FakeFs {
         .unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_create_worktree_error(&self, dot_git: &Path, message: Option<String>) {
         self.with_git_state(dot_git, true, |state| {
             state.simulated_create_worktree_error = message;
@@ -3363,6 +3415,7 @@ impl FakeFs {
         self.executor.simulate_random_delay()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn remove_dir_inner(
         &self,
         path: &Path,
@@ -3416,6 +3469,7 @@ impl FakeFs {
         Ok(removed)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn remove_file_inner(
         &self,
         path: &Path,
@@ -3643,6 +3697,7 @@ impl Fs for FakeFs {
         Ok(())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn extract_tar_file(
         &self,
         path: &Path,
@@ -3798,6 +3853,7 @@ impl Fs for FakeFs {
         self.remove_dir_inner(path, options).await.map(|_| ())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn trash(&self, path: &Path, options: RemoveOptions) -> Result<TrashId> {
         let normalized_path = normalize_path(path);
         let parent_path = normalized_path.parent().context("cannot remove the root")?;
@@ -4007,6 +4063,7 @@ impl Fs for FakeFs {
         Ok(Box::pin(futures::stream::iter(paths)))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn watch(
         &self,
         path: &Path,
@@ -4034,6 +4091,7 @@ impl Fs for FakeFs {
         (events, watcher)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn open_repo(
         &self,
         abs_dot_git: &Path,
@@ -4160,6 +4218,7 @@ impl Fs for FakeFs {
     }
 
     #[cfg(feature = "test-support")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn as_fake(&self) -> Arc<FakeFs> {
         self.this.upgrade().unwrap()
     }

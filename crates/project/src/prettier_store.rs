@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1316 lines")
+)]
 use std::{
     ops::{ControlFlow, Range},
     path::{Path, PathBuf},
@@ -486,6 +490,7 @@ impl PrettierStore {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn update_prettier_settings(
         &self,
         worktree: &Entity<Worktree>,
@@ -1083,6 +1088,7 @@ mod tests {
 
     impl FormattingProject {
         /// Opens `file.ts` of a project whose own Prettier is already running.
+        #[expect(clippy::unwrap_used, reason = "Has to return an error")]
         async fn new(cx: &mut TestAppContext) -> Self {
             cx.update(|cx| {
                 let mut settings_store = SettingsStore::test(cx);

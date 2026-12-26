@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1046 lines")
+)]
 use crate::{
     DIAGNOSTICS_UPDATE_DEBOUNCE, IncludeWarnings, ToggleWarnings, context_range_for_entry,
     diagnostic_renderer::{DiagnosticBlock, DiagnosticRenderer},
@@ -295,6 +299,10 @@ impl BufferDiagnosticsEditor {
                     .await?;
             };
 
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = editor.update(cx, |editor, cx| {
                 editor.update_excerpts_task = None;
                 cx.notify();
@@ -306,6 +314,7 @@ impl BufferDiagnosticsEditor {
 
     /// Updates the excerpts in the `BufferDiagnosticsEditor` for a single
     /// buffer.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn update_excerpts(
         &mut self,
         buffer: Entity<Buffer>,
@@ -994,6 +1003,10 @@ impl DiagnosticsToolbarEditor for WeakEntity<BufferDiagnosticsEditor> {
     }
 
     fn stop_updating(&self, cx: &mut App) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = self.update(cx, |buffer_diagnostics_editor, cx| {
             buffer_diagnostics_editor.update_excerpts_task = None;
             cx.notify();
@@ -1001,12 +1014,20 @@ impl DiagnosticsToolbarEditor for WeakEntity<BufferDiagnosticsEditor> {
     }
 
     fn refresh_diagnostics(&self, window: &mut Window, cx: &mut App) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = self.update(cx, |buffer_diagnostics_editor, cx| {
             buffer_diagnostics_editor.update_all_excerpts(window, cx);
         });
     }
 
     fn toggle_warnings(&self, window: &mut Window, cx: &mut App) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = self.update(cx, |buffer_diagnostics_editor, cx| {
             buffer_diagnostics_editor.toggle_warnings(&Default::default(), window, cx);
         });

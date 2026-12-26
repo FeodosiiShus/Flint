@@ -1,3 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3479 lines")
+)]
 mod fake_fs_contract_tests;
 mod fake_git_contract_tests;
 mod fake_git_repo_tests;
@@ -598,6 +607,7 @@ async fn test_realfs_save_keeps_permissions_and_links(cx: &mut TestAppContext) {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn assert_folder_survives_being_replaced_by_itself(fs: &dyn Fs, root: &Path, alias: &Path) {
     let options = CopyOptions {
         overwrite: true,
@@ -648,6 +658,7 @@ async fn test_copy_recursive_keeps_a_folder_spelled_differently(executor: Backgr
     assert_folder_survives_being_replaced_by_itself(fs.as_ref(), root, &alias).await;
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn names_in(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(folder)
         .unwrap()
@@ -1115,6 +1126,7 @@ async fn test_fake_fs_rename_ignore_if_exists_leaves_source_and_target_unchanged
     );
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn assert_copy_and_remove_semantics(root: &Path, fs: &dyn Fs) {
     let source = root.join("source.txt");
     let target = root.join("target.txt");
@@ -1156,6 +1168,7 @@ async fn assert_copy_and_remove_semantics(root: &Path, fs: &dyn Fs) {
 }
 
 /// Removing a symlink to a directory removes the link, not the directory.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn assert_remove_file_unlinks_symlink(root: &Path, fs: &dyn Fs) {
     let link = root.join("link");
     fs.remove_file(&link, RemoveOptions::default())
@@ -2070,7 +2083,15 @@ extra_fs_test!(extra_fs_metadata_missing_returns_none, |fs| {
 extra_fs_test!(extra_fs_metadata_counts_calls, |fs| {
     fs.create_dir(Path::new("/root")).await.unwrap();
     let before = fs.metadata_call_count();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "The error has to be handled"
+    )]
     let _ = fs.metadata(Path::new("/root")).await;
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "The error has to be handled"
+    )]
     let _ = fs.metadata(Path::new("/missing")).await;
     assert!(fs.metadata_call_count() >= before + 2);
 });
@@ -2818,6 +2839,10 @@ extra_fs_test!(extra_fs_read_dir_returns_sorted_names, |fs| {
 extra_fs_test!(extra_fs_read_dir_counts_calls, |fs| {
     fs.create_dir(Path::new("/root")).await.unwrap();
     let before = fs.read_dir_call_count();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "The error has to be handled"
+    )]
     let _ = fs.read_dir(Path::new("/root")).await.unwrap();
     assert_eq!(fs.read_dir_call_count(), before + 1);
 });

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1355 lines")
+)]
 use super::*;
 
 use crate::element::gutter_geometry::FOLD_ICON_WIDTH;

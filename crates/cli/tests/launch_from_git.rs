@@ -1,3 +1,10 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 #![cfg(unix)]
 #![allow(
     clippy::disallowed_methods,
@@ -13,6 +20,7 @@ use std::{
     time::Duration,
 };
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn write_executable(path: &Path, contents: &str) {
     fs::write(path, contents).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();

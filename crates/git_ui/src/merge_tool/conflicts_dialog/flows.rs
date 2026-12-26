@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1655 lines")
+)]
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, atomic::AtomicBool};
 

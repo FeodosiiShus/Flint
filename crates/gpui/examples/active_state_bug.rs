@@ -28,6 +28,7 @@ impl Render for Example {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn main() {
     application().run(|cx: &mut App| {
         cx.open_window(

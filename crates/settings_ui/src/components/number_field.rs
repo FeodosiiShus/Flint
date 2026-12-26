@@ -402,6 +402,8 @@ fn a11y_value_to_field_value<T: NumberFieldType>(value: f64) -> Option<T> {
 }
 
 impl<T: NumberFieldType> RenderOnce for NumberField<T> {
+    #[expect(clippy::excessive_nesting, reason = "Has to be split")]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // Sync the on_change callback to Entity state so focus_out handlers can access it
         self.sync_on_change_state(cx);

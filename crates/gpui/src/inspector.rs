@@ -118,6 +118,7 @@ mod conditional {
             self.active_element.as_ref().map(|e| &e.id)
         }
 
+        #[expect(clippy::unwrap_used, reason = "Has to return an error")]
         pub(crate) fn with_active_element_state<T: 'static, R>(
             &mut self,
             window: &mut Window,

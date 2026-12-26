@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1632 lines")
+)]
 use std::ops::Range;
 use std::time::Duration;
 

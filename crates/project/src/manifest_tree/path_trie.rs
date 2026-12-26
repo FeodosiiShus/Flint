@@ -52,6 +52,7 @@ impl<Label: Ord + Clone> RootPathTrie<Label> {
     }
 
     // Internal implementation of inner that allows one to visit descendants of insertion point for a node.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn insert_inner(
         &mut self,
         path: &TriePath,
@@ -100,6 +101,10 @@ impl<Label: Ord + Clone> RootPathTrie<Label> {
             };
         }
         if !current.labels.is_empty() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = (callback)(&current.worktree_relative_path, &current.labels);
         }
     }

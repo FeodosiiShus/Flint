@@ -1,0 +1,73 @@
+error: this file has 1001 lines, the limit is 1000: move one topic to a module in a file of its own, and its tests with it
+  --> $DIR/../test_files/file_too_long/one_line_too_many.rs:1:1
+   |
+LL | pub fn topic() {}
+   | ^^^^^^^^^^^^^^^^^
+   |
+   = note: `-D file-too-long` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(file_too_long)]`
+
+error: this file has 1501 lines, the limit is 1500: move the tests of one topic to a module in a file of its own
+  --> $DIR/../test_files/file_too_long/long_tests.rs:1:1
+   |
+LL | fn topic() {}
+   | ^^^^^^^^^^^^^
+
+error: this file has 1001 lines, the limit is 1000: move one topic to a module in a file of its own, and its tests with it
+  --> $DIR/../test_files/file_too_long/long_with_inline_module.rs:1:1
+   |
+LL | mod inline {
+   | ^^^^^^^^^^^^
+
+error: this file grew to 1002 lines and may only get shorter: move one topic to a module in a file of its own, and its tests with it, and don't raise the number
+  --> $DIR/../test_files/file_too_long/grown.rs:1:11
+   |
+LL | #![expect(file_too_long, reason = "at most 1001 lines")]
+   |           ^^^^^^^^^^^^^
+   |
+   = note: `#[forbid(file_longer_than_expected)]` on by default
+
+error: this file got shorter: lower the number to 1001
+  --> $DIR/../test_files/file_too_long/shortened.rs:1:11
+   |
+LL | #![expect(file_too_long, reason = "at most 1102 lines")]
+   |           ^^^^^^^^^^^^^
+
+error: this file has 1001 lines, the limit is 1000: move one topic to a module in a file of its own, and its tests with it
+  --> $DIR/../test_files/file_too_long/one_line_too_many.rs:1:1
+   |
+LL | pub fn topic() {}
+   | ^^^^^^^^^^^^^^^^^
+
+error: this file has 1001 lines, the limit is 1000: move one topic to a module in a file of its own, and its tests with it
+  --> $DIR/../test_files/file_too_long/long_and_forbidden.rs:1:1
+   |
+LL | #![forbid(file_too_long)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the lint level is defined here
+  --> $DIR/../test_files/file_too_long/long_and_forbidden.rs:1:11
+   |
+LL | #![forbid(file_too_long)]
+   |           ^^^^^^^^^^^^^
+
+error: this file has only 1000 lines: remove the attribute
+  --> $DIR/../test_files/file_too_long/short_enough.rs:1:10
+   |
+LL | #![allow(file_too_long, reason = "at most 1050 lines")]
+   |          ^^^^^^^^^^^^^
+
+error: the reason has to be "at most 1001 lines"
+  --> $DIR/../test_files/file_too_long/without_a_number.rs:1:11
+   |
+LL | #![expect(file_too_long, reason = "Too much work")]
+   |           ^^^^^^^^^^^^^
+
+error: the reason has to be "at most 1001 lines"
+  --> $DIR/../test_files/file_too_long/without_a_reason.rs:1:11
+   |
+LL | #![expect(file_too_long)]
+   |           ^^^^^^^^^^^^^
+
+error: aborting due to 10 previous errors
+

@@ -1,6 +1,7 @@
 use super::*;
 
 impl Editor {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn rewrap(&mut self, options: RewrapOptions, cx: &mut Context<Self>) {
         if self.read_only(cx) || self.mode.is_single_line() {
             return;

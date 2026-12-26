@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 9780 lines")
+)]
 use super::*;
 use buffer_diff::{DiffHunkStatus, DiffHunkStatusKind};
 use gpui::{App, Entity, TestAppContext};
@@ -131,6 +135,7 @@ fn test_remote(cx: &mut App) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn test_excerpt_boundaries_and_clipping(cx: &mut App) {
     let buffer_1 = cx.new(|cx| Buffer::local(sample_text(7, 6, 'a'), cx));
     let buffer_2 = cx.new(|cx| Buffer::local(sample_text(7, 6, 'g'), cx));
@@ -1706,6 +1711,7 @@ fn test_multibuffer_anchors(cx: &mut App) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_basic_diff_hunks(cx: &mut TestAppContext) {
     let text = indoc!(
         "
@@ -2226,6 +2232,7 @@ fn test_set_excerpts_for_buffer_ordering(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn test_set_excerpts_for_buffer(cx: &mut TestAppContext) {
     let buf1 = cx.new(|cx| {
         Buffer::local(
@@ -2422,6 +2429,7 @@ fn test_set_excerpts_for_buffer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn test_update_excerpt_ranges_for_path(cx: &mut TestAppContext) {
     let buffer = cx.new(|cx| {
         Buffer::local(
@@ -2930,6 +2938,7 @@ fn test_stale_anchor_after_buffer_removal_and_path_reuse(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_map_excerpt_ranges(cx: &mut TestAppContext) {
     let base_text = indoc!(
         "
@@ -3099,6 +3108,7 @@ async fn test_map_excerpt_ranges(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_diff_hunks_with_multiple_excerpts(cx: &mut TestAppContext) {
     let base_text_1 = indoc!(
         "
@@ -3516,6 +3526,7 @@ impl ReferenceMultibuffer {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn expected_content(
         &self,
         cx: &App,
@@ -4049,6 +4060,7 @@ async fn test_random_set_ranges(cx: &mut TestAppContext, mut rng: StdRng) {
 }
 
 #[gpui::test(iterations = 100)]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_random_multibuffer(cx: &mut TestAppContext, mut rng: StdRng) {
     let operations = env::var("OPERATIONS")
         .map(|i| i.parse().expect("invalid `OPERATIONS` variable"))
@@ -4362,6 +4374,7 @@ fn mutate_excerpt_ranges(
     existing_ranges.sort_by_key(|r| r.start);
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn check_multibuffer(
     multibuffer: &MultiBuffer,
     reference: &ReferenceMultibuffer,

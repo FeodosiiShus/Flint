@@ -117,6 +117,7 @@ impl ThemePreview {
         cx.theme().colors().editor_background
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_text(
         &self,
         layer: ElevationIndex,

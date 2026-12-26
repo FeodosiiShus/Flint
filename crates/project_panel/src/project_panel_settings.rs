@@ -95,6 +95,7 @@ impl ScrollbarVisibility for ProjectPanelScrollbarProxy {
 }
 
 impl Settings for ProjectPanelSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let project_panel = content.project_panel.clone().unwrap();
         Self {

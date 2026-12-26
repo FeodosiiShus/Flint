@@ -42,6 +42,7 @@ struct AnimationExample {
 }
 
 impl Render for AnimationExample {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         const MINIMUM_DAMPING: f32 = 2.0;
         const MAXIMUM_DAMPING: f32 = 32.0;
@@ -302,6 +303,7 @@ impl Render for AnimationExample {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     application().with_assets(Assets {}).run(|cx: &mut App| {
         let options = WindowOptions {
