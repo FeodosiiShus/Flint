@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+
+# Hook for coding agents: runs the linters on the crates that the branch changes and shows what
+# they say. `turn` runs Clippy when the agent ends its turn, `push` also runs our own lints
+# (tooling/lints) before `git push`. The rules are in Cargo.toml, clippy.toml and tooling/lints.
+# Exit status 2 shows the output to the agent, and refuses a push. When a linter takes too long,
+# because nothing is built yet, CI checks the code instead.
+
+set -euo pipefail
+
+readonly MODE="$1" SECONDS_FOR_EACH_LINTER="${2:-120}"
+cd "$(dirname "$0")/.."
+event="$(cat)"
+
+case "$MODE" in
+    turn) [[ "$event" =~ \"stop_hook_active\":\ *true ]] && exit 0 ;;
+    # A command that starts with it, not one that only mentions it.
+    push) [[ "$event" =~ (\"command\":\ *\"|'&& '|'; '|\\n)git(\ -[cC]\ [^\ ]+)*\ push ]] || exit 0 ;;
+esac
+
+leave_to_ci() {
+    echo "{\"systemMessage\": \"$1 is not built yet. CI runs it on the pull request.\"}"
+    exit 0
+}
+
+base="$(git merge-base HEAD origin/main)" || exit 0
+files="$(git diff --name-only --diff-filter=d "$base" -- 'crates/*.rs' 'crates/*/Cargo.toml'
+    git ls-files --others --exclude-standard -- 'crates/*.rs')"
+packages=()
+for manifest in $(sed -nE 's#^(crates/[^/]+)/.*#\1/Cargo.toml#p' <<< "$files" | sort -u); do
+    [[ -f "$manifest" ]] && packages+=(--package "$(sed -nE 's/^name = "(.*)"/\1/p' "$manifest" | head -n 1)")
+done
+((${#packages[@]})) || exit 0
+
+# Nothing to do when the same code already passed.
+state="$MODE $(git hash-object Cargo.toml clippy.toml $files | git hash-object --stdin)"
+passed="target/lint-changed-$MODE"
+[[ "$(cat "$passed" 2> /dev/null)" != "$state" ]] || exit 0
+
+# One build of the dependencies for every crate, as AGENTS.md describes.
+export CARGO_UNSTABLE_FEATURE_UNIFICATION=true CARGO_RESOLVER_FEATURE_UNIFICATION=workspace
+export CARGO_TERM_COLOR=never
+toolchain="$(sed -nE 's/^channel = "(.*)"/\1/p' tooling/lints/rust-toolchain.toml)"
+
+run() {
+    local name="$1" status=0 output
+    shift
+    output="$(timeout "$SECONDS_FOR_EACH_LINTER" "$@" --quiet 2>&1)" || status=$?
+    ((status != 124)) || leave_to_ci "$name"
+    if ((status != 0)); then
+        echo "$output" | head -n 150 >&2
+        echo "$name found this in the crates that you changed. Fix the code; don't add allow or expect." >&2
+        exit 2
+    fi
+}
+
+# This is what `cargo clippy` runs. It can't be used here, because it would take the Clippy of the
+# nightly toolchain that feature unification needs.
+run Clippy env RUSTC="$(rustup which rustc)" RUSTC_WORKSPACE_WRAPPER="$(rustup which clippy-driver)" \
+    CLIPPY_ARGS="--deny__CLIPPY_HACKERY__warnings__CLIPPY_HACKERY__" \
+    cargo "+$toolchain" check --locked --all-targets "${packages[@]}"
+
+if [[ "$MODE" == push ]]; then
+    compgen -G "target/dylint/target/$toolchain-*/debug/deps/libgpui-*" > /dev/null &&
+        command -v cargo-dylint > /dev/null || leave_to_ci "Dylint"
+    run Dylint env DYLINT_RUSTFLAGS="-D file_too_long" \
+        cargo dylint --all -- --locked --all-targets "${packages[@]}"
+fi
+echo "$state" > "$passed"
