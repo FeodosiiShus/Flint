@@ -75,8 +75,33 @@ fn row_menu(
                 window.dispatch_action(action, cx);
             },
         );
-        add_panel_context_entries(menu.separator(), panel, dock, window, cx)
+        menu = add_panel_context_entries(menu.separator(), panel, dock.clone(), window, cx);
+        add_closed_right_side_entries(menu, &dock, window, cx)
     })
+}
+
+/// A closed side at the right has no tabs and no button, so the menu of another side lists its
+/// tool windows.
+fn add_closed_right_side_entries(
+    menu: ContextMenu,
+    dock: &Entity<Dock>,
+    window: &mut Window,
+    cx: &mut App,
+) -> ContextMenu {
+    let Some(workspace) = dock.read(cx).workspace().upgrade() else {
+        return menu;
+    };
+    let right_dock = workspace.read(cx).right_dock().clone();
+    let state = right_dock.read(cx);
+    if right_dock == *dock || state.is_open() || state.panels_len() == 0 {
+        return menu;
+    }
+    crate::tool_window_bar::more_tool_windows_menu(
+        menu.separator().header("Right Side"),
+        &right_dock,
+        window,
+        cx,
+    )
 }
 
 /// The row of a side: its tool windows as tabs, then, after a thin line, the tabs of the shown

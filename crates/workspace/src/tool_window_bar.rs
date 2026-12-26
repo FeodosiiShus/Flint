@@ -166,7 +166,7 @@ pub(crate) fn tool_window_tabs(
     (tabs, has_hidden)
 }
 
-fn more_tool_windows_menu(
+pub(crate) fn more_tool_windows_menu(
     mut menu: ContextMenu,
     dock: &Entity<Dock>,
     window: &mut Window,

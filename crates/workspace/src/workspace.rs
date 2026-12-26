@@ -15855,6 +15855,26 @@ mod tests {
             "one tab has nothing to switch to"
         );
 
+        let only_item = pane.read_with(cx, |pane, _| {
+            pane.active_item()
+                .and_then(|item| item.to_any_view().downcast::<TestItem>().ok())
+                .expect("the pane has its item")
+        });
+        for renaming in [true, false] {
+            only_item.update(cx, |item, cx| {
+                item.has_tab_editor = renaming;
+            });
+            // This pane is not the workspace's own, so nothing passes its items' events on.
+            pane.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            assert_eq!(
+                cx.debug_bounds("tool_window_header_content_bottom")
+                    .is_some(),
+                renaming,
+                "a single tab shows while its name is typed"
+            );
+        }
+
         pane.update_in(cx, |pane, window, cx| {
             let item = Box::new(cx.new(TestItem::new));
             pane.add_item(item, true, true, None, window, cx);

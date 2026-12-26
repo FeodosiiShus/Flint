@@ -1586,6 +1586,8 @@ impl Panel for TerminalPanel {
                 workspace::NewTerminal::default().boxed_clone(),
             )
             .action("Open External Terminal", OpenExternalTerminal.boxed_clone())
+            // A single terminal has no tab to offer this.
+            .action("Rename Terminal", crate::RenameTerminal.boxed_clone())
             .separator()
             .action("Split Right", SplitRight::default().boxed_clone())
             .action("Split Left", SplitLeft::default().boxed_clone())

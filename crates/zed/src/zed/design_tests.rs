@@ -2204,15 +2204,13 @@ mod design_pixels {
                 panic!("both pictures were captured");
             };
             // The branch has no fill of its own: under it is the frame, which keeps its picture.
-            for (surface, red_color, blue_color) in [("search-field", red.1, blue.1)] {
-                assert_color(
-                    &blue.0,
-                    blue_color,
-                    red_color,
-                    1.,
-                    &format!("reduce-transparency-{surface}"),
-                );
-            }
+            assert_color(
+                &blue.0,
+                blue.1,
+                red.1,
+                1.,
+                "reduce-transparency-search-field",
+            );
             if changed_pixels(&red.3, &blue.3) != 0 {
                 let red_path = save(&red.3, "reduce-transparency-popup-red");
                 let blue_path = save(&blue.3, "reduce-transparency-popup-blue");

@@ -219,8 +219,9 @@ fn pixels_tabs_cut_by_the_strip_edges_fade_into_the_strip() {
     for (scroll_offset, cut_at_start, cut_at_end) in [
         (0., false, true),
         (-50., true, true),
-        (-100., true, false),
-        (-250., true, false),
+        // The row is 16 px narrower than the bar, so its end is this far.
+        (-116., true, false),
+        (-266., true, false),
     ] {
         let mut cx = headless_app();
         let scroll_handle = ScrollHandle::new();
@@ -253,7 +254,7 @@ fn pixels_tabs_cut_by_the_strip_edges_fade_into_the_strip() {
                 &format!("the edge at column {column} with the strip scrolled by {scroll_offset}"),
             );
         }
-        for position in [30., TAB_STRIP_WIDTH / 2., TAB_STRIP_WIDTH - 30.] {
+        for position in [40., TAB_STRIP_WIDTH / 2., TAB_STRIP_WIDTH - 40.] {
             assert_pixel_near(
                 pixel_at(&image, column_at(position), row),
                 tab,

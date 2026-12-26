@@ -3024,7 +3024,8 @@ mod tests {
                     px(configured_height as f32).max(widget_height),
                     "a title_bar.height below the controls is raised to them"
                 );
-                for selector in [WORKTREE_AND_BRANCH_DEBUG_SELECTOR] {
+                {
+                    let selector = WORKTREE_AND_BRANCH_DEBUG_SELECTOR;
                     let widget = cx
                         .debug_bounds(selector)
                         .unwrap_or_else(|| panic!("{selector} is rendered in the title bar"));
@@ -3054,7 +3055,8 @@ mod tests {
                 project_tab_bounds(cx, "PROJECT_TAB-flint").size.height,
                 PILL_TAB_HEIGHT
             );
-            for selector in [WORKTREE_AND_BRANCH_DEBUG_SELECTOR] {
+            {
+                let selector = WORKTREE_AND_BRANCH_DEBUG_SELECTOR;
                 let widget = cx
                     .debug_bounds(selector)
                     .unwrap_or_else(|| panic!("{selector} is rendered in the title bar"));

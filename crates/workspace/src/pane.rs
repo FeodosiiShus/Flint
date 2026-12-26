@@ -893,7 +893,11 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        (self.items_len() > 1).then(|| (self.render_tab_bar.clone())(self, window, cx))
+        let has_tabs = self.items_len() > 1
+            || self
+                .active_item()
+                .is_some_and(|item| item.has_tab_editor(cx));
+        has_tabs.then(|| (self.render_tab_bar.clone())(self, window, cx))
     }
 
     pub fn set_should_display_welcome_page(&mut self, should_display_welcome_page: bool) {
@@ -3173,8 +3177,9 @@ impl Pane {
         } else {
             pin_at_end = unpin_button;
         }
-        // The tabs of a tool window's own items are names only, like the tabs of its side.
-        if self.shows_tab_bar_in_tool_window_header() {
+        // The tabs of a tool window's own items are names only, like the tabs of its side,
+        // except where the icon says that something runs there.
+        if self.shows_tab_bar_in_tool_window_header() && item.tab_activity(cx).is_none() {
             icon = None;
         }
         let has_icon = icon.is_some();

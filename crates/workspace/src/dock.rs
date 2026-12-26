@@ -592,6 +592,10 @@ impl Dock {
         dock
     }
 
+    pub(crate) fn workspace(&self) -> WeakEntity<Workspace> {
+        self.workspace.clone()
+    }
+
     pub fn position(&self) -> DockPosition {
         self.position
     }
