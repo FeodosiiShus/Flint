@@ -93,6 +93,8 @@ These are the default frame, editor and accent colors. The full list is in the `
 
 Popups, menus and the window's bars are translucent. Popups, tool windows, sidebars and notifications move in and out briefly; the switch between the code window and the Agents window is instant. Flint follows two options in macOS System Settings → Accessibility → Display:
 
+The outline of a focused text field, the search and replace rows and the error under a field fade in briefly. You can type at once, and they close without motion.
+
 - **Reduce transparency** makes them opaque.
 - **Reduce motion** turns off their animations. `"reduce_motion": "on"` or `"off"` overrides it for Flint.
 
