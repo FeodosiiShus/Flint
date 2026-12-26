@@ -104,7 +104,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           running=0
-          for status in queued in_progress; do
+          for status in queued in_progress pending; do
             count="$(gh api "repos/${GH_REPO}/actions/workflows/checks.yml/runs?status=${status}&per_page=1" --jq .total_count)"
             running=$((running + count))
           done
