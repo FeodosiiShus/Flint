@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Draws the code window and the Agents window in the state of the design pictures
 # (crates/workspace/design, crates/agents_window/design), at 1512x945 and scale 1.5 (2268x1418 pixels), into
-# target/design-pictures/{editor,editor-panels,agents-window}.png. Works on macOS and on
+# target/design-pictures/{editor,editor-panels,agents-window,agents-start-page}.png,
+# and beside each design picture into compare-<picture>.png: design left, window right. Works on macOS and on
 # Linux, where it renders on the CPU through Vulkan (lavapipe) when there is no GPU.
 
 set -euo pipefail
@@ -25,6 +26,23 @@ if [[ "$(uname -s)" == "Linux" ]] && ! has_vulkan_driver; then
         exit 1
     fi
 fi
+
+# The design pictures of a branch that doesn't hold the design yet.
+mkdir -p target/design-pictures/design
+for picture in \
+    claude/editor-design:crates/workspace/design/{editor,editor-panels,editor-parts}.webp \
+    claude/agents-design:crates/agents_window/design/{conversation,message-field,start-page,steps}.webp; do
+    branch="${picture%%:*}"
+    path="${picture#*:}"
+    destination="target/design-pictures/design/${path##*/}"
+    rm -f "$destination"
+    if [[ ! -f "$path" ]]; then
+        git fetch -q origin "$branch" 2>/dev/null || true
+        if git cat-file -e "origin/$picture" 2>/dev/null; then
+            git show "origin/$picture" >"$destination"
+        fi
+    fi
+done
 
 bash script/local-ci-tests -p zed --bin flint draws_the_windows_of_the_design_pictures
 
