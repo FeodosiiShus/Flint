@@ -369,6 +369,16 @@ impl ThreadDatabase {
         .transpose()
     }
 
+    fn transcripts(&self) -> Result<Vec<(ThreadId, Vec<u8>)>> {
+        let stored = self.select_bound::<i64, (Uuid, Vec<u8>)>(
+            "SELECT thread_id, tail FROM agents_window_transcripts WHERE format = ?",
+        )?(TAIL_FORMAT)?;
+        Ok(stored
+            .into_iter()
+            .map(|(id, tail)| (ThreadId(id), tail))
+            .collect())
+    }
+
     async fn apply(&self, operations: Vec<DbOperation>) {
         let operations = deduplicated(operations);
         self.write(move |connection| {
@@ -688,6 +698,33 @@ impl ThreadStore {
         cx.background_spawn(async move {
             is_written.await;
             database.transcript(id).log_err().flatten()
+        })
+    }
+
+    /// The stored ends of all conversations, still encoded, to be searched.
+    pub(crate) fn transcripts(&self, cx: &App) -> Task<Result<Vec<(ThreadId, Vec<u8>)>>> {
+        let database = self.database.clone();
+        let is_written = self.flush();
+        cx.background_spawn(async move {
+            is_written.await;
+            database.transcripts()
+        })
+    }
+
+    /// Makes the stored end of a conversation unreadable.
+    #[cfg(test)]
+    pub(crate) fn damage_transcript(&self, id: ThreadId, cx: &App) -> Task<Result<()>> {
+        let database = self.database.clone();
+        let is_written = self.flush();
+        cx.background_spawn(async move {
+            is_written.await;
+            database
+                .write(move |connection| {
+                    connection.exec_bound::<ThreadId>(
+                        "UPDATE agents_window_transcripts SET tail = x'00' WHERE thread_id = ?",
+                    )?(id)
+                })
+                .await
         })
     }
 
