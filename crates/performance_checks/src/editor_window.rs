@@ -37,12 +37,18 @@ const LINES_PER_FILE: usize = 200;
 const INPUT_PAUSE: Duration = Duration::from_millis(25);
 const IDLE_CHECKS: usize = 40;
 const IDLE_PAUSE: Duration = Duration::from_millis(50);
+const QUIET_CHECKS: usize = 20;
+/// Longer than the delayed work that follows opening a file, such as hiding the names at the
+/// cursors and saving.
+const IDLE_QUIET_CHECKS: usize = 100;
+const MAXIMUM_CHECKS_UNTIL_QUIET: usize = 2_000;
 /// Where the sidebar and the editor are in every design of the window.
 const SIDEBAR: (f32, f32) = (120., 400.);
 const EDITOR: (f32, f32) = (700., 400.);
 
 thread_local! {
     static IS_RECORDING: Cell<bool> = const { Cell::new(false) };
+    static DRAWN_FRAMES: Cell<usize> = const { Cell::new(0) };
     static FRAMES: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -61,6 +67,7 @@ impl PlatformHeadlessRenderer for SceneRecorder {
     }
 
     fn render_scene(&mut self, scene: &Scene, _: Size<DevicePixels>) -> anyhow::Result<()> {
+        DRAWN_FRAMES.set(DRAWN_FRAMES.get() + 1);
         if IS_RECORDING.get() {
             let mut hasher = DefaultHasher::new();
             format!(
@@ -159,7 +166,7 @@ impl EditorWindow {
         };
         this.add_panels();
         this.open_tabs();
-        this.app.settle();
+        this.wait_until_quiet(QUIET_CHECKS);
         this
     }
 
@@ -168,6 +175,26 @@ impl EditorWindow {
         let mut this = Self::with_running_timers();
         this.app.settle_and_hold_timers();
         this
+    }
+
+    /// Waits for git and the file watcher, which work outside of the executors, so that nothing
+    /// of the setup arrives in the middle of a scenario.
+    fn wait_until_quiet(&mut self, needed_checks: usize) {
+        let mut quiet_checks = 0;
+        for _ in 0..MAXIMUM_CHECKS_UNTIL_QUIET {
+            let drawn = DRAWN_FRAMES.get();
+            thread::sleep(IDLE_PAUSE);
+            self.app.settle();
+            quiet_checks = if DRAWN_FRAMES.get() == drawn {
+                quiet_checks + 1
+            } else {
+                0
+            };
+            if quiet_checks == needed_checks {
+                return;
+            }
+        }
+        panic!("the window doesn't come to rest");
     }
 
     fn add_panels(&mut self) {
@@ -283,7 +310,7 @@ impl EditorWindow {
     pub fn prepare(&mut self, action: impl Action) {
         self.window
             .update(|window, cx| window.dispatch_action(Box::new(action), cx));
-        self.app.settle();
+        self.wait_until_quiet(QUIET_CHECKS);
     }
 
     pub fn scroll_sidebar(&mut self, step_count: usize) -> Shown {
