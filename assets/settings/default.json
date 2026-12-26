@@ -690,15 +690,15 @@
     // This setting can take four values:
     //
     // 1. Show the scrollbar if there's important information or
-    //    follow the system's configured behavior (default):
+    //    follow the system's configured behavior:
     //   "auto"
-    // 2. Match the system's configured behavior:
+    // 2. Match the system's configured behavior (default):
     //    "system"
     // 3. Always show the scrollbar:
     //    "always"
     // 4. Never show the scrollbar:
     //    "never"
-    "show": "auto",
+    "show": "system",
     // Whether to show cursor positions in the scrollbar.
     "cursors": true,
     // Whether to show git diff indicators in the scrollbar.
@@ -753,7 +753,7 @@
   },
   "indent_guides": {
     // Whether to show indent guides in the editor.
-    "enabled": true,
+    "enabled": false,
     // The width of the indent guides in pixels, between 1 and 10.
     "line_width": 1,
     // The width of the active indent guide in pixels, between 1 and 10.
@@ -913,7 +913,7 @@
       "show": null,
       // Whether to allow horizontal scrolling in the project panel.
       // When false, the view is locked to the leftmost position and long file names are clipped.
-      "horizontal_scroll": true,
+      "horizontal_scroll": false,
     },
     // Which files containing diagnostic errors/warnings to mark in the project panel.
     // This setting can take the following three values:

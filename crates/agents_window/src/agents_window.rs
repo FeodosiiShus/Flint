@@ -159,6 +159,7 @@ const CONTENT_HOLD: Duration = Duration::from_millis(100);
 /// How often timers of working agents update.
 const CLOCK_TICK: Duration = Duration::from_secs(1);
 const CHECKOUT_MAX_AGE: Duration = Duration::from_secs(3);
+const HEAD_WATCH_LATENCY: Duration = Duration::from_millis(100);
 /// How long the result of looking for the agents is reused when the window comes back.
 const HARNESS_SEARCH_MAX_AGE: Duration = Duration::from_secs(30);
 /// How old the stored models of the chosen agent get before the start page fetches them again.
@@ -549,6 +550,9 @@ struct AgentSession {
     opened_session: Option<SharedString>,
     checkout_read: Option<CheckoutRead>,
     checkout_read_is_queued: bool,
+    _head_watch: Task<()>,
+    /// The repositories that changed files were found in, which may be gone by now.
+    changed_repositories: HashSet<PathBuf>,
     /// The last of the Git calls in the background, which waits for those before it.
     git_work: Task<()>,
     followed_turn: Option<std::time::Instant>,
@@ -5328,6 +5332,7 @@ impl AgentsWindow {
                 }
             }),
         ];
+        let head_watch = self.watch_head(id, new_session.directory.clone(), cx);
         let project: Arc<Path> = new_session.project.into();
         let worktree = new_session
             .is_linked_worktree
@@ -5350,6 +5355,8 @@ impl AgentsWindow {
                 opened_session: None,
                 checkout_read: None,
                 checkout_read_is_queued: false,
+                _head_watch: head_watch,
+                changed_repositories: HashSet::default(),
                 git_work: Task::ready(()),
                 followed_turn: None,
                 _subscriptions: subscriptions,
@@ -5358,6 +5365,52 @@ impl AgentsWindow {
         self.follow_turn(id, cx);
         self.watch_usage_of_live_sessions(cx);
         self.schedule_hibernation(cx);
+    }
+
+    /// Reads the checkout again when its head moves, whoever moves it: a subagent, the user in a
+    /// terminal or an editor.
+    fn watch_head(&self, id: ThreadId, directory: PathBuf, cx: &mut Context<Self>) -> Task<()> {
+        let fs = self.app_state.fs.clone();
+        let git_binary = self.services.git_binary.clone();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn({
+                    let fs = fs.clone();
+                    async move {
+                        worktree::repository_for_folder(
+                            fs.as_ref(),
+                            &directory,
+                            git_binary.as_deref(),
+                        )
+                        .await
+                    }
+                })
+                .await;
+            let Some(found) = found.log_err().flatten() else {
+                return;
+            };
+            use futures::StreamExt as _;
+            // The system reports events under resolved paths only.
+            let git_directory = found.repository.path();
+            let git_directory = fs
+                .canonicalize(&git_directory)
+                .await
+                .log_err()
+                .unwrap_or(git_directory);
+            let (mut events, _watcher) = fs.watch(&git_directory, HEAD_WATCH_LATENCY).await;
+            while let Some(events) = events.next().await {
+                let is_head_moved = events
+                    .iter()
+                    .any(|event| event.path.file_name().is_some_and(|name| name == "HEAD"));
+                if is_head_moved
+                    && this
+                        .update(cx, |this, cx| this.read_checkout(id, CHECKOUT_MAX_AGE, cx))
+                        .is_err()
+                {
+                    break;
+                }
+            }
+        })
     }
 
     fn read_checkout(&mut self, id: ThreadId, min_age: Duration, cx: &mut Context<Self>) {
@@ -5404,12 +5457,16 @@ impl AgentsWindow {
         let fs = self.app_state.fs.clone();
         let git_binary = self.services.git_binary.clone();
         self.queue_git_work(id, cx, async move |this, cx| {
-            this.update(cx, |this, _| {
-                if let Some(session) = this.session_mut(id) {
-                    session.checkout_read_is_queued = false;
-                }
-            })
-            .ok();
+            let mut seen_repositories = this
+                .update(cx, |this, _| {
+                    this.session_mut(id)
+                        .map(|session| {
+                            session.checkout_read_is_queued = false;
+                            session.changed_repositories.clone()
+                        })
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
             let Ok(files) = thread.read_with(cx, |thread, _| thread.uncommitted_files()) else {
                 return;
             };
@@ -5417,37 +5474,53 @@ impl AgentsWindow {
                 .iter()
                 .map(|file| file.path.clone())
                 .collect::<Vec<_>>();
-            let checked = cx
+            let (mut committed_texts, seen_repositories, branch) = cx
                 .background_spawn({
                     let fs = fs.clone();
                     let directory = directory.clone();
                     let git_binary = git_binary.clone();
                     async move {
-                        checked_out(fs.as_ref(), &directory, git_binary.as_deref(), &paths).await
+                        let git_binary = git_binary.as_deref();
+                        let committed = worktree::committed_files(
+                            fs.as_ref(),
+                            &directory,
+                            git_binary,
+                            &paths,
+                            &mut seen_repositories,
+                        )
+                        .await;
+                        let branch = checked_out_branch(fs.as_ref(), &directory, git_binary).await;
+                        (committed, seen_repositories, branch)
                     }
                 })
                 .await;
-            match checked {
-                Ok(Some(checked_out)) => {
-                    let committed = cx
-                        .background_spawn(async move {
-                            files
-                                .into_iter()
-                                .filter_map(|file| match checked_out.committed.get(&file.path)? {
-                                    worktree::Committed::Whole(text) => {
-                                        Some(file.as_committed(text.as_deref()))
-                                    }
-                                    worktree::Committed::Text(text) => file.committed_in(text),
-                                })
-                                .collect::<Vec<_>>()
+            this.update(cx, |this, _| {
+                if let Some(session) = this.session_mut(id) {
+                    session.changed_repositories = seen_repositories;
+                }
+            })
+            .ok();
+            let committed = cx
+                .background_spawn(async move {
+                    files
+                        .into_iter()
+                        .filter_map(|file| match committed_texts.remove(&file.path)? {
+                            worktree::Committed::Whole(text) => {
+                                Some(file.as_committed(text.as_deref()))
+                            }
+                            worktree::Committed::Text(text) => file.committed_in(&text),
                         })
-                        .await;
-                    if !committed.is_empty() {
-                        thread
-                            .update(cx, |thread, cx| thread.note_committed(committed, cx))
-                            .ok();
-                    }
-                    this.update(cx, |this, cx| this.set_branch(id, checked_out.branch, cx))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            if !committed.is_empty() {
+                thread
+                    .update(cx, |thread, cx| thread.note_committed(committed, cx))
+                    .ok();
+            }
+            match branch {
+                Ok(Some(branch)) => {
+                    this.update(cx, |this, cx| this.set_branch(id, branch, cx))
                         .ok();
                 }
                 Ok(None) => {}
@@ -6109,29 +6182,35 @@ impl AgentsWindow {
             Color::Muted
         };
         let fills = row_fills(cx);
-        let button = Button::new(
-            SharedString::from(format!("harness-{}", harness.program())),
-            harness.name(),
-        )
-        .style(ButtonStyle::Transparent)
-        .size(ButtonSize::Default)
-        .label_size(LabelSize::Default)
-        .color(color)
-        .start_icon(
-            Icon::new(harness.icon())
-                .size(IconSize::Medium)
-                .color(color),
-        )
-        .tab_index(1isize)
-        .focus_ring()
-        .when(missing, |this| {
-            this.tooltip(Tooltip::text(format!(
-                "{} is not installed. Install it with: {}",
-                harness.name(),
-                harness.install_hint()
-            )))
-        })
-        .on_click(cx.listener(move |this, _, _, cx| this.select_harness(harness, cx)));
+        let button =
+            ui::ButtonLike::new(SharedString::from(format!("harness-{}", harness.program())))
+                .style(ButtonStyle::Transparent)
+                .size(ButtonSize::Default)
+                .child(
+                    h_flex()
+                        .gap(design::HARNESS_ICON_GAP)
+                        .child(
+                            Icon::new(harness.icon())
+                                .size(IconSize::Medium)
+                                .color(color),
+                        )
+                        .child(
+                            Label::new(harness.name())
+                                .size(LabelSize::Default)
+                                .color(color),
+                        ),
+                )
+                .aria_label(harness.name())
+                .tab_index(1isize)
+                .focus_ring()
+                .when(missing, |this| {
+                    this.tooltip(Tooltip::text(format!(
+                        "{} is not installed. Install it with: {}",
+                        harness.name(),
+                        harness.install_hint()
+                    )))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.select_harness(harness, cx)));
         div()
             .debug_selector(move || format!("harness-pill-{}", harness.program()))
             .flex()
@@ -6315,7 +6394,10 @@ impl AgentsWindow {
 
     fn render_checkout_chip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let label: SharedString = match self.checkout_mode {
-            CheckoutMode::Local => "Local".into(),
+            CheckoutMode::Local => match self.checkouts.current_branch() {
+                Some(branch) => format!("Local · {branch}").into(),
+                None => "Local".into(),
+            },
             CheckoutMode::NewWorktree => "New worktree".into(),
             CheckoutMode::ExistingWorktree => self
                 .selected_worktree
@@ -6514,7 +6596,10 @@ impl AgentsWindow {
                             .items_center()
                             .gap(px(2.))
                             .child(model_picker)
-                            .children(effort_picker)
+                            .children(
+                                effort_picker
+                                    .map(|picker| div().ml(design::EFFORT_PULL).child(picker)),
+                            )
                             .child(
                                 div()
                                     .debug_selector(|| "start-agent-session".into())
@@ -6742,42 +6827,31 @@ async fn local_branch(
     let folder = folder.to_path_buf();
     let git_binary = git_binary.map(Path::to_path_buf);
     cx.background_spawn(async move {
-        checked_out(fs.as_ref(), &folder, git_binary.as_deref(), &[])
+        checked_out_branch(fs.as_ref(), &folder, git_binary.as_deref())
             .await
             .log_err()?
-            .and_then(|checked| checked.branch)
+            .flatten()
     })
     .await
 }
 
-struct CheckedOut {
-    branch: Option<SharedString>,
-    committed: HashMap<PathBuf, worktree::Committed>,
-}
-
-async fn checked_out(
+/// `None` when `folder` is in no checkout, `Some(None)` when its head is detached.
+async fn checked_out_branch(
     fs: &dyn Fs,
     folder: &Path,
     git_binary: Option<&Path>,
-    changed_paths: &[PathBuf],
-) -> anyhow::Result<Option<CheckedOut>> {
+) -> anyhow::Result<Option<Option<SharedString>>> {
     let Some(repository) = worktree::repository_for_folder(fs, folder, git_binary).await? else {
         return Ok(None);
-    };
-    let committed = if changed_paths.is_empty() {
-        HashMap::default()
-    } else {
-        worktree::committed_files(fs, &repository, changed_paths).await?
     };
     let work_directory = fs.canonicalize(&repository.work_directory).await?;
     Ok(worktree::list_worktrees(repository.repository.as_ref())
         .await?
         .into_iter()
-        .find(|worktree| worktree.path == work_directory)
-        .map(|worktree| CheckedOut {
-            branch: worktree.branch.map(Into::into),
-            committed,
-        }))
+        .find(|worktree| {
+            worktree.path == work_directory || worktree.path == repository.work_directory
+        })
+        .map(|worktree| worktree.branch.map(Into::into)))
 }
 
 async fn resolve_checkout(
@@ -7161,7 +7235,10 @@ pub(crate) fn floating_card(cx: &App) -> Div {
 }
 
 pub(crate) fn composer_card(cx: &App) -> Div {
-    ui::raised_card(design::CARD_RADIUS, cx).v_flex().w_full()
+    ui::raised_card(design::CARD_RADIUS, cx)
+        .border_color(design::composer_border(cx))
+        .v_flex()
+        .w_full()
 }
 
 #[cfg(test)]

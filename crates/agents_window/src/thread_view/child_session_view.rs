@@ -5,7 +5,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agent_client_protocol_schema::v1::ToolKind;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FollowMode, FontWeight, ListAlignment,
     ListState, SharedString, Subscription, Task, Window, list, px,
@@ -1336,7 +1335,7 @@ impl Timeline {
         cx: &Context<Self>,
     ) -> AnyElement {
         let prepared = self.tools.prepare(Some(cache_key), look, tool, true);
-        let command = tool.kind == ToolKind::Execute && prepared.summary.label.starts_with("$ ");
+        let command = prepared.summary.command;
         let line = activity_line(
             SharedString::from(format!("subagent-tool-{cache_key}-{}", tool.id)),
             self.tool_status_icon(tool, cx),
@@ -1362,6 +1361,7 @@ impl Timeline {
                         &format!("child-{cache_key}-{}", tool.id),
                         sections,
                         &self.thread.read(cx).directory,
+                        Some(&prepared.summary.label),
                         window,
                         cx,
                     ))
