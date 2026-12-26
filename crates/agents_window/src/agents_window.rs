@@ -75,8 +75,8 @@ use sidebar::{
 use text_style::{AgentText, text_field};
 use thread::{
     AgentOffer, AgentThread, OptionCategory, OptionChoice, SessionChange, StartOptions,
-    ThreadEvent, ThreadOption, ThreadStatus, message_queue::UserMessage, sessions::PastSession,
-    transcript_tail::TranscriptTail,
+    ThreadEvent, ThreadOption, ThreadStatus, command_changes::Checkout, message_queue::UserMessage,
+    sessions::PastSession, transcript_tail::TranscriptTail,
 };
 use thread_store::{ModelCatalog, ThreadId, ThreadMetadata, ThreadStore, WindowState};
 use thread_view::attachments::{
@@ -5151,11 +5151,8 @@ impl AgentsWindow {
                         return;
                     }
                     ThreadEvent::NewEntry(row) | ThreadEvent::EntryUpdated(row) => {
-                        let entries = thread.read(cx).shown_entries();
-                        if entries
-                            .get(*row)
-                            .is_some_and(thread::ThreadEntry::may_have_run_a_command)
-                        {
+                        this.read_subagent_checkouts(id, cx);
+                        if thread.read(cx).may_have_run_a_command(*row) {
                             this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                         }
                         return;
@@ -5487,7 +5484,8 @@ impl AgentsWindow {
         if previous == turn {
             return;
         }
-        if previous.is_some() {
+        // A new turn takes the place of a start that subagents in the background still need.
+        if previous.is_some() || session.thread.read(cx).keeps_turn_start() {
             self.read_checkout(id, Duration::ZERO, cx);
         }
         let Some(session) = self.session(id) else {
@@ -5505,7 +5503,7 @@ impl AgentsWindow {
                 .background_spawn({
                     let directory = directory.clone();
                     async move {
-                        turn.read_checkout(fs.as_ref(), &directory, git_binary.as_deref())
+                        turn.read_checkouts(fs.as_ref(), &directory, git_binary.as_deref())
                             .await
                     }
                 })
@@ -5521,6 +5519,49 @@ impl AgentsWindow {
                     "looking for changes in {} before a turn: {error:#}",
                     directory.display()
                 ),
+            }
+        });
+    }
+
+    /// Remembers how the folder of a subagent is before it changes something there.
+    fn read_subagent_checkouts(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        let folders = session
+            .thread
+            .clone()
+            .update(cx, |thread, _| thread.take_subagent_folders());
+        if folders.is_empty() {
+            return;
+        }
+        let thread = session.thread.downgrade();
+        let fs = self.app_state.fs.clone();
+        let git_binary = self.services.git_binary.clone();
+        self.queue_git_work(id, cx, async move |_, cx| {
+            for folder in folders {
+                let checkout = cx
+                    .background_spawn({
+                        let fs = fs.clone();
+                        let git_binary = git_binary.clone();
+                        let folder = folder.clone();
+                        async move {
+                            Checkout::read(fs.as_ref(), &folder, git_binary.as_deref()).await
+                        }
+                    })
+                    .await;
+                match checkout {
+                    Ok(Some(checkout)) => {
+                        thread
+                            .update(cx, |thread, _| thread.remember_subagent_checkout(checkout))
+                            .ok();
+                    }
+                    Ok(None) => {}
+                    Err(error) => log::warn!(
+                        "looking for changes in {} before a subagent's work: {error:#}",
+                        folder.display()
+                    ),
+                }
             }
         });
     }

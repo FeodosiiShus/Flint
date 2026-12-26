@@ -138,15 +138,6 @@ impl ThreadEntry {
             | ThreadEntry::TurnEnd(_) => false,
         }
     }
-
-    pub(crate) fn may_have_run_a_command(&self) -> bool {
-        matches!(
-            self,
-            ThreadEntry::Tool(tool)
-                if matches!(tool.kind, ToolKind::Execute | ToolKind::Other)
-                    && matches!(tool.status, ToolCallStatus::Completed | ToolCallStatus::Failed)
-        )
-    }
 }
 
 /// What one turn took, as the agent reports it when the turn ends.
@@ -472,6 +463,14 @@ impl ToolEntry {
         if is_empty {
             self.output = None;
         }
+    }
+
+    fn may_have_run_a_command(&self) -> bool {
+        matches!(self.kind, ToolKind::Execute | ToolKind::Other)
+            && matches!(
+                self.status,
+                ToolCallStatus::Completed | ToolCallStatus::Failed
+            )
     }
 
     pub fn subagents(&self) -> Vec<Subagent> {
@@ -4434,6 +4433,28 @@ impl AgentThread {
 
     pub fn tool(&self, id: &str) -> Option<&ToolEntry> {
         self.entries.tool(id)
+    }
+
+    /// Whether files may have changed that no edit tool tells of, going by the entry at `row`.
+    /// A subagent's entry stands for its commands and those of its own subagents.
+    pub(crate) fn may_have_run_a_command(&self, row: usize) -> bool {
+        match self.shown_entries().get(row) {
+            Some(ThreadEntry::Tool(tool)) => tool.may_have_run_a_command(),
+            Some(ThreadEntry::Subagent(id)) => self.children.iter().any(|child| {
+                self.children
+                    .with_ancestors(&child.id)
+                    .any(|ancestor| ancestor == id.as_ref())
+                    && (!child.is_running() || child.tools().any(ToolEntry::may_have_run_a_command))
+            }),
+            Some(
+                ThreadEntry::User { .. }
+                | ThreadEntry::Assistant { .. }
+                | ThreadEntry::Thought { .. }
+                | ThreadEntry::Notice { .. }
+                | ThreadEntry::TurnEnd(_),
+            )
+            | None => false,
+        }
     }
 
     /// Every file the agent changed in this thread, with its latest text.

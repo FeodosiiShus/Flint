@@ -31,7 +31,7 @@ use crate::{
     CloseSession, ToggleReview, open_in_editor,
     sidebar::{search_field, splice_changed_items},
     text_style::AgentText,
-    thread::{AgentThread, DiffLine, DiffState, FileDiff, ThreadEntry, ThreadEvent},
+    thread::{AgentThread, DiffLine, DiffState, FileDiff, ThreadEvent},
     thread_view::{
         KnownCounts, PreparedDiff, TextMetrics, copyable, files_changed_label, line_counts, named,
         relative_path, render_diff, sum_of_counts,
@@ -500,11 +500,10 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let entries = thread.read(cx).shown_entries();
         let may_have_changed_files = match event {
-            ThreadEvent::NewEntry(row) | ThreadEvent::EntryUpdated(row) => entries
-                .get(*row)
-                .is_some_and(ThreadEntry::may_have_run_a_command),
+            ThreadEvent::NewEntry(row) | ThreadEvent::EntryUpdated(row) => {
+                thread.read(cx).may_have_run_a_command(*row)
+            }
             ThreadEvent::EntriesReset
             | ThreadEvent::SessionChanged { .. }
             | ThreadEvent::TurnFinished => true,
