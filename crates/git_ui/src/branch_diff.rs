@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1199 lines")
+)]
 use crate::{
     branch_operations::ref_diff,
     branch_picker,

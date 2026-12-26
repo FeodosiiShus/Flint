@@ -20,6 +20,12 @@ use super::{AgentFile, AgentImage, ThreadEntry, ThreadEvent, ToolEntry};
 pub(super) const MIN_GENERATING: Duration = Duration::from_millis(250);
 pub(super) const MIN_ESTIMATED_TOKENS: f64 = 8.;
 
+/// The pictures and the files of the answers, by entry.
+pub(super) type AnswerAttachments = (
+    HashMap<usize, Vec<AgentImage>>,
+    HashMap<usize, Vec<AgentFile>>,
+);
+
 #[derive(Default)]
 struct SubagentRows {
     known: BTreeSet<usize>,
@@ -157,20 +163,14 @@ impl Transcript {
         })
     }
 
-    pub fn take_answer_files(&mut self) -> HashMap<usize, Vec<AgentFile>> {
-        std::mem::take(&mut self.answer_files)
+    pub fn take_attachments(&mut self) -> AnswerAttachments {
+        let images = std::mem::take(&mut self.answer_images);
+        (images, std::mem::take(&mut self.answer_files))
     }
 
-    pub fn replace_answer_files(&mut self, files: HashMap<usize, Vec<AgentFile>>) {
-        self.answer_files = files;
-    }
-
-    pub fn take_answer_images(&mut self) -> HashMap<usize, Vec<AgentImage>> {
-        std::mem::take(&mut self.answer_images)
-    }
-
-    pub fn replace_answer_images(&mut self, images: HashMap<usize, Vec<AgentImage>>) {
+    pub fn replace_attachments(&mut self, (images, files): AnswerAttachments) {
         self.answer_images = images;
+        self.answer_files = files;
     }
 
     pub fn rows_with_subagents(&self) -> Vec<usize> {

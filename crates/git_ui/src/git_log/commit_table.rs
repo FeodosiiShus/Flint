@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2638 lines")
+)]
 mod columns;
 mod context_menu;
 mod new_tag_dialog;
@@ -2104,6 +2108,7 @@ impl CommitTable {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_commit_cell(
         &self,
         row: usize,

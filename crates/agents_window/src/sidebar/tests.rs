@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1774 lines")
+)]
 use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{
@@ -306,6 +310,36 @@ impl TestWindow {
         .expect("the barrier is written");
         store.read_kvp(key).expect("the store is readable")
     }
+}
+
+#[gpui::test]
+async fn the_focus_ring_of_a_search_field_fades_in_and_typing_does_not_wait(
+    cx: &mut TestAppContext,
+) {
+    use theme::ActiveTheme as _;
+
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "one");
+    window.cx.update(|_, cx| {
+        ui::enable_surface_motion(true, cx);
+        // The smooth caret runs on the real clock and would ask for frames after typing.
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .editor
+                    .cursor_animation
+                    .get_or_insert_default()
+                    .enabled = Some(false);
+            });
+        });
+    });
+
+    window.press("cmd-shift-h");
+    let focused = window.cx.update(|_, cx| cx.theme().colors().border_focused);
+    ui::assert_outline_fades_in(&mut window.cx, focused);
+    window.type_text("one");
+    window.draw();
+    ui::assert_stands_still(&mut window.cx);
 }
 
 #[gpui::test]
@@ -1711,4 +1745,30 @@ fn only_the_rows_that_moved_are_not_kept() {
     assert_eq!(kept("abcdef", "bf"), "bf", "rows went");
     assert_eq!(kept("", "ab"), "");
     assert_eq!(kept("ab", ""), "");
+}
+
+#[gpui::test]
+async fn hovering_the_sidebar_fades_without_drawing_the_transcript(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "one");
+    window.finish_turn(0);
+    keep_caret_still(&mut window);
+    // Scrollbars fade on the real clock, whatever the pointer does.
+    window.cx.update(|_, cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.editor.scrollbar.get_or_insert_default().show =
+                    Some(settings::ShowScrollbar::Never);
+            })
+        })
+    });
+    window.draw();
+    let position = window.expect_bounds("toggle-agents-history").center();
+    let view = window.view.clone();
+    ui::assert_hover_fades_in(&mut window.cx, position, |cx| {
+        view.read_with(cx, |this, cx| {
+            let session = this.active_session().expect("a session is shown");
+            session.view.read(cx).timeline.read(cx).renders
+        })
+    });
 }

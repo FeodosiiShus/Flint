@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1780 lines")
+)]
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -1115,6 +1119,7 @@ impl Timeline {
         })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_subagent_content(
         &self,
         opened: &OpenedSubagent,
@@ -1509,12 +1514,7 @@ mod tests {
                         raw_output: None,
                         raw_input: None,
                         tool_name: None,
-                        failure: None,
-                        background: false,
-                        line: None,
-                        images: Vec::new(),
-                        files: Vec::new(),
-                        readings: Default::default(),
+                        ..crate::tests::simple_tool()
                     })
                 })
                 .collect(),

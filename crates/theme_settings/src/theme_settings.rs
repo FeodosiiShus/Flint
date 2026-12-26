@@ -1,3 +1,8 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
 #![deny(missing_docs)]
 
 //! # Theme Settings
@@ -150,6 +155,7 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
     .detach();
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn configured_theme(cx: &mut App) -> Arc<Theme> {
     let themes = ThemeRegistry::default_global(cx);
     let theme_settings = ThemeSettings::get_global(cx);
@@ -171,6 +177,7 @@ fn configured_theme(cx: &mut App) -> Arc<Theme> {
     theme_settings.apply_theme_overrides(theme)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn configured_icon_theme(cx: &mut App) -> Arc<theme::IconTheme> {
     let themes = ThemeRegistry::default_global(cx);
     let theme_settings = ThemeSettings::get_global(cx);

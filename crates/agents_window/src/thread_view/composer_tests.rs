@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3472 lines")
+)]
 use super::{
     format::{format_rate, subagent_stats, total_counts},
     kiro_tools::{KiroToolKind, KiroToolView, kiro_fallback_label, kiro_tool_view},
@@ -1366,12 +1370,7 @@ fn tool_entry(
         raw_output,
         raw_input,
         tool_name: tool_name.map(|name| name.to_string().into()),
-        failure: None,
-        background: false,
-        line: None,
-        images: Vec::new(),
-        files: Vec::new(),
-        readings: Default::default(),
+        ..crate::tests::simple_tool()
     }
 }
 
@@ -1743,6 +1742,7 @@ async fn plan_card_tracks_unfinished_running_and_completed_lists(cx: &mut TestAp
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn omp_tool_actions_and_subagent_views_show_details_and_rates(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));

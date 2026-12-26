@@ -78,6 +78,25 @@ To debug a test by hand:
 exec bash script/check-static
 ```
 
+### Limits for code
+
+| Rule                                                        | Limit                            | Checked by                              |
+| ----------------------------------------------------------- | -------------------------------- | --------------------------------------- |
+| Lines of a file                                             | 1000, or 1500 for a file of tests | `file_too_long` in [`tooling/lints`](../tooling/lints/README.md) |
+| Lines of code in a function                                 | 150                              | Clippy, `too_many_lines`                |
+| Blocks inside each other                                    | 10                               | Clippy, `excessive_nesting`             |
+| `.unwrap()` outside tests                                   | None. `.expect("why")` is allowed | Clippy, `unwrap_used`                   |
+| `let _ =` on a result or another value that has to be used  | None                             | Clippy, `let_underscore_must_use`       |
+| Modules named `mod.rs`                                      | None                             | Clippy, `mod_module_files`              |
+
+Code that is older than these rules has an `#[expect]` for what it breaks. The linter doesn't see new cases of the same rule in the code that the attribute covers. The linter reports the attribute once it isn't needed any more; then remove it. The one for a long file names the most lines it may have, and the file can't grow beyond that.
+
+Crates that keep a rule everywhere forbid breaking it at the top of their main file, so no attribute can switch it off there. In the other crates a new `#[expect]` still works. It isn't allowed, and a reviewer has to look for it.
+
+Claude Code, Codex and omp run [`script/lint-changed`](../script/lint-changed) by themselves, on the crates that the branch changes: Clippy at the end of a turn, Clippy and the check for long files before `git push`. A linter that isn't installed or needs more than two minutes, because nothing is built yet, is left to the pull request, and a note says so. Codex asks once whether you trust the hooks of the project: open `/hooks` and allow them.
+
+Code that is only compiled on macOS isn't checked on pull requests, because they run on Ubuntu. On a Mac, `bash script/clippy` checks it.
+
 `bash script/clippy` runs Clippy and, if `cargo-dylint` and `dylint-link` are installed, the project's [own lints](../tooling/lints/README.md).
 
 ## Compare the windows with the design
@@ -90,6 +109,7 @@ exec bash script/check-static
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
 | [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
 | [`mutants.yml`](../.github/workflows/mutants.yml)         | On pull requests that change Rust code                             | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
+| [`coverage.yml`](../.github/workflows/coverage.yml)       | Every Sunday on `main`, or by hand                                 | Reports [where tests are missing the most](#find-code-without-tests)                                                    |
 | [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests, the app, and a test of that app, on one Mac runner                                                     |
 | [`measure-main.yml`](../.github/workflows/measure-main.yml) | On every push to `main` | Measures the speed of `main`, for pull requests to compare with |
 | [`warm-cache.yml`](../.github/workflows/warm-cache.yml)   | Twice a week, and when dependencies or toolchains change on `main` | Fills the build caches that pull requests use                                                                           |
@@ -166,6 +186,25 @@ script/ci-mutants local <crate> --file 'crates/<crate>/src/<file>.rs' --limit 20
 
 The first form takes the lines that differ from `origin/main`, the second a whole file. Both work in a temporary copy, so you can go on editing. A small crate needs some seconds for each change, a large one a minute or more.
 
+### Find code without tests
+
+"Coverage" runs all tests once a week with [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) and records which lines they run. The summary of the run has:
+
+- the functions that are the most dangerous to change. [cargo-crap](https://github.com/minikin/cargo-crap) scores them: the more branches a function has and the fewer of its lines run, the higher it is. The last column has the lines that never run;
+- the files that change the most, from [hotspots](https://github.com/Stephen-Collins-tech/hotspots). A function on the first list in one of these files is the best place to start;
+- how many functions of each crate the tests on Linux don't compile, almost always because they are only for macOS. Nothing is known about their tests.
+
+To get the list for one crate from the newest report of `main`:
+
+```sh
+cargo install --locked cargo-crap
+script/weak-spots <crate>
+```
+
+Code for tests and for other systems is left out in [`.cargo-crap.toml`](../.cargo-crap.toml).
+
+A line that runs isn't always checked, which is what [mutants](#find-weak-tests) are for. To measure again, start the workflow under Actions → Coverage → Run workflow.
+
 ### Check the tests of a crate
 
 Green tests can still be wrong: they check something else than their name says, or a situation that never happens. To go through the tests of one crate:
@@ -241,6 +280,20 @@ The certificate is not from Apple. It only proves that two builds come from the 
 - `script/bundle-mac` without the certificate signs ad hoc; with `-s` it stops instead.
 
 Keep a copy of the certificate. A new one means a new value for `release_certificate_sha1` in `script/bundle-mac`, and everyone has to give the permissions again.
+
+## Check the interface on Linux
+
+`script/ui-check` starts the real app on Ubuntu, without a screen, and lets you or an agent use it by the names of its buttons. It needs no account: the project and the agent are made up.
+
+```sh
+script/ui-check start
+script/ui-check tree
+script/ui-check click 'button[name="Search everywhere"]'
+script/ui-check screenshot --out search.png
+script/ui-check stop
+```
+
+The tests in `script/ui-tests` use the app the same way. `script/ui-check test` builds the app and runs them. Finding elements, input and pictures come from [xa11y](https://xa11y.dev), the test runner is pytest. The skill `ui-check` in `.agents/skills` explains how to write a test.
 
 ## Check the interface with a script
 

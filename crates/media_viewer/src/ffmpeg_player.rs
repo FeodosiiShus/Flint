@@ -2,7 +2,10 @@
 //!
 //! A thread per player demuxes and decodes into the bounded queues of [`State`]. The view takes
 //! the frame that is due from there, and the audio device its samples. Both follow [`Clock`].
-
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1138 lines")
+)]
 #![allow(clippy::undocumented_unsafe_blocks)]
 
 use std::{
@@ -44,30 +47,6 @@ const MAX_CONSECUTIVE_LATE_FRAMES: usize = 8;
 const RESIZING_THREADS: i32 = 4;
 const OUTPUT_CHANNELS: usize = 2;
 
-/// The first frame of a video, no larger than `width` by `height`. Reads only as far as that
-/// frame, takes long, and belongs into the background.
-pub fn video_poster(path: &Path, width: u32, height: u32) -> Result<RenderImage> {
-    let frame = MediaDecoder::open(path)?
-        .next_video(None)?
-        .context("the video has no frame")?;
-    let size = frame.image.size(0);
-    let pixels = frame
-        .image
-        .as_bytes(0)
-        .context("the video frame is empty")?;
-    // The channels are in the order the renderer wants, which scaling keeps.
-    let pixels = RgbaImage::from_raw(
-        size.width.0.unsigned_abs(),
-        size.height.0.unsigned_abs(),
-        pixels.to_vec(),
-    )
-    .context("truncated video frame")?;
-    let poster = image::DynamicImage::ImageRgba8(pixels)
-        .thumbnail(width, height)
-        .into_rgba8();
-    Ok(RenderImage::new(smallvec::smallvec![Frame::new(poster)]))
-}
-
 pub(crate) struct FfmpegVideoBackend {
     shared: Arc<Shared>,
     frame: Option<Arc<RenderImage>>,
@@ -96,9 +75,9 @@ struct State {
     stopped: bool,
 }
 
-struct TimedFrame {
+pub(crate) struct TimedFrame {
     time: f64,
-    image: Arc<RenderImage>,
+    pub(crate) image: Arc<RenderImage>,
 }
 
 /// The playback position in seconds.
@@ -498,7 +477,7 @@ fn next_work(shared: &Shared, decoder: &MediaDecoder, audio_output: Option<&Audi
     }
 }
 
-struct MediaDecoder {
+pub(crate) struct MediaDecoder {
     input: format::context::Input,
     input_finished: bool,
     start: f64,
@@ -547,7 +526,7 @@ fn codec_context(stream: &format::stream::Stream) -> Result<codec::Context> {
 }
 
 impl MediaDecoder {
-    fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
         static INITIALIZE: Once = Once::new();
         INITIALIZE.call_once(|| {
             ffmpeg_next::init().log_err();
@@ -658,7 +637,7 @@ impl MediaDecoder {
         false
     }
 
-    fn next_video(&mut self, playing_position: Option<f64>) -> Result<Option<TimedFrame>> {
+    pub(crate) fn next_video(&mut self, playing: Option<f64>) -> Result<Option<TimedFrame>> {
         let mut decoded = frame::Video::empty();
         let mut skipped = None;
         let mut late_frames = 0;
@@ -671,7 +650,7 @@ impl MediaDecoder {
                     });
                     self.video_end = time + self.video_frame_seconds;
                     let is_late = late_frames < MAX_CONSECUTIVE_LATE_FRAMES
-                        && playing_position.is_some_and(|position| self.video_end <= position);
+                        && playing.is_some_and(|position| self.video_end <= position);
                     if is_late {
                         late_frames += 1;
                     }

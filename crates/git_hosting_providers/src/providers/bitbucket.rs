@@ -19,6 +19,7 @@ use urlencoding::encode;
 
 use crate::{get_host_from_git_remote_url, self_hosted_base_url};
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn pull_request_regex() -> &'static Regex {
     static PULL_REQUEST_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         // This matches Bitbucket PR reference pattern: (pull request #xxx)
@@ -76,6 +77,7 @@ impl Bitbucket {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn public_instance() -> Self {
         Self::new("Bitbucket", Url::parse("https://bitbucket.org").unwrap())
     }
@@ -210,6 +212,7 @@ impl GitHostingProvider for Bitbucket {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_commit_permalink(
         &self,
         remote: &ParsedGitRemote,
@@ -228,6 +231,7 @@ impl GitHostingProvider for Bitbucket {
             .unwrap()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_permalink(&self, remote: ParsedGitRemote, params: BuildPermalinkParams) -> Url {
         let ParsedGitRemote { owner, repo } = remote;
         let BuildPermalinkParams {

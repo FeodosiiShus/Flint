@@ -61,6 +61,7 @@ pub enum IsOnlyInstance {
     No,
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn ensure_only_instance() -> IsOnlyInstance {
     if check_got_handshake() {
         return IsOnlyInstance::No;
@@ -102,6 +103,7 @@ pub fn ensure_only_instance() -> IsOnlyInstance {
     IsOnlyInstance::Yes
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn check_got_handshake() -> bool {
     match TcpStream::connect_timeout(&address(), CONNECT_TIMEOUT) {
         Ok(mut stream) => {

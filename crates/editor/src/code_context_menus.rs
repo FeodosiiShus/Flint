@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2157 lines")
+)]
 use crate::scroll::ScrollAmount;
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{
@@ -905,6 +909,7 @@ impl CompletionsMenu {
         ContextMenuOrigin::Cursor
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(
         &self,
         style: &EditorStyle,

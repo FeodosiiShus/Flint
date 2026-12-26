@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8375 lines")
+)]
 use super::*;
 
 /// Services for windows the code under test opens itself.
@@ -19,12 +23,7 @@ fn tool_steps_read_like_a_log_of_what_happened() {
         raw_output: None,
         raw_input: None,
         tool_name: None,
-        failure: None,
-        background: false,
-        line: None,
-        images: Vec::new(),
-        files: Vec::new(),
-        readings: Default::default(),
+        ..crate::tests::simple_tool()
     };
     let label = |entry: thread::ToolEntry| thread_view::tool_label(&entry).to_string();
     assert_eq!(
@@ -983,45 +982,6 @@ pub(crate) mod window {
             assert_eq!(this.folders, [PathBuf::from("/b"), PathBuf::from("/a")]);
             assert_eq!(this.selected_folder, Some(PathBuf::from("/b")));
         });
-    }
-
-    #[gpui::test]
-    async fn a_video_stops_when_another_session_is_shown(cx: &mut TestAppContext) {
-        let app_state = init(cx);
-        cx.update(|cx| AppState::set_global(app_state.clone(), cx));
-        let folder = tempfile::tempdir().expect("a temporary folder");
-        let video = folder.path().join("demo.webm");
-        let clip = include_bytes!("../test_data/red_then_blue.webm");
-        std::fs::write(&video, clip).expect("the video is written");
-        let fs = app_state.fs.as_fake();
-        fs.create_dir(folder.path())
-            .await
-            .expect("the folder is made");
-        fs.insert_file(&video, clip.to_vec()).await;
-        let (view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
-        let first = add_session(&view, Harness::ClaudeCode, "first", &mut cx);
-        let second = add_session(&view, Harness::Codex, "second", &mut cx);
-        let inspector = view.update_in(&mut cx, |this, window, cx| {
-            this.activate_session(Some(first), window, cx);
-            let session = this.active_session().expect("a session is shown");
-            let inspector = session.view.clone().update(cx, |view, cx| {
-                view.toggle_review(&ToggleReview, window, cx);
-                view.review_panel().cloned()
-            });
-            let inspector = inspector.expect("the panel is open");
-            inspector.update(cx, |inspector, cx| inspector.open_file(video, window, cx));
-            inspector
-        });
-        cx.run_until_parked();
-        draw(&mut cx);
-        click_painted("video-play-pause", &mut cx);
-        assert!(inspector.read_with(&cx, |inspector, cx| inspector.is_playing(cx)));
-
-        view.update_in(&mut cx, |this, window, cx| {
-            this.activate_session(Some(second), window, cx)
-        });
-        cx.run_until_parked();
-        assert!(!inspector.read_with(&cx, |inspector, cx| inspector.is_playing(cx)));
     }
 
     #[gpui::test]
@@ -2628,7 +2588,7 @@ pub(crate) mod window {
         cx.run_until_parked();
     }
 
-    fn click_painted(selector: &'static str, cx: &mut VisualTestContext) {
+    pub(crate) fn click_painted(selector: &'static str, cx: &mut VisualTestContext) {
         draw_agents_window(cx);
         let bounds = cx
             .debug_bounds(selector)
@@ -4516,6 +4476,7 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn checkouts_resolve_to_the_folder_the_session_runs_in(cx: &mut TestAppContext) {
         use git_ui_core::worktree_dialog::{NewWorktreeRequest, WorktreeBranch};
         let fs = fs::FakeFs::new(cx.executor());
@@ -8281,7 +8242,7 @@ fn worktree_label_keeps_unicode_paths() {
     assert_eq!(worktree_label(&worktree).as_ref(), "ветка — /код/ветка");
 }
 
-fn simple_tool() -> thread::ToolEntry {
+pub(crate) fn simple_tool() -> thread::ToolEntry {
     thread::ToolEntry {
         id: "t".into(),
         title: "Tool".into(),

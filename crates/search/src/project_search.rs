@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 10217 lines")
+)]
 use crate::{
     BufferSearchBar, EXCLUDE_PLACEHOLDER, FocusSearch, HighlightKey, INCLUDE_PLACEHOLDER,
     NextHistoryQuery, PreviousHistoryQuery, REPLACE_PLACEHOLDER, ReplaceAll, ReplaceNext,
@@ -6,7 +10,7 @@ use crate::{
     buffer_search::Deploy,
     search_bar::{
         ActionButtonState, HistoryNavigationDirection, alignment_element, input_base_styles,
-        render_action_button, render_text_input, should_navigate_history,
+        input_error_line, render_action_button, render_text_input, should_navigate_history,
     },
     text_finder::TextFinder,
 };
@@ -51,8 +55,8 @@ use std::{
 };
 use text::OffsetRangeExt;
 use ui::{
-    CommonAnimationExt, IconButtonShape, KeyBinding, LoadingGate, Toggleable, Tooltip, prelude::*,
-    utils::SearchInputWidth,
+    CommonAnimationExt, IconButtonShape, KeyBinding, LoadingGate, SurfaceMotion, SurfacePresence,
+    Toggleable, Tooltip, prelude::*, utils::SearchInputWidth,
 };
 use util::paths::PathMatcher;
 use workspace::{
@@ -374,6 +378,9 @@ pub struct ProjectSearchSettings {
 pub struct ProjectSearchBar {
     active_project_search: Option<Entity<ProjectSearchView>>,
     subscription: Option<Subscription>,
+    replace_entrance: SurfacePresence,
+    /// The search whose replace row `replace_entrance` follows.
+    replace_entrance_view: Option<EntityId>,
 }
 
 impl ProjectSearch {
@@ -1474,6 +1481,7 @@ impl ProjectSearchView {
         cx.notify();
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn new(
         workspace: WeakEntity<Workspace>,
         entity: Entity<ProjectSearch>,
@@ -2652,6 +2660,8 @@ impl ProjectSearchBar {
         Self {
             active_project_search: None,
             subscription: None,
+            replace_entrance: SurfacePresence::new(),
+            replace_entrance_view: None,
         }
     }
 
@@ -3021,10 +3031,17 @@ impl ProjectSearchBar {
 }
 
 impl Render for ProjectSearchBar {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(search) = self.active_project_search.clone() else {
             return div().into_any_element();
         };
+        if self.replace_entrance_view != Some(search.entity_id()) {
+            self.replace_entrance_view = Some(search.entity_id());
+            self.replace_entrance = SurfacePresence::new();
+        }
+        self.replace_entrance
+            .follow(search.read(cx).replace_enabled);
         let search = search.read(cx);
         let focus_handle = search.focus_handle(cx);
 
@@ -3335,6 +3352,16 @@ impl Render for ProjectSearchBar {
                 .child(mode_column)
         });
 
+        let replace_line = replace_line.map(|row| {
+            self.replace_entrance.present(
+                "project-search-replace",
+                SurfaceMotion::SEARCH_ROW,
+                true,
+                row,
+                cx,
+            )
+        });
+
         let mut key_context = KeyContext::default();
         key_context.add("ProjectSearchBar");
         if search
@@ -3349,11 +3376,7 @@ impl Render for ProjectSearchBar {
             .panels_with_errors
             .get(&InputPanel::Query)
             .map(|error| {
-                Label::new(error)
-                    .size(LabelSize::Small)
-                    .color(Color::Error)
-                    .mt_neg_1()
-                    .ml_2()
+                input_error_line(("project-search-query-error", cx.entity_id()), error, cx)
             });
 
         let filter_error_line = search
@@ -3361,11 +3384,7 @@ impl Render for ProjectSearchBar {
             .get(&InputPanel::Include)
             .or_else(|| search.panels_with_errors.get(&InputPanel::Exclude))
             .map(|error| {
-                Label::new(error)
-                    .size(LabelSize::Small)
-                    .color(Color::Error)
-                    .mt_neg_1()
-                    .ml_2()
+                input_error_line(("project-search-filter-error", cx.entity_id()), error, cx)
             });
 
         v_flex()
@@ -3743,6 +3762,7 @@ pub mod tests {
 
     #[perf]
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_project_search(cx: &mut TestAppContext) {
         fn dp(row: u32, col: u32) -> DisplayPoint {
             DisplayPoint::new(DisplayRow(row), col)
@@ -4337,6 +4357,7 @@ pub mod tests {
 
     #[perf]
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_deploy_project_search_focus(cx: &mut TestAppContext) {
         init_test(cx);
 
@@ -4694,8 +4715,61 @@ pub mod tests {
             .unwrap();
     }
 
+    #[gpui::test]
+    async fn the_replace_row_of_a_project_search_fades_in(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree("/dir", json!({ "one.rs": "const ONE: usize = 1;" }))
+            .await;
+        let project = Project::test(fs.clone(), ["/dir".as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |mw, _| mw.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let search_bar = window.build_entity(cx, |_, _| ProjectSearchBar::new());
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.panes()[0].update(cx, |pane, cx| {
+                pane.toolbar().update(cx, |toolbar, cx| {
+                    toolbar.add_item(search_bar.clone(), window, cx)
+                })
+            });
+            ProjectSearchView::deploy_search(
+                workspace,
+                &workspace::DeploySearch::default(),
+                window,
+                cx,
+            )
+        });
+        let outline = cx.update(|_, cx| {
+            ui::enable_surface_motion(true, cx);
+            // The smooth caret runs on the real clock and would ask for frames after typing.
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .editor
+                        .cursor_animation
+                        .get_or_insert_default()
+                        .enabled = Some(false);
+                });
+            });
+            cx.theme().colors().border
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.toggle_replace(&ToggleReplace, window, cx)
+        });
+        cx.simulate_input("two");
+        ui::assert_outline_fades_in(cx, outline);
+    }
+
     #[perf]
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_new_project_search_focus(cx: &mut TestAppContext) {
         init_test(cx);
 
@@ -5120,6 +5194,7 @@ pub mod tests {
 
     #[perf]
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_search_query_history(cx: &mut TestAppContext) {
         init_test(cx);
 
@@ -5522,6 +5597,7 @@ pub mod tests {
 
     #[perf]
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_search_query_history_with_multiple_views(cx: &mut TestAppContext) {
         init_test(cx);
 
@@ -6210,6 +6286,7 @@ pub mod tests {
 
     #[perf]
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_search_with_inlays(cx: &mut TestAppContext) {
         init_test(cx);
         cx.update(|cx| {
@@ -6514,6 +6591,7 @@ pub mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_deploy_search_applies_and_resets_options(cx: &mut TestAppContext) {
         init_test(cx);
 

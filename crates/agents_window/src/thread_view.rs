@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1193 lines")
+)]
 use std::{cell::Cell, rc::Rc};
 
 use agent_client_protocol_schema::v1::PermissionOptionKind;
@@ -319,15 +323,7 @@ impl ThreadView {
                         }
                     }
                     TimelineEvent::TextsChanged => {}
-                    TimelineEvent::OpenFile(path) => {
-                        this.show_panel(window, cx);
-                        if let Some(inspector) = this.inspector.as_ref() {
-                            let path = path.clone();
-                            inspector.update(cx, move |inspector, cx| {
-                                inspector.open_file(path, window, cx)
-                            });
-                        }
-                    }
+                    TimelineEvent::OpenFile(path) => this.open_in_panel(path.clone(), window, cx),
                 },
             ),
             cx.observe(&composer_area, |this, _, cx| {
@@ -338,13 +334,7 @@ impl ThreadView {
                 this.layout.measured_for.set(None);
                 cx.notify();
             }),
-            cx.observe_window_visibility(window, |this, visibility, _, cx| {
-                if visibility.is_visible() {
-                    cx.notify();
-                } else {
-                    this.pause_media(cx);
-                }
-            }),
+            cx.observe_window_visibility(window, Self::window_visibility_changed),
         ];
         let directory = thread.read(cx).directory.clone();
         let fs = AppState::try_global(cx).map(|app_state| app_state.fs.clone());
@@ -538,13 +528,6 @@ impl ThreadView {
             cx.notify();
         } else {
             self.show_panel(window, cx);
-        }
-    }
-
-    /// Stops what would go on being heard although the session or its panel is out of sight.
-    pub(crate) fn pause_media(&mut self, cx: &mut Context<Self>) {
-        if let Some(inspector) = &self.inspector {
-            inspector.update(cx, |inspector, cx| inspector.pause_videos(cx));
         }
     }
 
@@ -778,6 +761,7 @@ impl Focusable for ThreadView {
 }
 
 impl Render for ThreadView {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         {

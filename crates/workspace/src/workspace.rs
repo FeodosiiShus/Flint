@@ -1,3 +1,8 @@
+#![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 20908 lines")
+)]
 mod agent_activity;
 mod autosave;
 mod background_image;
@@ -71,9 +76,9 @@ use gpui::{
     AsyncWindowContext, Axis, Bounds, ClipboardItem, Context, CursorStyle, Decorations,
     DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Global, HitboxBehavior,
     Hsla, KeyContext, Keystroke, ManagedView, MouseButton, PathPromptOptions, Point, PromptLevel,
-    Render, ResizeEdge, Size, Stateful, Subscription, SystemWindowTabController, Task, TaskExt,
-    Tiling, WeakEntity, WindowBounds, WindowHandle, WindowId, WindowOptions, actions, canvas,
-    point, relative, size, transparent_black,
+    Render, ResizeEdge, Size, Stateful, StyleRefinement, Subscription, SystemWindowTabController,
+    Task, TaskExt, Tiling, WeakEntity, WindowBounds, WindowHandle, WindowId, WindowOptions,
+    actions, canvas, point, relative, size, transparent_black,
 };
 pub use history_manager::*;
 pub use item::{
@@ -1038,6 +1043,7 @@ struct ProjectItemRegistry {
 }
 
 impl ProjectItemRegistry {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn register<T: ProjectItem>(&mut self) {
         self.build_project_item_fns_by_type.insert(
             TypeId::of::<T::Item>(),
@@ -1177,6 +1183,7 @@ struct FollowableViewDescriptor {
 impl Global for FollowableViewRegistry {}
 
 impl FollowableViewRegistry {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn register<I: FollowableItem>(cx: &mut App) {
         cx.default_global::<Self>().0.insert(
             TypeId::of::<I>(),
@@ -1291,6 +1298,7 @@ impl SerializableItemRegistry {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn register_serializable_item<I: SerializableItem>(cx: &mut App) {
     let serialized_item_kind = I::serialized_item_kind();
 
@@ -1661,6 +1669,7 @@ pub enum OpenMode {
 }
 
 impl Workspace {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn new(
         workspace_id: Option<WorkspaceId>,
         project: Entity<Project>,
@@ -2104,6 +2113,7 @@ impl Workspace {
 
     /// Like [`Self::new_local`], for callers that decide with [`OpenOptions::raise_window`]
     /// whether the window comes to the front.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn new_local_with_options(
         abs_paths: Vec<PathBuf>,
         app_state: Arc<AppState>,
@@ -3303,6 +3313,7 @@ impl Workspace {
         self.debugger_provider = Some(Arc::new(provider));
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn prompt_for_open_path(
         &mut self,
         path_prompt_options: PathPromptOptions,
@@ -3353,6 +3364,7 @@ impl Workspace {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn prompt_for_new_path(
         &mut self,
         lister: DirectoryLister,
@@ -3644,6 +3656,7 @@ impl Workspace {
         let _ = self.send_keystrokes_impl(keystrokes, window, cx);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn send_keystrokes_impl(
         &mut self,
         keystrokes: Vec<Keystroke>,
@@ -5463,6 +5476,7 @@ impl Workspace {
         window.focus(&last_pane.focus_handle(cx), cx);
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn activate_pane_in_direction(
         &mut self,
         direction: SplitDirection,
@@ -5733,6 +5747,7 @@ impl Workspace {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn move_pane_to_border(&mut self, direction: SplitDirection, cx: &mut Context<Self>) {
         if self
             .center
@@ -6093,6 +6108,7 @@ impl Workspace {
         cx.notify();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn remove_pane(
         &mut self,
         pane: Entity<Pane>,
@@ -6862,6 +6878,7 @@ impl Workspace {
         self.serialize_workspace_internal(window, cx)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn force_remove_pane(
         &mut self,
         pane: &Entity<Pane>,
@@ -7217,6 +7234,10 @@ impl Workspace {
                 .await
                 .log_err();
 
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = project
                 .update(cx, |project, cx| {
                     project
@@ -7319,6 +7340,7 @@ impl Workspace {
     }
 
     /// Multiworkspace uses this to add workspace action handling to itself
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn actions(&self, div: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let active_item_is_read_only = self
             .active_item(cx)
@@ -8730,6 +8752,7 @@ impl Render for DraggedDock {
 }
 
 impl Render for Workspace {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         static FIRST_PAINT: AtomicBool = AtomicBool::new(true);
         if FIRST_PAINT.swap(false, std::sync::atomic::Ordering::Relaxed) {
@@ -9222,6 +9245,10 @@ impl Render for Workspace {
                                         .when(zoomed_view.is_some(), |this| this.opacity(0.))
                                 })
                                 .children(zoomed_view.map(|zoomed_view| {
+                                    // Cached like the panes beside it, so that what moves around
+                                    // it does not draw the editor or terminal again.
+                                    let zoomed_view = zoomed_view
+                                        .cached(StyleRefinement::default().v_flex().size_full());
                                     let zoomed_element = match zoomed_paddings {
                                         (None, None) => zoomed_view.into_any_element(),
                                         (left, right) => h_flex()
@@ -10104,6 +10131,7 @@ pub fn open_workspace_by_id(
 }
 
 #[allow(clippy::type_complexity)]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn open_paths(
     abs_paths: &[PathBuf],
     app_state: Arc<AppState>,
@@ -14863,6 +14891,103 @@ mod tests {
         (workspace, panels, cx)
     }
 
+    /// Stands for the editor, which is expensive to draw.
+    struct CountedItem {
+        focus_handle: FocusHandle,
+        draws: usize,
+    }
+
+    impl EventEmitter<()> for CountedItem {}
+
+    impl Focusable for CountedItem {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for CountedItem {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.draws += 1;
+            div().size_full()
+        }
+    }
+
+    impl Item for CountedItem {
+        type Event = ();
+
+        fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+            "counted".into()
+        }
+    }
+
+    fn add_counted_item(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Entity<CountedItem> {
+        let item = cx.new(|cx| CountedItem {
+            focus_handle: cx.focus_handle(),
+            draws: 0,
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+        });
+        cx.run_until_parked();
+        item
+    }
+
+    struct ButtonDialog {
+        focus_handle: FocusHandle,
+    }
+
+    impl EventEmitter<DismissEvent> for ButtonDialog {}
+    impl ModalView for ButtonDialog {}
+
+    impl Focusable for ButtonDialog {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for ButtonDialog {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(300.))
+                .h(px(200.))
+                .track_focus(&self.focus_handle)
+                .child(
+                    ui::Modal::new("dialog", None).child(
+                        div()
+                            .debug_selector(|| "dialog-button".into())
+                            .child(ui::Button::new("dialog-button", "Go")),
+                    ),
+                )
+        }
+    }
+
+    #[gpui::test]
+    async fn hovering_dialogs_and_headers_fades_without_drawing_the_editor(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
+        let item = add_counted_item(&workspace, cx);
+        let draws = |cx: &mut VisualTestContext| item.read_with(cx, |item, _| item.draws);
+        cx.dispatch_action(ToggleLeftDock);
+        cx.run_until_parked();
+
+        let position = painted_bounds("ICON-Ellipsis", cx).center();
+        ui::assert_hover_fades_in(cx, position, draws);
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_modal(window, cx, |_, cx| ButtonDialog {
+                focus_handle: cx.focus_handle(),
+            });
+        });
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        let position = painted_bounds("dialog-button", cx).center();
+        ui::assert_hover_fades_in(cx, position, draws);
+    }
+
     fn painted_bounds(selector: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
         cx.debug_bounds(selector)
             .unwrap_or_else(|| panic!("{selector} is painted"))
@@ -15282,6 +15407,136 @@ mod tests {
 
         draw_after(Duration::from_millis(400), cx);
         assert_eq!(cx.debug_bounds("tool_window_left"), None);
+    }
+
+    /// Stands for the editor: counts how often it is drawn and keeps each new width it is given,
+    /// for which an editor would wrap its lines again.
+    struct DrawnItem {
+        focus_handle: FocusHandle,
+        draws: usize,
+        widths: std::rc::Rc<std::cell::RefCell<Vec<Pixels>>>,
+    }
+
+    impl EventEmitter<()> for DrawnItem {}
+
+    impl Focusable for DrawnItem {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for DrawnItem {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.draws += 1;
+            let widths = self.widths.clone();
+            gpui::canvas(
+                move |bounds, _, _| {
+                    let mut widths = widths.borrow_mut();
+                    if widths.last() != Some(&bounds.size.width) {
+                        widths.push(bounds.size.width);
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .size_full()
+        }
+    }
+
+    impl Item for DrawnItem {
+        type Event = ();
+
+        fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+            "drawn".into()
+        }
+    }
+
+    #[gpui::test]
+    async fn a_tool_window_moves_while_the_editor_is_laid_out_once(cx: &mut TestAppContext) {
+        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
+        let item = cx.new(|cx| DrawnItem {
+            focus_handle: cx.focus_handle(),
+            draws: 0,
+            widths: Default::default(),
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+
+        // Draws of the editor and widths it was given anew, over frames of a 60 Hz display.
+        let toggle = |cx: &mut VisualTestContext| {
+            let draws = item.read_with(cx, |item, _| item.draws);
+            let widths = item.read_with(cx, |item, _| item.widths.borrow().len());
+            cx.dispatch_action(ToggleLeftDock);
+            let mut frames = 0;
+            for _ in 0..40 {
+                cx.executor().advance_clock(Duration::from_millis(16));
+                cx.run_until_parked();
+                frames += cx.update(|window, cx| window.simulate_next_frame(cx));
+                cx.run_until_parked();
+            }
+            assert!(
+                (1..=11).contains(&frames),
+                "no longer than 150 ms of motion: {frames} frames"
+            );
+            item.read_with(cx, |item, _| {
+                (item.draws - draws, item.widths.borrow().len() - widths)
+            })
+        };
+
+        let opening = toggle(cx);
+        ui::assert_stands_still(cx);
+        let closing = toggle(cx);
+        ui::assert_stands_still(cx);
+        assert_eq!(
+            (opening, closing),
+            ((2, 1), (3, 1)),
+            "the frames of the motion draw neither the editor nor a new width for it"
+        );
+    }
+
+    #[gpui::test]
+    async fn another_tool_window_fades_in_unless_it_holds_panes(cx: &mut TestAppContext) {
+        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
+        let second = workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx
+                .new(|cx| TestPanel::new_with_icon(DockPosition::Left, 101, IconName::Folder, cx));
+            workspace.add_panel(panel.clone(), window, cx);
+            panel
+        });
+        cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+        cx.dispatch_action(ToggleLeftDock);
+        draw_after(Duration::from_millis(400), cx);
+        ui::assert_stands_still(cx);
+
+        // Frames the switch to another tool window of the left side asks for.
+        let settle = |cx: &mut VisualTestContext| {
+            let frames = cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            draw_after(Duration::from_millis(400), cx);
+            ui::assert_stands_still(cx);
+            frames
+        };
+        let switch = |index: usize, cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace
+                    .left_dock()
+                    .update(cx, |dock, cx| dock.activate_panel(index, window, cx));
+            });
+            settle(cx)
+        };
+        assert!(switch(1, cx) > 0, "it fades in");
+        let tab = painted_bounds("tool_window_tab_left_0", cx).center();
+        cx.simulate_click(tab, gpui::Modifiers::none());
+        assert!(settle(cx) > 0, "a click on a tab fades it in too");
+
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        second.update(cx, |panel, _| panel.pane = Some(pane));
+        assert_eq!(switch(1, cx), 0, "a terminal is not drawn over and over");
+
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        assert_eq!(switch(0, cx), 0);
     }
 
     #[gpui::test]
@@ -17055,6 +17310,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_panels(cx: &mut gpui::TestAppContext) {
         init_test(cx);
         let fs = FakeFs::new(cx.executor());

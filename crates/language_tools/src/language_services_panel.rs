@@ -38,6 +38,7 @@ pub struct LanguageServicesPanelSettings {
 }
 
 impl Settings for LanguageServicesPanelSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let language_services_panel = content.language_services_panel.clone().unwrap();
         Self {

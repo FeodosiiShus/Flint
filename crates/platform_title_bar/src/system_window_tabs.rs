@@ -73,6 +73,10 @@ impl SystemWindowTabs {
             }
 
             cx.windows().iter().for_each(|handle| {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "The error has to be handled"
+                )]
                 let _ = handle.update(cx, |_, window, cx| {
                     window.set_tabbing_identifier(tabbing_identifier.clone());
                     if use_system_window_tabs {
@@ -138,6 +142,7 @@ impl SystemWindowTabs {
         .detach();
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_tab(
         &self,
         ix: usize,
@@ -218,6 +223,10 @@ impl SystemWindowTabs {
                 })
             })
             .on_click(move |_, _, cx| {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "The error has to be handled"
+                )]
                 let _ = item.handle.update(cx, |_, window, _| {
                     window.activate_window();
                 });
@@ -226,6 +235,10 @@ impl SystemWindowTabs {
                 if item.handle.window_id() == window.window_handle().window_id() {
                     window.dispatch_action(Box::new(CloseWindow), cx);
                 } else {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = item.handle.update(cx, |_, window, cx| {
                         window.dispatch_action(Box::new(CloseWindow), cx);
                     });
@@ -253,6 +266,10 @@ impl SystemWindowTabs {
                                         {
                                             window.dispatch_action(Box::new(CloseWindow), cx);
                                         } else {
+                                            #[expect(
+                                                clippy::let_underscore_must_use,
+                                                reason = "The error has to be handled"
+                                            )]
                                             let _ = item.handle.update(cx, |_, window, cx| {
                                                 window.dispatch_action(Box::new(CloseWindow), cx);
                                             });
@@ -368,6 +385,10 @@ impl SystemWindowTabs {
                 if tab.id == window.window_handle().window_id() {
                     action(window, cx);
                 } else {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = tab.handle.update(cx, |_view, window, cx| {
                         action(window, cx);
                     });
@@ -417,6 +438,10 @@ impl Render for SystemWindowTabs {
                         if tab.id == window.window_handle().window_id() {
                             window.move_tab_to_new_window();
                         } else {
+                            #[expect(
+                                clippy::let_underscore_must_use,
+                                reason = "The error has to be handled"
+                            )]
                             let _ = tab.handle.update(cx, |_, window, _cx| {
                                 window.move_tab_to_new_window();
                             });

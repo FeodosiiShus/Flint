@@ -1,3 +1,8 @@
+#![forbid(clippy::excessive_nesting, clippy::let_underscore_must_use)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4574 lines")
+)]
 use std::{
     cell::RefCell,
     cmp::{self},
@@ -1910,6 +1915,7 @@ impl Item for KeymapEditor {
 }
 
 impl Render for KeymapEditor {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, _window: &mut Window, cx: &mut ui::Context<Self>) -> impl ui::IntoElement {
         if let SearchMode::KeyStroke { exact_match } = self.search_mode {
             let button = IconButton::new("keystrokes-exact-match", IconName::CaseSensitive)
@@ -2448,6 +2454,7 @@ impl Focusable for KeybindingEditorModal {
 }
 
 impl KeybindingEditorModal {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new(
         create: bool,
         editing_keybind: ProcessedBinding,
@@ -2884,6 +2891,7 @@ impl KeybindingEditorModal {
         Ok(())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn is_any_editor_showing_completions(&self, window: &Window, cx: &App) -> bool {
         let is_editor_showing_completions =
             |focus_handle: &FocusHandle, editor_entity: &Entity<Editor>| -> bool {
@@ -3949,6 +3957,60 @@ mod tests {
     use serde_json::json;
     use settings::KeymapFileLoadResult;
     use workspace::{AppState, MultiWorkspace};
+
+    // Tested here because the editor behind the field is set up by the `editor` crate, which
+    // `ui_input`'s own tests cannot link.
+    #[gpui::test]
+    async fn an_input_field_fades_in_its_focus_ring_and_error_and_typing_does_not_wait(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::Focusable as _;
+        use ui::ActiveTheme as _;
+
+        let focused = cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            // The smooth caret runs on the real clock and would ask for frames after typing.
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .editor
+                        .cursor_animation
+                        .get_or_insert_default()
+                        .enabled = Some(false);
+                });
+            });
+            ui::enable_surface_motion(true, cx);
+            cx.theme().colors().border_focused
+        });
+        let (field, cx) =
+            cx.add_window_view(|window, cx| ui_input::InputField::new(window, cx, "Name"));
+        cx.run_until_parked();
+
+        cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_input("flint");
+        field.update(cx, |field, cx| assert_eq!(field.text(cx), "flint"));
+        ui::assert_outline_fades_in(cx, focused);
+
+        cx.update(|window, cx| window.blur(cx));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        ui::assert_stands_still(cx);
+        field.update(cx, |field, cx| field.set_error(Some("Taken"), cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        ui::assert_stands_still(cx);
+    }
 
     async fn reload_keymap_from_file(fs: &Arc<FakeFs>, cx: &mut TestAppContext) {
         let content = fs.load(paths::keymap_file().as_path()).await.unwrap();

@@ -61,6 +61,7 @@ pub fn syntax_overrides(this: &settings::ThemeStyleContent) -> Vec<(String, High
         .collect()
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn status_colors_refinement(colors: &settings::StatusColorsContent) -> StatusColorsRefinement {
     StatusColorsRefinement {
         conflict: colors
@@ -234,6 +235,7 @@ pub fn status_colors_refinement(colors: &settings::StatusColorsContent) -> Statu
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn theme_colors_refinement(
     this: &settings::ThemeColorsContent,
     status_colors: &StatusColorsRefinement,

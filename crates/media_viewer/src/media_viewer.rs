@@ -1,16 +1,24 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
 mod ffmpeg_player;
 mod image_view;
 #[cfg(test)]
 mod tests;
 mod video_item;
 pub mod video_player;
+mod video_poster;
 mod video_view;
 
 use std::path::{Path, PathBuf};
 
-pub use ffmpeg_player::video_poster;
 pub use image_view::ImageView;
 pub use video_item::{VideoItem, is_video_file, is_video_path};
+pub use video_poster::video_poster;
 pub use video_view::VideoView;
 
 use gpui::{App, SharedString};

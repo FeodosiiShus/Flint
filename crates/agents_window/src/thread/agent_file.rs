@@ -1,6 +1,8 @@
 //! A file an agent sent, however its harness sends it: a block of the protocol, a tool's own
 //! arguments, or the result of an MCP tool.
 
+use agent_client_protocol_schema::v1::ToolCallContent;
+use gpui::Context;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
@@ -278,4 +280,71 @@ fn extension_of_mime(mime: &str) -> &str {
             })
             .unwrap_or("bin"),
     }
+}
+
+use super::{AgentImage, AgentThread, ThreadEntry, ToolEntry};
+
+impl ToolEntry {
+    /// The files named in the tool's arguments or raw result.
+    pub fn sent_files(&self) -> Vec<AgentFile> {
+        files_of_raw(
+            self.tool_name.as_deref(),
+            self.raw_input.as_ref(),
+            self.raw_output.as_ref(),
+        )
+    }
+
+    pub fn has_files(&self) -> bool {
+        !self.files.is_empty() || !self.reading(Self::sent_files).is_empty()
+    }
+}
+
+impl AgentThread {
+    /// The files that came with an answer.
+    pub(crate) fn answer_files(&self, index: usize) -> &[AgentFile] {
+        if self.stored_tail.is_some() {
+            return &[];
+        }
+        self.entries.answer_files(index)
+    }
+
+    pub(super) fn add_answer_image(
+        &mut self,
+        image: AgentImage,
+        message_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_answer_for_attachment(message_id, cx);
+        self.entries.add_answer_image(image);
+    }
+
+    pub(super) fn add_answer_file(
+        &mut self,
+        file: AgentFile,
+        message_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_answer_for_attachment(message_id, cx);
+        self.entries.add_answer_file(file);
+    }
+
+    fn open_answer_for_attachment(&mut self, message_id: Option<String>, cx: &mut Context<Self>) {
+        let starts_message = message_id.is_some() && message_id != self.assistant_message_id;
+        if starts_message {
+            self.assistant_message_id = message_id;
+        }
+        if starts_message || !matches!(self.entries.last(), Some(ThreadEntry::Assistant { .. })) {
+            self.push_assistant_text("", cx);
+        }
+    }
+}
+
+pub(super) fn files_of(content: &[ToolCallContent]) -> Vec<AgentFile> {
+    content
+        .iter()
+        .filter_map(|content| match content {
+            ToolCallContent::Content(content) => AgentFile::of(&content.content),
+            _ => None,
+        })
+        .collect()
 }

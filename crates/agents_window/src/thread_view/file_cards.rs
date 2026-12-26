@@ -1,6 +1,10 @@
 //! The files an agent sent, as cards below its answer or its step. What a card shows of its file is
 //! read in the background, and only while the card is in sight.
 
+use super::ThreadView;
+use crate::AgentSession;
+use gpui::WindowVisibility;
+use std::time::Instant;
 use std::{
     collections::HashSet,
     hash::{DefaultHasher, Hash as _, Hasher as _},
@@ -674,6 +678,52 @@ pub(super) fn render_file_cards(
             }))
             .into_any_element()
     })
+}
+
+impl ThreadView {
+    pub(super) fn open_in_panel(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_panel(window, cx);
+        if let Some(inspector) = self.inspector.as_ref() {
+            inspector.update(cx, move |inspector, cx| {
+                inspector.open_file(path, window, cx)
+            });
+        }
+    }
+
+    pub(super) fn window_visibility_changed(
+        &mut self,
+        visibility: WindowVisibility,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if visibility.is_visible() {
+            cx.notify();
+        } else {
+            self.pause_media(cx);
+        }
+    }
+
+    /// Stops what would go on being heard although the session or its panel is out of sight.
+    pub(crate) fn pause_media(&mut self, cx: &mut Context<Self>) {
+        if let Some(inspector) = &self.inspector {
+            inspector.update(cx, |inspector, cx| inspector.pause_videos(cx));
+        }
+    }
+}
+
+impl AgentSession {
+    /// Notes when the session that was shown was last worked in, and silences it.
+    pub(crate) fn leave(&mut self, now: Instant, cx: &mut App) {
+        self.last_worked = now;
+        self.view
+            .clone()
+            .update(cx, |view, cx| view.pause_media(cx));
+    }
 }
 
 #[cfg(test)]

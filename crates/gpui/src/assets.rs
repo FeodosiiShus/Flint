@@ -128,6 +128,10 @@ mod tests {
         assert_eq!(image.as_bytes(0), None);
         assert_eq!(image.render_size(0), Size::default());
         assert_eq!(image.delay(0), Delay::from_numer_denom_ms(100, 1));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = format!("{image:?}");
     }
 }

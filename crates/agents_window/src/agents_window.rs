@@ -1,3 +1,13 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::unwrap_used
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 7764 lines")
+)]
 mod acp;
 mod adapter_install;
 mod design;
@@ -1014,6 +1024,7 @@ impl AgentsWindow {
     }
 
     /// If the last session is the one of `conversation`, it is there from the first frame on.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn with_conversation(
         app_state: Arc<AppState>,
         services: AgentsServices,
@@ -3323,11 +3334,7 @@ impl AgentsWindow {
             && Some(previous) != id
             && let Some(session) = self.session_mut(previous)
         {
-            session.last_worked = now;
-            session
-                .view
-                .clone()
-                .update(cx, |view, cx| view.pause_media(cx));
+            session.leave(now, cx);
         }
         if let Some(id) = id
             && let Some(session) = self.session_mut(id)
@@ -4903,6 +4910,7 @@ impl AgentsWindow {
     }
 
     /// Starts what the start page says, whether or not it is shown.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn start_composed_session(
         &mut self,
         base_fetch: BaseFetch,
@@ -5187,6 +5195,7 @@ impl AgentsWindow {
     }
 
     /// Lists a session whose agent runs from now on.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn insert_session(
         &mut self,
         id: ThreadId,
@@ -5565,6 +5574,7 @@ impl AgentsWindow {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn queue_checkout_read(&mut self, id: ThreadId, cx: &mut Context<Self>) {
         let Some(session) = self.session_mut(id) else {
             return;
@@ -6856,6 +6866,7 @@ impl AgentsWindow {
             })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let harness_buttons = Harness::ALL
             .iter()

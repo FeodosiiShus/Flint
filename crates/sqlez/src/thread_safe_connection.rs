@@ -289,6 +289,7 @@ impl Deref for ThreadSafeConnection {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn background_thread_queue() -> WriteQueueConstructor {
     use std::sync::mpsc::channel;
 
@@ -354,11 +355,19 @@ mod test {
                                 PRAGMA case_sensitive_like=TRUE;
                             "});
 
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "The error has to be handled"
+                )]
                 let _ = pollster::block_on(builder.build()).unwrap().deref();
             }));
         }
 
         for handle in handles {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = handle.join();
         }
     }

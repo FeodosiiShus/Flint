@@ -3,6 +3,13 @@
 //! This is in its own crate as we want other crates to be able to enable or
 //! disable Vim/Helix modes without having to depend on the `vim` crate in its
 //! entirety.
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
 use gpui::App;
 use settings::{RegisterSetting, Settings, SettingsContent};
@@ -11,6 +18,7 @@ use settings::{RegisterSetting, Settings, SettingsContent};
 pub struct VimModeSetting(pub bool);
 
 impl Settings for VimModeSetting {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &SettingsContent) -> Self {
         Self(content.vim_mode.unwrap())
     }
@@ -36,6 +44,7 @@ impl HelixModeSetting {
 }
 
 impl Settings for HelixModeSetting {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &SettingsContent) -> Self {
         Self(content.helix_mode.unwrap())
     }

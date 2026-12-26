@@ -34,6 +34,7 @@ impl Render for ExampleWindow {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn open_test_window(
     cx: &mut App,
     bounds: Bounds<gpui::Pixels>,

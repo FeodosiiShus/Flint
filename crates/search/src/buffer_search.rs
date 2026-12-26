@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4952 lines")
+)]
 mod registrar;
 
 use crate::{
@@ -7,8 +11,8 @@ use crate::{
     buffer_search::registrar::WithResultsOrExternalQuery,
     search_bar::{
         ActionButtonState, HistoryNavigationDirection, alignment_element,
-        filter_search_results_input, input_base_styles, render_action_button, render_text_input,
-        should_navigate_history,
+        filter_search_results_input, input_base_styles, input_error_line, render_action_button,
+        render_text_input, should_navigate_history,
     },
 };
 use any_vec::AnyVec;
@@ -34,7 +38,10 @@ use settings::{SeedQuerySetting, Settings};
 use std::{any::TypeId, sync::Arc};
 use zed_actions::{outline::ToggleOutline, workspace::CopyPath, workspace::CopyRelativePath};
 
-use ui::{BASE_REM_SIZE_IN_PX, IconButtonShape, Tooltip, prelude::*, utils::SearchInputWidth};
+use ui::{
+    BASE_REM_SIZE_IN_PX, IconButtonShape, SurfaceMotion, SurfacePresence, Tooltip, prelude::*,
+    utils::SearchInputWidth,
+};
 use util::{ResultExt, paths::PathMatcher};
 use workspace::{
     ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, Workspace,
@@ -91,6 +98,8 @@ pub struct BufferSearchBar {
     search_history: SearchHistory,
     search_history_cursor: SearchHistoryCursor,
     replace_enabled: bool,
+    entrance: SurfacePresence,
+    replace_entrance: SurfacePresence,
     selection_search_enabled: Option<FilteredSearchRange>,
     scroll_handle: ScrollHandle,
     regex_language: Option<Arc<Language>>,
@@ -101,6 +110,7 @@ pub struct BufferSearchBar {
 impl EventEmitter<Event> for BufferSearchBar {}
 impl EventEmitter<workspace::ToolbarItemEvent> for BufferSearchBar {}
 impl Render for BufferSearchBar {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus_handle = self.focus_handle(cx);
         let has_splittable_editor = self.splittable_editor.is_some();
@@ -381,6 +391,7 @@ impl Render for BufferSearchBar {
             .child(query_column)
             .child(mode_column);
 
+        self.replace_entrance.follow(should_show_replace_input);
         let replace_line = should_show_replace_input.then(|| {
             let replace_column = input_base_styles(replacement_border).child(
                 div()
@@ -418,19 +429,26 @@ impl Render for BufferSearchBar {
                 .child(replace_actions)
         });
 
+        let replace_line = replace_line.map(|row| {
+            self.replace_entrance.present(
+                "buffer-search-replace",
+                SurfaceMotion::SEARCH_ROW,
+                true,
+                row,
+                cx,
+            )
+        });
+
         let mut key_context = KeyContext::new_with_defaults();
         key_context.add("BufferSearchBar");
         if in_replace {
             key_context.add("in_replace");
         }
 
-        let query_error_line = self.query_error.as_ref().map(|error| {
-            Label::new(error)
-                .size(LabelSize::Small)
-                .color(Color::Error)
-                .mt_neg_1()
-                .ml_2()
-        });
+        let query_error_line = self
+            .query_error
+            .as_ref()
+            .map(|error| input_error_line(("buffer-search-error", cx.entity_id()), error, cx));
 
         let search_line =
             h_flex()
@@ -457,7 +475,7 @@ impl Render for BufferSearchBar {
                     )
                 });
 
-        v_flex()
+        let bar = v_flex()
             .id("buffer_search")
             .gap_2()
             .w_full()
@@ -506,8 +524,13 @@ impl Render for BufferSearchBar {
             })
             .child(search_line)
             .children(query_error_line)
-            .children(replace_line)
-            .into_any_element()
+            .children(replace_line);
+        if self.entrance.is_shown() {
+            self.entrance
+                .present("buffer-search", SurfaceMotion::SEARCH_ROW, true, bar, cx)
+        } else {
+            bar.into_any_element()
+        }
     }
 }
 
@@ -815,6 +838,8 @@ impl BufferSearchBar {
             search_history_cursor: Default::default(),
             active_search: None,
             replace_enabled: false,
+            entrance: SurfacePresence::new(),
+            replace_entrance: SurfacePresence::new(),
             selection_search_enabled: None,
             scroll_handle: ScrollHandle::new(),
             regex_language: None,
@@ -829,6 +854,8 @@ impl BufferSearchBar {
 
     pub fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         self.dismissed = true;
+        self.entrance.hide_at_once();
+        self.replace_entrance = SurfacePresence::new();
         cx.emit(Event::Dismissed);
         self.query_error = None;
         self.sync_select_search_options(cx);
@@ -946,6 +973,9 @@ impl BufferSearchBar {
         // This isn't a normal setting; it's only applicable to vim search.
         self.search_options.remove(SearchOptions::BACKWARDS);
 
+        if self.dismissed {
+            self.entrance.show();
+        }
         self.dismissed = false;
         self.sync_select_search_options(cx);
         self.adjust_query_regex_language(cx);
@@ -1125,6 +1155,7 @@ impl BufferSearchBar {
             .filter(|suggestion| !suggestion.is_empty())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_replacement(&mut self, replacement: Option<&str>, cx: &mut Context<Self>) {
         if replacement.is_none() {
             self.replace_enabled = false;
@@ -1536,6 +1567,7 @@ impl BufferSearchBar {
             .extend(active_item_matches);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_matches(
         &mut self,
         reuse_existing_query: bool,
@@ -1554,6 +1586,10 @@ impl BufferSearchBar {
             self.query_error = None;
             if query.is_empty() {
                 self.clear_active_searchable_item_matches(window, cx);
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "The error has to be handled"
+                )]
                 let _ = done_tx.send(());
                 cx.notify();
             } else {
@@ -1655,6 +1691,10 @@ impl BufferSearchBar {
                                     );
                                 }
                             }
+                            #[expect(
+                                clippy::let_underscore_must_use,
+                                reason = "The error has to be handled"
+                            )]
                             let _ = done_tx.send(());
                             cx.notify();
                         }
@@ -2067,8 +2107,123 @@ mod tests {
         (editor.unwrap(), search_bar, cx)
     }
 
+    fn outline_color(cx: &mut VisualTestContext) -> Hsla {
+        cx.update(|_, cx| {
+            ui::enable_surface_motion(true, cx);
+            // The smooth caret runs on the real clock and would ask for frames after typing.
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .editor
+                        .cursor_animation
+                        .get_or_insert_default()
+                        .enabled = Some(false);
+                });
+            });
+            cx.theme().colors().border
+        })
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    #[gpui::test]
+    async fn the_search_bar_fades_in_takes_text_at_once_and_closes_at_once(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, search_bar, cx) = init_test(cx);
+        let outline = outline_color(cx);
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.dismiss(&Dismiss, window, cx)
+        });
+        cx.run_until_parked();
+
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.deploy(&Deploy::find(), None, window, cx);
+        });
+        draw(cx);
+        cx.simulate_input("us");
+        search_bar.update(cx, |search_bar, cx| assert_eq!(search_bar.query(cx), "us"));
+        ui::assert_outline_fades_in(cx, outline);
+
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.dismiss(&Dismiss, window, cx)
+        });
+        draw(cx);
+        ui::assert_stands_still(cx);
+    }
+
+    #[gpui::test]
+    async fn the_search_bar_takes_few_frames_to_come_in(cx: &mut TestAppContext) {
+        let (_, search_bar, cx) = init_test(cx);
+        outline_color(cx);
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.dismiss(&Dismiss, window, cx)
+        });
+        cx.run_until_parked();
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.deploy(&Deploy::find(), None, window, cx);
+        });
+        draw(cx);
+
+        // Every frame draws the editor under the bar again.
+        let mut frames = 0;
+        while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+            frames += 1;
+            assert!(frames <= 8, "the bar is still moving after {frames} frames");
+            cx.executor().advance_clock(Duration::from_millis(16));
+            draw(cx);
+        }
+        assert!(frames > 1, "the bar pops in");
+    }
+
+    #[gpui::test]
+    async fn the_replace_row_fades_in_each_time_it_is_opened(cx: &mut TestAppContext) {
+        let (_, search_bar, cx) = init_test(cx);
+        let outline = outline_color(cx);
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        draw(cx);
+        for _ in 0..2 {
+            search_bar.update_in(cx, |search_bar, window, cx| {
+                search_bar.toggle_replace(&ToggleReplace, window, cx)
+            });
+            ui::assert_outline_fades_in(cx, outline);
+            search_bar.update_in(cx, |search_bar, window, cx| {
+                search_bar.toggle_replace(&ToggleReplace, window, cx)
+            });
+            draw(cx);
+            ui::assert_stands_still(cx);
+        }
+    }
+
+    #[gpui::test]
+    async fn a_pattern_error_fades_in(cx: &mut TestAppContext) {
+        let (editor, search_bar, cx) = init_test(cx);
+        outline_color(cx);
+        cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        draw(cx);
+        ui::assert_stands_still(cx);
+
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            drop(search_bar.search("(", Some(SearchOptions::REGEX), true, window, cx));
+        });
+        draw(cx);
+        assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
+        cx.executor().advance_clock(Duration::from_millis(400));
+        draw(cx);
+        ui::assert_stands_still(cx);
+    }
+
     #[perf]
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_search_simple(cx: &mut TestAppContext) {
         let (editor, search_bar, cx) = init_test(cx);
         let display_points_of = |background_highlights: Vec<(Range<DisplayPoint>, Hsla)>| {
@@ -2431,6 +2586,7 @@ mod tests {
 
     #[perf]
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_search_select_all_matches(cx: &mut TestAppContext) {
         init_globals(cx);
         let buffer_text = r#"

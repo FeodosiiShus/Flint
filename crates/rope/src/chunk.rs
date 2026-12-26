@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1260 lines")
+)]
 use crate::{OffsetUtf16, Point, PointUtf16, TextSummary, Unclipped};
 use heapless::String as ArrayString;
 use std::{cmp, ops::Range};
@@ -46,6 +50,7 @@ impl Chunk {
     pub const MASK_BITS: usize = Bitmap::BITS as usize;
 
     #[inline(always)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new(text: &str) -> Self {
         let text = {
             let mut buf = ArrayString::new();
@@ -112,6 +117,7 @@ impl Chunk {
     }
 
     #[inline(always)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn append(&mut self, slice: ChunkSlice) {
         if slice.is_empty() {
             return;
@@ -126,6 +132,7 @@ impl Chunk {
     }
 
     #[inline(always)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn prepend(&mut self, slice: ChunkSlice) {
         if slice.is_empty() {
             return;
@@ -224,6 +231,7 @@ pub struct ChunkSlice<'a> {
 }
 
 impl Into<Chunk> for ChunkSlice<'_> {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn into(self) -> Chunk {
         Chunk {
             chars: self.chars,
@@ -734,6 +742,7 @@ fn nth_set_bit(v: u128, n: usize) -> usize {
 #[cold]
 #[inline(never)]
 #[track_caller]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn panic_char_boundary(text: &str, offset: usize) -> ! {
     if offset > text.len() {
         panic!(
@@ -757,6 +766,7 @@ fn panic_char_boundary(text: &str, offset: usize) -> ! {
 #[cold]
 #[inline(never)]
 #[track_caller]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn log_err_char_boundary(text: &str, offset: usize) {
     if offset >= text.len() {
         log::error!(
@@ -954,6 +964,7 @@ mod tests {
         v
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn verify_chunk(chunk: ChunkSlice<'_>, text: &str) {
         let mut offset = 0;
         let mut offset_utf16 = OffsetUtf16(0);
