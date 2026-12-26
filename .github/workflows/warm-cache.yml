@@ -143,15 +143,9 @@ jobs:
           toolchain="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
           rustup toolchain install "$toolchain" --component rustc-dev,rust-src,llvm-tools-preview --profile minimal
 
-      # The check of file lengths lints the whole workspace, and its dependencies are not all those
-      # of title_bar. Without them in the cache every pull request compiles them again.
       - name: Run dylint once
         if: steps.setup.outputs.cache-hit != 'true'
-        env:
-          DYLINT_RUSTFLAGS: -A warnings
-        run: |
-          cargo dylint --all -- --locked -p title_bar
-          cargo dylint --all -- --locked --workspace --all-targets
+        run: cargo dylint --all -- --locked -p title_bar
 
       - name: Make room for the new cache
         if: steps.setup.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
