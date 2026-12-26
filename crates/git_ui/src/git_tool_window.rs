@@ -60,7 +60,6 @@ pub(crate) struct HeaderTab {
 
 pub(crate) struct HeaderSnapshot {
     pub tabs: Vec<HeaderTab>,
-    pub active: bool,
     pub focus_handle: FocusHandle,
     pub header_height: Pixels,
 }
@@ -490,7 +489,7 @@ impl GitToolWindow {
         self.console.is_some() && self.tabs.selected() == Some(&ContentTabKey::Console)
     }
 
-    pub(crate) fn header_snapshot(&self, window: &Window, cx: &App) -> HeaderSnapshot {
+    pub(crate) fn header_snapshot(&self, cx: &App) -> HeaderSnapshot {
         let selected = self.tabs.selected();
         let tabs = self
             .tabs
@@ -502,12 +501,8 @@ impl GitToolWindow {
                 selected: selected == Some(key),
             })
             .collect();
-        let dropdown = self.dropdown_state(cx);
         HeaderSnapshot {
             tabs,
-            // In the tool window's first frame `contains_focused` doesn't know its elements yet.
-            active: self.focus_handle.contains_focused(window, cx)
-                || Focusable::focus_handle(self, cx).is_focused(window),
             focus_handle: self.focus_handle.clone(),
             header_height: ui::TAB_ROW_HEIGHT,
         }

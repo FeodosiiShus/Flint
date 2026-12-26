@@ -915,22 +915,6 @@ fn draw_every_view(project: &mut Project) {
     });
 }
 
-fn painted_quad_at(project: &mut Project, position: gpui::Point<gpui::Pixels>) -> gpui::Quad {
-    let (scale, quads) = project
-        .cx
-        .update(|window, _| (window.scale_factor(), window.painted_quads()));
-    let position = position.scale(scale);
-    quads
-        .into_iter()
-        .filter(|quad| {
-            quad.bounds.contains(&position)
-                && quad.content_mask.bounds.contains(&position)
-                && quad.background.as_solid().is_some_and(|color| color.a > 0.)
-        })
-        .max_by_key(|quad| quad.order)
-        .expect("a solid quad is painted at the position")
-}
-
 fn within(actual: gpui::Pixels, expected: gpui::Pixels) -> bool {
     f32::from(actual - expected).abs() <= 0.5
 }

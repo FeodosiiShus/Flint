@@ -649,7 +649,7 @@ struct ProblemsHeaderTabs {
 }
 
 impl Render for ProblemsHeaderTabs {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(panel) = self.panel.upgrade() else {
             return div();
         };

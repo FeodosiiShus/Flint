@@ -8,7 +8,7 @@ use gpui::{
 };
 use ui::{
     CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, IconButton, IconButtonShape,
-    PopoverMenu, TextSize, Tooltip, island_tab_colors, island_tab_metrics, prelude::*,
+    PopoverMenu, TextSize, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -466,7 +466,7 @@ impl Render for GitToolWindowHeader {
         let Some(tool_window) = self.tool_window.upgrade() else {
             return div().into_any_element();
         };
-        let snapshot = tool_window.read(cx).header_snapshot(window, cx);
+        let snapshot = tool_window.read(cx).header_snapshot(cx);
 
         let font_size = TextSize::Default.pixels(cx);
         let text_style = window.text_style();
