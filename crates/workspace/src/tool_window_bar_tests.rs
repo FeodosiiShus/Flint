@@ -273,10 +273,11 @@ async fn the_key_of_the_search_field_stands_together(cx: &mut TestAppContext) {
 
     let binding = bounds(cx, "KEY_BINDING-shift shift");
     let glyph = cx.update(|window, _| ui::IconSize::Small.rems().to_pixels(window.rem_size()));
-    assert_eq!(
-        binding.size.width,
-        glyph * 2.,
-        "no room between the two keys"
+    // Layout snaps to device pixels, the size of a glyph doesn't.
+    assert!(
+        (binding.size.width - glyph * 2.).abs() < px(0.5),
+        "no room between the two keys: {:?} for glyphs of {glyph:?}",
+        binding.size.width
     );
 }
 
