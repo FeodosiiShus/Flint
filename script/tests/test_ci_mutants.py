@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -202,9 +203,20 @@ class ResultTest(unittest.TestCase):
 
     def test_what_was_not_tested_is_said(self):
         survived = self.mutants[0].name
-        text = self.report({"outcomes": {survived: "missed"}, "problems": ["it broke"]})
+        problem = {"kind": "tool", "message": "it broke"}
+        text = self.report({"outcomes": {survived: "missed"}, "problems": [problem]})
         self.assertIn("it broke", text)
         self.assertIn("**1** were planned but not reached", text)
+
+    def test_a_failing_baseline_is_told_apart_from_a_broken_tool(self):
+        failing = {"kind": "baseline", "message": "tests of engine fail"}
+        text = self.report({"outcomes": {}, "problems": [failing]})
+        self.assertIn("fail without any mutation", text)
+        self.assertNotIn("tool failed", text)
+        broken = {"kind": "tool", "message": "cargo-mutants ended with 1"}
+        text = self.report({"outcomes": {}, "problems": [broken]})
+        self.assertIn("tool failed", text)
+        self.assertNotIn("fail without any mutation", text)
 
     def test_the_only_result_can_be_without_a_folder(self):
         result = {"outcomes": {self.mutants[0].name: "caught"}, "problems": []}
@@ -254,6 +266,104 @@ class ResultTest(unittest.TestCase):
             ci_mutants.diff_of_lines({"a.rs": text}, {"a.rs": {5, 2, 3}}),
             "--- a/a.rs\n+++ b/a.rs\n@@ -1,0 +2,2 @@\n+two\n+three\n@@ -2,0 +5,1 @@\n+five\n",
         )
+
+
+class BaselineTest(unittest.TestCase):
+    def test_tests_get_the_time_limits_of_the_checks(self):
+        script = "import os, sys; sys.exit(os.environ.get('NEXTEST_PROFILE') != 'ci')"
+        self.assertEqual(ci_mutants.run_until([sys.executable, "-c", script], Path.cwd(), None), 0)
+
+    def test_failing_tests_and_builds_are_the_baseline(self):
+        for exit_code in (100, 101):
+            with self.subTest(exit_code):
+                self.assertEqual(ci_mutants.baseline_problem(["engine"], exit_code).kind, "baseline")
+
+    def test_any_other_end_is_the_tool(self):
+        for exit_code in (1, 96, -9):
+            with self.subTest(exit_code):
+                self.assertEqual(ci_mutants.baseline_problem(["engine"], exit_code).kind, "tool")
+
+
+class GateTest(unittest.TestCase):
+    """Only a green full run of the current commit starts mutation testing."""
+
+    def run_of_checks(self, **changes):
+        run = {
+            "id": 7,
+            "run_attempt": 1,
+            "conclusion": "success",
+            "event": "pull_request",
+            "head_sha": "abc",
+            "head_branch": "feature",
+            "head_repository": {"full_name": "owner/name"},
+            "repository": {"full_name": "owner/name", "default_branch": "main"},
+        }
+        return {**run, **changes}
+
+    def reason(self, run=None, head="abc", files=("crates/engine/src/engine.rs",), **changes):
+        run = run or self.run_of_checks()
+        state = {
+            "jobs": [{"name": "Checks result", "conclusion": "success"}],
+            "newest": {"id": 7, "run_attempt": 1},
+            "pull": {"state": "open", "draft": False, "merged_at": None},
+            **changes,
+        }
+        return ci_mutants.skip_reason(
+            run, head, list(files), state["jobs"], state["newest"], state["pull"]
+        )
+
+    def test_a_green_run_of_the_latest_commit_starts(self):
+        self.assertIsNone(self.reason())
+
+    def test_a_run_that_did_not_pass_does_not_start(self):
+        for conclusion in ("failure", "cancelled", "timed_out", "skipped", None):
+            with self.subTest(conclusion):
+                self.assertIsNotNone(self.reason(self.run_of_checks(conclusion=conclusion)))
+
+    def test_only_runs_of_pull_requests_start(self):
+        self.assertIsNotNone(self.reason(self.run_of_checks(event="workflow_dispatch")))
+
+    def test_only_a_full_run_starts(self):
+        for jobs in (
+            [{"name": "Draft checks result", "conclusion": "success"}],
+            [{"name": "Checks result", "conclusion": "skipped"}],
+            [{"name": "Plan", "conclusion": "success"}],
+            [],
+        ):
+            with self.subTest(jobs):
+                self.assertIsNotNone(self.reason(jobs=jobs))
+
+    def test_a_run_that_a_newer_one_or_attempt_replaced_does_not_start(self):
+        self.assertIsNotNone(self.reason(newest={"id": 8, "run_attempt": 1}))
+        self.assertIsNotNone(self.reason(newest={"id": 7, "run_attempt": 2}))
+        self.assertIsNotNone(self.reason(newest=None))
+
+    def test_a_draft_or_abandoned_pull_request_does_not_start(self):
+        for pull in (
+            {"state": "open", "draft": True, "merged_at": None},
+            {"state": "closed", "draft": False, "merged_at": None},
+            None,
+        ):
+            with self.subTest(pull):
+                self.assertIsNotNone(self.reason(pull=pull))
+        merged = {"state": "closed", "draft": False, "merged_at": "2026-01-01T00:00:00Z"}
+        self.assertIsNone(self.reason(pull=merged))
+
+    def test_a_replaced_or_deleted_commit_does_not_start(self):
+        self.assertIsNotNone(self.reason(head="def"))
+        self.assertIsNotNone(self.reason(head=None))
+
+    def test_code_from_a_fork_is_never_run(self):
+        fork = {"full_name": "someone/name"}
+        self.assertIsNotNone(self.reason(self.run_of_checks(head_repository=fork)))
+        self.assertIsNotNone(self.reason(self.run_of_checks(head_repository=None)))
+
+    def test_the_default_branch_is_never_tested(self):
+        self.assertIsNotNone(self.reason(self.run_of_checks(head_branch="main")))
+
+    def test_a_change_without_rust_code_does_not_start(self):
+        self.assertIsNotNone(self.reason(files=("docs/development.md",)))
+        self.assertIsNone(self.reason(files=("script/ci-mutants",)))
 
 
 if __name__ == "__main__":
