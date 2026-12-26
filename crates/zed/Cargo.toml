@@ -139,6 +139,7 @@ gpui_platform = { workspace = true, features = ["test-support"] }
 itertools.workspace = true
 notifications.workspace = true
 language = { workspace = true, features = ["test-support"] }
+lsp.workspace = true
 pretty_assertions.workspace = true
 project = { workspace = true, features = ["test-support"] }
 recent_projects = { workspace = true, features = ["test-support"] }

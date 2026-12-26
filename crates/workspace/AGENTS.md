@@ -2,7 +2,7 @@
 
 The user approved this design from pictures on 26 December 2026. The editor window and the Agents window take each other's place on `⌘I`, so both have one shell: the same title row, the same sidebar on the frame, the same search field in the same place. Keep it when you add a feature or fix a bug. Change something described here only when the user asks for exactly that, and then change this file and the tests in the same pull request.
 
-The approved pictures are in `design/`: `editor.webp` (the window as a project opens), `editor-panels.webp` (Changes and the open bottom side) and `editor-parts.webp` (parts and states). Look at them before you change how something looks, and compare your result with them. **Fix the code or an old test so that it fits them. Don't change the design to make a test pass.**
+The approved pictures are in `design/`: `editor.webp` (the window as a project opens), `editor-panels.webp` (Changes and the open bottom side) and `editor-parts.webp` (parts and states). Look at them before you change how something looks, and compare your result with them. They show a window of 1512×945 at scale 1.5, so divide every size measured on them by 1.5. **Fix the code or an old test so that it fits them. Don't change the design to make a test pass.**
 
 ## Shell
 
@@ -27,7 +27,7 @@ The approved pictures are in `design/`: `editor.webp` (the window as a project o
 
 ## Editor
 
-- File tabs are 28 px high in a row of 40 px: icon and name, a light fill on the open one. No blue outline and no line under the row. The cross shows on the open tab and under the mouse. Test files keep a faint green.
+- File tabs are 28 px high in a row of 40 px: icon and name, a light fill on the open one. No blue outline and no line under the row. The cross shows on the open tab and under the mouse. A tab of a file or project that isn't open keeps no empty room for it: under the mouse it lies over the right edge (`PillTab::hover_slot`), and neither the tab nor its neighbours move. Test files keep a faint green.
 - Code keeps its font, size and colours, and the background picture stays as strong behind it. Line numbers, the right margin and hints are faint.
 - Breadcrumbs are 12 px, at the bottom of the editor's island, without a line above them.
 - Search Everywhere has a radius of 14 px, a field of 46 px, results of 30 px and the same text tabs under the field.
@@ -43,7 +43,7 @@ The user requires that the design costs no speed and that nothing flickers.
 - No scenario of "Memory and performance" is more than 3 % slower than on `main`, and the numbers in `crates/performance_checks/tests/frames.rs` don't grow.
 - Every opening, closing and switching has a test that it is done in one frame, such as `left_tool_windows_open_and_close_in_one_frame` in `crates/zed/src/zed/design_tests.rs`.
 - No measuring, allocating or reading of settings per frame beyond what `main` does, and no extra blurs or layers. `cx.notify` only on a real change of state.
-- Hover changes no size and moves no neighbour. Buttons and the close cross that show on hover keep their place from the start.
+- Hover changes no size and moves no neighbour. Buttons that show on hover keep their place from the start; the close cross of a tab that isn't open lies over it instead.
 
 ## Shared parts
 
