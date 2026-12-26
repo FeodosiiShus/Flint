@@ -895,6 +895,8 @@ fn render_plan_item((index, item): (usize, &PlanItem)) -> impl IntoElement {
         _ => (IconName::TodoPending, Color::Muted),
     };
     h_flex()
+        .id(("thread-plan-item", index))
+        .tooltip(Tooltip::text(item.content.clone()))
         .debug_selector(move || format!("thread-plan-item-{index}"))
         .flex_none()
         .w_full()
@@ -904,10 +906,16 @@ fn render_plan_item((index, item): (usize, &PlanItem)) -> impl IntoElement {
         .items_start()
         .child(Icon::new(icon).size(IconSize::Small).color(color))
         .child(
-            Label::new(item.content.clone())
+            div()
+                .debug_selector(move || format!("thread-plan-item-text-{index}"))
                 .flex_1()
-                .size(LabelSize::Small)
-                .color(color),
+                .min_w_0()
+                .child(
+                    Label::new(item.content.clone())
+                        .truncate()
+                        .size(LabelSize::Small)
+                        .color(color),
+                ),
         )
 }
 
