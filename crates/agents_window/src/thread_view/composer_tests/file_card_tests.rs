@@ -328,12 +328,10 @@ async fn a_picture_written_again_is_read_again(cx: &mut TestAppContext) {
     let resource = gpui::Resource::from(path.clone());
     let width = |cx: &mut VisualTestContext| {
         cx.run_until_parked();
-        let picture =
-            cx.update(|window, cx| window.use_asset::<gpui::ImgResourceLoader>(&resource, cx));
+        let picture = cx.update(|_, cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource));
         cx.run_until_parked();
-        let picture = picture.or_else(|| {
-            cx.update(|window, cx| window.use_asset::<gpui::ImgResourceLoader>(&resource, cx))
-        });
+        let picture = picture
+            .or_else(|| cx.update(|_, cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource)));
         picture
             .and_then(Result::ok)
             .map(|picture| picture.size(0).width.0)
