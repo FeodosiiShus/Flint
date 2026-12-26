@@ -6419,12 +6419,10 @@ impl AgentsWindow {
         let harness = self.selected_harness;
         let catalog = self.model_catalogs.get(&harness);
         let full_label = self.start_model_label(harness, catalog);
-        let label = SharedString::from(
-            full_label
-                .strip_prefix("Claude ")
-                .unwrap_or(&full_label)
-                .to_owned(),
-        );
+        let name = full_label.strip_prefix("Claude ").unwrap_or(&full_label);
+        // The card has no room for a longer one in a narrow window.
+        let label = SharedString::from(util::truncate_and_trailoff(name, 24));
+        let tooltip = format!("Model: {name}");
         let weak_this = cx.weak_entity();
         let builder = Self::start_model_menu_builder(weak_this.clone(), harness);
         let open_weak_this = weak_this;
@@ -6456,7 +6454,7 @@ impl AgentsWindow {
                             .truncate(true)
                             .tab_index(3isize)
                             .focus_ring(),
-                        Tooltip::text("Model"),
+                        Tooltip::text(tooltip),
                     ),
             )
     }
@@ -6540,6 +6538,7 @@ impl AgentsWindow {
             .trigger_with_tooltip(
                 Button::new("agent-folder", label)
                     .style(ButtonStyle::Subtle)
+                    .truncate(true)
                     .tab_index(5isize)
                     .focus_ring()
                     .label_size(LabelSize::Small)
@@ -6614,12 +6613,15 @@ impl AgentsWindow {
             .collect::<Vec<_>>();
         let selected_worktree = self.selected_worktree.clone();
         let this = cx.weak_entity();
+        // The label is cut short when the row has no room for it.
+        let tooltip = format!("Where the agent works: {label}");
         PopoverMenu::new("agent-checkout-menu")
             .with_handle(self.checkout_menu.clone())
             .anchor(Anchor::TopLeft)
             .trigger_with_tooltip(
                 Button::new("agent-checkout", label)
                     .style(ButtonStyle::Subtle)
+                    .truncate(true)
                     .tab_index(6isize)
                     .focus_ring()
                     .label_size(LabelSize::Small)
@@ -6634,7 +6636,7 @@ impl AgentsWindow {
                             .size(IconSize::XSmall)
                             .color(Color::Placeholder),
                     ),
-                Tooltip::text("Where the agent works"),
+                Tooltip::text(tooltip),
             )
             .menu(move |window, cx| {
                 let this = this.clone();
@@ -6830,14 +6832,19 @@ impl AgentsWindow {
             .gap(px(2.))
             .items_center()
             .child(
+                // A short name stays whole beside a long branch.
                 div()
+                    .flex_none()
+                    .max_w(relative(0.5))
                     .debug_selector(|| "agent-folder".into())
                     .child(folder_chip),
             )
-            .children(
-                checkout_chip
-                    .map(|chip| div().debug_selector(|| "agent-checkout".into()).child(chip)),
-            );
+            .children(checkout_chip.map(|chip| {
+                div()
+                    .min_w_0()
+                    .debug_selector(|| "agent-checkout".into())
+                    .child(chip)
+            }));
         let worktree_card = worktree_form.map(|form| {
             composer_card(cx)
                 .debug_selector(|| "agent-new-worktree".into())
