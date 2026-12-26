@@ -1957,7 +1957,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     use project::Project;
     use settings::{SearchSettingsContent, SettingsStore};
-    use std::time::Duration;
     use unindent::Unindent as _;
     use util_macros::perf;
     #[cfg(target_os = "macos")]

@@ -309,7 +309,7 @@ mod tests {
         field.update(cx, |field, cx| assert_eq!(field.text(cx), "flint"));
         ui::assert_outline_fades_in(cx, focused);
 
-        cx.update(|window, _| window.blur());
+        cx.update(|window, cx| window.blur(cx));
         cx.executor()
             .advance_clock(std::time::Duration::from_secs(1));
         cx.update(|window, cx| window.draw(cx).clear(cx));
