@@ -19,7 +19,8 @@
       moved, script/ci-plan says which checks have other inputs now and have to be repeated.
 
 The last lines name the commit, the run and its attempt, and what to do next.
-Exit status: 0 passed or merged, 1 failed or not merged, 3 cancelled or replaced by a newer commit.
+Exit status: 0 passed or merged, 1 failed or not merged, 3 cancelled or replaced by a newer commit,
+4 merged, but into another main than the one that was compared.
 "status" exits with 0.
 """
 
@@ -79,6 +80,14 @@ class State(enum.Enum):
 EXIT_CODES = {State.PASSED: 0, State.FAILED: 1, State.CANCELLED: 3, State.REPLACED: 3}
 
 
+class Merge(enum.Enum):
+    """The result of a merge, with the exit status."""
+
+    DONE = 0
+    REFUSED = 1
+    INTO_ANOTHER_MAIN = 4
+
+
 def failed_jobs(jobs):
     return [job for job in jobs if job["conclusion"] in FAILED_CONCLUSIONS]
 
@@ -108,7 +117,13 @@ def checks_to_repeat(tested_base, head, base):
     if tested_base == base:
         return []
     git("fetch", "--quiet", "origin", tested_base, head, base)
-    command = [str(Path(__file__).with_name("ci-plan")), "repeat"]
+    planner = Path(__file__).with_name("ci-plan")
+    # An older planner may not know everything that a check reads.
+    if planner.read_text(encoding="utf-8").strip() != git("show", f"{base}:script/ci-plan"):
+        raise RuntimeError(
+            "script/ci-plan here is not the one of main. Run this from a checkout of origin/main"
+        )
+    command = [str(planner), "repeat"]
     command += ["--tested-base", tested_base, "--head", head, "--base", base]
     completed = subprocess.run(command, capture_output=True, text=True, check=False)
     if completed.returncode != 0:
@@ -189,6 +204,8 @@ def summarize_jobs(jobs, now):
         parts.append(f"failed: {', '.join(failed)}")
     parts.append(f"{sum(job['conclusion'] == 'success' for job in jobs)} passed")
     parts.append(f"{sum(job['status'] == 'in_progress' for job in jobs)} running")
+    if waiting := sum(job["status"] == "pending" for job in jobs):
+        parts.append(f"{waiting} waiting for the turn of this run")
     if queued:
         oldest = min(datetime.fromisoformat(job["created_at"].replace("Z", "+00:00")) for job in queued)
         minutes = (now - oldest) // timedelta(minutes=1)
@@ -455,7 +472,8 @@ class Repository:
         return "main keeps moving. Try again", None
 
     def warn_about_another_main(self, merge, main):
-        """GitHub takes no commit of main for a merge, so main can move right before it."""
+        """GitHub takes no commit of main for a merge, so main can move right before it. Says
+        whether it did."""
         try:
             onto = github_json(f"{self.git}/commits/{merge}")["parents"][0]["sha"]
         except (RuntimeError, ValueError) as error:
@@ -466,6 +484,7 @@ class Repository:
                 "Nothing has tested this combination.\nNext: stop merging, tell whoever coordinates "
                 "the merges, and test main."
             )
+        return onto != main
 
     def merge(self, number):
         pull = github_json(f"{self.pulls}/{number}")
@@ -473,7 +492,7 @@ class Repository:
         obstacle, main = self.merge_obstacle(pull, commit)
         if obstacle:
             say(f"Result: not merged #{number}, {obstacle}")
-            return False
+            return Merge.REFUSED
         # With "sha" GitHub refuses if the branch has moved since.
         merged = json.loads(
             github(
@@ -482,8 +501,9 @@ class Repository:
             )
         )  # fmt: skip
         say(f"Result: merged #{number}, commit {commit[:7]}, into main as {merged['sha'][:7]}")
-        self.warn_about_another_main(merged["sha"], main)
-        return True
+        if self.warn_about_another_main(merged["sha"], main):
+            return Merge.INTO_ANOTHER_MAIN
+        return Merge.DONE
 
 
 def git(*arguments):
@@ -513,7 +533,7 @@ def main():
         repository.show_status(arguments.ref or git("branch", "--show-current"))
         return
     if arguments.command == "merge":
-        sys.exit(0 if repository.merge(arguments.pull_request) else 1)
+        sys.exit(repository.merge(arguments.pull_request).value)
     if arguments.command == "checks":
         commit = arguments.commit
         # The newer commit of a replaced run may come from another machine.
