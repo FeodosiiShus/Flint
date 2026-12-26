@@ -167,13 +167,6 @@ fn focus_ring_leaves_exactly_eight_and_six_pixels_of_padding() {
 }
 
 #[test]
-fn search_field_metrics_match_the_title_bar_search_field() {
-    assert_eq!(TOOLBAR_SEARCH_FIELD_WIDTH, px(260.));
-    assert_eq!(TOOLBAR_SEARCH_FIELD_PADDING, px(8.));
-    assert_eq!(SEARCH_FIELD_DEBUG_SELECTOR, "title_bar_search_field");
-}
-
-#[test]
 fn chevron_gap_matches_the_gap_beside_the_icon() {
     assert_eq!(TOOLBAR_WIDGET_CHEVRON_GAP, px(6.));
     assert_eq!(TOOLBAR_WIDGET_CHEVRON_GAP, TOOLBAR_WIDGET_ICON_TEXT_GAP);
@@ -182,28 +175,6 @@ fn chevron_gap_matches_the_gap_beside_the_icon() {
 #[test]
 fn arrow_icon_is_smaller_than_the_branch_icon() {
     assert!(TOOLBAR_WIDGET_ARROW_SIDE < TOOLBAR_WIDGET_ICON_SIDE);
-}
-
-#[test]
-fn search_field_new_preserves_empty_placeholder() {
-    let action = Box::new(zed_actions::search_everywhere::Toggle { tab: None });
-    let field = ToolbarSearchField::new("search", "", action);
-    assert_eq!(field.id, ElementId::from("search"));
-    assert_eq!(field.placeholder, "");
-}
-
-#[test]
-fn search_field_new_preserves_unicode_placeholder() {
-    let action = Box::new(zed_actions::search_everywhere::Toggle { tab: None });
-    let field = ToolbarSearchField::new("search", "Поиск везде", action);
-    assert_eq!(field.placeholder, "Поиск везде");
-}
-
-#[test]
-fn search_field_new_uses_the_given_element_id() {
-    let action = Box::new(zed_actions::search_everywhere::Toggle { tab: None });
-    let field = ToolbarSearchField::new(("search", 42u32), "Search", action);
-    assert_eq!(field.id, ElementId::from(("search", 42u32)));
 }
 
 macro_rules! tracking_case {

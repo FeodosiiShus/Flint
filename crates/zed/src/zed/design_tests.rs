@@ -653,7 +653,7 @@ fn the_title_bar_search_field_opens_search_everywhere() {
         for configuration in matrix() {
             apply(&mut project, configuration);
             close_all(&mut project);
-            click(&mut project, "title_bar_search_field");
+            click(&mut project, "sidebar_search_field");
             assert!(
                 project.workspace.read_with(&project.cx, |workspace, cx| {
                     workspace
@@ -959,7 +959,7 @@ async fn open_and_close_every_surface(project: &mut Project) {
     dismiss_popups(project);
     dispatch(project, zed_actions::command_palette::Toggle);
     dismiss_popups(project);
-    click(project, "title_bar_search_field");
+    click(project, "sidebar_search_field");
     dismiss_popups(project);
     open_tool_window_menu(project);
     dismiss_popups(project);
@@ -1314,7 +1314,7 @@ fn popups_and_submenus_stay_inside_the_window() {
             );
             dismiss_popups(&mut project);
 
-            click(&mut project, "title_bar_search_field");
+            click(&mut project, "sidebar_search_field");
             assert_surfaces_inside_window(
                 &mut project,
                 &format!("Search Everywhere at {configuration:?}"),
@@ -1903,7 +1903,7 @@ mod design_pixels {
         film_popup(project, "tab-menu", moving, |project| {
             right_click(project, "tool_window_tab_left_0")
         });
-        let search = painted(project, "title_bar_search_field");
+        let search = painted(project, "sidebar_search_field");
         film_popup(project, "search-everywhere", moving, |project| {
             click_and_leave(project, search.center())
         });
@@ -2101,7 +2101,7 @@ mod design_pixels {
             );
         }
 
-        let search = painted(project, "title_bar_search_field");
+        let search = painted(project, "sidebar_search_field");
         let branch = branch_trigger(project);
         for (surface, bounds) in [("search-field", search), ("branch-widget", branch)] {
             assert_color(
@@ -2170,7 +2170,7 @@ mod design_pixels {
                 close_all(&mut project);
                 let scale = project.cx.update(|window, _| window.scale_factor());
                 let shot = capture(&mut project);
-                let search = painted(&mut project, "title_bar_search_field");
+                let search = painted(&mut project, "sidebar_search_field");
                 let branch = branch_trigger(&mut project);
                 let search = sample(&shot, near_the_top(search), scale);
                 let branch = sample(&shot, near_the_top(branch), scale);
@@ -2421,7 +2421,7 @@ mod design_pixels {
             open_tool_window_menu(&mut project);
             shots.push(capture(&mut project));
             dismiss_popups(&mut project);
-            click(&mut project, "title_bar_search_field");
+            click(&mut project, "sidebar_search_field");
             shots.push(capture(&mut project));
             dismiss_popups(&mut project);
             open_push_dialog(&mut project);

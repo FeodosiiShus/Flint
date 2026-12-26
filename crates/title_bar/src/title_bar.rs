@@ -34,9 +34,8 @@ use std::collections::HashMap;
 
 use std::path::Path;
 use title_bar_settings::TitleBarSettings;
-pub use toolbar_widgets::SEARCH_FIELD_DEBUG_SELECTOR;
 use toolbar_widgets::{
-    ToolbarSearchField, ToolbarWidget, toolbar_widget_icon_color,
+    ToolbarWidget, toolbar_widget_icon_color,
     upstream_tracking,
 };
 use ui::{
@@ -55,11 +54,14 @@ use workspace::{
 const MAX_BRANCH_NAME_LENGTH: usize = 80;
 const MAX_SHORT_SHA_LENGTH: usize = 8;
 const PROJECT_TABS_DEBUG_SELECTOR: &str = "title_bar_project_tabs";
-const PROJECT_TAB_MIN_WIDTH: Pixels = px(48.);
+/// A project name up to this long is never cut: its tab keeps the size of the design. A longer
+/// one gives way down to [`PROJECT_TAB_MIN_WIDTH`] while there are many tabs.
+const PROJECT_TAB_UNCUT_CHARACTERS: usize = 12;
+const PROJECT_TAB_MIN_WIDTH: Pixels = px(96.);
 const PROJECT_TAB_MAX_WIDTH: Pixels = px(220.);
 const PROJECT_TAB_CLOSE_INSET: Pixels = px(2.);
 const PROJECT_TAB_GROUP: &str = "title_bar_project_tab";
-const VERSION_CONTROL_SLOT_MIN_WIDTH: Pixels = px(120.);
+const VERSION_CONTROL_SLOT_MIN_WIDTH: Pixels = px(180.);
 const VERSION_CONTROL_SLOT_SHRINK: f32 = 1000.;
 /// Puts the last glyph of the branch widget where the design has it.
 const TITLE_ROW_END_PADDING: Pixels = px(12.);
@@ -433,15 +435,12 @@ impl Render for TitleBar {
             .when(render_project_items, |group| {
                 group
                     .child(Self::render_sidebar_button(sidebar_width.is_some()))
-                    .map(|group| match sidebar_width {
-                        Some(_) => group.when(show_search, |group| {
-                            group.child(Self::render_search_everywhere_field())
-                        }),
-                        None => group
+                    .when(sidebar_width.is_none(), |group| {
+                        group
                             .when(show_search, |group| {
                                 group.child(Self::render_search_everywhere_button())
                             })
-                            .child(Self::render_tool_windows_button(bottom_side_open)),
+                            .child(Self::render_tool_windows_button(bottom_side_open))
                     })
             });
         let project_items = h_flex()
@@ -869,6 +868,7 @@ impl TitleBar {
             let agent_activity = cx
                 .try_global::<AgentActivity>()
                 .and_then(|activity| activity.workspace_activity(tab.workspace.read(cx), cx));
+            let shrinks = tab.title.chars().count() > PROJECT_TAB_UNCUT_CHARACTERS;
             let dragged = DraggedProjectTab {
                 workspace: tab.workspace.clone(),
                 title: tab.title.clone(),
@@ -1031,8 +1031,10 @@ impl TitleBar {
                 .group(PROJECT_TAB_GROUP)
                 .relative()
                 .flex()
-                .flex_shrink_1()
-                .min_w(PROJECT_TAB_MIN_WIDTH)
+                .map(|slot| match shrinks {
+                    true => slot.flex_shrink_1().min_w(PROJECT_TAB_MIN_WIDTH),
+                    false => slot.flex_none(),
+                })
                 .max_w(PROJECT_TAB_MAX_WIDTH * icon_scale)
                 .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                     if *hovered {
@@ -1099,7 +1101,7 @@ impl TitleBar {
     fn render_tool_windows_button(open: bool) -> impl IntoElement {
         Self::render_title_row_button(
             TOOL_WINDOWS_BUTTON_DEBUG_SELECTOR,
-            IconName::PanelBottom,
+            IconName::ToolWindows,
             "Tool windows",
             open,
             Box::new(ToggleBottomDock),
@@ -1242,15 +1244,6 @@ impl TitleBar {
                     )
                     .anchor(gpui::Anchor::TopRight),
             )
-    }
-
-    fn render_search_everywhere_field() -> impl IntoElement {
-        ToolbarSearchField::new(
-            "title_bar_search_field",
-            // `action.SearchEverywhereToolbar.text`
-            "Search everywhere",
-            Box::new(zed_actions::search_everywhere::Toggle { tab: None }),
-        )
     }
 
     fn render_worktree_and_branch(
@@ -1588,7 +1581,6 @@ mod tests {
     };
     use settings::{SettingsContent, SettingsStore};
     use std::{cell::RefCell, path::PathBuf, rc::Rc};
-    use ui::ToolbarWidgetColors;
     use util::paths::PathStyle;
     use workspace::{AgentActivity, AppState};
 
@@ -1917,11 +1909,8 @@ mod tests {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
 
         let flint_tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
-        let search_field = project_tab_bounds(cx, SEARCH_FIELD_DEBUG_SELECTOR);
-        assert!(
-            search_field.right() <= flint_tab.left(),
-            "the project tab follows Search Everywhere: {search_field:?}, {flint_tab:?}"
-        );
+        let sidebar_button = project_tab_bounds(cx, SIDEBAR_BUTTON_DEBUG_SELECTOR);
+        assert!(sidebar_button.right() <= flint_tab.left());
     }
 
     #[gpui::test]
@@ -2164,17 +2153,17 @@ mod tests {
         let title_bar_height = cx.update(|window, cx| platform_title_bar_height(window, cx));
         let viewport_width = cx.update(|window, _| window.viewport_size().width);
         let branch_widget = project_tab_bounds(cx, WORKTREE_AND_BRANCH_DEBUG_SELECTOR);
-        let search_field = project_tab_bounds(cx, SEARCH_FIELD_DEBUG_SELECTOR);
+        let sidebar_button = project_tab_bounds(cx, SIDEBAR_BUTTON_DEBUG_SELECTOR);
         let flint_tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
         let long_tab = project_tab_bounds(
             cx,
             "PROJECT_TAB-a-project-with-a-really-long-folder-name-number-one",
         );
         assert!(
-            search_field.right() <= flint_tab.left() && flint_tab.right() <= branch_widget.left(),
-            "many projects keep the order: {search_field:?}, {flint_tab:?}, {branch_widget:?}"
+            sidebar_button.right() <= flint_tab.left() && flint_tab.right() <= branch_widget.left(),
+            "many projects keep the order: {sidebar_button:?}, {flint_tab:?}, {branch_widget:?}"
         );
-        assert_visible_inside_title_bar(search_field, title_bar_height, "Search Everywhere field");
+        assert_visible_inside_title_bar(sidebar_button, title_bar_height, "sidebar button");
         assert!(branch_widget.right() <= viewport_width);
         assert!(
             long_tab.size.width < PROJECT_TAB_MAX_WIDTH
@@ -2199,11 +2188,6 @@ mod tests {
             .into_iter()
             .filter(|quad| quad.border_widths != Default::default() && !quad.border_color.is_transparent())
             .filter(|quad| quad.bounds.size.height > ScaledPixels::from(1.))
-            .filter(|quad| {
-                !project_tab_bounds(cx, SEARCH_FIELD_DEBUG_SELECTOR)
-                    .scale(cx.update(|window, _| window.scale_factor()))
-                    .intersects(&quad.bounds)
-            })
             .collect::<Vec<_>>();
         assert!(
             outlines.is_empty(),
@@ -2243,7 +2227,6 @@ mod tests {
         let search = project_tab_bounds(cx, SEARCH_BUTTON_DEBUG_SELECTOR);
         let tool_windows = project_tab_bounds(cx, TOOL_WINDOWS_BUTTON_DEBUG_SELECTOR);
         let tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
-        assert!(cx.debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR).is_none());
         assert_eq!(button.size.width, TITLE_ROW_BUTTON_SIDE);
         assert_eq!(search.left() - button.right(), TITLE_ROW_BUTTON_GAP);
         assert_eq!(tool_windows.left() - search.right(), TITLE_ROW_BUTTON_GAP);
@@ -2515,7 +2498,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn the_branch_widget_ends_the_title_bar_after_the_search_field_and_tabs(
+    async fn the_branch_widget_ends_the_title_bar_after_the_sidebar_button_and_tabs(
         cx: &mut TestAppContext,
     ) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
@@ -2527,30 +2510,17 @@ mod tests {
         let branch_widget = cx
             .debug_bounds(WORKTREE_AND_BRANCH_DEBUG_SELECTOR)
             .expect("a checked-out branch should show the branch picker");
-        let search_field = cx
-            .debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR)
-            .expect("the Search Everywhere field is rendered in the title bar");
-        assert_visible_inside_title_bar(search_field, title_bar_height, "Search Everywhere field");
+        let sidebar_button = project_tab_bounds(cx, SIDEBAR_BUTTON_DEBUG_SELECTOR);
+
+        assert_visible_inside_title_bar(sidebar_button, title_bar_height, "sidebar button");
         assert!(
-            search_field.right() <= project_tabs.left()
+            sidebar_button.right() <= project_tabs.left()
                 && project_tabs.right() <= branch_widget.left(),
-            "the title bar reads the search field, the project tabs, then the branch: {search_field:?}, {project_tabs:?}, {branch_widget:?}"
-        );
-        assert!(
-            search_field.size.width >= px(200.),
-            "the search field is a wide field, not an icon button: {search_field:?}"
-        );
-        assert!(
-            search_field.right() < viewport_width / 2.,
-            "the search field stays on the left: {search_field:?}"
+            "the title bar reads the sidebar button, the project tabs, then the branch: {sidebar_button:?}, {project_tabs:?}, {branch_widget:?}"
         );
         assert!(
             (viewport_width - TITLE_ROW_END_PADDING - branch_widget.right()).abs() <= px(0.5),
             "the branch widget ends the title row: {branch_widget:?}"
-        );
-        assert_eq!(
-            search_field.size.height, branch_widget.size.height,
-            "the search field is as tall as the branch widget"
         );
     }
 
@@ -2561,11 +2531,12 @@ mod tests {
         let (workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
         let zed = add_repository_to_window(&workspace, "/zed", LONG_BRANCH, cx).await;
         let fixed_widgets = [
-            SEARCH_FIELD_DEBUG_SELECTOR,
+            SIDEBAR_BUTTON_DEBUG_SELECTOR,
             "PROJECT_TAB-flint",
             "PROJECT_TAB-zed",
         ];
         let mut long_branch_widths = Vec::new();
+        let mut short_tab_widths = Vec::new();
 
         for window_width in [700., 850., 2200.] {
             cx.simulate_resize(size(px(window_width), px(800.)));
@@ -2588,15 +2559,14 @@ mod tests {
                 zed_tab.right() <= branch_widget.left(),
                 "the long branch does not cover the tabs at {window_width} px: {zed_tab:?}, {branch_widget:?}"
             );
-            for tab in [flint_tab, zed_tab] {
-                assert!(
-                    tab.size.width >= PROJECT_TAB_MIN_WIDTH - px(1.),
-                    "the branch shrinks before the tabs do at {window_width} px: {tab:?}"
-                );
-            }
+            short_tab_widths.push([flint_tab.size.width, zed_tab.size.width]);
             long_branch_widths.push(branch_widget.size.width);
         }
 
+        assert!(
+            short_tab_widths.windows(2).all(|pair| pair[0] == pair[1]),
+            "the branch gives way before a short project name is cut: {short_tab_widths:?}"
+        );
         assert!(
             long_branch_widths[0] < long_branch_widths[1]
                 && long_branch_widths[1] < long_branch_widths[2],
@@ -2642,13 +2612,18 @@ mod tests {
                     cx.run_until_parked();
 
                     let requests_before = *search_requests.borrow();
-                    let search_field = project_tab_bounds(cx, SEARCH_FIELD_DEBUG_SELECTOR);
-                    cx.simulate_click(search_field.center(), Modifiers::none());
+                    let sidebar_button = project_tab_bounds(cx, SIDEBAR_BUTTON_DEBUG_SELECTOR);
+                    cx.simulate_click(sidebar_button.center(), Modifiers::none());
+                    cx.run_until_parked();
+                    let search_button = project_tab_bounds(cx, SEARCH_BUTTON_DEBUG_SELECTOR);
+                    cx.simulate_click(search_button.center(), Modifiers::none());
+                    cx.run_until_parked();
+                    cx.simulate_click(sidebar_button.center(), Modifiers::none());
                     cx.run_until_parked();
                     assert_eq!(
                         *search_requests.borrow(),
                         requests_before + 1,
-                        "the search field takes a click at {description}"
+                        "the search button takes a click at {description}"
                     );
 
                     let branch_widget = project_tab_bounds(cx, "TOOLBAR_WIDGET-main");
@@ -2746,7 +2721,7 @@ mod tests {
         let widgets = |cx: &mut VisualTestContext, phase: &str| {
             [
                 WORKTREE_AND_BRANCH_DEBUG_SELECTOR,
-                SEARCH_FIELD_DEBUG_SELECTOR,
+                SIDEBAR_BUTTON_DEBUG_SELECTOR,
                 PROJECT_TABS_DEBUG_SELECTOR,
             ]
             .map(|selector| {
@@ -2766,12 +2741,12 @@ mod tests {
             !cx.update(|window, _| window.is_fullscreen()),
             "a new project window opens outside full screen"
         );
-        let [_, search_field, _] = widgets(cx, "outside full screen");
+        let [_, sidebar_button, _] = widgets(cx, "outside full screen");
         assert!(
-            search_field.left() >= traffic_light_padding,
-            "outside full screen the search field starts after the macOS window buttons, got {search_field:?}"
+            sidebar_button.left() >= traffic_light_padding,
+            "outside full screen the sidebar button starts after the macOS window buttons, got {sidebar_button:?}"
         );
-        let windowed_search_field_left = search_field.left();
+        let windowed_sidebar_button_left = sidebar_button.left();
 
         cx.update(|window, _| {
             window.toggle_fullscreen();
@@ -2783,19 +2758,19 @@ mod tests {
             cx.update(|window, _| window.is_fullscreen()),
             "toggling full screen puts the window in full screen"
         );
-        let [branch_widget, search_field, project_tabs] = widgets(cx, "in full screen");
+        let [branch_widget, sidebar_button, project_tabs] = widgets(cx, "in full screen");
         assert!(
-            search_field.left() < traffic_light_padding,
-            "in full screen the search field moves into the space of the hidden macOS window buttons, got {search_field:?}"
+            sidebar_button.left() < traffic_light_padding,
+            "in full screen the sidebar button moves into the space of the hidden macOS window buttons, got {sidebar_button:?}"
         );
         assert!(
-            search_field.left() < windowed_search_field_left,
-            "in full screen the search field shifts left compared to windowed mode, got {search_field:?} (windowed {windowed_search_field_left:?})"
+            sidebar_button.left() < windowed_sidebar_button_left,
+            "in full screen the sidebar button shifts left compared to windowed mode, got {sidebar_button:?} (windowed {windowed_sidebar_button_left:?})"
         );
         assert!(
-            search_field.right() <= project_tabs.left()
+            sidebar_button.right() <= project_tabs.left()
                 && project_tabs.right() <= branch_widget.left(),
-            "in full screen the widgets keep their order: {search_field:?}, {project_tabs:?}, {branch_widget:?}"
+            "in full screen the widgets keep their order: {sidebar_button:?}, {project_tabs:?}, {branch_widget:?}"
         );
 
         cx.update(|window, _| {
@@ -2808,34 +2783,33 @@ mod tests {
             !cx.update(|window, _| window.is_fullscreen()),
             "toggling full screen again returns the window to windowed mode"
         );
-        let [_, search_field, _] = widgets(cx, "after leaving full screen");
+        let [_, sidebar_button, _] = widgets(cx, "after leaving full screen");
         assert!(
-            search_field.left() >= traffic_light_padding,
-            "after leaving full screen the search field starts after the macOS window buttons again, got {search_field:?}"
+            sidebar_button.left() >= traffic_light_padding,
+            "after leaving full screen the sidebar button starts after the macOS window buttons again, got {sidebar_button:?}"
         );
     }
 
     #[gpui::test]
-    async fn clicking_the_search_field_opens_search_everywhere_on_its_default_tab(
+    async fn clicking_the_search_button_opens_search_everywhere_on_its_default_tab(
         cx: &mut TestAppContext,
     ) {
         let (workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
         let requested_tabs = Rc::new(RefCell::new(Vec::new()));
-        workspace.update_in(cx, |workspace, _, cx| {
+        workspace.update_in(cx, |workspace, window, cx| {
             let requested_tabs = requested_tabs.clone();
             workspace.register_action(
                 move |_, action: &zed_actions::search_everywhere::Toggle, _, _| {
                     requested_tabs.borrow_mut().push(action.tab);
                 },
             );
+            workspace.toggle_dock(workspace::dock::DockPosition::Left, window, cx);
             cx.notify();
         });
         cx.run_until_parked();
 
-        let search_field = cx
-            .debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR)
-            .expect("the Search Everywhere field should be rendered in the title bar");
-        cx.simulate_click(search_field.center(), Modifiers::none());
+        let search_button = project_tab_bounds(cx, SEARCH_BUTTON_DEBUG_SELECTOR);
+        cx.simulate_click(search_button.center(), Modifiers::none());
         cx.run_until_parked();
 
         assert_eq!(
@@ -2846,11 +2820,15 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn show_search_button_false_removes_the_search_field(cx: &mut TestAppContext) {
-        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
+    async fn show_search_button_false_removes_the_search_button(cx: &mut TestAppContext) {
+        let (workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_dock(workspace::dock::DockPosition::Left, window, cx);
+        });
+        cx.run_until_parked();
         assert!(
-            cx.debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR).is_some(),
-            "the Search Everywhere field is shown by default"
+            cx.debug_bounds(SEARCH_BUTTON_DEBUG_SELECTOR).is_some(),
+            "a hidden sidebar leaves the search button in the title row"
         );
 
         update_user_settings(cx, |settings| {
@@ -2860,15 +2838,8 @@ mod tests {
                 .show_search_button = Some(false);
         });
 
-        assert_eq!(
-            cx.debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR),
-            None,
-            "turning off show_search_button removes the Search Everywhere field"
-        );
-        assert!(
-            cx.debug_bounds(PROJECT_TABS_DEBUG_SELECTOR).is_some(),
-            "the project tabs stay when the search field is hidden"
-        );
+        assert_eq!(cx.debug_bounds(SEARCH_BUTTON_DEBUG_SELECTOR), None);
+        assert!(cx.debug_bounds(PROJECT_TABS_DEBUG_SELECTOR).is_some());
     }
 
     #[gpui::test]
@@ -2928,37 +2899,6 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn title_bar_icon_size_grows_the_search_field_with_the_other_widgets(
-        cx: &mut TestAppContext,
-    ) {
-        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
-        let default_field = cx
-            .debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR)
-            .expect("the Search Everywhere field is rendered in the title bar");
-
-        update_user_settings(cx, |settings| {
-            settings.title_bar.get_or_insert_default().icon_size = Some(21);
-        });
-
-        let title_bar_height = cx.update(|window, cx| platform_title_bar_height(window, cx));
-        let branch_widget = cx
-            .debug_bounds(WORKTREE_AND_BRANCH_DEBUG_SELECTOR)
-            .expect("the branch widget is rendered in the title bar");
-        let scaled_field = cx
-            .debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR)
-            .expect("the Search Everywhere field is rendered in the title bar");
-        assert_visible_inside_title_bar(scaled_field, title_bar_height, "scaled search field");
-        assert_eq!(
-            scaled_field.size.height, branch_widget.size.height,
-            "the scaled search field stays as tall as the scaled widgets"
-        );
-        assert!(
-            scaled_field.size.height > default_field.size.height,
-            "a larger title_bar.icon_size grows the search field: {default_field:?} -> {scaled_field:?}"
-        );
-    }
-
-    #[gpui::test]
     async fn title_bar_controls_fit_at_every_mac_scale_and_font_size(cx: &mut TestAppContext) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
         let configurations = [
@@ -2981,7 +2921,7 @@ mod tests {
             let description = format!("{ui_font_size} px, {scale_factor}x, {density:?}");
             for selector in [
                 WORKTREE_AND_BRANCH_DEBUG_SELECTOR,
-                SEARCH_FIELD_DEBUG_SELECTOR,
+                SIDEBAR_BUTTON_DEBUG_SELECTOR,
                 PROJECT_TABS_DEBUG_SELECTOR,
             ] {
                 let bounds = cx
@@ -3082,7 +3022,6 @@ mod tests {
                     "a title_bar.height below the controls is raised to them"
                 );
                 for selector in [
-                    SEARCH_FIELD_DEBUG_SELECTOR,
                     WORKTREE_AND_BRANCH_DEBUG_SELECTOR,
                 ] {
                     let widget = cx
@@ -3183,140 +3122,14 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn search_field_is_glass_and_brightens_on_hover_and_press(cx: &mut TestAppContext) {
+    async fn the_version_control_widget_has_no_surface_at_rest(cx: &mut TestAppContext) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
-        let (glass_fill, colors) = cx.update(|_, cx| {
-            (
-                Background::from(
-                    cx.theme()
-                        .colors()
-                        .elevated_surface_background
-                        .opacity(ui::GLASS_TINT),
-                ),
-                ToolbarWidgetColors::on_frame(cx),
-            )
-        });
-        let search_field = cx
-            .debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR)
-            .expect("the Search Everywhere field is rendered in the title bar");
-
-        assert!(
-            fills_inside(cx, search_field).contains(&glass_fill),
-            "at rest the search field sits on a glass control"
-        );
-
-        cx.simulate_mouse_move(search_field.center(), None, Modifiers::none());
-        cx.run_until_parked();
-        assert!(
-            fills_inside(cx, search_field).contains(&Background::from(colors.hover)),
-            "hovering the search field brightens it"
-        );
-
-        cx.simulate_mouse_down(search_field.center(), MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
-        assert!(
-            fills_inside(cx, search_field).contains(&Background::from(colors.open)),
-            "pressing the search field paints the pressed fill"
-        );
-        cx.simulate_mouse_up(
-            point(px(1.), px(300.)),
-            MouseButton::Left,
-            Modifiers::none(),
-        );
-        cx.simulate_mouse_move(point(px(1.), px(300.)), None, Modifiers::none());
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    async fn only_the_search_field_is_a_glass_control_and_without_live_blur(
-        cx: &mut TestAppContext,
-    ) {
-        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
-        let widget = cx
-            .debug_bounds("TOOLBAR_WIDGET-Version Control")
-            .expect("the Version Control widget is rendered");
-        assert_eq!(
-            fills_inside(cx, widget),
-            Vec::new(),
-            "the version control widget has no surface or outline at rest"
-        );
-        let controls = [SEARCH_FIELD_DEBUG_SELECTOR];
-        let (glass_fill, hairline, scale_factor) = cx.update(|window, cx| {
-            (
-                Background::from(
-                    cx.theme()
-                        .colors()
-                        .elevated_surface_background
-                        .opacity(ui::GLASS_TINT),
-                ),
-                ToolbarWidgetColors::on_frame(cx).hairline,
-                window.scale_factor(),
-            )
-        });
-        for selector in controls {
-            let bounds = cx
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("{selector} is rendered in the title bar"));
-            let quads = quads_inside(cx, bounds);
-            let fill_quad = quads
-                .iter()
-                .find(|quad| quad.background == glass_fill)
-                .unwrap_or_else(|| panic!("{selector} paints its glass fill"));
-            assert_eq!(
-                fill_quad.corner_radii.top_left,
-                ScaledPixels(f32::from(ui::GLASS_RADIUS_MEDIUM) * scale_factor),
-                "{selector} is a rounded rectangle, not a capsule"
-            );
-            assert_covers(fill_quad.bounds, bounds.scale(scale_factor));
-            assert!(
-                quads.iter().any(|quad| quad.border_color == hairline
-                    && quad.border_widths.any(|width| *width > ScaledPixels(0.))),
-                "{selector} draws its hairline edge"
-            );
-            let backdrops = cx.update(|window, _| window.painted_backdrops());
-            assert!(
-                !backdrops.iter().any(|backdrop| backdrop
-                    .bounds
-                    .contains(&bounds.scale(scale_factor).center())),
-                "{selector} uses no live blur"
-            );
-        }
-    }
-
-    #[gpui::test]
-    async fn with_reduce_transparency_the_controls_take_opaque_theme_colours(
-        cx: &mut TestAppContext,
-    ) {
-        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
-        cx.set_reduce_transparency(true);
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-        let (colors, scale_factor) =
-            cx.update(|window, cx| (ToolbarWidgetColors::current(cx), window.scale_factor()));
-
-        let widget = cx
-            .debug_bounds("TOOLBAR_WIDGET-Version Control")
-            .expect("the Version Control widget is rendered");
-        assert_eq!(fills_inside(cx, widget), Vec::new());
-
-        for selector in [SEARCH_FIELD_DEBUG_SELECTOR] {
-            let bounds = cx
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("{selector} is rendered in the title bar"));
-            let quads = quads_inside(cx, bounds);
-            let fill_quad = quads
-                .iter()
-                .find(|quad| quad.background == Background::from(colors.rest))
-                .unwrap_or_else(|| panic!("{selector} paints an opaque fill"));
-            assert!(
-                quads.iter().any(|quad| quad.border_color == colors.border
-                    && quad.border_widths.any(|width| *width > ScaledPixels(0.))),
-                "{selector} draws its theme border"
-            );
-            assert_eq!(
-                fill_quad.corner_radii.top_left,
-                ScaledPixels(f32::from(ui::COMPONENT_CORNER_RADII.toolbar_widget) * scale_factor)
-            );
+        for reduce_transparency in [false, true] {
+            cx.set_reduce_transparency(reduce_transparency);
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let widget = project_tab_bounds(cx, "TOOLBAR_WIDGET-Version Control");
+            assert_eq!(fills_inside(cx, widget), Vec::new());
         }
     }
 
@@ -3343,16 +3156,14 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn clicking_the_search_field_does_not_arm_the_window_drag(cx: &mut TestAppContext) {
+    async fn clicking_a_title_row_button_does_not_arm_the_window_drag(cx: &mut TestAppContext) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
-        let search_field = cx
-            .debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR)
-            .expect("the Search Everywhere field is rendered in the title bar");
-        let empty_title_bar = point(search_field.right() + px(40.), search_field.center().y);
+        let button = project_tab_bounds(cx, SIDEBAR_BUTTON_DEBUG_SELECTOR);
+        let empty_title_bar = point(button.right() + px(600.), button.center().y);
 
-        cx.simulate_mouse_move(search_field.center(), None, Modifiers::none());
-        cx.simulate_mouse_down(search_field.center(), MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_up(search_field.center(), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(button.center(), None, Modifiers::none());
+        cx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::none());
         // The test window's `start_window_move` is unimplemented, so a drag left armed by the
         // press would panic on this move across the title bar.
         cx.simulate_mouse_move(empty_title_bar, None, Modifiers::none());

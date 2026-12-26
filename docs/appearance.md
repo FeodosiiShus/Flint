@@ -98,6 +98,8 @@ Popups, menus and the window's bars are translucent. Popups, tool windows, sideb
 
 ## Title bar
 
+From left to right: the button that shows or hides the sidebar, a tab for each project of the window, and the branch with the numbers of incoming and outgoing commits, or `Version Control` in a folder without Git. While the sidebar is hidden, buttons for Search Everywhere and the tool windows stand beside the first one.
+
 ```json
 {
   "title_bar": {
@@ -108,4 +110,4 @@ Popups, menus and the window's bars are translucent. Popups, tool windows, sideb
 }
 ```
 
-These show the Search Everywhere field, a button for worktrees, and the state of the repository in the branch icon.
+These show Search Everywhere (in the sidebar, or as a button in the title bar while the sidebar is hidden), a button for worktrees, and the state of the repository in the branch icon.
