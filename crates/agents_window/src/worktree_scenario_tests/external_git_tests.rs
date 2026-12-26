@@ -6,23 +6,23 @@ use std::time::Duration;
 use gpui::TestAppContext;
 use serde_json::json;
 
-use super::{AgentsTest, Fixture, git, text};
-use crate::ToggleReview;
+use super::{AgentsTest, Fixture, git, session_with_changes_shown, text};
 
 const CHANGED_FILE: &str = "inspector-change-name-0";
 const NO_CHANGES: &str = "inspector-changes-empty";
 
 impl AgentsTest {
-    /// Waits in real time too, which the events of the file system take.
+    /// Real time for the events of the file system to arrive, then test time for the reads
+    /// that they ask for.
     #[allow(clippy::disallowed_methods)]
     async fn let_time_pass(&mut self) {
-        std::thread::sleep(Duration::from_millis(10));
-        self.cx.executor().timer(Duration::from_millis(10)).await;
+        std::thread::sleep(Duration::from_millis(20));
+        self.cx.executor().advance_clock(Duration::from_millis(500));
         self.cx.run_until_parked();
     }
 
     async fn wait_until_painted(&mut self, selector: &str, expectation: &str) {
-        for _ in 0..1000 {
+        for _ in 0..500 {
             if self.bounds(selector).is_some() {
                 return;
             }
@@ -41,7 +41,7 @@ impl AgentsTest {
 
     /// Lets the reads that are still due run.
     async fn settle_reads(&mut self) {
-        for _ in 0..500 {
+        for _ in 0..30 {
             self.let_time_pass().await;
         }
     }
@@ -49,8 +49,7 @@ impl AgentsTest {
 
 async fn stash_and_pop_show_in_changes(folder: &Path, cx: &mut TestAppContext) {
     let file = folder.join("packages/web/index.ts");
-    let mut test = AgentsTest::open(folder, cx).await;
-    test.start().await;
+    let mut test = session_with_changes_shown(folder, cx).await;
     let new_text = "export {}\nexport const one = 1\n";
     std::fs::write(&file, new_text).expect("the file is written");
     test.launcher.agent().update(
@@ -60,7 +59,6 @@ async fn stash_and_pop_show_in_changes(folder: &Path, cx: &mut TestAppContext) {
                 "path": text(&file), "oldText": "export {}\n", "newText": new_text}]}),
     );
     test.cx.run_until_parked();
-    test.cx.dispatch_action(ToggleReview);
     test.wait_until_painted(CHANGED_FILE, "the agent's change")
         .await;
     test.settle_reads().await;
