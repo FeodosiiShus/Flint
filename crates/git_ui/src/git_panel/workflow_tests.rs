@@ -2297,3 +2297,78 @@ async fn the_commit_dialog_follows_a_repository_switch(cx: &mut TestAppContext) 
     harness.wait_for_commit_buffer().await;
     assert_eq!(harness.message(), "For the first");
 }
+
+/// Two repositories with a changed file each, the second with a message left in it, and the
+/// commit dialog open on the first.
+async fn open_two_repositories_with_a_draft_in_the_second(
+    cx: &mut TestAppContext,
+) -> (Harness, PathBuf) {
+    let (directory, first) = new_repository(cx);
+    let second = directory.path().join("second");
+    initialize(&second);
+    for root in [&first, &second] {
+        commit_file(root, "file.txt", "one\n", "first");
+        write(root, "file.txt", "two\n");
+    }
+    let mut harness = Harness::open_roots(cx, directory, &["project", "second"]).await;
+    harness.activate_repository("second");
+    harness.wait_for_commit_buffer().await;
+    harness.set_message("Draft of the second");
+    harness.activate_repository("project");
+    harness.wait_for_commit_buffer().await;
+    harness.wait_for_changes(1).await;
+    harness.open_commit_modal().await;
+    (harness, second)
+}
+
+/// Switches the active repository and returns before its commit buffer has loaded.
+fn switch_repository_without_loading(
+    harness: &mut Harness,
+    name: &str,
+    after_the_switch: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    let root = harness.path(name);
+    let project = harness.project.clone();
+    harness.cx.update(|window, cx| {
+        let repository = project
+            .read(cx)
+            .repositories(cx)
+            .values()
+            .find(|repository| repository.read(cx).work_directory_abs_path.as_ref() == root)
+            .cloned()
+            .expect("the repository is open");
+        repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
+        // The panel hears of the switch two effects after this one.
+        window.defer(cx, |window, cx| window.defer(cx, after_the_switch));
+    });
+}
+
+#[gpui::test]
+async fn a_commit_right_after_a_repository_switch_leaves_the_other_message(
+    cx: &mut TestAppContext,
+) {
+    let (mut harness, second) = open_two_repositories_with_a_draft_in_the_second(cx).await;
+    harness.cx.simulate_input("For the first");
+
+    switch_repository_without_loading(&mut harness, "second", |window, cx| {
+        window.dispatch_action(Box::new(git::Commit), cx);
+    });
+    harness.cx.run_until_parked();
+    harness.wait_for_idle().await;
+
+    assert_ne!(git(&second, &["log", "-1", "--format=%s"]), "For the first");
+    harness.activate_repository("project");
+    harness.wait_for_commit_buffer().await;
+    assert_eq!(harness.message(), "For the first");
+}
+
+#[gpui::test]
+async fn text_typed_before_a_switched_repository_loads_keeps_its_draft(cx: &mut TestAppContext) {
+    let (mut harness, _) = open_two_repositories_with_a_draft_in_the_second(cx).await;
+
+    switch_repository_without_loading(&mut harness, "second", |_, _| {});
+    harness.cx.simulate_input("New");
+    harness.wait_for_commit_buffer().await;
+
+    assert_eq!(harness.message(), "New\n\nDraft of the second");
+}
