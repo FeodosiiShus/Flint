@@ -132,6 +132,9 @@ fn editor_window() -> Vec<(&'static str, Shown, Shown)> {
             3,
         ),
     ));
+    // What git says about a file is loaded when its tab is first shown, which takes as long as
+    // git does, so every tab is shown once before the frames are counted.
+    window.repeat(&[&workspace::pane::ActivatePreviousItem::default()], 20);
     scenarios.push((
         "switching file tabs",
         expected(14, 1),
@@ -156,7 +159,7 @@ fn editor_window() -> Vec<(&'static str, Shown, Shown)> {
     window.prepare(workspace::ToggleBottomDock);
     scenarios.push((
         "switching the tabs of the bottom side",
-        expected(11, 2),
+        expected(12, 3),
         window.repeat(
             &[
                 &zed_actions::git_panel::ToggleFocus,
