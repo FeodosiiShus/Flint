@@ -570,6 +570,13 @@ impl AgentsSidebar {
                 self.list_state.scroll_to(revealed);
                 self.list_state.scroll_by(-PROJECT_HEADER_HEIGHT);
             }
+        } else if is_session && let Some(row) = self.list_state.bounds_for_item(index) {
+            // The header is taller than a row, so the row before does not always clear it.
+            let covered =
+                self.list_state.viewport_bounds().top() + PROJECT_HEADER_HEIGHT - row.top();
+            if covered > px(0.) {
+                self.list_state.scroll_by(-covered);
+            }
         }
     }
 

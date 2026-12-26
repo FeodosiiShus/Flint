@@ -4142,10 +4142,10 @@ async fn the_approval_keys_answer_what_omp_asks(cx: &mut TestAppContext) {
         ("cmd-alt-z", "Deny"),
     ] {
         let (launcher, _view, cx) = open_asking(approval_request("", &options), &app_state, cx);
-        let refusing = assert_bounds(cx, "elicitation-pick-2");
+        let primary = assert_bounds(cx, "elicitation-pick-1");
         assert!(
-            refusing.contains(&assert_bounds(cx, "KEY_BINDING-z").center()),
-            "the buttons show their keys"
+            primary.contains(&assert_bounds(cx, "KEY_BINDING-y").center()),
+            "the main answer shows its key"
         );
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();

@@ -10,13 +10,11 @@ use std::{
 
 use agent_client_protocol_schema::v1::{PermissionOptionKind, ToolKind};
 use gpui::{
-    Action, AnyElement, App, Bounds, ClickEvent, Context, Entity, FontWeight, Pixels, Role,
-    ScrollHandle, actions, canvas,
+    Action, AnyElement, App, Bounds, ClickEvent, Context, Entity, FontWeight, Pixels, ScrollHandle,
+    actions, canvas,
 };
 use theme::ActiveTheme as _;
-use ui::{
-    ButtonCommon as _, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, KeyBinding, Tooltip, prelude::*,
-};
+use ui::{ButtonCommon as _, GLASS_RADIUS_MEDIUM, KeyBinding, Tooltip, prelude::*};
 
 use super::named;
 use crate::{
@@ -416,6 +414,7 @@ pub(super) fn answer_button(
                 button.color(Color::Muted)
             })
             .size(ButtonSize::Medium)
+            .corner_radius(GLASS_RADIUS_MEDIUM)
             .truncate(true)
             .when(
                 tooltip_action.is_some() || description.is_some(),
@@ -430,35 +429,30 @@ pub(super) fn answer_button(
             .into_any_element();
     }
     let on_accent = Color::Custom(gpui::white().opacity(0.7));
-    h_flex()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(name.clone())
+    // No button style fills with the solid accent, so the fill is behind the button.
+    div()
         .max_w_full()
         .min_w_0()
-        .h(ButtonSize::Medium.rems())
-        .px_2()
-        .gap_2()
-        .rounded(GLASS_RADIUS_SMALL)
+        .rounded(GLASS_RADIUS_MEDIUM)
         .bg(cx.theme().colors().text_accent)
-        .cursor_pointer()
         .hover(|style| style.opacity(0.9))
         .child(
-            div().min_w_0().child(
-                Label::new(name)
-                    .color(Color::Custom(gpui::white()))
-                    .truncate(),
-            ),
+            Button::new(id, name)
+                .style(ButtonStyle::Transparent)
+                .size(ButtonSize::Medium)
+                .corner_radius(GLASS_RADIUS_MEDIUM)
+                .color(Color::Custom(gpui::white()))
+                .truncate(true)
+                .key_binding(action.map(|action| {
+                    KeyBinding::for_action(action, cx)
+                        .size(rems(0.75))
+                        .color(on_accent)
+                }))
+                .when_some(description, |button, description| {
+                    button.tooltip(Tooltip::text(description))
+                })
+                .on_click(on_click),
         )
-        .children(action.map(|action| {
-            KeyBinding::for_action(action, cx)
-                .size(rems(0.75))
-                .color(on_accent)
-        }))
-        .when_some(description, |this, description| {
-            this.tooltip(Tooltip::text(description))
-        })
-        .on_click(on_click)
         .into_any_element()
 }
 
