@@ -299,7 +299,10 @@ impl Timeline {
     fn rebuild_runs_from_row(&mut self, row: usize, cx: &App) {
         let split = self.runs.partition_point(|run| run.rows.start < row);
         let keep = split.saturating_sub(1);
-        let from = self.runs.get(keep).map_or(row, |run| run.rows.start);
+        let from = self
+            .runs
+            .get(keep)
+            .map_or(row, |run| run.rows.start.min(row));
         let old_runs = self.runs.split_off(keep);
         let entries_len = self.thread.read(cx).shown_entries().len();
         let new_runs = {
@@ -645,7 +648,13 @@ impl Timeline {
                     .shown_images(row)
                     .map_or(0, |images| images.len());
                 let shown = shown_text(text.as_ref(), image_count);
-                if self.messages.get(row).and_then(Option::as_ref).is_none() {
+                // A picture that is reported after its message takes the marker out of the text.
+                if self
+                    .messages
+                    .get(row)
+                    .and_then(Option::as_ref)
+                    .is_none_or(|message| message.markdown.read(cx).source() != shown.as_ref())
+                {
                     let markdown = cx.new(|cx| Markdown::new_text(shown.clone(), cx));
                     if self.messages.len() <= row {
                         self.messages.resize_with(row + 1, || None);

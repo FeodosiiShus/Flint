@@ -7057,6 +7057,7 @@ impl Render for AgentsWindow {
             .on_drag_move(cx.listener(Self::drag_sidebar_edge))
             .relative()
             .size_full()
+            .debug_selector(|| "agents-window-frame".into())
             .bg(colors.background)
             .text_color(colors.text)
             .font(ui_font)

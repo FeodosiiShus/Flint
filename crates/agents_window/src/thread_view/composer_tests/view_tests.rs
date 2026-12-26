@@ -47,6 +47,23 @@ fn steps_of_time(cx: &mut VisualTestContext, step: Duration, count: usize) {
     }
 }
 
+fn set_status(view: &Entity<ThreadView>, cx: &mut VisualTestContext, status: ThreadStatus) {
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.status = status;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+}
+
+/// Messages do not fold into one line as steps do, so enough of them make the conversation scroll.
+fn many_messages(count: usize) -> Vec<ThreadEntry> {
+    (0..count)
+        .map(|index| user(&format!("message {index}")))
+        .collect()
+}
+
 /// Opens a menu, which takes the focus only frames later.
 pub(super) fn open_popover(cx: &mut VisualTestContext, selector: &str) {
     click_at(cx, selector);
@@ -218,6 +235,13 @@ async fn running_icons_breathe_without_drawing_any_part_again(cx: &mut TestAppCo
             read_tool(1, ToolCallStatus::InProgress),
         ],
     );
+    set_status(
+        &view,
+        cx,
+        ThreadStatus::Working {
+            since: Instant::now(),
+        },
+    );
     show_inspector(&view, cx);
     // An unfocused composer has no caret to blink.
     cx.update(|window, cx| window.blur(cx));
@@ -244,6 +268,7 @@ async fn running_icons_breathe_without_drawing_any_part_again(cx: &mut TestAppCo
             if let Some(ThreadEntry::Tool(tool)) = thread.entries.last_mut() {
                 tool.status = ToolCallStatus::Completed;
             }
+            thread.status = ThreadStatus::Idle;
             cx.notify();
         })
     });
@@ -265,6 +290,13 @@ async fn a_hidden_window_stops_running_icons_until_it_is_shown(cx: &mut TestAppC
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     push_entries(&view, cx, vec![read_tool(0, ToolCallStatus::InProgress)]);
+    set_status(
+        &view,
+        cx,
+        ThreadStatus::Working {
+            since: Instant::now(),
+        },
+    );
     cx.update(|window, cx| window.blur(cx));
     settle(cx);
     assert_eq!(view.read_with(cx, |view, _| view.pulses.len()), 1);
@@ -296,6 +328,13 @@ async fn reduced_motion_keeps_running_icons_still(cx: &mut TestAppContext) {
         window.blur(cx);
     });
     push_entries(&view, cx, vec![read_tool(0, ToolCallStatus::InProgress)]);
+    set_status(
+        &view,
+        cx,
+        ThreadStatus::Working {
+            since: Instant::now(),
+        },
+    );
     settle(cx);
     let before = view.read_with(cx, |view, _| (view.renders, view.pulses.len()));
     assert_eq!(before.1, 1, "the icon is still painted");
@@ -360,13 +399,7 @@ async fn a_growing_composer_moves_the_transcript_in_the_same_frame(cx: &mut Test
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    push_entries(
-        &view,
-        cx,
-        (0..80)
-            .map(|id| read_tool(id, ToolCallStatus::Completed))
-            .collect(),
-    );
+    push_entries(&view, cx, many_messages(80));
     settle(cx);
     let (list, layout, composer) = view.read_with(cx, |view, cx| {
         (
@@ -882,13 +915,7 @@ async fn the_way_back_to_the_end_shows_while_rows_below_are_unmeasured(cx: &mut 
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    push_entries(
-        &view,
-        cx,
-        (0..400)
-            .map(|id| read_tool(id, ToolCallStatus::Completed))
-            .collect(),
-    );
+    push_entries(&view, cx, many_messages(400));
     draw(cx);
     assert!(!has_bounds(cx, "thread-jump-to-latest"));
 
@@ -1004,13 +1031,7 @@ async fn the_wheel_over_a_long_plan_scrolls_only_the_plan(cx: &mut TestAppContex
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
     cx.simulate_resize(gpui::size(px(900.), px(700.)));
-    push_entries(
-        &view,
-        cx,
-        (0..60)
-            .map(|id| read_tool(id, ToolCallStatus::Completed))
-            .collect(),
-    );
+    push_entries(&view, cx, many_messages(60));
     let steps = |count: usize| {
         (0..count)
             .map(|step| PlanItem {
@@ -1191,7 +1212,7 @@ async fn a_file_link_in_an_answer_opens_the_editor_at_its_line(cx: &mut TestAppC
     push_entries(&view, cx, vec![link]);
     draw(cx);
     let row = assert_bounds(cx, "timeline-row-content-0");
-    let on_the_link = gpui::point(row.left() + px(24.), row.center().y);
+    let on_the_link = on_the_first_word(row);
     cx.simulate_mouse_move(on_the_link, None::<MouseButton>, Modifiers::none());
     cx.simulate_click(on_the_link, Modifiers::none());
     cx.run_until_parked();
@@ -1250,13 +1271,18 @@ pub(super) fn opened_editor(cx: &mut VisualTestContext) -> (String, u32) {
         .expect("the window is open")
 }
 
+/// Where the first word of a row of one line is: under the gap that parts it from the row above.
+fn on_the_first_word(row: gpui::Bounds<gpui::Pixels>) -> gpui::Point<gpui::Pixels> {
+    gpui::point(row.left() + px(24.), row.bottom() - px(11.))
+}
+
 /// Clicks the first word of a row, which is drawn before and after the files it names were
 /// looked up.
 fn click_first_word(cx: &mut VisualTestContext, row: usize) {
     draw(cx);
     draw(cx);
     let row = assert_bounds(cx, &format!("timeline-row-content-{row}"));
-    let word = gpui::point(row.left() + px(24.), row.center().y);
+    let word = on_the_first_word(row);
     cx.simulate_mouse_move(word, None::<MouseButton>, Modifiers::none());
     cx.simulate_click(word, Modifiers::none());
     cx.run_until_parked();

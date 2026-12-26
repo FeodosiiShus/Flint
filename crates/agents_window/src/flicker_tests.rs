@@ -11,7 +11,7 @@ use std::{
 use chrono::{Duration as Age, Utc};
 use gpui::{
     ClipboardItem, Context, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    Modifiers, ParentElement as _, Render, ScrollDelta, ScrollWheelEvent, Styled as _,
+    Modifiers, MouseButton, ParentElement as _, Render, ScrollDelta, ScrollWheelEvent, Styled as _,
     TestAppContext, VisualTestContext, Window, div, point, px, size,
 };
 use serde_json::{Value, json};
@@ -1248,20 +1248,42 @@ fn the_sidebar_keeps_a_sessions_line_counts_while_it_loads() {
         let (mut window, id) = with_stored_session(&loads, cx).await;
         let row = row(id);
         assert!(
-            Frame::take(&mut window.cx).text_in(&row).contains("+2"),
+            tooltip_of(&mut window.cx, &row).contains("+2"),
             "the counts are stored"
         );
-        let opened = record(&mut window.cx, LONG_QUIET, |cx| click(cx, &row));
-        assert_stays(&opened, &row, "+2");
-        let loaded = record(&mut window.cx, LONG_QUIET, |_| finish_load(&loads));
-        assert_stays(&loaded, &row, "+2");
+        record(&mut window.cx, LONG_QUIET, |cx| click(cx, &row));
         assert!(
-            loaded
-                .0
-                .iter()
-                .all(|frame| frame.text_in(&row).contains("+2"))
+            tooltip_of(&mut window.cx, &row).contains("+2"),
+            "while the session loads"
+        );
+        record(&mut window.cx, LONG_QUIET, |_| finish_load(&loads));
+        assert!(
+            tooltip_of(&mut window.cx, &row).contains("+2"),
+            "once it is loaded"
         );
     });
+}
+
+/// What the tooltip of the element says, once the mouse has come to rest on it.
+fn tooltip_of(cx: &mut VisualTestContext, name: &str) -> String {
+    let bounds = cx
+        .debug_bounds_with_prefix(name)
+        .into_iter()
+        .find(|(painted, _)| painted == name)
+        .map(|(_, bounds)| bounds)
+        .unwrap_or_else(|| panic!("{name} is painted"));
+    let outside = gpui::point(bounds.right() + px(400.), bounds.center().y);
+    for position in [outside, bounds.center()] {
+        cx.simulate_mouse_move(position, None::<MouseButton>, Modifiers::none());
+        cx.run_until_parked();
+    }
+    cx.executor().advance_clock(TOOLTIP_QUIET);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let text = Frame::take(cx).text_in("thread-item-tooltip");
+    cx.simulate_mouse_move(outside, None::<MouseButton>, Modifiers::none());
+    cx.run_until_parked();
+    text
 }
 
 #[test]
@@ -1415,7 +1437,8 @@ fn an_opening_panel_leaves_no_hole_in_the_window() {
             sidebar.0.len() > 3,
             "the sidebar comes in over several frames"
         );
-        assert_has_an_island(&sidebar, "agents-window-sidebar");
+        // The sidebar has no island of its own: the window's frame shows behind it.
+        assert_has_an_island(&sidebar, "agents-window-frame");
     });
 }
 

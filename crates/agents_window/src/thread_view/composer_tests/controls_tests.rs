@@ -1400,11 +1400,11 @@ fn composer_has_focus(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> 
     })
 }
 
-/// Clicks `count` times on the start of what `selector` shows.
+/// Clicks `count` times on the start of the last line of what `selector` shows.
 fn click_text(cx: &mut VisualTestContext, selector: &str, count: usize) {
     draw(cx);
     let text = assert_bounds(cx, selector);
-    let position = text.origin + gpui::point(px(24.), px(14.));
+    let position = gpui::point(text.left() + px(24.), text.bottom() - px(11.));
     for click_count in 1..=count {
         cx.simulate_event(gpui::MouseDownEvent {
             button: gpui::MouseButton::Left,
@@ -1968,6 +1968,7 @@ async fn a_tools_file_opens_in_the_editor(cx: &mut TestAppContext) {
         edit.diffs.extend(other.diffs);
     }
     push_entries(&view, cx, vec![edit]);
+    click_at(cx, "thread-steps-0");
     click_at(cx, "thread-tool-header-1");
     draw(cx);
     let name = cx
@@ -5037,7 +5038,7 @@ async fn the_wheel_over_kiros_panel_leaves_the_transcript_alone(cx: &mut TestApp
     let launcher = kiro();
     let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
     let entries = (0..80)
-        .map(|id| read_tool(id, ToolCallStatus::Completed))
+        .map(|index| user(&format!("message {index}")))
         .collect();
     push_entries(&view, cx, entries);
     draw(cx);
