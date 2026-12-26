@@ -4,6 +4,7 @@
 use std::{
     hash::{DefaultHasher, Hash as _, Hasher as _},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -11,8 +12,8 @@ use anyhow::{Context as _, Result};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use fs::Fs;
 use gpui::{
-    App, ClipboardItem, Context, ElementId, ObjectFit, RenderImage, RenderOnce, StyledImage as _,
-    Subscription, Task, WeakEntity, Window, img,
+    App, ClipboardItem, Context, ElementId, MouseButton, ObjectFit, RenderImage, RenderOnce,
+    StyledImage as _, Subscription, Task, WeakEntity, Window, img,
 };
 use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeStream};
 use ui::{ContextMenu, prelude::*, right_click_menu};
@@ -339,7 +340,7 @@ fn open(file: &AgentFile, timeline: &WeakEntity<Timeline>, window: &mut Window, 
     }
 }
 
-fn file_menu(
+pub(super) fn file_menu(
     file: &AgentFile,
     is_missing: bool,
     window: &mut Window,
@@ -383,8 +384,13 @@ fn file_menu(
     })
 }
 
+pub(super) type PressedFile = Rc<dyn Fn(AgentFile, bool, &mut App)>;
+
 #[derive(IntoElement)]
 struct FileCard {
+    /// A row of the conversation has a menu of its own, which takes the right click before the
+    /// card. So the card says that the click was on it.
+    on_right_press: PressedFile,
     selector: String,
     file: AgentFile,
     /// The agent may still be writing the file, so it is read again once the turn ends.
@@ -395,6 +401,7 @@ struct FileCard {
 impl RenderOnce for FileCard {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
+            on_right_press,
             selector,
             file,
             is_working,
@@ -493,6 +500,14 @@ impl RenderOnce for FileCard {
                             ),
                     ),
             )
+            .capture_any_mouse_down({
+                let file = file.clone();
+                move |event, _, cx| {
+                    if event.button == MouseButton::Right {
+                        on_right_press(file.clone(), is_missing, cx);
+                    }
+                }
+            })
             .on_click({
                 let file = file.clone();
                 move |_, window, cx| open(&file, &timeline, window, cx)
@@ -510,6 +525,14 @@ pub(super) fn render_file_cards(
     is_working: bool,
     timeline: WeakEntity<Timeline>,
 ) -> Option<AnyElement> {
+    let target = timeline.clone();
+    let on_right_press: PressedFile = Rc::new(move |file, is_missing, cx| {
+        target
+            .update(cx, |timeline, _| {
+                timeline.pressed_file = Some((file, is_missing))
+            })
+            .ok();
+    });
     (!files.is_empty()).then(|| {
         v_flex()
             .w_full()
@@ -517,6 +540,7 @@ pub(super) fn render_file_cards(
             .items_start()
             .gap_2()
             .children(files.iter().enumerate().map(|(index, file)| FileCard {
+                on_right_press: on_right_press.clone(),
                 selector: format!("{prefix}-file-{index}"),
                 file: file.clone(),
                 is_working,
