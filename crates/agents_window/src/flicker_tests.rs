@@ -601,6 +601,85 @@ fn a_next_answer_that_waits_for_a_background_command_says_so() {
     });
 }
 
+fn claude_retry(window: &TestWindow, attempt: u64, status: Value, error: &str) {
+    window
+        .launcher
+        .agent()
+        .send(json!({"jsonrpc": "2.0", "method": "_claude/sdkMessage",
+        "params": {"sessionId": "s", "message": {"type": "system", "subtype": "api_retry",
+            "attempt": attempt, "max_retries": 10, "retry_delay_ms": 2400,
+            "error_status": status, "error": error, "session_id": "s", "uuid": "u"}}}));
+}
+
+fn codex_retry(window: &TestWindow, will_retry: bool) {
+    update(
+        window,
+        json!({"sessionUpdate": "session_info_update", "_meta": {"codex": {"error": {
+            "message": "Reconnecting... 2/5",
+            "additionalDetails": "stream disconnected\nbefore completion",
+            "codexErrorInfo": "serverOverloaded", "turnId": "t", "willRetry": will_retry}}}}),
+    );
+}
+
+fn generating_line(window: &mut TestWindow) -> String {
+    settle(window);
+    Frame::take(&mut window.cx).text_in("thread-generating")
+}
+
+#[test]
+fn a_claude_retry_says_why_until_the_answer_goes_on() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::ClaudeCode, cx).await;
+        claude_retry(&window, 2, json!(529), "overloaded");
+        let line = generating_line(&mut window);
+        assert!(
+            line.contains("Retrying(2/10)in3safter:overloaded(529)"),
+            "{line}"
+        );
+        claude_retry(&window, 3, Value::Null, "unknown");
+        let line = generating_line(&mut window);
+        assert!(
+            line.contains("Retrying(3/10)in3safter:theconnectionwaslost"),
+            "{line}"
+        );
+        // Output of a command in the background is not the answer going on.
+        update(
+            &window,
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_A"}),
+        );
+        assert!(generating_line(&mut window).contains("Retrying(3/10)"));
+        stream(&window, "Back.");
+        let line = generating_line(&mut window);
+        assert!(line.contains("Working…"), "{line}");
+        assert!(!line.contains("Retrying"), "{line}");
+        end_turn(&window.launcher.agent());
+        settle(&mut window);
+    });
+}
+
+#[test]
+fn a_codex_retry_says_why_and_goes_with_the_turn() {
+    run(SEEDS, async |cx| {
+        let mut window = working(Harness::Codex, cx).await;
+        codex_retry(&window, false);
+        assert!(generating_line(&mut window).contains("Working…"));
+        codex_retry(&window, true);
+        let line = generating_line(&mut window);
+        assert!(
+            line.contains("Retrying:Reconnecting...2/5(streamdisconnectedbeforecompletion)"),
+            "{line}"
+        );
+        end_turn(&window.launcher.agent());
+        assert_eq!(generating_line(&mut window), "");
+        window.press("m o r e enter");
+        window.cx.run_until_parked();
+        let line = generating_line(&mut window);
+        assert!(line.contains("Working…"), "{line}");
+        end_turn(&window.launcher.agent());
+        settle(&mut window);
+    });
+}
+
 #[test]
 fn an_opened_thought_shows_its_text_at_once() {
     run(SEEDS, async |cx| {

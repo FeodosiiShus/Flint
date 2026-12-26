@@ -29,7 +29,7 @@ use super::{
     kiro::commands::APPROVE_FOR_ME,
     legacy_models,
     message_queue::MessageQueue,
-    offers_yolo, thread_options,
+    offers_yolo, retry, thread_options,
 };
 use crate::{
     acp::{self, AcpConnection, RpcError},
@@ -135,6 +135,7 @@ fn request_session(
 }
 
 fn request_new_session(
+    harness: Harness,
     connection: &Rc<AcpConnection>,
     directory: &Path,
     meta: Option<schema::Meta>,
@@ -143,7 +144,8 @@ fn request_new_session(
     let response = request_session(
         connection,
         AGENT_METHOD_NAMES.session_new,
-        serde_json::to_value(schema::NewSessionRequest::new(directory).meta(meta)),
+        serde_json::to_value(schema::NewSessionRequest::new(directory).meta(meta))
+            .map(|params| retry::ask_for_retries(harness, params)),
         presets,
     );
     async move {
@@ -163,6 +165,7 @@ fn request_new_session(
 /// `session/load`, which replays the session, or else `session/resume`. An agent that offers
 /// neither, as Kiro without a login, gets the first.
 fn request_stored_session(
+    harness: Harness,
     connection: &Rc<AcpConnection>,
     features: &AgentFeatures,
     session: &PastSession,
@@ -186,6 +189,7 @@ fn request_stored_session(
             )),
         )
     };
+    let params = params.map(|params| retry::ask_for_retries(harness, params));
     let response = request_session(connection, method, params, presets);
     async move {
         let (raw, granted_presets) = response.await?;
@@ -578,6 +582,7 @@ impl AgentThread {
         };
         let session_id = schema::SessionId::new(session.id.to_string());
         let request = request_stored_session(
+            self.harness,
             connection,
             &self.features,
             &session,
@@ -685,6 +690,7 @@ impl AgentThread {
         };
         // Kiro starts the new session with the agent, model and effort the old one ran.
         let request = request_new_session(
+            self.harness,
             connection,
             &self.directory,
             self.kiro_new_session_meta(),
@@ -809,6 +815,7 @@ impl AgentThread {
         let presets = self.permission_presets();
         let Some(session) = self.restored_session.clone() else {
             return Box::pin(request_new_session(
+                self.harness,
                 connection,
                 &self.directory,
                 None,
@@ -825,6 +832,7 @@ impl AgentThread {
         self.session_id = Some(schema::SessionId::new(session.id.to_string()));
         cx.notify();
         Box::pin(request_stored_session(
+            self.harness,
             connection,
             &self.features,
             &session,

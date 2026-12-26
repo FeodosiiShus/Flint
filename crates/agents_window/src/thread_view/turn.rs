@@ -142,11 +142,16 @@ impl Timeline {
         let ThreadStatus::Working { since } = thread.status else {
             return None;
         };
+        let retry = thread.retry_line();
         // A thought that is being written counts its own time.
-        if let Some(ThreadEntry::Thought { duration: None, .. }) = thread.shown_entries().last() {
+        if retry.is_none()
+            && let Some(ThreadEntry::Thought { duration: None, .. }) = thread.shown_entries().last()
+        {
             return None;
         }
-        let label = if thread.is_waiting_for_background() {
+        let label = if let Some(retry) = retry {
+            retry.to_string()
+        } else if thread.is_waiting_for_background() {
             match thread.background_work_label() {
                 Some(name) => format!("Waiting for a background command: {name}"),
                 None => "Waiting for a background command".to_string(),
@@ -161,7 +166,14 @@ impl Timeline {
                 .py_2()
                 .gap_2()
                 .child(self.pulses.spinner(IconSize::Small, Color::Muted, cx))
-                .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
+                .child(
+                    div().min_w_0().child(
+                        Label::new(label)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+                )
                 .child(self.pulses.clock(since, Color::Placeholder, cx).flex_1())
                 .into_any_element(),
         )
