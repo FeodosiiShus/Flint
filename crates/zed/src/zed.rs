@@ -2145,6 +2145,9 @@ pub(crate) fn eager_load_active_theme_and_icon_theme(fs: Arc<dyn Fs>, cx: &mut A
 
 #[cfg(test)]
 mod tests {
+    mod instance_tests;
+    mod settings_helpers;
+
     use super::*;
     use assets::Assets;
     use collections::HashSet;
@@ -2166,6 +2169,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     use settings::watch_config_file;
     use settings::{SettingsStore, SplicingVec};
+    use settings_helpers::{disable_autosave, enable_project_panel_auto_reveal};
     use std::{
         path::{Path, PathBuf},
         sync::Arc,
@@ -5793,31 +5797,6 @@ mod tests {
 
     pub(crate) fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
         init_test_with_state(cx, cx.update(AppState::test))
-    }
-
-    fn enable_project_panel_auto_reveal(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings
-                        .project_panel
-                        .get_or_insert_default()
-                        .auto_reveal_entries = Some(true);
-                });
-            });
-        });
-    }
-
-    // Flint's default `autosave` saves a dirty item when it is closed instead of asking, so the
-    // tests of the save prompt turn it off.
-    fn disable_autosave(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.workspace.autosave = Some(settings::AutosaveSetting::Off);
-                });
-            });
-        });
     }
 
     fn init_test_with_state(
