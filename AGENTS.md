@@ -15,6 +15,17 @@ Every change goes the same way, on a Mac and in a cloud session. The `ship-chang
 - After a push GitHub still reports failures of the run that the push cancelled, most often "Checks result". Before acting on a CI notification, run `script/ci-watch status` and ignore every run that it calls OUT OF DATE.
 - Run cargo and `ci-watch` in the background and end your turn when nothing else is left to do: you are woken when they finish. Waiting in the foreground with `sleep` or a loop hides a failure until the wait ends, so a Claude Code hook refuses it.
 
+# Tools before scripts
+
+Don't invent a script for a job that existing tools do, such as linting, UI testing, coverage or comparing pictures. Go through these steps in order and stop at the first one that works:
+
+1. Search the web for how this is done properly today and which libraries and tools exist. Read their documentation and try the best candidates on this repository; a description alone isn't enough to choose.
+2. Add the tool and configure it the way its documentation says.
+3. If it lacks something, extend the tool itself: a rule, a plugin, a setting. A check that Clippy doesn't have becomes a lint in `tooling/lints` (skill `lint-creator`) or an ordinary test.
+4. Write your own script only when none of this works. Keep it as small as possible, and say in the pull request what you tried and why it didn't fit.
+
+If a script checks code or needs tests of its own, you most likely skipped a step. A short script that only starts a tool is fine.
+
 # Commands
 
 - Run a test here only to debug a failure that CI reported and its log doesn't explain, such as a flaky seed. Run only that test, with `bash script/local-ci-tests -p <crate> <test>` (for the app: `-p zed --bin flint`). It sets the feature unification, toolchains and `test-support` features that plain cargo leaves out. Its result doesn't replace CI.

@@ -32,6 +32,8 @@ Push the branch, open a pull request if there is none, and wait in the backgroun
 script/ci-watch checks
 ```
 
+A pull request that adds a tool or a script says in its description what was searched and tried and why this was chosen, see "Tools before scripts" in `AGENTS.md`.
+
 It ends as soon as one job fails, and prints why. Don't wait for the other jobs:
 
 1. Fix the cause. Look through the output for other failures that you can fix in the same push.
