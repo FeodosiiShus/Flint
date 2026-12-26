@@ -137,7 +137,7 @@ fn editor_window() -> Vec<(&'static str, Shown, Shown)> {
     window.repeat(&[&workspace::pane::ActivatePreviousItem::default()], 20);
     scenarios.push((
         "switching file tabs",
-        expected(14, 1),
+        expected(10, 1),
         window.repeat(&[&workspace::pane::ActivatePreviousItem::default()], 10),
     ));
     scenarios.push((
