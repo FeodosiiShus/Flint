@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 3716 lines")
+    expect(file_too_long, reason = "at most 3719 lines")
 )]
 use scheduler::Instant;
 use std::{
