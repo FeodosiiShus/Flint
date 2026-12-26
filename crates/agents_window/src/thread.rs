@@ -5163,7 +5163,9 @@ impl AgentThread {
             .collect::<HashMap<_, _>>();
         let apply = |diff: &mut ComputedDiff| match computed.get(&Arc::as_ptr(&diff.file)) {
             Some(computed) => {
+                let renamed_from = diff.renamed_from.take();
                 *diff = computed.clone();
+                diff.renamed_from = renamed_from;
                 true
             }
             None => false,
