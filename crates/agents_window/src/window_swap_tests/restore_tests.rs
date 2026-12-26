@@ -68,7 +68,9 @@ async fn press_while_restoring(other_folders: &[&str], cx: &mut TestAppContext) 
     assert_eq!(active_window(cx), Some(agents));
 }
 
-#[gpui::test]
+// Little is left to do once the window appears, so only some orders of the tasks leave time for
+// the shortcut.
+#[gpui::test(iterations = 20)]
 async fn cmd_i_as_the_project_appears_keeps_the_agents(cx: &mut TestAppContext) {
     press_while_restoring(&[], cx).await;
 }
