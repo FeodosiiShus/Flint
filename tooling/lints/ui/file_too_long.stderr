@@ -39,6 +39,12 @@ error: this file has 1001 lines, the limit is 1000: move one topic to a module i
 LL | pub fn topic() {}
    | ^^^^^^^^^^^^^^^^^
 
+error: this file has only 1000 lines: remove the attribute
+  --> $DIR/../test_files/file_too_long/short_enough.rs:1:10
+   |
+LL | #![allow(file_too_long, reason = "at most 1050 lines")]
+   |          ^^^^^^^^^^^^^
+
 error: the reason has to be "at most 1001 lines"
   --> $DIR/../test_files/file_too_long/without_a_number.rs:1:11
    |
@@ -51,5 +57,5 @@ error: the reason has to be "at most 1001 lines"
 LL | #![expect(file_too_long)]
    |           ^^^^^^^^^^^^^
 
-error: aborting due to 8 previous errors
+error: aborting due to 9 previous errors
 

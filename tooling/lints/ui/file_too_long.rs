@@ -28,6 +28,10 @@ mod shortened;
 #[path = "../test_files/file_too_long/with_long_child.rs"]
 mod with_long_child;
 
+// 1000 lines, so the attribute isn't needed.
+#[path = "../test_files/file_too_long/short_enough.rs"]
+mod short_enough;
+
 #[path = "../test_files/file_too_long/without_a_number.rs"]
 mod without_a_number;
 
@@ -47,6 +51,10 @@ mod tests;
 // 1001 lines, as many as the attribute at the top of the file allows.
 #[path = "../test_files/file_too_long/expected.rs"]
 mod expected;
+
+// A short file may forbid the lint.
+#[path = "../test_files/file_too_long/forbidden.rs"]
+mod forbidden;
 
 // The number is 100 above the length.
 #[path = "../test_files/file_too_long/expected_with_room.rs"]

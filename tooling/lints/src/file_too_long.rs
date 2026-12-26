@@ -55,7 +55,21 @@ impl<'tcx> LateLintPass<'tcx> for FileTooLong {
         let lines = file.count_lines();
         let is_test = is_test_file(&file);
         let limit = if is_test { MAX_TEST_LINES } else { MAX_LINES };
-        if lines > limit {
+        if lines <= limit {
+            // `unfulfilled_lint_expectations` would say it for `expect`, but not for `allow`.
+            if let LintLevelSource::Node { span, .. } =
+                cx.tcx.lint_level_at_node(FILE_TOO_LONG, id).src
+                && file.contains(span.lo())
+                && !cx
+                    .tcx
+                    .lint_level_at_node(FILE_TOO_LONG, id)
+                    .level
+                    .is_error()
+            {
+                let message = format!("this file has only {lines} lines: remove the attribute");
+                span_lint_hir(cx, FILE_LONGER_THAN_EXPECTED, id, span, message);
+            }
+        } else {
             let advice = if is_test {
                 "move the tests of one topic to a module in a file of its own"
             } else {
@@ -63,10 +77,17 @@ impl<'tcx> LateLintPass<'tcx> for FileTooLong {
             };
             let message = format!("this file has {lines} lines, the limit is {limit}: {advice}");
             // Attributes also apply to the modules inside, but this one is about a single file.
-            if let LintLevelSource::Node { span, .. } = cx.tcx.lint_level_at_node(FILE_TOO_LONG, id).src
+            if let LintLevelSource::Node { span, .. } =
+                cx.tcx.lint_level_at_node(FILE_TOO_LONG, id).src
                 && !file.contains(span.lo())
             {
-                span_lint_hir(cx, FILE_LONGER_THAN_EXPECTED, id, first_line(&file), message);
+                span_lint_hir(
+                    cx,
+                    FILE_LONGER_THAN_EXPECTED,
+                    id,
+                    first_line(&file),
+                    message,
+                );
                 return;
             }
             // Reported for the module, so that an attribute at the top of the file applies.
@@ -127,6 +148,10 @@ fn is_test_file(file: &SourceFile) -> bool {
 
 fn first_line(file: &SourceFile) -> Span {
     let start = file.start_pos;
-    let length = file.src.as_ref().and_then(|text| text.lines().next()).map_or(0, str::len);
+    let length = file
+        .src
+        .as_ref()
+        .and_then(|text| text.lines().next())
+        .map_or(0, str::len);
     Span::with_root_ctxt(start, start + BytePos(length as u32))
 }
