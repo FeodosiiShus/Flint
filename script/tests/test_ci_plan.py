@@ -311,6 +311,27 @@ class DraftTest(PlanTest):
         self.append(".github/workflows/checks.yml", "# changed\n")
         self.assertEqual(self.draft().tests, {})
 
+    def test_a_draft_records_only_what_it_ran(self):
+        self.append("crates/engine/src/gears.rs")
+        draft = self.draft()
+        plan = {
+            "tests": draft.tests,
+            "jobs": draft.jobs,
+            "shards": [{"packages": " ".join(draft.tests), "partition": ""}],
+        }
+        results = {job: {"result": "skipped"} for job in ci_plan.JOBS}
+        results["format"] = {"result": "success"}
+        with tempfile.TemporaryDirectory() as directory:
+            reports = Path(directory)
+            self.assertEqual(
+                ci_plan.passed_keys(plan, reports, results), {draft.jobs["format"]}
+            )
+            (reports / "exit-code-0").write_text("0")
+            self.assertEqual(
+                ci_plan.passed_keys(plan, reports, results),
+                {draft.tests["engine"], draft.jobs["format"]},
+            )
+
     def test_the_full_run_repeats_only_what_the_draft_left_out(self):
         self.append("crates/engine/src/gears.rs")
         draft = self.draft()

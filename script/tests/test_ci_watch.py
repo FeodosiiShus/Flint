@@ -27,8 +27,17 @@ def job(name, status="completed", conclusion="success", runner=1, minutes_ago=0,
     }
 
 
-def run(status="in_progress", conclusion=None, attempt=1, commit=OLD, branch="topic", id=1):
+def run(
+    status="in_progress",
+    conclusion=None,
+    attempt=1,
+    commit=OLD,
+    branch="topic",
+    id=1,
+    event="pull_request",
+):
     return {
+        "event": event,
         "id": id,
         "status": status,
         "conclusion": conclusion,
@@ -223,7 +232,7 @@ class ReportTest(unittest.TestCase):
 
 
 class MergeTest(unittest.TestCase):
-    def merge(self, run_, state="open", draft=False, base="main", jobs=(job(FULL),)):
+    def merge(self, *runs, state="open", draft=False, base="main", jobs=(job(FULL),)):
         pull = {
             "state": state,
             "draft": draft,
@@ -240,10 +249,12 @@ class MergeTest(unittest.TestCase):
             if "/pulls/" in path:
                 return json.dumps(pull)
             if "/jobs?" in path:
+                self.assertIn("filter=latest", path)
                 return json.dumps({"jobs": list(jobs)})
             self.assertIn(f"head_sha={NEW}", path)
             self.assertIn("event=pull_request", path)
-            return json.dumps({"workflow_runs": [run_] if run_ else []})
+            found = [run_ for run_ in runs if run_["event"] == "pull_request"]
+            return json.dumps({"workflow_runs": found})
 
         merged, output = watch(lambda repository: repository.merge(5), github)
         return merged, merges, output
@@ -263,7 +274,7 @@ class MergeTest(unittest.TestCase):
             run("completed", "failure"),
             run("completed", "cancelled"),
         ):
-            merged, merges, output = self.merge(run_)
+            merged, merges, output = self.merge(*([run_] if run_ else []))
             self.assertFalse(merged)
             self.assertEqual(merges, [])
             self.assertIn("not merged", output)
@@ -281,6 +292,34 @@ class MergeTest(unittest.TestCase):
             self.assertFalse(merged)
             self.assertEqual(merges, [])
             self.assertIn("only the draft checks ran", output)
+
+    def test_an_older_green_run_does_not_replace_the_newest_one(self):
+        green = run("completed", "success", commit=NEW)
+        for newest in (
+            run("queued", commit=NEW, id=2),
+            run("in_progress", commit=NEW, id=2),
+            run("completed", "cancelled", commit=NEW, id=2),
+            run("completed", "failure", commit=NEW, id=2),
+        ):
+            merged, merges, output = self.merge(newest, green)
+            self.assertFalse(merged)
+            self.assertEqual(merges, [])
+            self.assertIn("are not green", output)
+
+    def test_a_run_started_by_hand_does_not_allow_a_merge(self):
+        by_hand = run("completed", "success", commit=NEW, event="workflow_dispatch")
+        merged, merges, output = self.merge(by_hand)
+        self.assertFalse(merged)
+        self.assertEqual(merges, [])
+        self.assertIn("no checks ran", output)
+
+    def test_a_partial_rerun_counts_only_once_its_result_is_there(self):
+        repeated = [job("Plan"), job("Clippy"), job("Tests (editor)")]
+        running = run("in_progress", attempt=2, commit=NEW)
+        self.assertFalse(self.merge(running, jobs=[*repeated, job(FULL)])[0])
+        finished = run("completed", "success", attempt=2, commit=NEW)
+        self.assertFalse(self.merge(finished, jobs=repeated)[0])
+        self.assertTrue(self.merge(finished, jobs=[*repeated, job(FULL)])[0])
 
     def test_never_merges_a_closed_pull_request_a_draft_or_another_base(self):
         green = run("completed", "success", commit=NEW)
