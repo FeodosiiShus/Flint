@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 mod controls_tests;
 mod deep_ui;
+mod subagent_tests;
 mod view_tests;
 
 fn init(cx: &mut TestAppContext) -> Arc<AppState> {
