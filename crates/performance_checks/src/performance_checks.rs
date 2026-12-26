@@ -21,7 +21,7 @@ pub use editor_window::{EditorWindow, Shown};
 const LINES_PER_FUNCTION: usize = 8;
 const LINES_PER_CHANGE: usize = 40;
 const CONTEXT_LINE_COUNT: u32 = 3;
-const MAXIMUM_FRAMES_PER_ACTION: usize = 300;
+const MAXIMUM_FRAMES_PER_ACTION: usize = 10;
 
 type AppContext = BenchAppContext<'static, 'static>;
 type WindowContext = BenchWindowContext<'static, 'static>;

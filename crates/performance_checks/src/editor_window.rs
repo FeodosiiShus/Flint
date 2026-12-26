@@ -24,7 +24,7 @@ use settings::SettingsStore;
 use workspace::{MultiWorkspace, Pane, Workspace};
 
 use crate::{
-    AppContext, WindowContext, agents::app_state, draw_until_still, start_app_on, wait_for,
+    AppContext, MAXIMUM_FRAMES_PER_ACTION, WindowContext, agents::app_state, start_app_on, wait_for,
 };
 
 const FOLDERS: usize = 40;
@@ -219,28 +219,41 @@ impl EditorWindow {
 
     /// Does the action and records what the window shows until it stays as it is.
     fn record(&mut self, input: impl FnOnce(&mut WindowContext)) -> Shown {
-        draw_until_still(&self.app);
+        self.draw_until_nothing_changes();
         FRAMES.with_borrow_mut(Vec::clear);
         IS_RECORDING.set(true);
         self.window.update(|window, _| window.refresh());
-        draw_until_still(&self.app);
+        self.draw_until_nothing_changes();
         let before = FRAMES.with_borrow_mut(std::mem::take).pop();
 
         input(&mut self.window);
-        let frames = draw_until_still(&self.app);
+        self.draw_until_nothing_changes();
         IS_RECORDING.set(false);
         let mut looks = FRAMES.with_borrow_mut(std::mem::take);
-        let drawn = looks.len();
+        let frames = looks.len();
         looks.dedup();
-        eprintln!("DEBUG frames {frames} drawn {drawn} looks {}", looks.len());
         assert!(
-            looks.last() != before.as_ref() && !looks.is_empty(),
+            looks.last().is_some() && looks.last() != before.as_ref(),
             "the action changes what the window shows"
         );
         Shown {
             frames,
             looks: looks.len(),
         }
+    }
+
+    /// Draws the frame that follows right away, and then one for all that finished in the
+    /// background since the last one. Unlike `draw_until_still` it goes on when the action itself
+    /// had nothing to draw, as one that opens something once a task is done.
+    fn draw_until_nothing_changes(&self) {
+        self.app.draw_scheduled_frames();
+        for _ in 0..MAXIMUM_FRAMES_PER_ACTION {
+            self.app.run_until_idle_without_frames();
+            if !self.app.draw_scheduled_frames() {
+                return;
+            }
+        }
+        panic!("the window doesn't stop drawing");
     }
 
     pub fn dispatch(&mut self, action: impl Action) -> Shown {
@@ -323,7 +336,7 @@ impl EditorWindow {
 
     /// The frames that are drawn while the user does nothing.
     pub fn stay_idle(&mut self) -> usize {
-        draw_until_still(&self.app);
+        self.draw_until_nothing_changes();
         FRAMES.with_borrow_mut(Vec::clear);
         IS_RECORDING.set(true);
         for _ in 0..IDLE_CHECKS {
