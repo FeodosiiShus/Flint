@@ -47,6 +47,7 @@ impl AgentThread {
         self.work_trail.reported.as_ref()
     }
 
+    #[cfg(test)]
     pub(crate) fn shell_folder_file(&self) -> Option<&Path> {
         None
     }
