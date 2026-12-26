@@ -61,7 +61,7 @@ PERFORMANCE_PACKAGE = "performance_checks"
 PERFORMANCE_SCRIPT = "script/ci-performance"
 APP_PACKAGES = ("zed", "cli")
 TEST_SUPPORT_PACKAGES = ("fs", "project", "worktree")
-JOBS = ("format", "audit", "check-app", "clippy", "dylint", "performance")
+JOBS = ("format", "audit", "check-app", "clippy", "dylint", "memory", "performance")
 DRAFT_JOBS = ("format", "audit")
 # The jobs of run-checks.yml in which another job is only some steps.
 SHARED_JOBS = {"audit": "format", "check-app": "clippy"}
@@ -305,7 +305,7 @@ class Snapshot:
             case "dylint":
                 names = sorted(self.packages)
                 inputs = [[self.inputs(name, with_tests=True) for name in names], self.lint_files]
-            case "performance":
+            case "memory" | "performance":
                 inputs = self.measured_code(self)
                 if inputs is None:
                     return None

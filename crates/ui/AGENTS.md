@@ -43,7 +43,7 @@ What only one screen has, such as the graph of the Git log or the text of the ed
 
 - Hover changes a colour, never a size, a border width or a neighbour. What shows on hover has its room from the start, with a gap to the text before it, which is cut off with an ellipsis if it is too long. It never covers text.
 - Don't measure text, allocate or read settings per frame beyond what the element did before, and add no layer or blur. Floating surfaces are the only ones that blur.
-- `Memory and performance` must stay within 3 % of `main`.
+- `Performance` must stay within 3 % of `main`.
 
 ## Change or add an element
 

@@ -17,6 +17,9 @@ on:
       dylint:
         type: boolean
         required: true
+      memory:
+        type: boolean
+        required: true
       performance:
         type: boolean
         required: true
@@ -165,8 +168,38 @@ jobs:
           SUMMARY_LOG_NAME: dylint.log
         run: python3 script/ci-failure-summary.py
 
+  memory:
+    name: Memory and redraws
+    if: inputs.memory
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Part of the key of the cache that both jobs use.
+      CARGO_PROFILE_RELEASE_FAST_DEBUG: line-tables-only
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-performance
+
+      - name: Build the checks
+        id: build
+        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test memory --test frames --no-run
+
+      - name: Check that closing editors and agent sessions frees their memory
+        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test memory
+
+      - name: Check that nothing is drawn more often than before
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test frames
+
   performance:
-    name: Memory and performance
+    name: Performance
     if: inputs.performance
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -191,23 +224,13 @@ jobs:
           cache-key: linux-performance
 
       - name: Build the scenarios
-        id: build
         run: script/ci-performance build "${RUNNER_TEMP}/head"
 
-      - name: Check that closing editors and agent sessions frees their memory
-        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test memory
-
-      - name: Check that nothing is drawn more often than before
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test frames
-
       - name: Install gungraun-runner and Valgrind
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: gungraun/setup-gungraun@c4b0ee72531e780f10f46002e9fbca5d2e31558b
 
       - name: Measure this branch
         id: head
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           environment="$(script/ci-performance environment "${RUNNER_TEMP}/head")"
           echo "environment=${environment}" >> "$GITHUB_OUTPUT"
@@ -367,6 +390,7 @@ jobs:
       - format
       - clippy
       - dylint
+      - memory
       - performance
       - test
     # Also after a failure or a newer push, so that the next run only repeats what has not passed yet.

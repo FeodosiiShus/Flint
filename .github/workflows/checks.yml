@@ -37,6 +37,7 @@ jobs:
       audit: ${{ steps.plan.outputs.audit }}
       clippy: ${{ steps.plan.outputs.clippy }}
       dylint: ${{ steps.plan.outputs.dylint }}
+      memory: ${{ steps.plan.outputs.memory }}
       performance: ${{ steps.plan.outputs.performance }}
       measured-code: ${{ steps.plan.outputs.measured-code }}
       measured-base-code: ${{ steps.plan.outputs.measured-base-code }}
@@ -142,6 +143,7 @@ jobs:
       check-app: ${{ needs.plan.outputs.check-app == 'true' }}
       clippy: ${{ needs.plan.outputs.clippy == 'true' }}
       dylint: ${{ needs.plan.outputs.dylint == 'true' }}
+      memory: ${{ needs.plan.outputs.memory == 'true' }}
       performance: ${{ needs.plan.outputs.performance == 'true' }}
       audit: ${{ needs.plan.outputs.audit == 'true' }}
       measured-code: ${{ needs.plan.outputs.measured-code }}

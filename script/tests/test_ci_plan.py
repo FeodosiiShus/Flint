@@ -548,9 +548,16 @@ class MeasuredCodeTest(PlanTest):
             self.assertEqual(code, base_code)
             self.assertNotEqual(code, before)
             before = code
-            self.assertIn(
-                "performance", ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).jobs
-            )
+            pending = ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).jobs
+            self.assertLessEqual({"memory", "performance"}, pending.keys())
+
+    def test_memory_and_performance_pass_separately(self):
+        self.append("crates/engine/src/gears.rs")
+        planned = ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).jobs
+        passed = frozenset({planned["performance"]})
+        repeated = ci_plan.pending_checks(self.snapshot(), self.base, passed).jobs
+        self.assertIn("memory", repeated)
+        self.assertNotIn("performance", repeated)
 
 
 JUNIT = """<testsuites>
@@ -651,9 +658,22 @@ class RepositoryTest(unittest.TestCase):
         planned = {name for shard in plan["shards"] for name in shard["packages"].split()}
         self.assertEqual(planned, set(plan["tests"]))
         self.assertIn("zed", planned)
+        self.assertEqual(json.loads(outputs["memory"]), True)
         self.assertEqual(json.loads(outputs["performance"]), True)
         self.assertTrue(outputs["measured-code"])
         self.assertEqual(outputs["measured-base-code"], "")
+
+    def test_every_planned_job_runs_and_is_recorded(self):
+        workflows = ci_plan.REPOSITORY_ROOT / ".github/workflows"
+        checks = (workflows / "checks.yml").read_text()
+        run_checks = (workflows / "run-checks.yml").read_text()
+        needed_by_record = run_checks.split("\n  record:\n")[1].split("    if:")[0]
+        for job in ci_plan.JOBS:
+            with self.subTest(job):
+                self.assertIn(f"      {job}: ${{{{ steps.plan.outputs.{job} }}}}\n", checks)
+                self.assertIn(f"      {job}: ${{{{ needs.plan.outputs.{job} == 'true' }}}}\n", checks)
+                self.assertRegex(run_checks, rf"\n  {job}:\n    name: .+\n    if: inputs\.{job}\n")
+                self.assertIn(f"      - {job}\n", needed_by_record)
 
 
 if __name__ == "__main__":
