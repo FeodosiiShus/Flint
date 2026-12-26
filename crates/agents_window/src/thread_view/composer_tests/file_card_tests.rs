@@ -492,7 +492,7 @@ fn entry_top(view: &Entity<ThreadView>, ix: usize, cx: &mut VisualTestContext) -
 }
 
 #[gpui::test]
-async fn a_picture_above_the_screen_is_not_read_and_moves_nothing(cx: &mut TestAppContext) {
+async fn a_picture_never_shown_has_its_place_when_it_is_jumped_to(cx: &mut TestAppContext) {
     let app_state = init(cx);
     write(&app_state, Path::new("/code/app/tall.png"), &tall_png()).await;
     let launcher = agent(json!([]), json!([]));
@@ -507,34 +507,26 @@ async fn a_picture_above_the_screen_is_not_read_and_moves_nothing(cx: &mut TestA
     );
     launcher.agent().update("session-1", long_text());
     cx.run_until_parked();
+    // Read ahead, though its step was never drawn.
+    assert!(is_read(Path::new("/code/app/tall.png"), cx));
 
     scroll_to_entry(&view, 1, cx);
-    // Drawn without letting the background read the file yet.
+    draw(cx);
+    let top = entry_top(&view, 1, cx);
+    scroll_to_entry(&view, 0, cx);
     cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
     });
-    let read = scroll_top(&view, cx);
-    assert_eq!(read.0, 1);
-    let top = entry_top(&view, 1, cx);
+    let place = assert_bounds(cx, "tool-first-file-0");
+    assert_eq!(place.size, gpui::size(px(100.), px(300.)));
+    let below = entry_top(&view, 1, cx);
     cx.run_until_parked();
     draw(cx);
-    assert_eq!(scroll_top(&view, cx), read);
-    assert_eq!(entry_top(&view, 1, cx), top);
-    assert!(!is_read(Path::new("/code/app/tall.png"), cx));
-
-    // Once read, the picture is there at once when its step comes back into sight.
-    scroll_to_entry(&view, 0, cx);
-    draw(cx);
+    assert_eq!(entry_top(&view, 1, cx), below);
     scroll_to_entry(&view, 1, cx);
     draw(cx);
-    draw(cx);
-    scroll_to_entry(&view, 0, cx);
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    });
-    assert_bounds(cx, "tool-first-file-0-thumbnail-ready");
+    assert_eq!(entry_top(&view, 1, cx), top);
 }
 
 #[gpui::test]

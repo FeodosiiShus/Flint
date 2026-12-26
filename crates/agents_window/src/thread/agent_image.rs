@@ -1,7 +1,7 @@
 //! A picture an agent sent. It is kept once, as it came: decoded, a screenshot takes many times
 //! the memory, so only the pictures in sight are decoded.
 
-use std::io::Cursor;
+use std::io::{BufRead, Cursor, Seek};
 
 use agent_client_protocol_schema::v1::ContentBlock;
 use anyhow::{Context as _, Result, ensure};
@@ -93,12 +93,20 @@ pub fn decode_picture(bytes: &[u8]) -> Result<DynamicImage> {
 
 /// The size of the picture that starts with `base64`, the right way up.
 fn size_of(base64: &str) -> Option<Size<u32>> {
-    let bytes = BASE64_STANDARD.decode(base64).ok()?;
-    let mut decoder = ImageReader::new(Cursor::new(bytes))
+    size_in(Cursor::new(BASE64_STANDARD.decode(base64).ok()?))
+}
+
+/// The size of the picture `reader` holds, the right way up, from its header alone. `None` for one
+/// that would not be decoded.
+pub fn size_in(reader: impl BufRead + Seek) -> Option<Size<u32>> {
+    let mut decoder = ImageReader::new(reader)
         .with_guessed_format()
         .ok()?
         .into_decoder()
         .ok()?;
+    if decoder.total_bytes() > MAX_DECODED_BYTES {
+        return None;
+    }
     let (width, height) = decoder.dimensions();
     if width == 0 || height == 0 {
         return None;

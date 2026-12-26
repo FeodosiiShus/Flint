@@ -8,6 +8,7 @@ use std::time::Instant;
 use std::{
     collections::HashSet,
     hash::{DefaultHasher, Hash as _, Hasher as _},
+    io::{BufReader, Cursor},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -37,7 +38,7 @@ use crate::{
     design::{BLOCK_GAP, BUBBLE_RADIUS},
     inspector, open_in_editor,
     text_style::{AgentText, StyledAgentText as _},
-    thread::{AgentFile, FileKind, FileSource, decode_picture},
+    thread::{AgentFile, FileKind, FileSource, decode_picture, size_in},
 };
 
 /// A larger picture is not read for its thumbnail.
@@ -726,6 +727,38 @@ impl RenderOnce for FileCard {
             .when(is_row, |this| this.w_full().flex().flex_col())
             .child(menu)
     }
+}
+
+/// The key of a picture whose size is worth reading ahead: one that is not known yet.
+pub(super) fn unsized_picture(file: &AgentFile, cx: &App) -> Option<u64> {
+    if file.kind() != FileKind::Image || matches!(file.source, FileSource::Remote(_)) {
+        return None;
+    }
+    let key = remembered::key(&file.source);
+    remembered::size(key, cx).is_none().then_some(key)
+}
+
+/// Reads the size `source` is shown in from the header of its picture. Belongs into the
+/// background.
+pub(super) async fn read_size(source: FileSource, fs: Arc<dyn Fs>) -> Option<Size<f32>> {
+    let size = match source {
+        FileSource::Local(path) => {
+            let metadata = fs.metadata(&path).await.log_err()??;
+            if metadata.is_dir || metadata.len > MAX_THUMBNAIL_BYTES {
+                return None;
+            }
+            size_in(BufReader::new(fs.open_sync(&path).await.log_err()?))
+        }
+        FileSource::Data { data, is_base64 } => {
+            size_in(Cursor::new(data_bytes(&data, is_base64).log_err()?))
+        }
+        FileSource::Remote(_) => None,
+    };
+    size.map(shown_size)
+}
+
+pub(super) fn remember_size(key: u64, shown: Size<f32>, cx: &mut App) {
+    remembered::remember_size(key, shown, cx);
 }
 
 /// Whether `source` was read and takes its place at once from now on.
