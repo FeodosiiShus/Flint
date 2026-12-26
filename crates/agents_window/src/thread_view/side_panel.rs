@@ -148,7 +148,7 @@ impl ThreadView {
         cx.notify();
     }
 
-    fn resize_panel(&mut self, width: Option<Pixels>, cx: &mut Context<Self>) {
+    pub(crate) fn resize_panel(&mut self, width: Option<Pixels>, cx: &mut Context<Self>) {
         if let Some(size) = &self.side_panel.size {
             size.update(cx, |size, cx| size.set(width, cx));
         }

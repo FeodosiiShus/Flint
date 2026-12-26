@@ -302,6 +302,30 @@ impl AgentsScenario {
         })
     }
 
+    /// Opens the side panel of the shown session with its changes.
+    pub fn open_review(&self, cx: &mut App) -> Result<()> {
+        self.window.update(cx, |this, window, cx| {
+            if let Some(session) = this.active_session() {
+                session
+                    .view
+                    .clone()
+                    .update(cx, |view, cx| view.show_panel(window, cx));
+            }
+        })
+    }
+
+    /// Makes the side panel `width` wide, as a drag on its edge does.
+    pub fn resize_review(&self, width: Pixels, cx: &mut App) -> Result<()> {
+        self.window.update(cx, |this, _, cx| {
+            if let Some(session) = this.active_session() {
+                session
+                    .view
+                    .clone()
+                    .update(cx, |view, cx| view.resize_panel(Some(width), cx));
+            }
+        })
+    }
+
     pub fn close(self, cx: &mut App) -> Result<()> {
         self.window
             .update(cx, |_, window, _| window.remove_window())

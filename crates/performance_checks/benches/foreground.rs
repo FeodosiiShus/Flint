@@ -82,6 +82,14 @@ fn type_in_composer(mut agents: OpenAgents) -> OpenAgents {
 }
 
 #[library_benchmark]
+#[bench::steps_10(args = (10), setup = OpenAgents::with_open_review)]
+#[bench::steps_400(args = (400), setup = OpenAgents::with_open_review)]
+fn resize_review(mut agents: OpenAgents) -> OpenAgents {
+    agents.resize_review(SCROLLED_FRAMES, PIXELS_PER_FRAME / 4.0);
+    agents
+}
+
+#[library_benchmark]
 #[bench::steps_10(args = (10), setup = OpenAgents::with_still_conversation)]
 #[bench::steps_400(args = (400), setup = OpenAgents::with_still_conversation)]
 fn scroll_conversation(mut agents: OpenAgents) -> OpenAgents {
@@ -143,6 +151,7 @@ library_benchmark_group!(
         stream_answer,
         edit_files,
         type_in_composer,
+        resize_review,
         scroll_conversation,
         switch_sessions
     ]

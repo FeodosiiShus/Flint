@@ -50,6 +50,16 @@ impl OpenAgents {
         this
     }
 
+    /// A conversation with its changes beside it, in which nothing happens by itself.
+    pub fn with_open_review(steps: usize) -> Self {
+        let mut this = Self::with_conversation(steps);
+        this.app
+            .update(|cx| this.scenario.open_review(cx))
+            .expect("the window is open");
+        this.app.settle_and_hold_timers();
+        this
+    }
+
     /// A session whose agent works on its answer.
     pub fn with_running_turn(steps: usize) -> Self {
         let mut this = Self::with_conversation(steps);
@@ -163,6 +173,19 @@ impl OpenAgents {
         for _ in 0..step_count {
             self.app
                 .update(|cx| self.scenario.scroll(px(pixels_per_step), cx))
+                .expect("the window is open");
+            frame_count += draw_until_still(&self.app);
+        }
+        frame_count
+    }
+
+    /// Drags the edge of the side panel, one frame for every width.
+    pub fn resize_review(&mut self, step_count: usize, pixels_per_step: f32) -> usize {
+        let mut frame_count = 0;
+        for step in 1..=step_count {
+            let width = px(400. + step as f32 * pixels_per_step);
+            self.app
+                .update(|cx| self.scenario.resize_review(width, cx))
                 .expect("the window is open");
             frame_count += draw_until_still(&self.app);
         }
