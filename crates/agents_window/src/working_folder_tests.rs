@@ -7,6 +7,7 @@ use gpui::TestAppContext;
 use serde_json::{Value, json};
 
 use crate::{
+    CloseSession,
     command_changes_tests::Checkout,
     harness::Harness,
     thread::working_folder::{WorkEvidence, WorkingFolder, locate},
@@ -462,4 +463,119 @@ async fn a_worktree_session_that_goes_to_the_main_checkout_names_it(cx: &mut Tes
             is_linked_worktree: false,
         })
     );
+}
+
+/// A Claude Code session, the file its hook writes to, and the command of that hook.
+async fn claude_with_hook(checkout: &mut Checkout) -> (ThreadId, PathBuf, String) {
+    let id = checkout.start(Harness::ClaudeCode);
+    checkout.settle();
+    let file = checkout.view.read_with(&checkout.cx, |this, cx| {
+        let session = this.session(id).expect("the session is there");
+        session
+            .thread
+            .read(cx)
+            .shell_folder_file()
+            .map(Path::to_path_buf)
+    });
+    let file = file.expect("Claude Code writes its folder somewhere");
+    let command = checkout
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .find_map(|message| {
+            let hooks = &message["params"]["_meta"]["claudeCode"]["options"]["settings"]["hooks"];
+            let command = hooks["PostToolUse"][0]["hooks"][0]["command"].as_str()?;
+            Some(command.to_string())
+        })
+        .expect("the session asks for the hook");
+    checkout
+        .fs
+        .create_dir(file.parent().expect("the file is in a folder"))
+        .await
+        .expect("the folder is made");
+    (id, file, command)
+}
+
+#[gpui::test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the test runs the hook as a shell"
+)]
+async fn a_command_of_a_subagent_is_not_written_down(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    let (_, file, command) = claude_with_hook(&mut checkout).await;
+    let folder = tempfile::tempdir().expect("a folder");
+    let run = |input: Value| {
+        use std::io::Write as _;
+        let mut hook = std::process::Command::new("sh")
+            .args(["-c", &command])
+            .current_dir(folder.path())
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("the hook starts");
+        let mut stdin = hook.stdin.take().expect("the hook reads its input");
+        stdin
+            .write_all(input.to_string().as_bytes())
+            .expect("the input is written");
+        drop(stdin);
+        assert!(hook.wait().expect("the hook ends").success());
+    };
+
+    run(json!({"agent_id": "a1", "tool_name": "Bash", "tool_input": {"command": "pwd"}}));
+    assert!(!file.exists(), "a subagent's shell is not the agent's");
+
+    // The words in a command of the agent itself don't make it a subagent's.
+    run(json!({"tool_name": "Bash", "tool_input": {"command": "echo '\"agent_id\":'"}}));
+    let written = std::fs::read_to_string(&file).expect("the folder is written");
+    assert!(
+        written.trim_end().ends_with(
+            folder
+                .path()
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("the folder has a name")
+        )
+    );
+    std::fs::remove_file(&file).expect("the file is removed");
+}
+
+#[gpui::test]
+async fn a_command_that_did_not_run_brings_no_old_folder_back(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    let (id, file, _) = claude_with_hook(&mut checkout).await;
+    checkout
+        .fs
+        .insert_file(&file, b"/code/app\n".to_vec())
+        .await;
+    report(&mut checkout, "ran", json!({}));
+    claude_tool(
+        &mut checkout,
+        "enter",
+        "EnterWorktree",
+        json!({"worktreePath": WORKTREE, "message": "Entered"}),
+    );
+    assert_shown(&checkout, id, "fix-login", "topic", true);
+
+    // A command that was rejected runs no hook.
+    report(&mut checkout, "rejected", json!({"status": "failed"}));
+
+    assert_shown(&checkout, id, "fix-login", "topic", true);
+}
+
+#[gpui::test]
+async fn closing_a_session_removes_its_folder_file(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    let (_, file, _) = claude_with_hook(&mut checkout).await;
+    checkout
+        .fs
+        .insert_file(&file, b"/code/app\n".to_vec())
+        .await;
+
+    checkout.cx.dispatch_action(CloseSession);
+    checkout.settle();
+    checkout.cx.simulate_prompt_answer("Stop Agent");
+    checkout.settle();
+
+    assert!(!checkout.fs.is_file(&file).await);
 }
