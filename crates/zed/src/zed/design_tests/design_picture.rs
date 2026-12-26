@@ -12,9 +12,12 @@ use workspace::{AppState, OpenOptions, open_paths};
 use super::*;
 
 const WINDOW: Size<Pixels> = Size {
-    width: px(1134.),
-    height: px(709.),
+    width: px(1512.),
+    height: px(945.),
 };
+/// The pictures are 2268 × 1418: the window at this scale, so that the 40 px title row of the
+/// design is 60 pixels of the picture.
+const SCALE: f32 = 1.5;
 const ROOT: &str = path!("/web-app");
 const WORKTREE_ROOT: &str = path!("/web-app-fix-login");
 
@@ -402,6 +405,7 @@ fn draws_the_windows_of_the_design_pictures() {
             &mut project,
             Configuration {
                 window: WINDOW,
+                scale: SCALE,
                 ..DEFAULT_CONFIGURATION
             },
         );
@@ -438,7 +442,7 @@ fn draws_the_windows_of_the_design_pictures() {
         .expect("the agents window opens");
         let mut agents = VisualTestContext::from_window(agents_window, &project.cx);
         agents.simulate_resize(WINDOW);
-        agents.simulate_scale_factor_change(DEFAULT_CONFIGURATION.scale);
+        agents.simulate_scale_factor_change(SCALE);
         for _ in 0..=FRAMES_UNTIL_A_MENU_TAKES_FOCUS {
             agents.run_until_parked();
             agents.executor().advance_clock(SETTLE);

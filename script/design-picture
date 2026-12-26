@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Draws the code window and the Agents window in the state of the design pictures
-# (crates/workspace/design, crates/agents_window/design), at 1134x709 and scale 2, into
+# (crates/workspace/design, crates/agents_window/design), at 1512x945 and scale 1.5 (2268x1418 pixels), into
 # target/design-pictures/{editor,editor-panels,agents-window}.png. Works on macOS and on
 # Linux, where it renders on the CPU through Vulkan (lavapipe) when there is no GPU.
 
