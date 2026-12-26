@@ -8,8 +8,8 @@ use agent_client_protocol_schema::v1::PlanEntryStatus;
 use editor::{Editor, EditorEvent};
 use gpui::{AnyElement, App, Context, Entity, Focusable as _, SharedString, Stateful, Window};
 use theme::ActiveTheme as _;
-use util::ResultExt as _;
 use ui::{ContextMenu, GLASS_RADIUS_SMALL, Tooltip, prelude::*, right_click_menu};
+use util::ResultExt as _;
 use workspace::AppState;
 
 use super::{
@@ -982,6 +982,7 @@ fn render_queued_row(
     let buttons = row.id.map(|id| {
         h_flex()
             .flex_none()
+            .gap(px(18.))
             .when(has_earlier || has_later, |this| {
                 this.child(move_button(
                     id,

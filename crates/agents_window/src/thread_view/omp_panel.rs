@@ -7,11 +7,11 @@ use std::rc::Rc;
 
 use gpui::{AnyElement, Focusable as _, WeakEntity};
 use picker::Picker;
-use util::ResultExt as _;
 use ui::{
     ButtonLike, CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, GLASS_RADIUS_MEDIUM,
     PopoverMenu, Switch, ToggleState, Tooltip, prelude::*,
 };
+use util::ResultExt as _;
 
 use super::{
     composer::{ComposerArea, ComposerDraft},

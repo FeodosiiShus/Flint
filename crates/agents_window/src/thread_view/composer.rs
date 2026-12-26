@@ -22,12 +22,12 @@ use gpui::{
 };
 use picker::Picker;
 use theme::ActiveTheme as _;
-use util::ResultExt as _;
 use ui::{
     ButtonLike, CircularProgress, ContextMenu, ContextMenuEntry, GLASS_RADIUS_MEDIUM,
     GatedSurface as _, LoadingGate, PopoverMenu, PopoverMenuHandle, ReadyGate, SurfaceMotion,
-    SurfacePresence, Tooltip, prelude::*,
+    SurfacePresence, Tooltip, prelude::*, tooltip_container,
 };
+use util::ResultExt as _;
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use super::{
@@ -1348,6 +1348,7 @@ impl ComposerArea {
                     window,
                     cx,
                     move |mut menu, _window, cx| {
+                        menu = menu.fixed_width(px(250.).into());
                         let attach_view = weak_view.clone();
                         menu = menu.item(
                             ContextMenuEntry::new("Attach files…")
@@ -1359,11 +1360,7 @@ impl ComposerArea {
                                                 window,
                                                 cx,
                                                 |this: &mut ComposerArea, paths, window, cx| {
-                                                    this.attach(
-                                                        Incoming::Files(paths),
-                                                        window,
-                                                        cx,
-                                                    );
+                                                    this.attach(Incoming::Files(paths), window, cx);
                                                 },
                                             );
                                         })
@@ -1388,18 +1385,14 @@ impl ComposerArea {
                                 IconName::Plus
                             };
                             let entry = ContextMenuEntry::new(label).icon(icon);
-                            menu =
-                                menu.item(entry.disabled(running).handler(
-                                    move |window, cx| {
-                                        let show = show.clone();
-                                        // Opened after this menu has given the focus back, so
-                                        // that closing the list returns it there again.
-                                        window.defer(cx, move |window, cx| {
-                                            window
-                                                .defer(cx, move |window, cx| show.show(window, cx));
-                                        });
-                                    },
-                                ));
+                            menu = menu.item(entry.disabled(running).handler(move |window, cx| {
+                                let show = show.clone();
+                                // Opened after this menu has given the focus back, so
+                                // that closing the list returns it there again.
+                                window.defer(cx, move |window, cx| {
+                                    window.defer(cx, move |window, cx| show.show(window, cx));
+                                });
+                            }));
                         }
                         let running = weak_thread
                             .read_with(cx, |thread, _| thread.status.is_running())
@@ -1535,9 +1528,7 @@ impl ComposerArea {
                 let label: SharedString = usage::quota_label(window).into();
                 let percent = usage::quota_percent(window);
                 let value: SharedString = match usage::quota_reset(window, now) {
-                    Some(reset) => {
-                        format!("{percent}{RESET_SEPARATOR}resets in {reset}").into()
-                    }
+                    Some(reset) => format!("{percent}{RESET_SEPARATOR}resets in {reset}").into(),
                     None => percent.into(),
                 };
                 rows.push((label, value));
@@ -1844,9 +1835,10 @@ impl ComposerArea {
             .min_w_0()
             .items_center()
             .when(!details.is_empty(), |this| {
-                this.tooltip(Tooltip::element(move |_, _| {
-                    usage_details_table(&tooltip_rows)
-                }))
+                this.tooltip(move |_, cx| {
+                    let rows = tooltip_rows.clone();
+                    cx.new(|_| UsageCard { rows }).into()
+                })
             })
             .child(footer_parts_row(right, true));
         h_flex()
@@ -2324,6 +2316,18 @@ fn footer_parts_row(parts: Vec<FooterPart>, with_separators: bool) -> Div {
         .items_center()
         .gap(FOOTER_ITEM_GAP)
         .children(elements)
+}
+
+/// The details of the limits. A tooltip of its own, as the text of an ordinary one
+/// is too narrow for the reset times.
+struct UsageCard {
+    rows: Vec<(SharedString, SharedString)>,
+}
+
+impl Render for UsageCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        tooltip_container(cx, |card, _| card.child(usage_details_table(&self.rows)))
+    }
 }
 
 fn usage_details_table(rows: &[(SharedString, SharedString)]) -> AnyElement {

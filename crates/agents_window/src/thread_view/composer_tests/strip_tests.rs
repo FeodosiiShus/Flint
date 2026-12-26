@@ -176,7 +176,11 @@ async fn the_plus_menu_attaches_opens_history_and_lists_the_harness_entries(
             "More omp commands",
         ]
         .map(|label| assert_bounds(cx, &format!("MENU_ITEM-{label}")));
-        assert!(short.windows(2).all(|pair| pair[0].bottom() <= pair[1].top()));
+        assert!(
+            short
+                .windows(2)
+                .all(|pair| pair[0].bottom() <= pair[1].top())
+        );
         assert!(short[0].top() >= px(0.), "the menu is not cut off");
         assert!(!has_bounds(cx, "MENU_ITEM-Compact"));
         open_more_commands(cx);
@@ -325,7 +329,10 @@ async fn a_waiting_message_is_one_row_that_is_sent_at_once_from_its_menu(cx: &mu
     let strip = assert_bounds(cx, "thread-strip");
     assert_eq!(row.size.height, strip.size.height);
     assert!(row.bottom() <= strip.top());
-    assert_eq!(assert_bounds(cx, "thread-composer").bottom(), field.bottom());
+    assert_eq!(
+        assert_bounds(cx, "thread-composer").bottom(),
+        field.bottom()
+    );
     assert!(!has_bounds(cx, "thread-queue-send-0"));
     let change = assert_bounds(cx, "thread-queue-change-0");
     let remove = assert_bounds(cx, "thread-queue-remove-0");
