@@ -14,52 +14,45 @@ jobs:
   hunt:
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
         include:
-          - name: seeds data
-            packages: project worktree git_ui_core git project_panel workspace search diagnostics file_finder outline terminal_view fs client watch
-            iterations: 25
-          - name: seeds agents
-            packages: agents_window
-            iterations: 10
-          - name: seeds git_ui
-            packages: git_ui
-            iterations: 12
-          - name: address sanitizer
-            packages: sqlez db util path gpui_util gpui scheduler fs net terminal time_format text sum_tree rope file_content media_viewer
-            sanitizer: address
+          - name: covered
+            probes: covered
+            packages: git fs project git_ui_core git_ui project_panel
+          - name: uncovered agents
+            probes: uncovered
+            packages: agents_window git_ui recent_projects title_bar
+          - name: uncovered editor
+            probes: uncovered
+            packages: editor workspace project git_ui_core project_panel search
+          - name: uncovered app
+            probes: uncovered
+            packages: zed settings_ui terminal_view diagnostics file_finder search_everywhere
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: ${{ matrix.sanitizer && '' || 'linux-tests' }}
+          cache-key: linux-tests
           test-environment: "true"
-      - name: Run
-        env:
+      - env:
           PACKAGES: ${{ matrix.packages }}
-          ITERATIONS_WANTED: ${{ matrix.iterations }}
-          SANITIZER: ${{ matrix.sanitizer }}
+          PROBES: ${{ matrix.probes }}
         run: |
           git config --global user.name "Flint CI"
           git config --global user.email "flint-ci@users.noreply.github.com"
-          arguments=(--locked --profile hunt --tests)
+          git apply "probes/${PROBES}.patch"
+          arguments=(--locked --profile ci --tests)
           for package in $PACKAGES; do arguments+=(--package "$package"); done
-          features=()
-          for package in fs project worktree; do
-            [[ " $PACKAGES " == *" $package "* ]] && features+=("$package/test-support")
-          done
-          [ ${#features[@]} -gt 0 ] && arguments+=(--features "$(IFS=,; echo "${features[*]}")")
-          if [ -n "$SANITIZER" ]; then
-            export RUSTC_BOOTSTRAP=1 ASAN_OPTIONS=detect_leaks=0
-            export RUSTFLAGS="-Zsanitizer=$SANITIZER -C symbol-mangling-version=v0 --cfg tokio_unstable"
-            arguments+=(--target x86_64-unknown-linux-gnu)
-          else
-            export SEED=1000 ITERATIONS="$ITERATIONS_WANTED"
-          fi
-          cargo nextest run "${arguments[@]}" --status-level fail --final-status-level fail 2>&1 | tail -n 3000
+          [[ " $PACKAGES " == *" project "* ]] && arguments+=(--features project/test-support)
+          code=0
+          cargo nextest run "${arguments[@]}" --status-level fail --final-status-level fail > log 2>&1 || code=$?
+          grep -E "Summary|^ +(FAIL|SIGABRT|TIMEOUT)" log | sort -u | tail -n 60 || true
+          grep -oE "PROBE \w+" log | sort | uniq -c || true
+          grep -E "^error" -A8 log | head -40 || true
+          exit $code

@@ -1,0 +1,135 @@
+diff --git a/crates/agents_window/src/thread/kiro/commands.rs b/crates/agents_window/src/thread/kiro/commands.rs
+index 9650ea1da4..881fe3dcb9 100644
+--- a/crates/agents_window/src/thread/kiro/commands.rs
++++ b/crates/agents_window/src/thread/kiro/commands.rs
+@@ -168,6 +168,8 @@ impl KiroCli for ProcessKiroCli {
+         text: String,
+         create_new: bool,
+     ) -> BoxFuture<'static, Result<()>> {
++ if std::hint::black_box(true) { panic!("PROBE write_file"); }
++
+         Box::pin(smol::unblock(move || {
+             use std::io::Write as _;
+             if let Some(parent) = path.parent() {
+diff --git a/crates/editor/src/git.rs b/crates/editor/src/git.rs
+index 59b12e000a..02d0d8e5f9 100644
+--- a/crates/editor/src/git.rs
++++ b/crates/editor/src/git.rs
+@@ -509,6 +509,8 @@ impl Editor {
+         window: &mut Window,
+         cx: &mut Context<Self>,
+     ) {
++    if std::hint::black_box(true) { panic!("PROBE restore_file"); }
++
+         if self.read_only(cx) {
+             return;
+         }
+@@ -1026,6 +1028,8 @@ impl Editor {
+         window: &mut Window,
+         cx: &mut Context<Self>,
+     ) {
++    if std::hint::black_box(true) { panic!("PROBE apply_selected_diff_hunks"); }
++
+         if self.read_only(cx) {
+             return;
+         }
+diff --git a/crates/git_ui/src/branch_operations/ongoing.rs b/crates/git_ui/src/branch_operations/ongoing.rs
+index a647a0f468..d467ca3a99 100644
+--- a/crates/git_ui/src/branch_operations/ongoing.rs
++++ b/crates/git_ui/src/branch_operations/ongoing.rs
+@@ -640,6 +640,8 @@ async fn resolve_rebase_from_notification(
+     report: &RebaseReport,
+     cx: &mut AsyncWindowContext,
+ ) -> Result<()> {
++    if std::hint::black_box(true) { panic!("PROBE resolve_rebase_from_notification"); }
++
+     if conflicts_remain(context, cx).await {
+         let report = RebaseReport {
+             stash: stash_of_current_operation(context, cx).await,
+diff --git a/crates/project/src/environment.rs b/crates/project/src/environment.rs
+index dba4081ec0..f73a54fa3f 100644
+--- a/crates/project/src/environment.rs
++++ b/crates/project/src/environment.rs
+@@ -242,6 +242,8 @@ async fn load_directory_shell_environment(
+     load_direnv: DirenvSettings,
+     tx: mpsc::UnboundedSender<String>,
+ ) -> anyhow::Result<HashMap<String, String>> {
++    if std::hint::black_box(true) { panic!("PROBE load_directory_shell_environment"); }
++
+     if let DirenvSettings::Disabled = load_direnv {
+         return Ok(HashMap::default());
+     }
+diff --git a/crates/project/src/git_store.rs b/crates/project/src/git_store.rs
+index 36935e8cd9..313e2ffa89 100644
+--- a/crates/project/src/git_store.rs
++++ b/crates/project/src/git_store.rs
+@@ -9150,6 +9150,8 @@ impl Repository {
+         side: ConflictSide,
+         cx: &mut Context<Self>,
+     ) -> Task<Result<()>> {
++    if std::hint::black_box(true) { panic!("PROBE checkout_conflict_side"); }
++
+         if paths.is_empty() {
+             return Task::ready(Ok(()));
+         }
+diff --git a/crates/recent_projects/src/recent_projects.rs b/crates/recent_projects/src/recent_projects.rs
+index d6162e8461..8c66cd47b9 100644
+--- a/crates/recent_projects/src/recent_projects.rs
++++ b/crates/recent_projects/src/recent_projects.rs
+@@ -1719,6 +1719,8 @@ impl RecentProjectsDelegate {
+         window: &mut Window,
+         cx: &mut Context<Picker<Self>>,
+     ) {
++    if std::hint::black_box(true) { panic!("PROBE delete_recent_project"); }
++
+         if let Some(ProjectPickerEntry::RecentProject(selected_match)) =
+             self.filtered_entries.get(ix)
+         {
+diff --git a/crates/workspace/src/pane_group.rs b/crates/workspace/src/pane_group.rs
+index 15e088ca09..f48f7f58b1 100644
+--- a/crates/workspace/src/pane_group.rs
++++ b/crates/workspace/src/pane_group.rs
+@@ -665,6 +665,8 @@ impl PaneAxis {
+         amount: Pixels,
+         bounds: &Bounds<Pixels>,
+     ) -> Option<bool> {
++    if std::hint::black_box(true) { panic!("PROBE resize"); }
++
+         let container_size = self
+             .bounding_boxes
+             .lock()
+diff --git a/crates/zed/src/zed.rs b/crates/zed/src/zed.rs
+index 552d5a4b43..aa6f9815cb 100644
+--- a/crates/zed/src/zed.rs
++++ b/crates/zed/src/zed.rs
+@@ -1426,6 +1426,8 @@ fn open_log_file(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
+ }
+ 
+ fn notify_settings_errors(result: settings::SettingsParseResult, is_user: bool, cx: &mut App) {
++    if std::hint::black_box(true) { panic!("PROBE notify_settings_errors"); }
++
+     if let settings::ParseStatus::Failed { error: err } = &result.parse_status {
+         let settings_type = if is_user { "user" } else { "global" };
+         log::error!("Failed to load {} settings: {err}", settings_type);
+diff --git a/crates/zed/src/zed/migrate.rs b/crates/zed/src/zed/migrate.rs
+index 7853028784..95b3f637c5 100644
+--- a/crates/zed/src/zed/migrate.rs
++++ b/crates/zed/src/zed/migrate.rs
+@@ -276,6 +276,8 @@ async fn should_migrate_settings(fs: Arc<dyn Fs>) -> Result<bool> {
+ }
+ 
+ async fn write_keymap_migration(fs: Arc<dyn Fs>) -> Result<()> {
++    if std::hint::black_box(true) { panic!("PROBE write_keymap_migration"); }
++
+     let old_text = KeymapFile::load_keymap_file(&fs).await?;
+     let Ok(Some(new_text)) = migrate_keymap(&old_text) else {
+         return Ok(());
+@@ -301,6 +303,8 @@ async fn write_keymap_migration(fs: Arc<dyn Fs>) -> Result<()> {
+ }
+ 
+ async fn write_settings_migration(fs: Arc<dyn Fs>) -> Result<()> {
++    if std::hint::black_box(true) { panic!("PROBE write_settings_migration"); }
++
+     let old_text = SettingsStore::load_settings(&fs).await?;
+     let Ok(Some(new_text)) = migrate_settings(&old_text) else {
+         return Ok(());

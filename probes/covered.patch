@@ -1,0 +1,78 @@
+diff --git a/crates/fs/src/fs.rs b/crates/fs/src/fs.rs
+index 63a6f025d6..24812b5587 100644
+--- a/crates/fs/src/fs.rs
++++ b/crates/fs/src/fs.rs
+@@ -4212,6 +4212,8 @@ pub async fn copy_recursive<'a>(
+     target: &'a Path,
+     options: CopyOptions,
+ ) -> Result<()> {
++    if std::hint::black_box(true) { panic!("PROBE copy_recursive"); }
++
+     let replaces = options.overwrite && fs.path_exists(target);
+     if !replaces {
+         return copy_items(fs, source, target, options).await;
+diff --git a/crates/git/src/status.rs b/crates/git/src/status.rs
+index e49568a456..cebe01daa8 100644
+--- a/crates/git/src/status.rs
++++ b/crates/git/src/status.rs
+@@ -586,6 +586,8 @@ pub struct GitDiffStat {
+ /// 24   12   dir/file.txt
+ /// ```
+ pub fn parse_numstat(output: &str) -> GitDiffStat {
++    if std::hint::black_box(true) { panic!("PROBE parse_numstat"); }
++
+     let mut entries = Vec::new();
+     for line in output.split(['\0', '\n']) {
+         let line = line.trim();
+diff --git a/crates/git_ui/src/branch_operations/checkout.rs b/crates/git_ui/src/branch_operations/checkout.rs
+index 8861d8411e..ff7e2522bd 100644
+--- a/crates/git_ui/src/branch_operations/checkout.rs
++++ b/crates/git_ui/src/branch_operations/checkout.rs
+@@ -1177,6 +1177,8 @@ async fn stash_and_retry(
+     run: &StepRun,
+     cx: &mut AsyncWindowContext,
+ ) -> bool {
++    if std::hint::black_box(true) { panic!("PROBE stash_and_retry"); }
++
+     let message = run.operation.stash_message();
+     let Ok(stashing) = cx.update(|_, cx| stash_local_changes(context, message, cx)) else {
+         return false;
+diff --git a/crates/git_ui_core/src/worktree_service.rs b/crates/git_ui_core/src/worktree_service.rs
+index 7807d33caf..97a93a6d59 100644
+--- a/crates/git_ui_core/src/worktree_service.rs
++++ b/crates/git_ui_core/src/worktree_service.rs
+@@ -798,6 +798,8 @@ pub async fn await_and_rollback_on_failure(
+     fs: Arc<dyn Fs>,
+     cx: &mut AsyncWindowContext,
+ ) -> anyhow::Result<Vec<PathBuf>> {
++    if std::hint::black_box(true) { panic!("PROBE await_and_rollback_on_failure"); }
++
+     let mut created_paths: Vec<PathBuf> = Vec::new();
+     let mut repos_and_paths: Vec<(Entity<Repository>, PathBuf)> = Vec::new();
+     let mut first_error: Option<anyhow::Error> = None;
+diff --git a/crates/project/src/git_store.rs b/crates/project/src/git_store.rs
+index 36935e8cd9..038065e570 100644
+--- a/crates/project/src/git_store.rs
++++ b/crates/project/src/git_store.rs
+@@ -13035,6 +13035,8 @@ async fn force_remove_worktree(
+     backend: &dyn GitRepository,
+     worktree_path: &Path,
+ ) -> Result<()> {
++    if std::hint::black_box(true) { panic!("PROBE force_remove_worktree"); }
++
+     let was_listed = is_listed_worktree(backend, worktree_path).await?;
+     let Err(removal_error) = backend
+         .remove_worktree(worktree_path.to_path_buf(), true)
+diff --git a/crates/project_panel/src/project_panel.rs b/crates/project_panel/src/project_panel.rs
+index ec22b80d09..bf40d68bde 100644
+--- a/crates/project_panel/src/project_panel.rs
++++ b/crates/project_panel/src/project_panel.rs
+@@ -2848,6 +2848,8 @@ impl ProjectPanel {
+         window: &mut Window,
+         cx: &mut Context<Self>,
+     ) {
++    if std::hint::black_box(true) { panic!("PROBE restore_file"); }
++
+         maybe!({
+             let selection = self.selection?;
+             let project = self.project.read(cx);
