@@ -43,9 +43,18 @@ fn git(directory: &Path, arguments: &[&str]) {
     );
 }
 
+/// The branch that the project's repository has, which the title bar and Git Log show.
+fn known_branch(project: &Entity<Project>, cx: &mut VisualTestContext) -> Option<String> {
+    project.read_with(cx, |project, cx| {
+        let repository = project.active_repository(cx)?;
+        let branch = repository.read(cx).branch.as_ref()?;
+        Some(branch.name().to_string())
+    })
+}
+
 /// Waits in real time too, which the events of the file system take.
 #[allow(clippy::disallowed_methods)]
-async fn wait_for_widget(branch: &str, cx: &mut VisualTestContext) {
+async fn wait_for_widget(branch: &str, project: &Entity<Project>, cx: &mut VisualTestContext) {
     let selector: &'static str = format!("TOOLBAR_WIDGET-{branch}").leak();
     for _ in 0..1000 {
         cx.run_until_parked();
@@ -55,7 +64,14 @@ async fn wait_for_widget(branch: &str, cx: &mut VisualTestContext) {
         std::thread::sleep(Duration::from_millis(10));
         cx.executor().timer(Duration::from_millis(10)).await;
     }
-    panic!("the title bar never showed {branch}");
+    let known = known_branch(project, cx);
+    if known.as_deref() == Some(branch) {
+        panic!("the repository is on {branch}, but the title bar does not show it");
+    }
+    panic!(
+        "no event for the change of HEAD reached the project: git is on {branch}, \
+         the project still shows {known:?}"
+    );
 }
 
 async fn check_out_outside(
@@ -80,7 +96,7 @@ async fn check_out_outside(
         workspace.set_titlebar_item(title_bar.into(), window, cx);
     });
     cx.update(|window, _| window.activate_window());
-    wait_for_widget("main", cx).await;
+    wait_for_widget("main", &project, cx).await;
     let mut session_watch = Some(fs.watch(git_directory, Duration::from_millis(100)).await);
     let (_other_directory, other) = repository();
     let _other_project = match around {
@@ -99,7 +115,7 @@ async fn check_out_outside(
     git(folder, &["checkout", "-b", NEW_BRANCH]);
     std::fs::write(folder.join("a.txt"), "two\n").expect("the file is written");
 
-    wait_for_widget(NEW_BRANCH, cx).await;
+    wait_for_widget(NEW_BRANCH, &project, cx).await;
     // Git Log marks the current branch from this list.
     let current = project.read_with(cx, |project, cx| {
         let repository = project.active_repository(cx).expect("a repository");
