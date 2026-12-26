@@ -477,3 +477,59 @@ async fn a_picture_that_loads_below_leaves_what_is_read_in_place(cx: &mut TestAp
     send(&launcher, says(link(Path::new("/code/app/tall.png"))), cx);
     assert_eq!(scroll_top(&view, cx), read);
 }
+
+#[gpui::test]
+async fn a_picture_unfolds_once_and_stays(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    write(&app_state, Path::new("/code/app/tall.png"), &tall_png()).await;
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    send(&launcher, says(link(Path::new("/code/app/tall.png"))), cx);
+    let shown = assert_bounds(cx, "answer-0-file-0");
+    assert_bounds(cx, "answer-0-file-0-thumbnail-ready");
+
+    for update in [
+        says(json!({"type": "text", "text": "More."})),
+        finished_tool("next", json!({})),
+    ] {
+        launcher.agent().update("session-1", update);
+        cx.run_until_parked();
+        draw(cx);
+        assert_eq!(assert_bounds(cx, "answer-0-file-0").size, shown.size);
+        assert_bounds(cx, "answer-0-file-0-thumbnail-ready");
+    }
+}
+
+#[gpui::test]
+async fn a_picture_that_loads_above_leaves_what_is_read_in_place(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    write(&app_state, Path::new("/code/app/tall.png"), &tall_png()).await;
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    let tall = link(Path::new("/code/app/tall.png"));
+    launcher.agent().update(
+        "session-1",
+        finished_tool(
+            "first",
+            json!({"content": [{"type": "content", "content": tall}]}),
+        ),
+    );
+    launcher.agent().update("session-1", long_text());
+    cx.run_until_parked();
+
+    view.update(cx, |view, cx| {
+        view.timeline.update(cx, |timeline, cx| {
+            timeline.list.scroll_to(gpui::ListOffset {
+                item_ix: 1,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        });
+    });
+    draw(cx);
+    let read = scroll_top(&view, cx);
+    assert_eq!(read.0, 1);
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(scroll_top(&view, cx), read);
+}
