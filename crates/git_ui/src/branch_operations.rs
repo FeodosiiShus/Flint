@@ -20,6 +20,8 @@ pub mod update_dialog;
 #[cfg(test)]
 pub(crate) mod operation_tests;
 #[cfg(test)]
+mod restore_notice_tests;
+#[cfg(test)]
 mod scenario_tests;
 
 use std::path::PathBuf;
