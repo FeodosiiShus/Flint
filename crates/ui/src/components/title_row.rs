@@ -314,7 +314,7 @@ fn panel_buttons(id: &'static str, size_icon: IconName, cx: &App) -> AnyElement 
         .child(
             crate::PillTab::new(id)
                 .toggle_state(true)
-                .start_slot(Icon::new(IconName::FileDiff).size(IconSize::Small))
+                .child(Icon::new(IconName::FileDiff).size(IconSize::Small))
                 .child(Label::new("Changes")),
         )
         .child(button("find", IconName::Plus))
