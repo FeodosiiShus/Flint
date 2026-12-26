@@ -1572,6 +1572,8 @@ impl SplittableEditor {
                     if lhs_hunk.row_range.is_empty() || rhs_hunk.row_range.is_empty() {
                         use multi_buffer::ToPoint as _;
 
+                        // The end of an excerpt is still a row of it. A row behind it belongs to
+                        // the next file, and says nothing about this hunk.
                         let lhs_end = Point::new(lhs_hunk.row_range.end.0, 0);
                         let rhs_end = Point::new(rhs_hunk.row_range.end.0, 0);
 
@@ -1579,12 +1581,12 @@ impl SplittableEditor {
                             .anchor_in_excerpt(lhs_hunk.excerpt_range.context.end)
                             .unwrap()
                             .to_point(&lhs_snapshot);
-                        let lhs_exceeds = lhs_end >= lhs_excerpt_end;
+                        let lhs_exceeds = lhs_end > lhs_excerpt_end;
                         let rhs_excerpt_end = rhs_snapshot
                             .anchor_in_excerpt(rhs_hunk.excerpt_range.context.end)
                             .unwrap()
                             .to_point(&rhs_snapshot);
-                        let rhs_exceeds = rhs_end >= rhs_excerpt_end;
+                        let rhs_exceeds = rhs_end > rhs_excerpt_end;
                         if lhs_exceeds != rhs_exceeds {
                             continue;
                         }
@@ -2451,7 +2453,7 @@ mod tests {
         assert_eq!(lhs_content, expected_lhs, "lhs");
     }
 
-    #[gpui::test(iterations = 25)]
+    #[gpui::test(iterations = 25, seeds(4014))]
     async fn test_random_split_editor(mut rng: StdRng, cx: &mut gpui::TestAppContext) {
         use multi_buffer::ExpandExcerptDirection;
         use rand::prelude::*;
