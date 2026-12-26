@@ -2,8 +2,6 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 4557 lines")
 )]
-use std::path::Path;
-
 use crate::{FakeFs, FakeFsEntry, Fs, RemoveOptions, RenameOptions};
 use anyhow::{Context as _, Result, bail};
 use async_channel::Sender;
@@ -38,10 +36,12 @@ use ignore::gitignore::GitignoreBuilder;
 use parking_lot::Mutex;
 use rope::Rope;
 use std::{
-    collections::BTreeSet, path::PathBuf, sync::Arc, sync::atomic::AtomicBool, time::SystemTime,
+    collections::BTreeSet, path::Path, path::PathBuf, sync::Arc, sync::atomic::AtomicBool,
+    time::SystemTime,
 };
 use text::LineEnding;
 use util::{ResultExt, paths::PathStyle, rel_path::RelPath};
+mod forced_checkout;
 
 #[derive(Clone)]
 pub struct FakeGitRepository {

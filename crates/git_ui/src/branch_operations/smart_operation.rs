@@ -108,6 +108,7 @@ pub fn confirm_smart_operation(
     context: &BranchContext,
     operation: SmartOperation,
     files: Vec<String>,
+    offers_force: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Task<SmartChoice> {
@@ -116,7 +117,7 @@ pub fn confirm_smart_operation(
         .map(|channel| channel.display_name())
         .unwrap_or(FALLBACK_PRODUCT_NAME);
     context.open_modal(window, cx, move |_, cx| {
-        SmartOperationDialog::new(operation, files, product_name, sender, cx)
+        SmartOperationDialog::new(operation, files, offers_force, product_name, sender, cx)
     });
     cx.background_spawn(async move { receiver.await.unwrap_or(SmartChoice::Cancel) })
 }
@@ -454,6 +455,7 @@ async fn wait_for_stash(
 pub(crate) struct SmartOperationDialog {
     operation: SmartOperation,
     files: Vec<SharedString>,
+    offers_force: bool,
     explanation: SharedString,
     sender: Option<oneshot::Sender<SmartChoice>>,
     focus_handle: FocusHandle,
@@ -463,6 +465,7 @@ impl SmartOperationDialog {
     fn new(
         operation: SmartOperation,
         files: Vec<String>,
+        offers_force: bool,
         product_name: &str,
         sender: oneshot::Sender<SmartChoice>,
         cx: &mut Context<Self>,
@@ -470,6 +473,7 @@ impl SmartOperationDialog {
         Self {
             operation,
             files: files.into_iter().map(SharedString::from).collect(),
+            offers_force,
             explanation: operation.explanation(product_name).into(),
             sender: Some(sender),
             focus_handle: cx.focus_handle(),
@@ -505,7 +509,11 @@ impl Focusable for SmartOperationDialog {
 impl Render for SmartOperationDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let operation = self.operation;
-        let force_button = operation.force_label().map(|label| {
+        let force_label = operation.force_label().filter(|_| self.offers_force);
+        let force_warning = force_label.map(|label| {
+            Label::new(format!("{label} discards your changes in these files.")).color(Color::Muted)
+        });
+        let force_button = force_label.map(|label| {
             DialogButton::new("smart-operation-force", label)
                 .default_button(false)
                 .on_click(cx.listener(|this, _, _, cx| this.choose(SmartChoice::Force, cx)))
@@ -530,7 +538,8 @@ impl Render for SmartOperationDialog {
                             .py_2()
                             .gap_1()
                             .child(Label::new(operation.problem_message()))
-                            .child(Label::new(self.explanation.clone()).color(Color::Muted)),
+                            .child(Label::new(self.explanation.clone()).color(Color::Muted))
+                            .children(force_warning),
                     )
                     .child(
                         v_flex()
@@ -600,6 +609,7 @@ mod tests {
             SmartOperationDialog::new(
                 SmartOperation::Checkout,
                 vec!["a.rs".to_string()],
+                true,
                 "Flint",
                 sender,
                 cx,

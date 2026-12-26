@@ -27,18 +27,16 @@ use smallvec::SmallVec;
 use smol::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use text::LineEnding;
 
-use std::borrow::Cow;
-use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
-use std::sync::atomic::AtomicBool;
-
-use std::process::{ExitStatus, Output};
-use std::str::FromStr;
-use std::time::SystemTime;
 use std::{
+    borrow::Cow,
     cmp::Ordering,
+    collections::HashSet,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
-    sync::Arc,
+    process::{ExitStatus, Output},
+    str::FromStr,
+    sync::{Arc, atomic::AtomicBool},
+    time::SystemTime,
 };
 use sum_tree::MapSeekTarget;
 use thiserror::Error;
@@ -48,7 +46,9 @@ use util::rel_path::RelPath;
 use util::{ResultExt, paths};
 use uuid::Uuid;
 
+mod forced_checkout;
 pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
+pub use forced_checkout::{DiscardedChanges, ForcedCheckout};
 
 pub const REMOTE_CANCELLED_BY_USER: &str = "Operation cancelled by user";
 
@@ -3097,7 +3097,7 @@ pub fn delete_branch_flag(is_remote_tracking_ref: bool, force: bool) -> &'static
     }
 }
 
-pub trait GitRepository: Send + Sync {
+pub trait GitRepository: ForcedCheckout {
     /// Returns the contents of an entry in the repository's index, or None if there is no entry for the given path.
     ///
     /// Also returns `None` for symlinks.

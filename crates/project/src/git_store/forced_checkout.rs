@@ -1,9 +1,9 @@
 //! "Force Checkout" for local repositories. Remote projects do not offer it, so there is no
 //! message for it.
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
-use git::repository::{DiscardedChanges, ForcedCheckout, RepoPath};
+use git::repository::{DiscardedChanges, GitRepository, RepoPath};
 
 use super::{LocalRepositoryState, Repository, RepositoryState};
 
@@ -20,10 +20,7 @@ impl Repository {
             move |state, _| async move {
                 match state {
                     RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
-                        match backend.forced_checkout() {
-                            Some(forced) => forced.can_discard(files).await,
-                            None => Ok(false),
-                        }
+                        backend.can_discard(files).await
                     }
                     RepositoryState::Remote(_) => Ok(false),
                 }
@@ -62,7 +59,7 @@ impl Repository {
         &mut self,
         description: &'static str,
         step: impl for<'a> FnOnce(
-            &'a dyn ForcedCheckout,
+            &'a dyn GitRepository,
             std::sync::Arc<collections::HashMap<String, String>>,
         ) -> futures::future::BoxFuture<'a, Result<T>>
         + 'static,
@@ -73,10 +70,7 @@ impl Repository {
                     backend,
                     environment,
                     ..
-                }) => {
-                    let forced = backend.forced_checkout().context(UNSUPPORTED)?;
-                    step(forced, environment).await
-                }
+                }) => step(backend.as_ref(), environment).await,
                 RepositoryState::Remote(_) => Err(anyhow!(UNSUPPORTED)),
             }
         })
