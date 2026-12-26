@@ -148,20 +148,28 @@ impl ComposerArea {
             .debug_selector(move || selector.into())
             .w_full()
             .min_w_0()
-            .px_2()
+            .map(|this| match section {
+                // The plan has no fold arrow; the whole header opens and closes it.
+                ActivitySection::Plan => this.px_3(),
+                ActivitySection::Subagents | ActivitySection::Edits | ActivitySection::Queue => {
+                    this.px_2()
+                }
+            })
             .py_1p5()
             .gap_2()
             .cursor_pointer()
             .hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
-            .child(
-                Icon::new(if is_open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .size(IconSize::Small)
-                .color(Color::Placeholder),
-            )
+            .when(section != ActivitySection::Plan, |this| {
+                this.child(
+                    Icon::new(if is_open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(IconSize::Small)
+                    .color(Color::Placeholder),
+                )
+            })
             .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
             .child(
                 div()
@@ -294,6 +302,7 @@ impl ComposerArea {
                 .when(is_open, |this| {
                     this.child(
                         self.section_rows(ActivitySection::Plan, "thread-plan-items")
+                            .px_3()
                             .children(thread.plan.iter().enumerate().map(render_plan_item)),
                     )
                 })
@@ -567,7 +576,7 @@ impl ComposerArea {
             Button::new("review-changes", "Review")
                 .size(ButtonSize::Compact)
                 .label_size(LabelSize::Small)
-                .color(Color::Accent)
+                .color(Color::Custom(crate::design::link_color(cx)))
                 .tooltip(Tooltip::for_action_title(
                     "Review Changes",
                     &crate::ToggleReview,
@@ -865,10 +874,10 @@ fn section_rows(id: &'static str) -> Stateful<Div> {
 }
 
 fn render_plan_item((index, item): (usize, &PlanItem)) -> impl IntoElement {
-    let is_done = item.status == PlanEntryStatus::Completed;
-    let (icon, icon_color) = match item.status {
-        PlanEntryStatus::Completed => (IconName::TodoComplete, Color::Success),
-        PlanEntryStatus::InProgress => (IconName::TodoProgress, Color::Accent),
+    // Only what is being done now stands out: what is done steps back, what comes next waits.
+    let (icon, color) = match item.status {
+        PlanEntryStatus::Completed => (IconName::TodoComplete, Color::Placeholder),
+        PlanEntryStatus::InProgress => (IconName::LoadCircle, Color::Default),
         _ => (IconName::TodoPending, Color::Muted),
     };
     h_flex()
@@ -877,20 +886,14 @@ fn render_plan_item((index, item): (usize, &PlanItem)) -> impl IntoElement {
         .w_full()
         .min_w_0()
         .overflow_hidden()
-        .px_1()
         .gap_2()
         .items_start()
-        .child(Icon::new(icon).size(IconSize::Small).color(icon_color))
+        .child(Icon::new(icon).size(IconSize::Small).color(color))
         .child(
             Label::new(item.content.clone())
                 .flex_1()
                 .size(LabelSize::Small)
-                .when(is_done, |label| label.strikethrough())
-                .color(if is_done {
-                    Color::Muted
-                } else {
-                    Color::Default
-                }),
+                .color(color),
         )
 }
 

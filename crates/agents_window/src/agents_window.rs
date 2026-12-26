@@ -6182,29 +6182,35 @@ impl AgentsWindow {
             Color::Muted
         };
         let fills = row_fills(cx);
-        let button = Button::new(
-            SharedString::from(format!("harness-{}", harness.program())),
-            harness.name(),
-        )
-        .style(ButtonStyle::Transparent)
-        .size(ButtonSize::Default)
-        .label_size(LabelSize::Default)
-        .color(color)
-        .start_icon(
-            Icon::new(harness.icon())
-                .size(IconSize::Medium)
-                .color(color),
-        )
-        .tab_index(1isize)
-        .focus_ring()
-        .when(missing, |this| {
-            this.tooltip(Tooltip::text(format!(
-                "{} is not installed. Install it with: {}",
-                harness.name(),
-                harness.install_hint()
-            )))
-        })
-        .on_click(cx.listener(move |this, _, _, cx| this.select_harness(harness, cx)));
+        let button =
+            ui::ButtonLike::new(SharedString::from(format!("harness-{}", harness.program())))
+                .style(ButtonStyle::Transparent)
+                .size(ButtonSize::Default)
+                .child(
+                    h_flex()
+                        .gap(design::HARNESS_ICON_GAP)
+                        .child(
+                            Icon::new(harness.icon())
+                                .size(IconSize::Medium)
+                                .color(color),
+                        )
+                        .child(
+                            Label::new(harness.name())
+                                .size(LabelSize::Default)
+                                .color(color),
+                        ),
+                )
+                .aria_label(harness.name())
+                .tab_index(1isize)
+                .focus_ring()
+                .when(missing, |this| {
+                    this.tooltip(Tooltip::text(format!(
+                        "{} is not installed. Install it with: {}",
+                        harness.name(),
+                        harness.install_hint()
+                    )))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.select_harness(harness, cx)));
         div()
             .debug_selector(move || format!("harness-pill-{}", harness.program()))
             .flex()
@@ -6388,7 +6394,10 @@ impl AgentsWindow {
 
     fn render_checkout_chip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let label: SharedString = match self.checkout_mode {
-            CheckoutMode::Local => "Local".into(),
+            CheckoutMode::Local => match self.checkouts.current_branch() {
+                Some(branch) => format!("Local · {branch}").into(),
+                None => "Local".into(),
+            },
             CheckoutMode::NewWorktree => "New worktree".into(),
             CheckoutMode::ExistingWorktree => self
                 .selected_worktree
@@ -6587,7 +6596,10 @@ impl AgentsWindow {
                             .items_center()
                             .gap(px(2.))
                             .child(model_picker)
-                            .children(effort_picker)
+                            .children(
+                                effort_picker
+                                    .map(|picker| div().ml(design::EFFORT_PULL).child(picker)),
+                            )
                             .child(
                                 div()
                                     .debug_selector(|| "start-agent-session".into())
@@ -7223,7 +7235,10 @@ pub(crate) fn floating_card(cx: &App) -> Div {
 }
 
 pub(crate) fn composer_card(cx: &App) -> Div {
-    ui::raised_card(design::CARD_RADIUS, cx).v_flex().w_full()
+    ui::raised_card(design::CARD_RADIUS, cx)
+        .border_color(design::composer_border(cx))
+        .v_flex()
+        .w_full()
 }
 
 #[cfg(test)]

@@ -33,6 +33,7 @@ pub(crate) struct GutterGaps {
     before_line_numbers: Pixels,
     after_line_numbers: Pixels,
     after_icons: Pixels,
+    pub(crate) icons_before_numbers: bool,
 }
 
 impl GutterGaps {
@@ -43,12 +44,14 @@ impl GutterGaps {
                 before_line_numbers: px(2.),
                 after_line_numbers: px(2.),
                 after_icons: px(2.),
+                icons_before_numbers: false,
             },
             UiDensity::Default | UiDensity::Comfortable => Self {
                 empty_annotation_area: px(4.),
                 before_line_numbers: px(4.),
-                after_line_numbers: px(4.),
+                after_line_numbers: Pixels::ZERO,
                 after_icons: px(4.),
+                icons_before_numbers: true,
             },
         }
     }
@@ -94,23 +97,33 @@ impl GutterContent {
         let leading_area_end = self
             .leading_area_width
             .unwrap_or(self.gaps.empty_annotation_area);
-        let (line_numbers_x, line_numbers_end, icon_area_x) = match self.line_numbers_width {
-            Some(line_numbers_width) => {
-                let line_numbers_x = leading_area_end + self.gaps.before_line_numbers;
-                let line_numbers_end = line_numbers_x + line_numbers_width;
-                (
-                    line_numbers_x,
-                    line_numbers_end,
-                    line_numbers_end + self.gaps.after_line_numbers,
-                )
-            }
-            None => (leading_area_end, leading_area_end, leading_area_end),
-        };
-        let fold_area_x = if self.icons {
-            icon_area_x + self.icon_area_width + self.gaps.after_icons
+        // In the design, breakpoints and run buttons stand before the numbers, so that the code
+        // follows close behind them. The compact gutter keeps them after the numbers.
+        let numbers_start = leading_area_end + self.gaps.before_line_numbers;
+        let icon_width = if self.icons {
+            self.icon_area_width + self.gaps.after_icons
         } else {
-            icon_area_x
+            Pixels::ZERO
         };
+        let (line_numbers_x, line_numbers_end, icon_area_x, fold_area_x) =
+            match self.line_numbers_width {
+                Some(width) if self.gaps.icons_before_numbers && self.icons => {
+                    let x = numbers_start + icon_width;
+                    let end = x + width;
+                    (x, end, numbers_start, end + self.gaps.after_line_numbers)
+                }
+                Some(width) => {
+                    let end = numbers_start + width;
+                    let icon_area_x = end + self.gaps.after_line_numbers;
+                    (numbers_start, end, icon_area_x, icon_area_x + icon_width)
+                }
+                None => (
+                    leading_area_end,
+                    leading_area_end,
+                    leading_area_end,
+                    leading_area_end + icon_width,
+                ),
+            };
         let vcs_area_x = if self.folds {
             fold_area_x + FOLD_AREA_WIDTH
         } else {
@@ -406,12 +419,12 @@ mod tests {
         assert_eq!(
             areas,
             GutterAreas {
-                line_numbers_x: px(8.),
-                line_numbers_end: px(30.),
-                icon_area_x: px(34.),
-                fold_area_x: px(54.),
-                vcs_marker_x: Some(px(68.)),
-                width: px(72.),
+                line_numbers_x: px(28.),
+                line_numbers_end: px(50.),
+                icon_area_x: px(8.),
+                fold_area_x: px(50.),
+                vcs_marker_x: Some(px(64.)),
+                width: px(68.),
                 text_margin: Some(px(2.)),
             }
         );
@@ -499,8 +512,8 @@ mod tests {
 
         assert_eq!(
             areas.line_numbers_x,
-            px(49.),
-            "the 5 px gap after the annotations and the 4 px gap before the line numbers"
+            px(69.),
+            "the annotations, their 5 px gap, a 4 px gap and the icon area come before the numbers"
         );
     }
 
@@ -757,15 +770,15 @@ mod tests {
     }
 
     #[test]
-    fn intellij_gutter_default_density_file_without_icons_keeps_eight_pixels_before_the_folds() {
+    fn default_density_folds_follow_the_numbers_without_a_gap() {
         let areas = GutterContent {
             icon_area_width: icon_area_width(false),
             ..full_gutter(UiDensity::Default, 3)
         }
         .layout();
 
-        assert_eq!(areas.line_numbers_end, px(30.));
-        assert_eq!(areas.fold_area_x - areas.line_numbers_end, px(8.));
+        assert_eq!(areas.line_numbers_end, px(34.));
+        assert_eq!(areas.fold_area_x - areas.line_numbers_end, Pixels::ZERO);
     }
 
     #[test]

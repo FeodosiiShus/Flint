@@ -6,6 +6,7 @@ use std::{
     collections::{HashMap, hash_map::Entry},
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
@@ -19,7 +20,7 @@ use super::{
         MAX_SHOWN_LINES, PreparedDiff, PreparedLines, PreparedOutput, render_command,
         render_diff_card, render_lines, render_output,
     },
-    format::{one_line, relative_path, tool_label, total_counts_if_known},
+    format::{format_duration, one_line, relative_path, tool_label, total_counts_if_known},
     kiro_tools::{
         KiroToolKind, KiroToolView, clean_kiro_command_output, kiro_fallback_label,
         kiro_tool_has_details, kiro_tool_view,
@@ -69,6 +70,8 @@ pub(super) struct ToolSummary {
     pub(super) expandable: bool,
     /// The file the call is about, when it is about a single one.
     pub(super) location: Option<PathWithPosition>,
+    /// Whether the label is the command itself, which is set in the code font.
+    pub(super) command: bool,
 }
 
 /// One part of a tool call's body, ready to draw.
@@ -104,7 +107,57 @@ fn summarize(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
             None => summary.detail.or_else(|| failure_reason(look, tool)),
         };
     }
+    if let Some(detail) = &summary.detail {
+        summary.detail = Some(plain_duration(detail));
+    }
+    if tool.kind == ToolKind::Execute
+        && let Some(command) = summary.label.strip_prefix("$ ")
+    {
+        summary.label = command.to_string().into();
+        summary.command = true;
+    }
+    if tool.kind == ToolKind::Search {
+        summary.label = quoted_search(&summary.label, tool);
+    }
     summary
+}
+
+/// omp's `took 174.00s` as the other times are written.
+fn plain_duration(detail: &SharedString) -> SharedString {
+    let Some(rest) = detail.strip_prefix("took ") else {
+        return detail.clone();
+    };
+    let (time, more) = rest.split_at(rest.find(" · ").unwrap_or(rest.len()));
+    let long = time
+        .strip_suffix('s')
+        .and_then(|seconds| seconds.parse::<f64>().ok())
+        .filter(|seconds| *seconds >= 60.);
+    match long {
+        Some(seconds) => format!(
+            "{}{more}",
+            format_duration(Duration::from_secs_f64(seconds))
+        ),
+        None => format!("{time}{more}"),
+    }
+    .into()
+}
+
+/// Puts the text searched for in quotes where the label says it bare.
+fn quoted_search(label: &SharedString, tool: &ToolEntry) -> SharedString {
+    let pattern = tool.raw_input.as_ref().and_then(|input| {
+        ["pattern", "query"]
+            .iter()
+            .find_map(|name| input.get(name)?.as_str())
+    });
+    let Some(pattern) = pattern.filter(|pattern| !pattern.is_empty()) else {
+        return label.clone();
+    };
+    match label.split_once(&format!(" for {pattern}")) {
+        Some((before, after)) if after.is_empty() || after.starts_with(' ') => {
+            format!("{before} for “{pattern}”{after}").into()
+        }
+        _ => label.clone(),
+    }
 }
 
 fn failure_reason(look: ToolLook, tool: &ToolEntry) -> Option<SharedString> {
@@ -138,6 +191,7 @@ fn summary_in(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
         counts,
         expandable: has_plain_body || untitled_command(tool).is_some(),
         location: location.clone(),
+        command: false,
     };
     match look {
         ToolLook::Plain => plain(tool_label(tool)),
@@ -148,6 +202,7 @@ fn summary_in(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
                 detail: view.summary,
                 counts,
                 location,
+                command: false,
             },
             None => plain(kiro_fallback_label(tool)),
         },
@@ -158,6 +213,7 @@ fn summary_in(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
                 detail: header.summary,
                 counts,
                 location,
+                command: false,
             },
             None => plain(tool_label(tool)),
         },
@@ -441,18 +497,27 @@ fn render_file_name(id: &str, path: &Path, directory: &Path) -> AnyElement {
         .into_any_element()
 }
 
+/// The longest command a line of the steps shows whole.
+const MAX_TITLE_COMMAND_CHARS: usize = 80;
+
 /// Draws a body; `prefix` tells the parts of one body from those of every other. The paths in it
-/// are shown and opened from `directory`.
+/// are shown and opened from `directory`. A command that `title` above the body already says
+/// whole is not said again.
 pub(super) fn render_sections(
     prefix: &str,
     sections: &[ToolSection],
     directory: &Path,
+    title: Option<&str>,
     window: &Window,
     cx: &App,
 ) -> Vec<AnyElement> {
     sections
         .iter()
         .enumerate()
+        .filter(|(_, section)| {
+            !matches!(section, ToolSection::Command { command, output: None, .. }
+                if is_said_by(title, command))
+        })
         .map(|(index, section)| {
             let id = format!("{prefix}-{index}");
             match section {
@@ -472,7 +537,14 @@ pub(super) fn render_sections(
                     selector,
                     command,
                     output,
-                } => render_command(id, selector, command, output.as_ref(), cx),
+                } => render_command(
+                    id,
+                    selector,
+                    command,
+                    !is_said_by(title, command),
+                    output.as_ref(),
+                    cx,
+                ),
                 ToolSection::Lines { selector, lines } => render_lines(id, selector, lines, cx),
                 ToolSection::Todo(phases) => omp_tools::render_todo(phases, cx),
                 ToolSection::Answers(answers) => omp_tools::render_answers(answers),
@@ -481,6 +553,11 @@ pub(super) fn render_sections(
             }
         })
         .collect()
+}
+
+fn is_said_by(title: Option<&str>, command: &str) -> bool {
+    let command = command.trim();
+    title == Some(command) && command.chars().count() <= MAX_TITLE_COMMAND_CHARS
 }
 
 /// A tool call as last worked out.
@@ -518,6 +595,7 @@ fn started_subagents_summary(subagents: &[Subagent]) -> ToolSummary {
         counts: None,
         expandable: false,
         location: None,
+        command: false,
     }
 }
 
