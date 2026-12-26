@@ -10,7 +10,7 @@ use std::{
 };
 
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
-use gpui::AnyElement;
+use gpui::{AnyElement, WeakEntity};
 use ui::{Tooltip, prelude::*};
 use util::paths::PathWithPosition;
 
@@ -27,6 +27,7 @@ use super::{
     },
     links, omp_tools,
     pictures::render_pictures,
+    timeline::Timeline,
 };
 use crate::{
     harness::Harness,
@@ -508,6 +509,7 @@ pub(super) fn render_sections(
     sections: &[ToolSection],
     directory: &Path,
     title: Option<&str>,
+    timeline: Option<&WeakEntity<Timeline>>,
     window: &Window,
     cx: &App,
 ) -> Vec<AnyElement> {
@@ -548,7 +550,9 @@ pub(super) fn render_sections(
                 ToolSection::Lines { selector, lines } => render_lines(id, selector, lines, cx),
                 ToolSection::Todo(phases) => omp_tools::render_todo(phases, cx),
                 ToolSection::Answers(answers) => omp_tools::render_answers(answers),
-                ToolSection::Sources(sources) => omp_tools::render_sources(&id, sources),
+                ToolSection::Sources(sources) => {
+                    omp_tools::render_sources(&id, sources, directory, timeline)
+                }
                 ToolSection::Pictures(images) => render_pictures(&id, images),
             }
         })

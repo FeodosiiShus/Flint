@@ -184,7 +184,7 @@ Work that goes on in the background is shown in its step and above the message f
 
 A path in an answer, such as `src/main.rs:12`, is a link if the file exists: click it to open the file at that line.
 
-To copy the address of a link in an answer, right-click it and choose Copy Link.
+A click on a web or mail link from the agent asks what to do: **Open in Browser**, which `Enter` picks, or **Copy Link**. `Esc` or a click elsewhere closes the menu. A right click on the link offers both too.
 
 Text in your messages, commands and output can be selected and copied with the menu like an answer. Long messages start folded under Show more, and pictures you sent stay above their message.
 

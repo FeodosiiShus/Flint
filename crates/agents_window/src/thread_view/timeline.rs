@@ -30,7 +30,7 @@ use super::{
     code_blocks::{MAX_SHOWN_LINES, PreparedOutput, copy_button, copyable, render_output},
     file_cards,
     format::{format_duration, line_counts, thought_preview},
-    links::{self, NamedFiles},
+    links::{self, LinkMenu, NamedFiles},
     named,
     permission_prompts::{PermissionPrompts, is_in_transcript},
     pictures::render_pictures,
@@ -163,6 +163,7 @@ pub(crate) struct Timeline {
     pub(super) tools: ToolCache,
     pub(super) pulses: Pulses,
     pub(super) opened: Option<OpenedSubagent>,
+    pub(super) link_menu: Option<LinkMenu>,
     pub(super) subagent_focus: FocusHandle,
     pub(super) clocks: SubagentClocks,
     /// The height at the end of the timeline that other views float over; its last row scrolls
@@ -253,6 +254,7 @@ impl Timeline {
             tools: ToolCache::default(),
             pulses,
             opened: None,
+            link_menu: None,
             subagent_focus: cx.focus_handle(),
             clocks,
             bottom_inset,
@@ -825,13 +827,16 @@ impl Timeline {
         &self,
         markdown: &Entity<Markdown>,
         style: &MarkdownStyle,
-        cx: &App,
+        cx: &Context<Self>,
     ) -> MarkdownElement {
+        let timeline = cx.weak_entity();
         let directory = self.thread.read(cx).directory.clone();
         let named_files = self.named_files.clone();
         let named_from = directory.clone();
         MarkdownElement::new(markdown.clone(), style.clone())
-            .on_url_click(move |url, window, cx| links::open(&url, &directory, window, cx))
+            .on_url_click(move |url, window, cx| {
+                links::follow(&url, &directory, &timeline, window, cx)
+            })
             .on_code_span_link(move |code, cx| {
                 NamedFiles::link(&named_files, code, &named_from, cx)
             })
@@ -2168,7 +2173,8 @@ impl Render for Timeline {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .overflow_hidden();
+            .overflow_hidden()
+            .children(self.link_menu.as_ref().map(LinkMenu::render));
         if let Some(subagent) = self.render_opened_subagent(window, cx) {
             return timeline.child(subagent);
         }

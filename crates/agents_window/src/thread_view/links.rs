@@ -8,12 +8,16 @@ use std::{
 
 use anyhow::Context as _;
 use editor::Editor;
-use gpui::{App, Entity, SharedString, TaskExt as _, Window};
-use language::Point;
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, DismissEvent, Entity, Focusable as _, Pixels, Point,
+    SharedString, Subscription, TaskExt as _, WeakEntity, Window, anchored, deferred,
+};
+use ui::{ContextMenu, prelude::*};
 use url::Url;
-use util::paths::PathWithPosition;
+use util::{ResultExt as _, paths::PathWithPosition};
 use workspace::AppState;
 
+use super::timeline::Timeline;
 use crate::open_in_editor;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +32,98 @@ pub(super) fn open(link: &str, directory: &Path, window: &mut Window, cx: &mut A
         Some(LinkTarget::Web(url)) => cx.open_url(&url),
         Some(LinkTarget::File(file)) => open_file(file, window, cx),
         None => log::warn!("the link {link:?} leads nowhere"),
+    }
+}
+
+/// Follows a link the user clicked in the transcript. A web page is asked about first.
+pub(super) fn follow(
+    link: &str,
+    directory: &Path,
+    timeline: &WeakEntity<Timeline>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match link_target(link, directory) {
+        Some(LinkTarget::Web(url)) if is_web_page(&url) => {
+            timeline
+                .update(cx, |timeline, cx| timeline.ask_about_link(url, window, cx))
+                .log_err();
+        }
+        Some(_) | None => open(link, directory, window, cx),
+    }
+}
+
+pub(super) fn is_web_page(link: &str) -> bool {
+    link.split_once(':').is_some_and(|(scheme, _)| {
+        ["http", "https", "mailto", "tel"]
+            .iter()
+            .any(|web| scheme.eq_ignore_ascii_case(web))
+    })
+}
+
+/// What a menu offers for a link: a web page opens in the browser or is copied.
+pub(super) fn link_entries(menu: ContextMenu, link: SharedString) -> ContextMenu {
+    let url = link.clone();
+    menu.when(is_web_page(&link), |menu| {
+        menu.entry("Open in Browser", None, move |_, cx| cx.open_url(&url))
+    })
+    .entry("Copy Link", None, move |_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(link.to_string()))
+    })
+}
+
+/// The menu a click on a web link opens beside the pointer.
+pub(super) struct LinkMenu {
+    menu: Entity<ContextMenu>,
+    position: Point<Pixels>,
+    _dismissed: Subscription,
+}
+
+impl LinkMenu {
+    pub(super) fn render(&self) -> AnyElement {
+        deferred(
+            anchored()
+                .position(self.position)
+                .snap_to_window_with_margin(px(8.))
+                .child(div().occlude().child(self.menu.clone())),
+        )
+        .with_priority(1)
+        .into_any_element()
+    }
+}
+
+impl Timeline {
+    pub(super) fn ask_about_link(
+        &mut self,
+        url: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous_focus = window.focused(cx);
+        let menu = ContextMenu::build(window, cx, |menu, _, _| link_entries(menu, url.into()));
+        menu.update(cx, |menu, cx| {
+            menu.select_first(&menu::SelectFirst, window, cx)
+        });
+        let dismissed = cx.subscribe_in(
+            &menu,
+            window,
+            move |this, menu, _: &DismissEvent, window, cx| {
+                if menu.focus_handle(cx).contains_focused(window, cx)
+                    && let Some(previous_focus) = &previous_focus
+                {
+                    window.focus(previous_focus, cx);
+                }
+                this.link_menu = None;
+                cx.notify();
+            },
+        );
+        window.focus(&menu.focus_handle(cx), cx);
+        self.link_menu = Some(LinkMenu {
+            menu,
+            position: window.mouse_position(),
+            _dismissed: dismissed,
+        });
+        cx.notify();
     }
 }
 
@@ -174,7 +270,7 @@ pub(super) fn open_file(file: PathWithPosition, window: &mut Window, cx: &mut Ap
                 .flatten()
                 .next()
                 .context("the file did not open")??;
-            let point = Point::new(
+            let point = language::Point::new(
                 row.saturating_sub(1),
                 file.column.unwrap_or(1).saturating_sub(1),
             );
