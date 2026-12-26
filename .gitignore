@@ -45,3 +45,7 @@ xcuserdata/
 
 # Results of `claude plugin eval`
 /.agents/skills/*/evals/results/
+
+# What a UI test leaves beside the expected picture when they differ
+/script/ui-tests/pictures/*.new.png
+/script/ui-tests/pictures/*.diff.png
