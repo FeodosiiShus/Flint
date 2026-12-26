@@ -2173,3 +2173,20 @@ async fn the_start_page_forgets_a_worktree_once_it_is_deleted(cx: &mut TestAppCo
     })
     .await;
 }
+
+#[gpui::test]
+async fn deleting_a_worktree_names_the_ignored_files_it_takes_along(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.app.join(".git/info/exclude"), ".env\n").expect("the file is written");
+    let (mut test, id, worktree) = start_in_new_worktree(&fixture.app, "fix the build", cx).await;
+    std::fs::write(worktree.join(".env"), "mine").expect("the file is written");
+
+    test.confirm_delete_in_history(id).await;
+
+    let (_, detail) = test.wait_for_prompt().await;
+    assert!(detail.contains("ignored by git"), "{detail}");
+    assert!(detail.contains("\n.env"), "{detail}");
+    test.cx.simulate_prompt_answer("Keep");
+    test.cx.run_until_parked();
+    assert!(worktree.join(".env").exists());
+}

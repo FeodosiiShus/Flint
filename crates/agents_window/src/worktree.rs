@@ -482,6 +482,30 @@ pub async fn orphaned_worktree(
     )
 }
 
+/// The files and folders in the worktree that git ignores, which deleting it takes along
+/// without a word. Files come first: a `.env` matters more than a build folder.
+pub async fn ignored_paths(worktree: &Path, git_binary: Option<&Path>) -> Result<Vec<String>> {
+    let listing = git_output(
+        git_binary.unwrap_or(Path::new("git")),
+        worktree,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+    )
+    .await?;
+    let mut paths = listing
+        .split_terminator('\0')
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
+    paths.sort_by_key(|path| path.ends_with('/'));
+    Ok(paths)
+}
+
 pub async fn remove_worktree(fs: &dyn Fs, path: &Path, git_binary: Option<&Path>) -> Result<()> {
     let Some(repository) = repository_for_folder(fs, path, git_binary).await? else {
         return Err(anyhow!("{} is not in a git repository", path.display()));

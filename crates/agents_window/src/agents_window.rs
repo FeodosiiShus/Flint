@@ -4175,7 +4175,14 @@ impl AgentsWindow {
             let Some(worktree) = worktree else {
                 return anyhow::Ok(());
             };
-            let detail = format!("{}\nIts branch stays.", worktree.display());
+            let ignored = cx
+                .background_spawn({
+                    let worktree = worktree.clone();
+                    let git_binary = git_binary.clone();
+                    async move { worktree::ignored_paths(&worktree, git_binary.as_deref()).await }
+                })
+                .await;
+            let detail = cleanup_detail(&worktree, ignored);
             let Some(answer) = this
                 .update_in(cx, |_, window, cx| {
                     window.prompt(
@@ -7112,6 +7119,29 @@ fn window_controls_inset(window: &Window) -> Pixels {
         PlatformStyle::Mac if !hides_controls => px(TRAFFIC_LIGHT_PADDING),
         PlatformStyle::Mac | PlatformStyle::Linux | PlatformStyle::Windows => px(8.),
     }
+}
+
+fn cleanup_detail(worktree: &Path, ignored: anyhow::Result<Vec<String>>) -> String {
+    const NAMED: usize = 10;
+    let mut detail = format!("{}\nIts branch stays.", worktree.display());
+    match ignored {
+        Ok(ignored) if ignored.is_empty() => {}
+        Ok(ignored) => {
+            detail.push_str("\n\nThese files are ignored by git and will be deleted too:");
+            for path in ignored.iter().take(NAMED) {
+                detail.push('\n');
+                detail.push_str(path);
+            }
+            if ignored.len() > NAMED {
+                detail.push_str(&format!("\nand {} more", ignored.len() - NAMED));
+            }
+        }
+        Err(error) => {
+            log::warn!("listing the ignored files of a worktree: {error:#}");
+            detail.push_str("\n\nFiles that git ignores will be deleted too.");
+        }
+    }
+    detail
 }
 
 fn session_worktree(directory: &Path, branch: Option<&SharedString>) -> SessionWorktree {
