@@ -1040,10 +1040,6 @@ impl AgentsWindow {
                         this.wake_hibernated_session(id, cx);
                         this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                     }
-                    // Worktrees come and go in the terminal and the editor.
-                    if let Some(folder) = this.selected_folder.clone() {
-                        this.read_checkouts(folder, cx);
-                    }
                     this.detect_harnesses_on_activation(cx);
                     this.visit_watched_session(window, cx);
                     this.schedule_hibernation(cx);

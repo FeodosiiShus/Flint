@@ -2173,20 +2173,3 @@ async fn the_start_page_forgets_a_worktree_once_it_is_deleted(cx: &mut TestAppCo
     })
     .await;
 }
-
-#[gpui::test]
-async fn coming_back_to_the_window_lists_worktrees_made_meanwhile(cx: &mut TestAppContext) {
-    let fixture = Fixture::new();
-    let mut test = AgentsTest::open(&fixture.app, cx).await;
-    test.cx.update(|window, _| window.activate_window());
-    test.cx.run_until_parked();
-    test.cx.deactivate_window();
-    fixture.linked_worktree("outside");
-
-    test.cx.update(|window, _| window.activate_window());
-
-    test.wait("the worktree is listed", |this, _| {
-        this.checkouts.worktrees.len() == 2
-    })
-    .await;
-}
