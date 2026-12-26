@@ -44,12 +44,15 @@ PACKAGES_READING_PATH_PREFIXES = {
 SCANNED_SOURCE_PREFIX = "crates/"
 SCANNED_SOURCE_SUFFIX = ".rs"
 SOURCE_SCANNING_PACKAGE = "ui"
+FILE_LENGTHS = "loq.toml"
 UNCHECKED_FILES = frozenset(
     {
         ".cargo-crap.toml",
         ".config/typos.toml",
         ".gitignore",
         ".prettierrc",
+        # Only the job "Format" reads it.
+        "loq.toml",
         "LICENSE-APACHE",
         "LICENSE-GPL",
     }
@@ -292,7 +295,8 @@ class Snapshot:
         """None when the workspace has nothing for the job to check."""
         match job:
             case "format":
-                inputs: object = [self.global_digest, self.rust_files, self.lint_files]
+                lengths = self.source_digests.get(FILE_LENGTHS)
+                inputs: object = [self.global_digest, self.rust_files, self.lint_files, lengths]
             case "audit":
                 # `cargo audit` reads its settings from the second file.
                 files = (LOCKFILE, ".cargo/audit.toml")

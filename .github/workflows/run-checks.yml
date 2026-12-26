@@ -61,6 +61,11 @@ jobs:
           rustup toolchain install
           cargo fmt --all -- --check
 
+      # The limits are in loq.toml. Nothing is compiled.
+      - name: Check that no file is too long
+        if: ${{ !cancelled() && inputs.format }}
+        run: pipx run loq==0.2.0 check
+
       - name: Install cargo-shear
         if: ${{ !cancelled() && inputs.format }}
         uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
@@ -146,13 +151,6 @@ jobs:
           set -o pipefail
           DYLINT_RUSTFLAGS="-D shared_string_from_str_literal -D async_block_without_await -D blocking_io_on_foreground -D map_lookup_then_insert -D notify_in_render -D owned_string_into_shared" \
             cargo dylint --all -- --locked -p title_bar 2>&1 | tee "${RUNNER_TEMP}/dylint.log"
-
-      - name: Check that no file is too long
-        if: ${{ !cancelled() }}
-        run: |
-          set -o pipefail
-          DYLINT_RUSTFLAGS="-A warnings -D file_too_long" \
-            cargo dylint --all -- --locked --workspace --all-targets 2>&1 | tee -a "${RUNNER_TEMP}/dylint.log"
 
       - name: Run custom lint UI tests
         if: always()

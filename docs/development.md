@@ -82,18 +82,20 @@ exec bash script/check-static
 
 | Rule                                                        | Limit                            | Checked by                              |
 | ----------------------------------------------------------- | -------------------------------- | --------------------------------------- |
-| Lines of a file                                             | 1000, or 1500 for a file of tests | `file_too_long` in [`tooling/lints`](../tooling/lints/README.md) |
+| Lines of a file                                             | 1000, or 1500 for a file of tests | [loq](https://github.com/jakekaplan/loq), [`loq.toml`](../loq.toml) |
 | Lines of code in a function                                 | 150                              | Clippy, `too_many_lines`                |
 | Blocks inside each other                                    | 10                               | Clippy, `excessive_nesting`             |
 | `.unwrap()` outside tests                                   | None. `.expect("why")` is allowed | Clippy, `unwrap_used`                   |
 | `let _ =` on a result or another value that has to be used  | None                             | Clippy, `let_underscore_must_use`       |
 | Modules named `mod.rs`                                      | None                             | Clippy, `mod_module_files`              |
 
-Code that is older than these rules has an `#[expect]` for what it breaks. The linter doesn't see new cases of the same rule in the code that the attribute covers. The linter reports the attribute once it isn't needed any more; then remove it. The one for a long file names the most lines it may have, and the file can't grow beyond that.
+Code that is older than these rules has an `#[expect]` for what it breaks. The linter doesn't see new cases of the same rule in the code that the attribute covers. The linter reports the attribute once it isn't needed any more; then remove it.
+
+A file that was longer before the limit has a rule of its own in [`loq.toml`](../loq.toml) with the most lines it may have. Never add such a rule or raise a number; a reviewer looks for that. After a file got shorter, `pipx run loq==0.2.0 tighten` lowers the number. `pipx run loq==0.2.0 check` checks every Rust file without compiling anything, also the code for macOS. Remove an `expect(file_too_long)` that you come across; nothing reads it.
 
 Crates that keep a rule everywhere forbid breaking it at the top of their main file, so no attribute can switch it off there. In the other crates a new `#[expect]` still works. It isn't allowed, and a reviewer has to look for it.
 
-Claude Code, Codex and omp run [`script/lint-changed`](../script/lint-changed) by themselves, on the crates that the branch changes: Clippy at the end of a turn, Clippy and the check for long files before `git push`. A linter that isn't installed or needs more than two minutes, because nothing is built yet, is left to the pull request, and a note says so. Codex asks once whether you trust the hooks of the project: open `/hooks` and allow them.
+Claude Code, Codex and omp run [`script/lint-changed`](../script/lint-changed) by themselves, on the crates that the branch changes: Clippy at the end of a turn, Clippy and the check for long files (which needs `pipx`) before `git push`. A linter that isn't installed or needs more than two minutes, because nothing is built yet, is left to the pull request, and a note says so. Codex asks once whether you trust the hooks of the project: open `/hooks` and allow them.
 
 Code that is only compiled on macOS isn't checked on pull requests, because they run on Ubuntu. On a Mac, `bash script/clippy` checks it.
 
