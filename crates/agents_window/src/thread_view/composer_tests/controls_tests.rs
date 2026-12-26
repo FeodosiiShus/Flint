@@ -2514,6 +2514,20 @@ async fn a_suggestion_is_taken_with_a_click(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_suggestions_fade_in_and_take_keys_from_their_first_frame(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(
+        json!([{"name": "compact", "description": "Summarize"}, {"name": "review", "description": "Look"}]),
+        json!([]),
+    );
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+    cx.simulate_input("/rev");
+    ui::assert_glass_fades_in(cx, |cx| cx.simulate_keystrokes("tab"));
+    assert_eq!(composer_text(&view, cx), "/review ");
+}
+
+#[gpui::test]
 async fn the_suggestions_stay_where_the_wheel_scrolled_them(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let commands = (0..20)

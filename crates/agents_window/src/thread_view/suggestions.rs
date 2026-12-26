@@ -17,7 +17,7 @@ use gpui::{
 };
 use ui::{
     HighlightedLabel, ListItem, ListItemSpacing, LoadingGate, PopupRowMetrics, PopupRowStyle,
-    prelude::*,
+    SurfaceMotion, prelude::*,
 };
 use workspace::AppState;
 
@@ -598,19 +598,17 @@ pub(crate) trait Completes: Sized + 'static {
             .as_ref()
             .filter(|suggestions| self.shows(suggestions))?;
         if suggestions.items.is_empty() {
-            return Some(
-                div()
-                    .id("composer-suggestions")
-                    .popup_surface(cx)
-                    .px_3()
-                    .py_2()
-                    .child(
-                        Label::new("Searching files…")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .into_any_element(),
-            );
+            let searching = div()
+                .id("composer-suggestions")
+                .popup_surface(cx)
+                .px_3()
+                .py_2()
+                .child(
+                    Label::new("Searching files…")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                );
+            return Some(present_suggestions(searching, cx));
         }
         let items = suggestions.items.clone();
         let selected = suggestions.selected;
@@ -631,15 +629,13 @@ pub(crate) trait Completes: Sized + 'static {
         .track_scroll(&self.completion().suggestion_scroll)
         .h(suggestion_height(cx) * count.min(MAX_VISIBLE_SUGGESTIONS) as f32)
         .min_h_0();
-        Some(
-            v_flex()
-                .id("composer-suggestions")
-                .popup_surface(cx)
-                .p_1()
-                .min_h_0()
-                .child(list)
-                .into_any_element(),
-        )
+        let popup = v_flex()
+            .id("composer-suggestions")
+            .popup_surface(cx)
+            .p_1()
+            .min_h_0()
+            .child(list);
+        Some(present_suggestions(popup, cx))
     }
 }
 
@@ -839,6 +835,11 @@ pub(crate) fn suggestion_text(item: &Suggestion) -> String {
         Suggestion::File { path, .. } => mentions::mention_text(path),
         Suggestion::Model { value, .. } => format!("^{value} "),
     }
+}
+
+/// One id for every list the editor offers, so typing on does not bring it in again.
+fn present_suggestions<V: 'static>(popup: impl IntoElement, cx: &Context<V>) -> AnyElement {
+    SurfaceMotion::MENU.present(("composer-suggestions", cx.entity_id()), popup, cx)
 }
 
 #[cfg(test)]

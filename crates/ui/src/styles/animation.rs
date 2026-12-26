@@ -23,6 +23,43 @@ pub fn surfaces_move(cx: &App) -> bool {
         && !cx.reduce_motion()
 }
 
+/// Asserts that the glass of the surface just opened fades in from nothing, that
+/// `while_entering` can use it meanwhile, and that no frame is asked for once it stands.
+#[cfg(any(test, feature = "test-support"))]
+pub fn assert_glass_fades_in(
+    cx: &mut gpui::VisualTestContext,
+    while_entering: impl FnOnce(&mut gpui::VisualTestContext),
+) {
+    fn glass(cx: &mut gpui::VisualTestContext) -> f32 {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window
+                .painted_backdrops()
+                .into_iter()
+                .map(|backdrop| backdrop.opacity)
+                .sum()
+        })
+    }
+    fn next_frame(cx: &mut gpui::VisualTestContext) -> usize {
+        let requested = cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        requested
+    }
+
+    let entering = glass(cx);
+    while_entering(cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    let settled = glass(cx);
+    assert!(
+        settled - entering > 0.5,
+        "it does not pop in: {entering} then {settled}"
+    );
+    next_frame(cx);
+    assert_eq!(next_frame(cx), 0, "it stands still");
+}
+
 /// How a kind of surface comes and goes. Every presenter of a kind — the modal layer for dialogs
 /// and pickers, context menus, docks, notification balloons — takes the motion from here, so all
 /// surfaces of one kind move alike and one place tunes them.

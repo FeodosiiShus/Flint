@@ -406,3 +406,19 @@ async fn a_new_session_takes_the_place_of_the_open_switcher(cx: &mut TestAppCont
     assert_eq!(window.active(), Some(spawned));
     assert!(session_is_focused(&mut window, spawned));
 }
+
+#[gpui::test]
+async fn the_switcher_fades_in_and_steps_from_its_first_frame(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    let first = window.add("/code/app", "one");
+    window.add("/code/app", "two");
+    window.add("/code/app", "three");
+    window
+        .cx
+        .update(|_, cx| ui::enable_surface_motion(true, cx));
+
+    hold_control(&mut window);
+    window.press("ctrl-tab");
+    ui::assert_glass_fades_in(&mut window.cx, |cx| cx.simulate_keystrokes("ctrl-tab"));
+    assert_eq!(window.active(), Some(first));
+}

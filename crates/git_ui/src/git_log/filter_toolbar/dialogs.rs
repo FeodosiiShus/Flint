@@ -8,7 +8,7 @@ use project::git_store::Repository;
 use time::{Date, Month, OffsetDateTime, UtcOffset};
 use ui::{
     Checkbox, DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader,
-    ToggleState, prelude::*,
+    SurfaceMotion, ToggleState, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::ModalView;
@@ -197,7 +197,7 @@ impl Render for ValuesPopup {
             )
         });
         let colors = cx.theme().colors();
-        v_flex()
+        let popup = v_flex()
             .key_context(VALUES_KEY_CONTEXT)
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::finish))
@@ -226,7 +226,8 @@ impl Render for ValuesPopup {
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     ),
-            )
+            );
+        SurfaceMotion::MENU.present(("git-log-values-popup", cx.entity_id()), popup, cx)
     }
 }
 

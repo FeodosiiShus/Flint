@@ -6,7 +6,10 @@ use gpui::{
     FontWeight, KeyDownEvent, MouseDownEvent, Pixels, Point, SharedString, Subscription, Window,
     anchored, canvas, deferred, point, px,
 };
-use ui::{HighlightedLabel, ListItem, POPUP_MENU_METRICS, PopupRowStyle, Tooltip, prelude::*};
+use ui::{
+    HighlightedLabel, ListItem, POPUP_MENU_METRICS, PopupRowStyle, SurfaceMotion, Tooltip,
+    prelude::*,
+};
 
 use crate::branches_popup::tree::match_query;
 
@@ -611,7 +614,7 @@ impl Render for FilterPopup {
             .with_priority(2)
         });
         let open_submenu_row = self.submenu.as_ref().map(|submenu| submenu.row);
-        v_flex()
+        let popup = v_flex()
             .id("git-log-filter-popup")
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -672,6 +675,26 @@ impl Render for FilterPopup {
                 .left_0()
                 .size_full(),
             )
-            .when(open_submenu_row.is_some(), |this| this.children(submenu))
+            .when(open_submenu_row.is_some(), |this| this.children(submenu));
+        SurfaceMotion::MENU.present(("git-log-filter-popup", cx.entity_id()), popup, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    async fn a_filter_popup_fades_in(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            ui::enable_surface_motion(true, cx);
+        });
+        let (_, cx) =
+            cx.add_window_view(|_, cx| FilterPopup::new(Vec::new(), None, None, px(200.), cx));
+        ui::assert_glass_fades_in(cx, |_| {});
     }
 }

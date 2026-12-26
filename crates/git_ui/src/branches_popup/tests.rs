@@ -4098,3 +4098,35 @@ async fn clicking_the_branch_trigger_opens_focuses_and_reopens_the_popover(
     visual_cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(visual_cx.update(|_, cx| host.read(cx).handle.is_deployed()));
 }
+
+struct PopoverHost(Entity<git_ui_core::GitPickerPopover>);
+
+impl Render for PopoverHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+#[gpui::test]
+async fn the_branches_popover_fades_in_and_takes_text_from_its_first_frame(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::open(cx, "/project", |_, _| {}).await;
+    let workspace = fixture.workspace.downgrade();
+    let repository = fixture.repository;
+    cx.update(|cx| ui::enable_surface_motion(true, cx));
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let host = PopoverHost(popover(workspace, Some(repository), window, cx));
+        window.focus(&host.0.focus_handle(cx), cx);
+        host
+    });
+    cx.run_until_parked();
+
+    ui::assert_glass_fades_in(cx, |cx| cx.simulate_input("ma"));
+    assert!(cx.update(|window, cx| {
+        host.read(cx)
+            .0
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+    }));
+}

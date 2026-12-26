@@ -18,6 +18,8 @@ mod ui_standard;
 mod units;
 mod window_shell;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use animation::assert_glass_fades_in;
 pub use animation::{
     PanelEdge, SurfaceMotion, SurfacePresence, enable_surface_motion, surfaces_move,
 };

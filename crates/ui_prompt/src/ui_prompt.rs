@@ -1,14 +1,15 @@
 use gpui::{
-    App, Decorations, Entity, EventEmitter, FocusHandle, Focusable, PromptButton, PromptHandle,
-    PromptLevel, PromptResponse, RenderablePromptHandle, SharedString, TextStyleRefinement, Window,
-    div, prelude::*,
+    App, Decorations, Entity, EventEmitter, FocusHandle, Focusable, Point, PromptButton,
+    PromptHandle, PromptLevel, PromptResponse, RenderablePromptHandle, SharedString,
+    TextStyleRefinement, Window, div, prelude::*,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use settings::{Settings, SettingsStore};
 use theme::ClientDecorationsExt;
 use theme_settings::ThemeSettings;
 use ui::{
-    DialogButton, DialogWidth, FluentBuilder, Modal, ModalFooter, ModalHeader, Section, prelude::*,
+    DialogButton, DialogWidth, FluentBuilder, Modal, ModalFooter, ModalHeader, Section,
+    SurfaceMotion, prelude::*,
 };
 use workspace::WorkspaceSettings;
 
@@ -161,12 +162,29 @@ impl Render for ZedPromptRenderer {
         let decorations = window.window_decorations();
         let inset = window.client_inset().unwrap_or(Pixels::ZERO);
 
+        // Every prompt is a view of its own, so the motion runs once each time one opens. The
+        // wash covers the whole window, so it only fades.
+        let motion = SurfaceMotion::DIALOG;
+        let wash = SurfaceMotion {
+            offset: Point::default(),
+            ..motion
+        }
+        .present(
+            ("prompt-wash", cx.entity_id()),
+            div()
+                .absolute()
+                .size_full()
+                .inset_0()
+                .bg(gpui::black().opacity(0.2)),
+            cx,
+        );
+        let dialog = motion.present(("prompt", cx.entity_id()), dialog, cx);
+
         div().size_full().child(
             v_flex()
                 .occlude()
                 .absolute()
                 .inset_0()
-                .bg(gpui::black().opacity(0.2))
                 .map(|this| match decorations {
                     Decorations::Server => this,
                     Decorations::Client { tiling } => this
@@ -178,6 +196,7 @@ impl Render for ZedPromptRenderer {
                 })
                 .items_center()
                 .justify_center()
+                .child(wash)
                 .child(dialog),
         )
     }
@@ -213,5 +232,42 @@ impl EventEmitter<PromptResponse> for ZedPromptRenderer {}
 impl Focusable for ZedPromptRenderer {
     fn focus_handle(&self, _: &crate::App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Empty, TestAppContext};
+
+    #[gpui::test]
+    async fn a_prompt_fades_in_and_takes_keys_from_its_first_frame(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            cx.bind_keys([gpui::KeyBinding::new(
+                "enter",
+                menu::Confirm,
+                Some("Prompt"),
+            )]);
+            cx.set_prompt_builder(zed_prompt_renderer);
+            ui::enable_surface_motion(true, cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Empty);
+        let mut answer = cx.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Info,
+                "Delete the file?",
+                None,
+                &["Delete", "Cancel"],
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        ui::assert_glass_fades_in(cx, |_| {});
+        cx.simulate_keystrokes("enter");
+        assert_eq!(answer.try_recv().ok().flatten(), Some(0));
     }
 }
