@@ -29,6 +29,24 @@ use crate::{
 
 const LOADING_SESSIONS_TEXT: &str = "Loading past conversations…";
 
+pub(super) fn history_available(thread: &AgentThread) -> bool {
+    matches!(
+        thread.harness,
+        Harness::ClaudeCode | Harness::Codex | Harness::KiroCli | Harness::Omp
+    ) && thread.session_id().is_some()
+}
+
+pub(super) fn history_entry_label(thread: &AgentThread) -> Option<SharedString> {
+    history_available(thread).then(|| {
+        (if thread.can_resume() {
+            "Past conversations"
+        } else {
+            "New conversation"
+        })
+        .into()
+    })
+}
+
 actions!(
     agents_window,
     [
@@ -68,22 +86,10 @@ impl ComposerArea {
         true
     }
 
-    /// The history button: past conversations and a fresh one, as the
-    /// terminal's `/resume` and `/clear` offer them.
-    pub(super) fn render_history_button(&self, cx: &App) -> Option<AnyElement> {
-        let thread = self.thread.read(cx);
-        if !matches!(
-            thread.harness,
-            Harness::ClaudeCode | Harness::Codex | Harness::KiroCli | Harness::Omp
-        ) || thread.session_id().is_none()
-        {
+    pub(super) fn render_history_menu(&self, cx: &App) -> Option<AnyElement> {
+        if !history_available(self.thread.read(cx)) {
             return None;
         }
-        let tooltip = if thread.can_resume() {
-            "Past conversations"
-        } else {
-            "New conversation"
-        };
         let weak_thread = self.thread.downgrade();
         let menu = PopoverMenu::new("thread-history")
             .with_handle(self.history_menu.clone())
@@ -96,12 +102,11 @@ impl ComposerArea {
                         .max_height(rems(24.))
                 }))
             })
-            .trigger_with_tooltip(
+            .trigger(
                 IconButton::new("thread-history-trigger", IconName::HistoryRerun)
-                    .icon_size(IconSize::Small)
-                    .icon_color(Color::Muted)
-                    .disabled(thread.status.is_running()),
-                Tooltip::text(tooltip),
+                    .style(ButtonStyle::Transparent)
+                    .icon_size(IconSize::Custom(rems(0.)))
+                    .box_size(px(0.)),
             )
             .anchor(gpui::Anchor::BottomLeft);
         Some(named("thread-history", menu).into_any_element())

@@ -1261,29 +1261,6 @@ fn answer_first_prompt(launcher: &FakeLauncher, response: Value, cx: &mut TestAp
     cx.run_until_parked();
 }
 
-fn speeds(
-    thread: &Entity<AgentThread>,
-    cx: &mut TestAppContext,
-) -> Vec<(usize, Option<MessageSpeed>)> {
-    thread.read_with(cx, |thread, _| {
-        thread
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| matches!(entry, ThreadEntry::Assistant { .. }))
-            .map(|(index, _)| (index, thread.message_speed(index)))
-            .collect()
-    })
-}
-
-fn speed(tokens: f64, seconds: u64, is_exact: bool) -> Option<MessageSpeed> {
-    Some(MessageSpeed {
-        tokens,
-        generating: Duration::from_secs(seconds),
-        is_exact,
-    })
-}
-
 fn run_tool(id: &str) -> Value {
     json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "Run", "kind": "execute",
         "status": "pending", "rawInput": {"command": "ls"}})
@@ -1294,48 +1271,13 @@ fn finished_tool(id: &str) -> Value {
 }
 
 #[gpui::test]
-async fn a_response_is_timed_without_the_tools_before_it(cx: &mut TestAppContext) {
-    let launcher = agent(|_, _| false);
-    let thread = start(&launcher, cx);
-    send(&thread, "go", cx);
-    wait(1, cx);
-    update(
-        &launcher,
-        json!({"sessionUpdate": "agent_thought_chunk",
-            "content": {"type": "text", "text": "t".repeat(40)}}),
-        cx,
-    );
-    wait(1, cx);
-    update(&launcher, run_tool("run-1"), cx);
-    wait(30, cx);
-    update(&launcher, finished_tool("run-1"), cx);
-    wait(2, cx);
-    say(&launcher, &"a".repeat(80), cx);
-    assert_eq!(
-        speeds(&thread, cx),
-        [(3, None)],
-        "it is still being written"
-    );
-
-    answer_first_prompt(&launcher, json!({"stopReason": "end_turn"}), cx);
-    assert_eq!(speeds(&thread, cx), [(3, speed(20., 2, false))]);
-}
-
-#[gpui::test]
-async fn each_message_of_a_turn_has_its_own_speed_and_the_exact_tokens_scale_them(
-    cx: &mut TestAppContext,
-) {
+async fn each_message_of_a_turn_has_its_own_generating_time(cx: &mut TestAppContext) {
     let launcher = agent(|_, _| false);
     let thread = start(&launcher, cx);
     send(&thread, "go", cx);
     wait(1, cx);
     say(&launcher, &"a".repeat(40), cx);
     update(&launcher, run_tool("run-1"), cx);
-    assert_eq!(
-        speeds(&thread, cx),
-        [(1, speed(12.25, 1, false))],
-        "a message in the middle of the turn has its line once its response ended"
-    );
     wait(30, cx);
     update(&launcher, finished_tool("run-1"), cx);
     wait(2, cx);
@@ -1346,10 +1288,6 @@ async fn each_message_of_a_turn_has_its_own_speed_and_the_exact_tokens_scale_the
         json!({"stopReason": "end_turn",
             "usage": {"inputTokens": 5, "outputTokens": 129, "totalTokens": 134}}),
         cx,
-    );
-    assert_eq!(
-        speeds(&thread, cx),
-        [(1, speed(49., 1, true)), (3, speed(80., 2, true))]
     );
     thread.read_with(cx, |thread, _| {
         let turn = thread.last_turn.as_ref().expect("the turn's numbers");
@@ -1495,7 +1433,6 @@ async fn kiro_without_token_counts_gets_estimates(cx: &mut TestAppContext) {
     );
     answer_first_prompt(&launcher, json!({"stopReason": "end_turn"}), cx);
 
-    assert_eq!(speeds(&thread, cx), [(1, speed(20., 2, false))]);
     thread.read_with(cx, |thread, _| {
         let turn = thread.last_turn.as_ref().expect("the turn's numbers");
         assert_eq!(turn.output_tokens, None);
@@ -1529,55 +1466,4 @@ async fn the_live_rate_holds_while_a_tool_runs(cx: &mut TestAppContext) {
     wait(1, cx);
     say(&launcher, &"b".repeat(156), cx);
     assert_eq!(live(cx), Some(40.));
-}
-
-#[gpui::test]
-async fn a_replayed_session_shows_no_speed(cx: &mut TestAppContext) {
-    let (launcher, finish) = held_load(false);
-    let thread = start(&launcher, cx);
-    thread.update(cx, |thread, cx| {
-        thread.resume_session(past_session("earlier"), cx)
-    });
-    cx.run_until_parked();
-    wait(5, cx);
-    finish(&launcher);
-    cx.run_until_parked();
-
-    let speeds = speeds(&thread, cx);
-    assert!(!speeds.is_empty(), "the session was replayed");
-    assert!(speeds.iter().all(|(_, speed)| speed.is_none()));
-}
-
-#[gpui::test]
-async fn a_speed_stays_with_its_message_when_an_earlier_entry_goes(cx: &mut TestAppContext) {
-    let launcher = agent(|message, agent| {
-        if method(message) != Some("initialize") {
-            return false;
-        }
-        agent.respond(
-            &message["id"],
-            json!({"protocolVersion": 1, "_meta": {"steering": {"supported": true}}}),
-        );
-        true
-    });
-    let thread = start(&launcher, cx);
-    send(&thread, "go", cx);
-    send(&thread, "also this", cx);
-    wait(2, cx);
-    say(&launcher, &"a".repeat(40), cx);
-    update(
-        &launcher,
-        json!({"sessionUpdate": "tool_call", "toolCallId": "run-1", "title": "Run",
-            "kind": "execute", "status": "in_progress"}),
-        cx,
-    );
-    assert_eq!(speeds(&thread, cx), [(2, speed(10., 2, false))]);
-
-    let id = requests(&launcher, "_session/steering")[0]["id"].clone();
-    launcher
-        .agent()
-        .respond(&id, json!({"outcome": "promptRequired"}));
-    cx.run_until_parked();
-    assert_eq!(speeds(&thread, cx), [(1, speed(10., 2, false))]);
-    thread.read_with(cx, |thread, _| assert_eq!(thread.message_speed(2), None));
 }

@@ -739,6 +739,7 @@ pub(crate) mod window {
         );
 
         click_painted("attach-files", &mut cx);
+        draw(&mut cx);
         cx.simulate_path_prompt_response(|options| {
             assert!(options.files && options.multiple && !options.directories);
             Some(vec!["/outside/report.txt".into()])
@@ -1662,7 +1663,7 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
-    async fn the_title_names_the_folder_and_the_branch_it_is_on_now(cx: &mut TestAppContext) {
+    async fn the_title_leaves_the_folder_and_branch_to_its_tooltip(cx: &mut TestAppContext) {
         let app_state = init(cx);
         let fs = app_state.fs.clone();
         fs.as_fake()
@@ -1685,13 +1686,9 @@ pub(crate) mod window {
         assert_eq!(branches(&mut cx), both("main"));
 
         draw(&mut cx);
-        let folder = cx
-            .debug_bounds("agents-session-folder")
-            .expect("the folder shows");
-        let branch = cx
-            .debug_bounds("agents-session-branch")
-            .expect("the branch shows");
-        assert!(folder.right() < branch.left(), "{folder:?} {branch:?}");
+        assert!(cx.debug_bounds("agents-session-header").is_some());
+        assert!(cx.debug_bounds("agents-session-folder").is_none());
+        assert!(cx.debug_bounds("agents-session-branch").is_none());
 
         fs.as_fake()
             .set_branch_name(Path::new("/code/app/.git"), Some("feature/next"));
@@ -1699,10 +1696,9 @@ pub(crate) mod window {
         cx.run_until_parked();
         assert_eq!(branches(&mut cx), both("feature/next"));
         draw(&mut cx);
-        let longer = cx
-            .debug_bounds("agents-session-branch")
-            .expect("the branch shows");
-        assert!(longer.size.width > branch.size.width);
+        assert!(cx.debug_bounds("agents-session-header").is_some());
+        assert!(cx.debug_bounds("agents-session-folder").is_none());
+        assert!(cx.debug_bounds("agents-session-branch").is_none());
     }
 
     #[gpui::test]
@@ -3843,7 +3839,7 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
-    async fn the_sidebar_and_content_are_opaque_islands_on_the_frame(cx: &mut TestAppContext) {
+    async fn the_sidebar_lies_on_the_frame_and_the_content_is_an_island(cx: &mut TestAppContext) {
         use theme::ActiveTheme as _;
         let app_state = init(cx);
         let (_view, mut cx) = open(
@@ -3874,8 +3870,8 @@ pub(crate) mod window {
             "the frame fills the window"
         );
         assert!(
-            paints_solid_quad(&mut cx, sidebar, island_color),
-            "the sidebar is an island"
+            !paints_solid_quad(&mut cx, sidebar, island_color),
+            "the sidebar lies on the frame"
         );
         assert!(
             paints_solid_quad(&mut cx, content, island_color),
@@ -5561,6 +5557,12 @@ pub(crate) mod window {
         let row = session_bounds(&mut cx, format!("agent-session-row-{id}"))
             .expect("the session row is painted");
         cx.simulate_click(row.center(), gpui::Modifiers::none());
+        // Under the mouse the row shows its action in place of its state.
+        cx.simulate_mouse_move(
+            gpui::point(row.right() + gpui::px(200.), row.center().y),
+            None::<gpui::MouseButton>,
+            gpui::Modifiers::none(),
+        );
         cx.run_until_parked();
         draw_agents_window(&mut cx);
 
@@ -7462,6 +7464,33 @@ pub(crate) mod shell {
     }
 
     #[gpui::test]
+    async fn the_whole_harness_pill_and_start_circle_take_clicks(cx: &mut TestAppContext) {
+        let mut window = TestWindow::new(cx);
+        install_every_harness(&mut window);
+        for harness in [Harness::ClaudeCode, Harness::Omp] {
+            window.draw();
+            let pill = window.expect_bounds(&format!("harness-pill-{}", harness.program()));
+            let edge = gpui::point(pill.left() + px(2.), pill.center().y);
+            window.cx.simulate_click(edge, Modifiers::none());
+            window.draw();
+            assert_eq!(
+                window
+                    .view
+                    .read_with(&window.cx, |this, _| this.selected_harness),
+                harness
+            );
+        }
+        window.type_text_in_prompt("fix the build");
+        let circle = window.expect_bounds("start-agent-session");
+        let edge = gpui::point(circle.left() + px(3.), circle.center().y);
+        window.cx.simulate_click(edge, Modifiers::none());
+        window.draw();
+        window.view.read_with(&window.cx, |this, _| {
+            assert!(this.active_session().is_some(), "the session started");
+        });
+    }
+
+    #[gpui::test]
     async fn a_click_on_start_sends_the_task_to_the_chosen_harness(cx: &mut TestAppContext) {
         let mut window = TestWindow::new(cx);
         install_every_harness(&mut window);
@@ -7962,21 +7991,33 @@ pub(crate) mod shell {
     }
 
     #[gpui::test]
-    async fn a_long_title_leaves_the_folder_and_branch_readable(cx: &mut TestAppContext) {
+    async fn a_long_title_stays_in_the_title_row(cx: &mut TestAppContext) {
         let mut window = TestWindow::new(cx);
         window
             .cx
             .simulate_resize(gpui::size(gpui::px(1500.), gpui::px(800.)));
-        let mut widths = Vec::new();
         for title in [
             "short",
             "a session title long enough to fill all the room that the title row gives it and more",
         ] {
             window.add_in("/code/app", "/trees/quiet-otter", Some("feature"), title);
             window.draw();
-            widths.push(window.expect_bounds("agents-session-subtitle").size.width);
+            let row = window.expect_bounds("agents-title-row");
+            let header = window.expect_bounds("agents-session-header");
+            assert!(row.contains(&header.origin) && row.contains(&header.bottom_right()));
+            for selector in [
+                "toggle-review",
+                "browse-session-files",
+                "open-session-folder",
+                "CLOSE_BUTTON-close-session",
+            ] {
+                let action = window.expect_bounds(selector);
+                assert!(
+                    !header.intersects(&action),
+                    "{selector} is not under the title"
+                );
+            }
         }
-        assert_eq!(widths[0], widths[1]);
     }
 
     #[gpui::test]
