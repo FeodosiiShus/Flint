@@ -15,9 +15,11 @@ permissions:
   contents: read
   actions: read
 
-# Every push to main is measured to the end: pull requests may already be based on it.
+# Merges often come in a series, and every measurement takes a runner from the checks. A started one
+# finishes, and only the newest push waits for it. A pull request that is based on a push that was
+# left out finds no numbers and measures that code itself.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && 'main' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
