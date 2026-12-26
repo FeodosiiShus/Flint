@@ -1,7 +1,7 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 8784 lines")
+    expect(file_too_long, reason = "at most 8786 lines")
 )]
 pub mod project_panel_settings;
 mod undo;
@@ -8738,6 +8738,8 @@ fn git_status_indicator(git_status: GitSummary) -> Option<(&'static str, Color)>
 mod project_panel_extra_tests;
 #[cfg(test)]
 mod project_panel_layout_tests;
+#[cfg(test)]
+mod project_panel_restore_tests;
 #[cfg(test)]
 mod project_panel_tests;
 mod tests;
