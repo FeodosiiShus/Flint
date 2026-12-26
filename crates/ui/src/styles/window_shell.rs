@@ -1,7 +1,7 @@
 //! What the editor window and the Agents window have in common, so that they look like one
 //! application when `⌘I` swaps one for the other.
 
-use gpui::{App, Hsla, Pixels, px};
+use gpui::{App, BoxShadow, Hsla, Pixels, px};
 
 use crate::prelude::*;
 use crate::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, ToolbarWidgetColors};
@@ -15,6 +15,8 @@ pub const SEARCH_FIELD_HEIGHT: Pixels = px(30.);
 pub const SIDEBAR_BUTTON_HEIGHT: Pixels = px(32.);
 pub const SIDEBAR_BUTTON_RADIUS: Pixels = GLASS_RADIUS_MEDIUM;
 pub const SELECTED_ROW_RADIUS: Pixels = GLASS_RADIUS_SMALL;
+/// The round button that sends a message or stops the answer.
+pub const ROUND_BUTTON_SIDE: Pixels = px(28.);
 /// The row of the file tabs and the row of the tabs of the bottom side.
 pub const TAB_ROW_HEIGHT: Pixels = px(40.);
 /// Between a pane's row of tabs and what its tab shows.
@@ -24,14 +26,27 @@ pub const PILL_TAB_HEIGHT: Pixels = px(28.);
 pub const PILL_TAB_RADIUS: Pixels = GLASS_RADIUS_MEDIUM;
 pub const PILL_TAB_PADDING: Pixels = px(10.);
 pub const PILL_TAB_GAP: Pixels = px(2.);
+/// The title and the group of actions in the title row, 4 px from its edges.
+pub const TITLE_ROW_ITEM_HEIGHT: Pixels = px(32.);
+pub const TITLE_ROW_ITEM_RADIUS: Pixels = GLASS_RADIUS_MEDIUM;
+/// The icons of the title and of its actions, larger than the 16 px of a toolbar.
+pub const TITLE_ROW_ICON_SIDE: Pixels = px(18.);
+/// From the edge of an [`crate::ActionGroup`] to its buttons.
+pub const ACTION_GROUP_INSET: Pixels = px(2.);
+/// The least room between the title and the actions, which also moves the window.
+pub const TITLE_ROW_MIN_GAP: Pixels = px(24.);
 /// Between the text tabs of a side, drawn by [`crate::SideTab`].
 pub const SIDE_TAB_GAP: Pixels = px(14.);
 
 /// The light fill of what is open or selected, and of what is under the mouse.
 pub const OPEN_FILL_OPACITY: f32 = 0.09;
 pub const HOVER_FILL_OPACITY: f32 = 0.06;
+pub const PRESSED_FILL_OPACITY: f32 = 0.14;
+
+const FOCUS_RING_WIDTH: Pixels = px(2.);
 
 const STRONG_TEXT_LIGHT: f32 = 0.6;
+const SEPARATOR_OPACITY: f32 = 0.12;
 const DARK_RAISED_LIGHT: f32 = 0.06;
 const LIGHT_RAISED_SHADE: f32 = 0.04;
 
@@ -42,6 +57,12 @@ pub fn light_fill(opacity: f32, cx: &App) -> Hsla {
     } else {
         gpui::white().opacity(opacity)
     }
+}
+
+/// A thin line that shows on every surface. The theme's `border_variant` is a colour for the
+/// editor: on the frame of a light theme it can't be seen.
+pub fn separator_color(cx: &App) -> Hsla {
+    light_fill(SEPARATOR_OPACITY, cx)
 }
 
 /// The text of what is open, where the design sets it apart from other text. Themes name no
@@ -98,4 +119,21 @@ pub fn field(cx: &App) -> Div {
         .h_7()
         .px_2()
         .gap_1p5()
+}
+
+/// The colour of "failed" and of what deletes something, softer than the theme's error red.
+pub fn danger_color(cx: &App) -> Hsla {
+    if cx.theme().appearance().is_light() {
+        gpui::rgb(0xc0453a).into()
+    } else {
+        gpui::rgb(0xe5756a).into()
+    }
+}
+
+/// The ring of a control that the keyboard is on. It lies inside the edge of the control, so it
+/// takes no room, and no container cuts it off.
+pub fn keyboard_focus_ring(color: Hsla) -> BoxShadow {
+    BoxShadow::new(px(0.), px(0.), color)
+        .spread_radius(FOCUS_RING_WIDTH)
+        .inset()
 }

@@ -130,17 +130,17 @@ fn focus_within(cx: &mut VisualTestContext, bounds: Bounds<Pixels>, name: &str) 
         settle(cx);
         let area = bounds.dilate(STATE_MARGIN).scale(SCALE);
         cx.update(|window, _| {
-            window
+            let quads = window
                 .painted_quads()
                 .into_iter()
                 .filter(|quad| area.contains(&quad.bounds.center()))
-                .map(|quad| {
-                    format!(
-                        "{:?} {:?} {:?}",
-                        quad.bounds, quad.border_color, quad.background
-                    )
-                })
-                .collect::<Vec<_>>()
+                .map(|quad| format!("{:?} {:?}", quad.border_color, quad.background));
+            let shadows = window
+                .painted_shadows()
+                .into_iter()
+                .filter(|shadow| area.contains(&shadow.bounds.center()))
+                .map(|shadow| format!("{:?} {:?}", shadow.bounds, shadow.color));
+            quads.chain(shadows).collect::<Vec<_>>()
         })
     };
     cx.update(|window, cx| window.blur(cx));
@@ -153,7 +153,7 @@ fn focus_within(cx: &mut VisualTestContext, bounds: Bounds<Pixels>, name: &str) 
         let focused = cx.update(|window, cx| window.focused(cx));
         assert!(
             !visited.contains(&focused),
-            "the keyboard can't reach \"{name}\", or its focus doesn't show"
+            "the keyboard can't reach {name}, or its focus doesn't show"
         );
         visited.push(focused);
         if painted(cx) != at_rest {
@@ -163,6 +163,7 @@ fn focus_within(cx: &mut VisualTestContext, bounds: Bounds<Pixels>, name: &str) 
 }
 
 fn draw(component: ComponentMetadata, cx: &mut TestAppContext) -> RgbaImage {
+    let element = component.scopeless_name();
     let window = cx.open_window(size(PAGE_WIDTH, TALLEST_PAGE), |_, _| Page { component });
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     let cx = &mut cx;
@@ -196,7 +197,7 @@ fn draw(component: ComponentMetadata, cx: &mut TestAppContext) -> RgbaImage {
                     cx.simulate_mouse_up(outside(), MouseButton::Left, Modifiers::none());
                 }
                 ExampleState::Focused => {
-                    focus_within(cx, bounds, &name);
+                    focus_within(cx, bounds, &format!("{element}, {name}"));
                     copy_region(&capture(cx), &mut picture, bounds);
                 }
             }
@@ -270,6 +271,9 @@ pub fn assert_design_pictures(
     theme: &str,
     cx: &mut TestAppContext,
 ) {
+    // Otherwise a spinner stands at an angle that depends on the pictures drawn before it, and
+    // each of its frames is drawn while the test waits.
+    cx.update(|cx| cx.set_reduce_motion(true));
     let update = std::env::var(UPDATE_VARIABLE).ok();
     let mut problems = Vec::new();
     for component in components {
