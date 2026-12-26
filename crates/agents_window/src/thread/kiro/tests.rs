@@ -2836,7 +2836,32 @@ async fn a_choice_made_before_kiros_late_options_stays(cx: &mut TestAppContext) 
 #[gpui::test]
 async fn kiros_first_message_waits_for_the_picked_mode_among_late_options(cx: &mut TestAppContext) {
     let options = Arc::new(Mutex::new(options_with_a_model()));
-    let launcher = late_options_agent(options.clone());
+    let set_options = options.clone();
+    // Neither the models nor Autopilot come with the session.
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, fixture(fixtures::INITIALIZE)),
+            Some("session/new") => {
+                let mut session = fixture(fixtures::SESSION_NEW);
+                if let Some(options) = session["configOptions"].as_array_mut() {
+                    options.retain(|option| option["id"] != AUTOPILOT_OPTION);
+                }
+                agent.respond(id, session);
+            }
+            Some("session/set_config_option") => {
+                let mut options = set_options.lock();
+                set_value(
+                    &mut options,
+                    &message["params"]["configId"],
+                    &message["params"]["value"],
+                );
+                agent.respond(id, json!({"configOptions": options.clone()}));
+            }
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            _ => {}
+        }
+    }));
     let mut start = start_options(None);
     start.mode = Some("off".into());
     let _thread =
