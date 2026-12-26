@@ -1081,6 +1081,8 @@ impl AgentThread {
                         }
                     }
                 }
+                // The user asked for this silent turn to stop work, so its end is no news.
+                this.last_turn_stopped = true;
                 this.publish(cx);
                 this.settle_status(cx);
                 this.run_waiting_work(cx);
