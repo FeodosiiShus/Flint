@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2555 lines")
+    expect(file_too_long, reason = "at most 2561 lines")
 )]
 use super::{
     Highlights,
@@ -268,6 +268,7 @@ pub struct WrapRows<'a> {
 
 impl WrapRows<'_> {
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn seek(&mut self, start_row: WrapRow) {
         self.transforms
             .seek(&WrapPoint::new(start_row, 0), Bias::Left);
@@ -668,6 +669,7 @@ impl WrapSnapshot {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn interpolate(&mut self, new_tab_snapshot: TabSnapshot, tab_edits: &[TabEdit]) -> WrapPatch {
         let mut new_transforms;
         if tab_edits.is_empty() {
@@ -740,6 +742,7 @@ impl WrapSnapshot {
 
     #[ztracing::instrument(skip_all)]
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn update(
         &mut self,
         new_tab_snapshot: TabSnapshot,
@@ -1116,6 +1119,7 @@ impl WrapSnapshot {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn row_infos(&self, start_row: WrapRow) -> WrapRows<'_> {
         let mut transforms = self
             .transforms
@@ -1460,6 +1464,7 @@ impl Iterator for WrapRows<'_> {
     type Item = RowInfo;
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn next(&mut self) -> Option<Self::Item> {
         if self.output_row > self.max_output_row {
             return None;
@@ -1572,6 +1577,7 @@ trait SumTreeExt {
 
 impl SumTreeExt for SumTree<Transform> {
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn push_or_extend(&mut self, transform: Transform) {
         let mut transform = Some(transform);
         self.update_last(

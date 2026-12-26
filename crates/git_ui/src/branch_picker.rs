@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 3500 lines")
+    expect(file_too_long, reason = "at most 3501 lines")
 )]
 use anyhow::Context as _;
 use editor::Editor;
@@ -1189,6 +1189,7 @@ impl PickerDelegate for BranchListDelegate {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn render_editor(
         &self,
         editor: &Arc<dyn ErasedEditor>,

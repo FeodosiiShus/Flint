@@ -4,10 +4,6 @@
     clippy::mod_module_files,
     clippy::too_many_lines
 )]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 pub mod adapters;
 pub mod client;
 pub mod debugger_settings;

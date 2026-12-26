@@ -497,6 +497,7 @@ impl<M: ManagedView> Element for PopoverMenu<M> {
         None
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn request_layout(
         &mut self,
         global_id: Option<&GlobalElementId>,
@@ -591,6 +592,7 @@ impl<M: ManagedView> Element for PopoverMenu<M> {
         )
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn prepaint(
         &mut self,
         global_id: Option<&GlobalElementId>,

@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2048 lines")
+    expect(file_too_long, reason = "at most 2049 lines")
 )]
 use alacritty_terminal::{
     Term,
@@ -315,6 +315,7 @@ fn first_unbalanced_open_paren(s: &str) -> Option<usize> {
     first_unmatched.filter(|_| balance > 0)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn path_match<T>(
     term: &Term<T>,
     line_start: AlacPoint,

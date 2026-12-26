@@ -1,7 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 use assets::Assets;
 use gpui::{Entity, KeyBinding, Length, StyleRefinement, WindowOptions, rgb};
 use language::LanguageRegistry;
@@ -20,6 +16,7 @@ wow so cool
 
 ## Heading 2
 "#;
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn main() {
     env_logger::init();
 

@@ -166,6 +166,7 @@ impl ExtensionLspAdapter {
 
 #[async_trait(?Send)]
 impl DynLspInstaller for ExtensionLspAdapter {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn get_language_server_command(
         self: Arc<Self>,
         delegate: Arc<dyn LspAdapterDelegate>,

@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1160 lines")
+    expect(file_too_long, reason = "at most 1161 lines")
 )]
 #![allow(missing_docs)]
 
@@ -607,6 +607,7 @@ fn font_fallbacks_from_settings(
 }
 
 impl settings::Settings for ThemeSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(settings_content: &settings::SettingsContent) -> Self {
         let content = &settings_content.theme;
         let markdown_preview = settings_content.markdown_preview.as_ref();

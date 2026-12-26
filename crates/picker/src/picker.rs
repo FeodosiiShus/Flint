@@ -5,11 +5,7 @@
 )]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2253 lines")
-)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
+    expect(file_too_long, reason = "at most 2250 lines")
 )]
 use anyhow::Result;
 use gpui::Action;
@@ -1310,6 +1306,7 @@ impl<D: PickerDelegate> Picker<D> {
         self.update_matches_with_options(query, ScrollBehavior::RevealSelected, window, cx);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn update_matches_with_options(
         &mut self,
         query: String,

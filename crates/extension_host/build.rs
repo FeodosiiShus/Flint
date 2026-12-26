@@ -1,7 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -12,6 +8,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// rust-analyzer doesn't support include! for files from outside the crate.
 /// Copy them to the OUT_DIR, so we can include them from there, which is supported.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn copy_extension_api_rust_files() -> Result<(), Box<dyn std::error::Error>> {
     let out_dir = env::var("OUT_DIR")?;
     let input_dir = PathBuf::from("../extension_api/wit");

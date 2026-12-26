@@ -5,10 +5,6 @@
     clippy::too_many_lines
 )]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 #[cfg(feature = "load-grammars")]
 mod highlight_only;
 
@@ -125,6 +121,7 @@ pub fn native_grammars() -> Vec<(Cow<'static, str>, tree_sitter::Language)> {
 }
 
 /// Load and parse the `config.toml` for a given language name.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn load_config(name: &str) -> LanguageConfig {
     let config_toml = String::from_utf8(
         GrammarDir::get(&format!("{}/config.toml", name))

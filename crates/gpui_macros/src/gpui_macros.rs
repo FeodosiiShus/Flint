@@ -3,10 +3,6 @@
     clippy::let_underscore_must_use,
     clippy::mod_module_files
 )]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 mod bench;
 mod derive_action;
 mod derive_app_context;
@@ -327,6 +323,7 @@ pub fn derive_inspector_reflection(_args: TokenStream, input: TokenStream) -> To
     derive_inspector_reflection::derive_inspector_reflection(_args, input)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn get_simple_attribute_field(ast: &DeriveInput, name: &'static str) -> Option<Ident> {
     match &ast.data {
         syn::Data::Struct(data_struct) => data_struct

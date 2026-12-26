@@ -5,10 +5,6 @@
     clippy::too_many_lines
 )]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 // This crate was essentially pulled out verbatim from main `zed` crate to avoid having to run RustEmbed macro whenever zed has to be rebuilt. It saves a second or two on an incremental build.
 
 use anyhow::Context as _;
@@ -70,6 +66,7 @@ impl Assets {
         cx.text_system().add_fonts(embedded_fonts)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn load_test_fonts(&self, cx: &App) {
         cx.text_system()
             .add_fonts(vec![

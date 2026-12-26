@@ -5,10 +5,6 @@
     clippy::too_many_lines
 )]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 pub mod os_info;
 pub mod user;
 
@@ -355,6 +351,7 @@ impl Client {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn add_message_handler_impl<M, E, H, F>(
         self: &Arc<Self>,
         entity: WeakEntity<E>,

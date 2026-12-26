@@ -1,9 +1,5 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
@@ -14,6 +10,7 @@ use syn::{
 
 #[proc_macro_derive(Refineable, attributes(refineable))]
 #[expect(clippy::too_many_lines, reason = "Has to be split")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn derive_refineable(input: TokenStream) -> TokenStream {
     let DeriveInput {
         ident,
@@ -532,6 +529,7 @@ fn is_optional_field(f: &Field) -> bool {
     false
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn get_wrapper_type(field: &Field, ty: &Type) -> syn::Type {
     if is_refineable_field(field) {
         let struct_name = if let Type::Path(tp) = ty {

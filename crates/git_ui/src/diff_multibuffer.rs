@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1075 lines")
+    expect(file_too_long, reason = "at most 1076 lines")
 )]
 use crate::{
     commit_modal::ForceMode, conflict_view, git_panel::GitPanel,
@@ -828,6 +828,7 @@ impl DiffMultibuffer {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn excerpt_paths(&self, cx: &App) -> Vec<std::sync::Arc<util::rel_path::RelPath>> {
         let snapshot = self
             .editor()

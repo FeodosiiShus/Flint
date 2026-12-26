@@ -1,11 +1,7 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 8785 lines")
-)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
+    expect(file_too_long, reason = "at most 8784 lines")
 )]
 pub mod project_panel_settings;
 mod undo;
@@ -3901,6 +3897,7 @@ impl ProjectPanel {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn create_paste_path(
         &self,
         source: &SelectedEntry,
@@ -4706,6 +4703,7 @@ impl ProjectPanel {
         Some(())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn create_new_git_entry(
         parent_entry: &Entry,
         git_summary: GitSummary,
@@ -4837,6 +4835,7 @@ impl ProjectPanel {
     }
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_visible_entries(
         &mut self,
         new_selected_entry: Option<(WorktreeId, ProjectEntryId)>,

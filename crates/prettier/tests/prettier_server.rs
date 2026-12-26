@@ -6,10 +6,6 @@
     clippy::too_many_lines
 )]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 
 use prettier::{PRETTIER_SERVER_FILE, PRETTIER_SERVER_JS};
 use serde_json::{Value, json};
@@ -73,6 +69,7 @@ fn the_parser_of_the_project_config_is_used() {
     );
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn options_used(response: &Value) -> Value {
     let text = response["result"]["text"]
         .as_str()
@@ -99,6 +96,7 @@ impl ServerProcess {
         clippy::disallowed_methods,
         reason = "the test thread has nothing else to do while the process starts"
     )]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn start(project: &Path) -> Self {
         let package = project.join("node_modules/prettier");
         fs::create_dir_all(&package).unwrap();
@@ -135,6 +133,7 @@ impl ServerProcess {
         )
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn request(&mut self, method: &str, params: Value) -> Value {
         let id = self.next_request_id;
         self.next_request_id += 1;

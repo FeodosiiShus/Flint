@@ -10,10 +10,6 @@
 //!                 the editor internally) OR an `Editor` (so you can read the cursor).
 //!
 //! Run: `cargo run -p gpui --example view_example`
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 
 mod example_editor;
 mod example_input;
@@ -134,6 +130,7 @@ fn section(title: &str) -> Div {
     )
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     application().run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(560.0), px(480.0)), cx);

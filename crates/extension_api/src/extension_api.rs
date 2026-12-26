@@ -5,10 +5,6 @@
     clippy::too_many_lines
 )]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 
 pub mod http_client;
 pub mod process;
@@ -354,6 +350,7 @@ pub fn register_extension(build_extension: fn() -> Box<dyn Extension>) {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn extension() -> &'static mut dyn Extension {
     #[expect(static_mut_refs)]
     #[expect(
@@ -464,6 +461,7 @@ impl wit::Guest for Component {
             .and_then(|value| serde_json::to_string(&value).ok()))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn labels_for_completions(
         language_server_id: String,
         completions: Vec<Completion>,
@@ -480,6 +478,7 @@ impl wit::Guest for Component {
         Ok(labels)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn labels_for_symbols(
         language_server_id: String,
         symbols: Vec<Symbol>,

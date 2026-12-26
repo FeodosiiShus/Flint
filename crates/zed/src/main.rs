@@ -1,10 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1549 lines")
-)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
+    expect(file_too_long, reason = "at most 1548 lines")
 )]
 // Disable command line from opening on release mode
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -179,6 +175,7 @@ fn fail_to_open_window(e: anyhow::Error, cx: &mut App) {
 static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
 #[expect(clippy::too_many_lines, reason = "Has to be split")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn main() {
     STARTUP_TIME.get_or_init(|| Instant::now());
 
@@ -1325,6 +1322,7 @@ fn parse_url_arg(arg: &str) -> String {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn load_embedded_fonts(cx: &App) {
     let asset_source = cx.asset_source();
     let font_paths = asset_source.list("fonts").unwrap();
@@ -1505,6 +1503,7 @@ fn watch_languages(fs: Arc<dyn fs::Fs>, languages: Arc<LanguageRegistry>, cx: &m
     .detach();
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn dump_all_gpui_actions() {
     #[derive(Debug, serde::Serialize)]
     struct ActionDef {

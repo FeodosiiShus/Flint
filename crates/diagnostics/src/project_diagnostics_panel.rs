@@ -42,6 +42,7 @@ pub struct ProjectDiagnosticsPanelSettings {
 }
 
 impl Settings for ProjectDiagnosticsPanelSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let project_diagnostics_panel = content.project_diagnostics_panel.clone().unwrap();
         Self {

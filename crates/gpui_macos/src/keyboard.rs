@@ -1,6 +1,6 @@
 #![cfg_attr(
     all(dylint_lib = "lints", target_os = "macos"),
-    expect(file_too_long, reason = "at most 1510 lines")
+    expect(file_too_long, reason = "at most 1518 lines")
 )]
 use collections::HashMap;
 use std::ffi::{CStr, c_void};
@@ -34,6 +34,10 @@ impl PlatformKeyboardLayout for MacKeyboardLayout {
 }
 
 impl PlatformKeyboardMapper for MacKeyboardMapper {
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     fn map_key_equivalent(
         &self,
         mut keystroke: Keystroke,
@@ -55,6 +59,10 @@ impl PlatformKeyboardMapper for MacKeyboardMapper {
 }
 
 impl MacKeyboardLayout {
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     pub(crate) fn new() -> Self {
         unsafe {
             let current_keyboard = TISCopyCurrentKeyboardLayoutInputSource();

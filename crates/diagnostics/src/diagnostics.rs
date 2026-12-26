@@ -1,11 +1,7 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1159 lines")
-)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
+    expect(file_too_long, reason = "at most 1155 lines")
 )]
 mod project_diagnostics_panel;
 mod toolbar_controls;

@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 6522 lines")
+    expect(file_too_long, reason = "at most 6523 lines")
 )]
 use std::{
     ops::{Range, RangeInclusive},
@@ -713,6 +713,7 @@ impl SplittableEditor {
     }
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.lhs.is_some() {
             return;

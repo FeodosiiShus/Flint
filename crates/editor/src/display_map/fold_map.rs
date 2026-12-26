@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2584 lines")
+    expect(file_too_long, reason = "at most 2585 lines")
 )]
 use crate::display_map::inlay_map::InlayChunk;
 
@@ -468,6 +468,7 @@ impl FoldMap {
 
     #[ztracing::instrument(skip_all)]
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn sync(
         &mut self,
         inlay_snapshot: InlaySnapshot,

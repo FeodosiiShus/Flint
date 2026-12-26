@@ -1,10 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1357 lines")
-)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
+    expect(file_too_long, reason = "at most 1354 lines")
 )]
 #![allow(
     clippy::disallowed_methods,
@@ -636,6 +632,7 @@ fn main() {
 }
 
 #[expect(clippy::too_many_lines, reason = "Has to be split")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run() -> Result<()> {
     #[cfg(unix)]
     util::prevent_root_execution();

@@ -1,8 +1,4 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 use bitflags::bitflags;
 pub use buffer_search::BufferSearchBar;
 pub use editor::HighlightKey;
@@ -95,6 +91,7 @@ pub enum SearchSource<'a, 'b> {
 }
 
 impl SearchOption {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn as_options(&self) -> SearchOptions {
         SearchOptions::from_bits(1 << *self as u8).unwrap()
     }

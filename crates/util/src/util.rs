@@ -7,10 +7,6 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1551 lines")
 )]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 #[cfg(test)]
 extern crate self as util;
 
@@ -292,6 +288,7 @@ pub fn increase_open_file_limit() -> Result<()> {
 }
 
 #[cfg(unix)]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn load_shell_from_passwd() -> Result<()> {
     // SAFETY: `sysconf` has no preconditions.
     let buflen = match unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) } {
@@ -561,6 +558,7 @@ pub fn union_json_value_into(source: serde_json::Value, target: &mut serde_json:
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn merge_non_null_json_value_into(source: serde_json::Value, target: &mut serde_json::Value) {
     use serde_json::Value;
     if let Value::Object(source_object) = source {
@@ -709,6 +707,7 @@ mod rng {
 pub use rng::RandomCharIter;
 
 /// Get an embedded file as a string.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn asset_str<A: rust_embed::RustEmbed>(path: &str) -> Cow<'static, str> {
     match A::get(path).expect(path).data {
         Cow::Borrowed(bytes) => Cow::Borrowed(std::str::from_utf8(bytes).unwrap()),
@@ -1028,6 +1027,7 @@ impl PartialOrd for NumericPrefixWithSuffix<'_> {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn emoji_regex() -> &'static Regex {
     static EMOJI_REGEX: LazyLock<Regex> =
         LazyLock::new(|| Regex::new("(\\p{Emoji}|\u{200D})").unwrap());

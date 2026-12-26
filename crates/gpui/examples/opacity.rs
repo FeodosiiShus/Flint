@@ -1,7 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 use std::{fs, path::PathBuf};
 
 use anyhow::Result;
@@ -159,6 +155,7 @@ impl Render for HelloWorld {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     application()
         .with_assets(Assets {

@@ -1,7 +1,7 @@
 //! Provides `language`-related settings.
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1520 lines")
+    expect(file_too_long, reason = "at most 1521 lines")
 )]
 
 use crate::{Buffer, BufferSnapshot, File, LanguageName, LanguageServerName, ModelineSettings};
@@ -582,6 +582,7 @@ impl settings::Settings for AllLanguageSettings {
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let all_languages = &content.project.all_languages;
 
+        #[expect(clippy::unwrap_used, reason = "Has to return an error")]
         fn load_from_content(settings: LanguageSettingsContent) -> LanguageSettings {
             let inlay_hints = settings.inlay_hints.unwrap();
             let completions = settings.completions.unwrap();

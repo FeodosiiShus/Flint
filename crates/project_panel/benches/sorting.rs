@@ -1,7 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 use criterion::{Criterion, criterion_group, criterion_main};
 use project::{Entry, EntryKind, GitEntry, ProjectEntryId};
 use project_panel::par_sort_worktree_entries;
@@ -9,6 +5,7 @@ use settings::{ProjectPanelSortMode, ProjectPanelSortOrder};
 use std::sync::Arc;
 use util::rel_path::RelPath;
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn load_linux_repo_snapshot() -> Vec<GitEntry> {
     let file = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),

@@ -1,11 +1,7 @@
 #![forbid(clippy::excessive_nesting, clippy::let_underscore_must_use)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 4576 lines")
-)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
+    expect(file_too_long, reason = "at most 4574 lines")
 )]
 use std::{
     cell::RefCell,
@@ -2458,6 +2454,7 @@ impl Focusable for KeybindingEditorModal {
 }
 
 impl KeybindingEditorModal {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new(
         create: bool,
         editing_keybind: ProcessedBinding,
@@ -2894,6 +2891,7 @@ impl KeybindingEditorModal {
         Ok(())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn is_any_editor_showing_completions(&self, window: &Window, cx: &App) -> bool {
         let is_editor_showing_completions =
             |focus_handle: &FocusHandle, editor_entity: &Entity<Editor>| -> bool {

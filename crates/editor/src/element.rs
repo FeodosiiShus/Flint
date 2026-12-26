@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 14044 lines")
+    expect(file_too_long, reason = "at most 14052 lines")
 )]
 pub(crate) mod gutter_geometry;
 mod header;
@@ -2579,6 +2579,7 @@ impl EditorElement {
             .collect()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn layout_line_numbers(
         &self,
         gutter: &Gutter<'_>,
@@ -4722,6 +4723,7 @@ impl EditorElement {
     }
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn paint_background(&self, layout: &EditorLayout, window: &mut Window, cx: &mut App) {
         // On glass these fills are left transparent by the surface (`Styled::glass_fills`), while
         // the style keeps the theme's background that text and selection colors are blended
@@ -6619,6 +6621,7 @@ impl Gutter<'_> {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn render_breadcrumb_text(
     mut segments: Vec<HighlightedText>,
     breadcrumb_font: Option<Font>,
@@ -8436,8 +8439,9 @@ impl Element for EditorElement {
         })
     }
 
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     #[expect(clippy::excessive_nesting, reason = "Has to be split")]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
@@ -10699,6 +10703,7 @@ pub(crate) struct BlockLayout {
     pub(crate) is_buffer_header: bool,
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn layout_line(
     row: DisplayRow,
     snapshot: &EditorSnapshot,
@@ -10958,6 +10963,7 @@ impl HighlightedRange {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn paint_lines(
         &self,
         start_y: Pixels,
@@ -11076,6 +11082,7 @@ enum CursorPopoverType {
     CodeContextMenu,
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn register_action<T: Action>(
     editor: &Entity<Editor>,
     window: &mut Window,
@@ -11124,6 +11131,7 @@ fn calculate_wrap_width(
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn compute_auto_height_layout(
     editor: &mut Editor,
     min_lines: usize,

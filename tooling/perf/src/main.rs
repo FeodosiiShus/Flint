@@ -51,10 +51,6 @@
     clippy::mod_module_files,
     clippy::too_many_lines
 )]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 
 mod implementation;
 
@@ -104,6 +100,7 @@ enum OutputKind<'a> {
 
 impl OutputKind<'_> {
     /// Logs the output of a run as per the `OutputKind`.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn log(&self, output: &Output, t_bin: &str) {
         match self {
             OutputKind::Markdown => println!("{output}"),
@@ -229,6 +226,7 @@ fn parse_mdata(t_bin: &str, mdata_fn: &str) -> Result<TestMdata, FailKind> {
 }
 
 /// Compares the perf results of two profiles as per the arguments passed in.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn compare_profiles(args: &[String]) {
     let mut save_to = None;
     let mut ident_idx = 0;
@@ -377,6 +375,7 @@ fn get_tests(t_bin: &str) -> impl ExactSizeIterator<Item = (String, String)> {
 /// Runs the specified test `count` times, returning the time taken if the test
 /// succeeded.
 #[inline]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn spawn_and_iterate(t_bin: &str, t_name: &str, count: NonZero<usize>) -> Option<Duration> {
     let mut cmd = Command::new(t_bin);
     cmd.args([t_name, "--exact"]);
@@ -401,6 +400,7 @@ fn spawn_and_iterate(t_bin: &str, t_name: &str, count: NonZero<usize>) -> Option
 /// # Panics
 /// This will panic if `step(usize)` is not monotonically increasing, or if the test
 /// binary is invalid.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn triage_test(
     t_bin: &str,
     t_name: &str,
@@ -442,6 +442,7 @@ fn hyp_binary() -> Option<Command> {
 
 /// Profiles a given test with hyperfine, returning the mean and standard deviation
 /// for its runtime. If the test errors, returns `None` instead.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn hyp_profile(t_bin: &str, t_name: &str, iterations: NonZero<usize>) -> Option<Timings> {
     let mut perf_cmd = hyp_binary().expect("Couldn't find the Hyperfine binary on the system");
 

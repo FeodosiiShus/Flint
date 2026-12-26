@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 3562 lines")
+    expect(file_too_long, reason = "at most 3563 lines")
 )]
 use std::{cmp, path::PathBuf, sync::Arc, time::Duration};
 
@@ -1046,6 +1046,7 @@ impl TerminalPanel {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn move_pane_to_border(&mut self, direction: SplitDirection, cx: &mut Context<Self>) {
         if self
             .center

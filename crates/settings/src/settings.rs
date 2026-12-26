@@ -1,8 +1,4 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 mod base_keymap_setting;
 mod content_into_gpui;
 mod editable_setting_control;

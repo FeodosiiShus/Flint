@@ -136,6 +136,7 @@ where
     }
 
     #[track_caller]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn next_item(&self) -> Option<&'a T> {
         self.assert_did_seek();
         if let Some(entry) = self.stack.last() {
@@ -174,6 +175,7 @@ where
     }
 
     #[track_caller]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn prev_item(&self) -> Option<&'a T> {
         self.assert_did_seek();
         if let Some(entry) = self.stack.last() {
@@ -218,6 +220,7 @@ where
     }
 
     #[track_caller]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn search_backward<F>(&mut self, mut filter_node: F)
     where
         F: FnMut(&T::Summary) -> bool,
@@ -293,6 +296,7 @@ where
     }
 
     #[track_caller]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn search_forward<F>(&mut self, mut filter_node: F)
     where
         F: FnMut(&T::Summary) -> bool,
@@ -462,6 +466,7 @@ where
     /// Returns whether we found the item you were seeking for.
     #[track_caller]
     #[instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn seek_internal(
         &mut self,
         target: &dyn SeekTarget<'a, T::Summary, D>,

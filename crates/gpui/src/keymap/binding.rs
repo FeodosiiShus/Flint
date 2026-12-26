@@ -30,6 +30,7 @@ impl Clone for KeyBinding {
 
 impl KeyBinding {
     /// Construct a new keybinding from the given data. Panics on parse error.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new<A: Action>(keystrokes: &str, action: A, context: Option<&str>) -> Self {
         let context_predicate =
             context.map(|context| KeyBindingContextPredicate::parse(context).unwrap().into());

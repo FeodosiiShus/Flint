@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1879 lines")
+    expect(file_too_long, reason = "at most 1880 lines")
 )]
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
@@ -279,6 +279,7 @@ impl ManifestProvider for CargoManifestProvider {
         SharedString::new_static("Cargo.toml").into()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn search(
         &self,
         ManifestQuery {

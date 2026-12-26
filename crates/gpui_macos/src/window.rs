@@ -1,6 +1,6 @@
 #![cfg_attr(
     all(dylint_lib = "lints", target_os = "macos"),
-    expect(file_too_long, reason = "at most 5267 lines")
+    expect(file_too_long, reason = "at most 5279 lines")
 )]
 use crate::{
     BoolExt, MacDisplay, NSRange, NSStringExt, TISCopyCurrentKeyboardInputSource,
@@ -151,6 +151,10 @@ pub enum UserTabbingPreference {
 #[cfg_attr(
     target_os = "macos",
     expect(clippy::too_many_lines, reason = "Has to be split")
+)]
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::unwrap_used, reason = "Has to return an error")
 )]
 fn build_classes() -> WindowClasses {
     // SAFETY: each class is declared once, under a name nothing else registers, and every method
@@ -464,6 +468,10 @@ pub(crate) unsafe fn set_active_window_cursor_style(style: CursorStyle) {
     }
 }
 
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::unwrap_used, reason = "Has to return an error")
+)]
 unsafe fn build_window_class(name: &'static str, superclass: &Class) -> *const Class {
     unsafe {
         let mut decl = ClassDecl::new(name, superclass).unwrap();
@@ -2675,6 +2683,10 @@ impl PlatformWindow for MacWindow {
         self.0.as_ref().lock().input_handler.take()
     }
 
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     fn prompt(
         &self,
         level: PromptLevel,

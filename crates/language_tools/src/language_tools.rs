@@ -1,8 +1,4 @@
 #![forbid(clippy::let_underscore_must_use, clippy::mod_module_files)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 pub mod language_services_panel;
 pub mod lsp_button;
 pub mod lsp_log_view;

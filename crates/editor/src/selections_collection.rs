@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2059 lines")
+    expect(file_too_long, reason = "at most 2072 lines")
 )]
 use std::{
     cmp,
@@ -139,6 +139,7 @@ impl SelectionsCollection {
         self.all_iter(snapshot, true).collect()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn all_iter<'a, D>(
         &'a self,
         snapshot: &'a DisplaySnapshot,
@@ -265,6 +266,7 @@ impl SelectionsCollection {
         resolve_selections_wrapping_blocks(&self.disjoint[start_ix..end_ix], snapshot).collect()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn all_display(&self, snapshot: &DisplaySnapshot) -> Vec<Selection<DisplayPoint>> {
         let disjoint_anchors = &self.disjoint;
         let mut disjoint =
@@ -302,6 +304,7 @@ impl SelectionsCollection {
         .collect()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn newest_anchor(&self) -> &Selection<Anchor> {
         self.pending
             .as_ref()
@@ -310,6 +313,7 @@ impl SelectionsCollection {
             .unwrap()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn newest<D>(&self, snapshot: &DisplaySnapshot) -> Selection<D>
     where
         D: MultiBufferDimension + Sub + AddAssign<<D as Sub>::Output> + Ord,
@@ -319,12 +323,14 @@ impl SelectionsCollection {
             .unwrap()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn newest_display(&self, snapshot: &DisplaySnapshot) -> Selection<DisplayPoint> {
         resolve_selections_display([self.newest_anchor()], &snapshot)
             .next()
             .unwrap()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn oldest_anchor(&self) -> &Selection<Anchor> {
         self.disjoint
             .iter()
@@ -333,6 +339,7 @@ impl SelectionsCollection {
             .unwrap()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn oldest<D>(&self, snapshot: &DisplaySnapshot) -> Selection<D>
     where
         D: MultiBufferDimension + Sub + AddAssign<<D as Sub>::Output> + Ord,
@@ -342,6 +349,7 @@ impl SelectionsCollection {
             .unwrap()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn first_anchor(&self) -> Selection<Anchor> {
         self.pending
             .as_ref()
@@ -349,6 +357,7 @@ impl SelectionsCollection {
             .unwrap_or_else(|| self.disjoint.first().cloned().unwrap())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn first<D>(&self, snapshot: &DisplaySnapshot) -> Selection<D>
     where
         D: MultiBufferDimension + Sub + AddAssign<<D as Sub>::Output> + Ord,
@@ -365,6 +374,7 @@ impl SelectionsCollection {
         self.all_iter(snapshot, true).next().unwrap()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn last<D>(&self, snapshot: &DisplaySnapshot) -> Selection<D>
     where
         D: MultiBufferDimension + Sub + AddAssign<<D as Sub>::Output> + Ord,
@@ -1185,6 +1195,7 @@ fn selection_to_anchor_selection(
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn resolve_selections_point<'a>(
     selections: impl 'a + IntoIterator<Item = &'a Selection<Anchor>>,
     map: &'a DisplaySnapshot,
@@ -1285,6 +1296,7 @@ where
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn resolve_selections_without_display_round_trip<'a, D, I>(
     selections: I,
     map: &'a DisplaySnapshot,
@@ -1311,6 +1323,7 @@ where
     })
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn resolve_selections_via_display_round_trip<'a, D, I>(
     selections: I,
     map: &'a DisplaySnapshot,

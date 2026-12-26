@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1358 lines")
+    expect(file_too_long, reason = "at most 1366 lines")
 )]
 use crate::{
     ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
@@ -791,6 +791,7 @@ impl TextLayout {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn prepaint(&self, bounds: Bounds<Pixels>, text: &str) {
         let mut element_state = self.0.borrow_mut();
         let element_state = element_state
@@ -800,6 +801,7 @@ impl TextLayout {
         element_state.bounds = Some(bounds);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {
         self.paint_lines(TextPaintPass::All, window, cx)
             .with_context(|| format!("failed to paint {text}"))
@@ -964,16 +966,19 @@ impl TextLayout {
     }
 
     /// The bounds of this layout.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn bounds(&self) -> Bounds<Pixels> {
         self.0.borrow().as_ref().unwrap().bounds.unwrap()
     }
 
     /// The line height for this layout.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn line_height(&self) -> Pixels {
         self.0.borrow().as_ref().unwrap().line_height
     }
 
     /// The UTF-8 length of the underlying text.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn len(&self) -> usize {
         self.0.borrow().as_ref().unwrap().len
     }
@@ -984,6 +989,7 @@ impl TextLayout {
     }
 
     /// The text for this layout.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn text(&self) -> String {
         self.0
             .borrow()
@@ -996,6 +1002,7 @@ impl TextLayout {
     }
 
     /// The text for this layout (with soft-wraps as newlines)
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn wrapped_text(&self) -> String {
         let mut accumulator = String::new();
 
@@ -1163,6 +1170,7 @@ impl Element for InteractiveText {
         )
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn paint(
         &mut self,
         global_id: Option<&GlobalElementId>,

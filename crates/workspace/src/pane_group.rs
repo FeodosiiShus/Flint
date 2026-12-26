@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1474 lines")
+    expect(file_too_long, reason = "at most 1476 lines")
 )]
 use crate::{
     CollaboratorId, FollowerState, Pane, Workspace, WorkspaceSettings,
@@ -424,6 +424,7 @@ impl Member {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn last_pane(&self) -> Entity<Pane> {
         match self {
             Member::Axis(axis) => axis.members.last().unwrap().last_pane(),
@@ -1261,6 +1262,7 @@ mod element {
             (window.request_layout(style, None, cx), ())
         }
 
+        #[expect(clippy::unwrap_used, reason = "Has to return an error")]
         fn prepaint(
             &mut self,
             global_id: Option<&GlobalElementId>,

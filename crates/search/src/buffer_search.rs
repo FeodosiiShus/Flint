@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 4940 lines")
+    expect(file_too_long, reason = "at most 4952 lines")
 )]
 mod registrar;
 
@@ -1155,6 +1155,7 @@ impl BufferSearchBar {
             .filter(|suggestion| !suggestion.is_empty())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_replacement(&mut self, replacement: Option<&str>, cx: &mut Context<Self>) {
         if replacement.is_none() {
             self.replace_enabled = false;
@@ -1566,6 +1567,7 @@ impl BufferSearchBar {
             .extend(active_item_matches);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_matches(
         &mut self,
         reuse_existing_query: bool,

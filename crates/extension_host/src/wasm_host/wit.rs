@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1153 lines")
+    expect(file_too_long, reason = "at most 1154 lines")
 )]
 mod since_v0_0_1;
 mod since_v0_0_4;
@@ -41,6 +41,7 @@ pub use latest::{
 };
 pub use since_v0_0_4::LanguageServerConfig;
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn new_linker(
     f: impl FnOnce(&mut Linker<WasmState>) -> wasmtime::Result<()>,
 ) -> Linker<WasmState> {

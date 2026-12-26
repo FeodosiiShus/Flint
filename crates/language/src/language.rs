@@ -11,10 +11,6 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 2324 lines")
 )]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 mod available_languages;
 mod buffer;
 mod diagnostic;
@@ -139,6 +135,7 @@ static QUERY_CURSORS: Mutex<Vec<QueryCursor>> = Mutex::new(vec![]);
 static PARSERS: Mutex<Vec<Parser>> = Mutex::new(vec![]);
 
 #[ztracing::instrument(skip_all)]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn with_parser<F, R>(func: F) -> R
 where
     F: FnOnce(&mut Parser) -> R,
@@ -544,6 +541,7 @@ pub trait LspAdapter: 'static + Send + Sync + DynLspInstaller {
         None
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn labels_for_completions(
         self: Arc<Self>,
         completions: &[lsp::CompletionItem],
@@ -568,6 +566,7 @@ pub trait LspAdapter: 'static + Send + Sync + DynLspInstaller {
         None
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn labels_for_symbols(
         self: Arc<Self>,
         symbols: &[Symbol],
@@ -1512,6 +1511,7 @@ impl Debug for Language {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn parse_text(grammar: &Grammar, text: &Rope, old_tree: Option<Tree>) -> Tree {
     with_parser(|parser| {
         parser

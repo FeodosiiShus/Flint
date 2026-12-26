@@ -16,7 +16,7 @@
 //! constructed by combining these two systems into an all-in-one element.
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 6344 lines")
+    expect(file_too_long, reason = "at most 6521 lines")
 )]
 
 use crate::{
@@ -437,6 +437,7 @@ impl Interactivity {
     /// The imperative API equivalent to [`InteractiveElement::capture_action`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn capture_action<A: Action>(
         &mut self,
         listener: impl Fn(&A, &mut Window, &mut App) + 'static,
@@ -460,6 +461,7 @@ impl Interactivity {
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
     #[track_caller]
     #[inline(always)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn on_action<A: Action>(&mut self, listener: impl Fn(&A, &mut Window, &mut App) + 'static) {
         self.action_listeners.push((
             TypeId::of::<A>(),
@@ -570,6 +572,7 @@ impl Interactivity {
     /// The imperative API equivalent to [`InteractiveElement::on_drop`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn on_drop<T: 'static>(&mut self, listener: impl Fn(&T, &mut Window, &mut App) + 'static) {
         self.drop_listeners.push((
             TypeId::of::<T>(),
@@ -617,6 +620,7 @@ impl Interactivity {
     /// The imperative API equivalent to [`StatefulInteractiveElement::on_drag`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn on_drag<T, W>(
         &mut self,
         value: T,
@@ -1206,6 +1210,7 @@ pub trait InteractiveElement: Sized {
     }
 
     /// Apply the given style when the given data type is dragged over this element
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn drag_over<S: 'static>(
         mut self,
         f: impl 'static + Fn(StyleRefinement, &S, &mut Window, &mut App) -> StyleRefinement,

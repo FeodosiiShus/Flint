@@ -5,11 +5,7 @@
 )]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1921 lines")
-)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
+    expect(file_too_long, reason = "at most 1925 lines")
 )]
 mod cursor;
 #[cfg(any(test, feature = "test-support"))]
@@ -259,6 +255,7 @@ impl<T: Item> SumTree<T> {
         tree
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn from_iter<I: IntoIterator<Item = T>>(
         iter: I,
         cx: <T::Summary as Summary>::Context<'_>,
@@ -328,6 +325,7 @@ impl<T: Item> SumTree<T> {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn from_par_iter<I, Iter>(iter: I, cx: <T::Summary as Summary>::Context<'_>) -> Self
     where
         I: IntoParallelIterator<Iter = Iter>,
@@ -652,6 +650,7 @@ impl<T: Item> SumTree<T> {
         self.update_last_recursive(f, cx);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_last_recursive(
         &mut self,
         f: impl FnOnce(&mut T),
@@ -696,6 +695,7 @@ impl<T: Item> SumTree<T> {
         self.update_first_recursive(f, cx);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_first_recursive(
         &mut self,
         f: impl FnOnce(&mut T),
@@ -806,6 +806,7 @@ impl<T: Item> SumTree<T> {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn push_tree_recursive(
         &mut self,
         other: SumTree<T>,
@@ -931,6 +932,7 @@ impl<T: Item> SumTree<T> {
     }
 
     // appends the `large` tree to a `small` tree, assumes small.height() <= large.height()
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn append_large(
         small: Self,
         large: &mut Self,
@@ -1132,6 +1134,7 @@ impl<T: Item> SumTree<T> {
         }))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn leftmost_leaf(&self) -> &Self {
         match *self.0 {
             Node::Leaf { .. } => self,
@@ -1141,6 +1144,7 @@ impl<T: Item> SumTree<T> {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn rightmost_leaf(&self) -> &Self {
         match *self.0 {
             Node::Leaf { .. } => self,

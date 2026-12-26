@@ -1,11 +1,7 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2298 lines")
-)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
+    expect(file_too_long, reason = "at most 2295 lines")
 )]
 #[cfg(test)]
 mod file_finder_tests;
@@ -1847,6 +1843,7 @@ impl PickerDelegate for FileFinderDelegate {
         Vec::new()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_matches(
         &mut self,
         raw_query: String,

@@ -3,10 +3,6 @@
     clippy::let_underscore_must_use,
     clippy::mod_module_files
 )]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 pub mod blame;
 pub mod commit;
 pub mod console;

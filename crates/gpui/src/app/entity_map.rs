@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1330 lines")
+    expect(file_too_long, reason = "at most 1354 lines")
 )]
 use crate::{App, AppContext, GpuiBorrow, VisualContext, Window, seal::Sealed};
 use anyhow::{Context as _, Result};
@@ -41,6 +41,7 @@ impl From<u64> for EntityId {
 
 impl EntityId {
     /// Converts this entity id to a [NonZeroU64]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn as_non_zero_u64(self) -> NonZeroU64 {
         NonZeroU64::new(self.0.as_ffi()).unwrap()
     }
@@ -170,6 +171,7 @@ impl EntityMap {
         LeaseInner { entity }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(super) fn end_lease_erased(&mut self, entity_id: EntityId, mut lease: LeaseInner) {
         self.end_lease_inner(entity_id, lease.entity.take().unwrap());
     }
@@ -191,6 +193,7 @@ impl EntityMap {
         self.accessed_entities.get_mut().clear();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn take_dropped(&mut self) -> Vec<(EntityId, Box<dyn Any>)> {
         let mut ref_counts = &mut *self.ref_counts.write();
         let dropped_entity_ids = ref_counts.dropped_entity_ids.drain(..);
@@ -245,12 +248,14 @@ pub(crate) struct Lease<T> {
 impl<T: 'static> core::ops::Deref for Lease<T> {
     type Target = T;
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn deref(&self) -> &Self::Target {
         self.inner.entity.as_ref().unwrap().downcast_ref().unwrap()
     }
 }
 
 impl<T: 'static> core::ops::DerefMut for Lease<T> {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.inner.entity.as_mut().unwrap().downcast_mut().unwrap()
     }
@@ -277,6 +282,10 @@ pub struct AnyEntity {
 }
 
 impl AnyEntity {
+    #[cfg_attr(
+        any(test, gpui_leak_detection),
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     fn new(
         id: EntityId,
         entity_type: TypeId,
@@ -334,6 +343,10 @@ impl AnyEntity {
 }
 
 impl Clone for AnyEntity {
+    #[cfg_attr(
+        any(test, gpui_leak_detection),
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     fn clone(&self) -> Self {
         if let Some(entity_map) = self.entity_map.upgrade() {
             let entity_map = entity_map.read();
@@ -615,6 +628,10 @@ impl AnyWeakEntity {
     }
 
     /// Upgrade this weak entity reference to a strong reference.
+    #[cfg_attr(
+        any(test, gpui_leak_detection),
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     pub fn upgrade(&self) -> Option<AnyEntity> {
         let ref_counts = &self.entity_ref_counts.upgrade()?;
         let ref_counts = ref_counts.read();
@@ -670,6 +687,10 @@ impl AnyWeakEntity {
     /// - Panics if the entity was recently dropped but cleanup hasn't completed yet
     ///   (resources are retained until the end of the effect cycle).
     #[cfg(any(test, feature = "test-support", gpui_leak_detection))]
+    #[cfg_attr(
+        any(test, gpui_leak_detection),
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     pub fn assert_released(&self) {
         #[cfg(any(test, gpui_leak_detection))]
         self.entity_ref_counts
@@ -1036,6 +1057,7 @@ impl LeakDetector {
     /// Panics if any handles to the entity are still alive. The panic message
     /// includes backtraces for each leaked handle if `LEAK_BACKTRACE` is set,
     /// otherwise it suggests setting the environment variable to get more info.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn assert_released(&mut self, entity_id: EntityId) {
         use std::fmt::Write as _;
 
@@ -1080,6 +1102,7 @@ impl LeakDetector {
     /// Panics if any new entity handles exist. The panic message lists every
     /// leaked entity with its type name, and includes allocation-site backtraces
     /// when `LEAK_BACKTRACE` is set.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn assert_no_new_leaks(&self, snapshot: &LeakDetectorSnapshot) {
         use std::fmt::Write as _;
 
@@ -1118,6 +1141,7 @@ impl LeakDetector {
 
 #[cfg(any(test, gpui_leak_detection))]
 impl Drop for LeakDetector {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn drop(&mut self) {
         use std::fmt::Write;
 

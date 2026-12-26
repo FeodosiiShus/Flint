@@ -1,11 +1,4 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
-#![cfg_attr(
-    target_os = "macos",
-    expect(
-        clippy::unwrap_used,
-        reason = "Older code, has to return errors instead"
-    )
-)]
 #![cfg(target_os = "macos")]
 #![expect(
     clippy::undocumented_unsafe_blocks,
@@ -83,6 +76,10 @@ trait NSStringExt {
 }
 
 impl NSStringExt for id {
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     unsafe fn to_str(&self) -> &str {
         unsafe {
             let cstr = self.UTF8String();

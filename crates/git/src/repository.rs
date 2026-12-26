@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 16491 lines")
+    expect(file_too_long, reason = "at most 16492 lines")
 )]
 use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
 use crate::console::{GitConsoleRecorder, GitConsoleSink};
@@ -8840,6 +8840,7 @@ impl RepoPath {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn repo_path<S: AsRef<str> + ?Sized>(s: &S) -> RepoPath {
     RepoPath(RelPath::from_unix_str(s.as_ref()).unwrap().into())
 }

@@ -45,6 +45,7 @@ impl TerminalModifiers {
 }
 
 #[expect(clippy::too_many_lines, reason = "Has to be split")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn to_esc_str(
     keystroke: &Keystroke,
     mode: Modes,

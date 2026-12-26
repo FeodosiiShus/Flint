@@ -10,10 +10,6 @@
     clippy::too_many_lines
 )]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 
 use gpui::App;
 use settings::{RegisterSetting, Settings, SettingsContent};
@@ -22,6 +18,7 @@ use settings::{RegisterSetting, Settings, SettingsContent};
 pub struct VimModeSetting(pub bool);
 
 impl Settings for VimModeSetting {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &SettingsContent) -> Self {
         Self(content.vim_mode.unwrap())
     }
@@ -47,6 +44,7 @@ impl HelixModeSetting {
 }
 
 impl Settings for HelixModeSetting {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &SettingsContent) -> Self {
         Self(content.helix_mode.unwrap())
     }

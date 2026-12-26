@@ -1,11 +1,7 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 24238 lines")
-)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
+    expect(file_too_long, reason = "at most 24247 lines")
 )]
 #![allow(clippy::format_collect)]
 
@@ -1277,6 +1273,7 @@ async fn test_running_multiple_instances_of_a_single_server_in_one_worktree(
 
 /// Opens a second project the way a window holding several projects does: every project
 /// shares the app's language registry but owns its own language server store.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn project_sharing_languages_with(
     project: &Entity<Project>,
     fs: Arc<FakeFs>,
@@ -2329,6 +2326,7 @@ async fn test_rescan_fs_change_is_reported_to_language_servers_as_changed(
     );
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn publish_type_error(fake_server: &lsp::FakeLanguageServer, abs_path: &str) {
     fake_server.notify::<lsp::notification::PublishDiagnostics>(lsp::PublishDiagnosticsParams {
         uri: Uri::from_file_path(abs_path).unwrap(),
@@ -3188,6 +3186,7 @@ async fn test_client_file_watchers_report_changes_the_server_never_registered_fo
     );
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn register_file_watchers(
     server: &lsp::FakeLanguageServer,
     watchers: Vec<lsp::FileSystemWatcher>,
@@ -3508,6 +3507,7 @@ struct TwoCheckers {
 }
 
 impl TwoCheckers {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn new(linter_settings: serde_json::Value, cx: &mut gpui::TestAppContext) -> Self {
         init_test(cx);
         cx.update(|cx| {
@@ -8290,6 +8290,7 @@ async fn test_invalid_edits_from_lsp2(cx: &mut gpui::TestAppContext) {
     });
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn chunks_with_diagnostics<T: ToOffset + ToPoint>(
     buffer: &Buffer,
     range: Range<T>,
@@ -11700,6 +11701,7 @@ async fn test_line_ending_initialization_for_new_buffers(cx: &mut gpui::TestAppC
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn assert_line_endings_after_format(
     cx: &mut gpui::TestAppContext,
     project: &Entity<Project>,
@@ -21934,6 +21936,7 @@ async fn test_buffer_changed_file_path_updates_git_diff(cx: &mut gpui::TestAppCo
     });
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn search(
     project: &Entity<Project>,
     query: SearchQuery,
@@ -22118,6 +22121,7 @@ async fn test_save_refuses_characters_the_encoding_cannot_hold(cx: &mut gpui::Te
     buffer.read_with(cx, |buffer, _| assert!(!buffer.is_dirty()));
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn open_file_with_bytes(
     bytes: &[u8],
     cx: &mut gpui::TestAppContext,
@@ -22135,6 +22139,7 @@ async fn open_file_with_bytes(
     (fs, project, buffer)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn save_and_read_bytes(
     fs: &Arc<FakeFs>,
     project: &Entity<Project>,
@@ -23777,6 +23782,7 @@ fn expected_related_information(
     )
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn code_action_project_with(
     adapter: FakeLspAdapter,
     cx: &mut gpui::TestAppContext,
@@ -23814,6 +23820,7 @@ async fn code_action_project_with(
     (project, buffer, handle, fake_server)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn code_action_project(
     server_names: &[&'static str],
     cx: &mut gpui::TestAppContext,
@@ -24149,6 +24156,7 @@ async fn test_commit_reloads_the_repository_without_waiting_for_file_events(
     });
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn open_real_git_project(
     dir: &Path,
     cx: &mut gpui::TestAppContext,
@@ -24164,6 +24172,7 @@ async fn open_real_git_project(
     (project, tree, repository)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn commit_from_flint(
     repository: &Entity<Repository>,
     message: &'static str,

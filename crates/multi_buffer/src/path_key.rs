@@ -43,6 +43,7 @@ impl PathKey {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn for_buffer(buffer: &Entity<Buffer>, cx: &App) -> Self {
         let buffer = buffer.read(cx);
         if let Some(file) = buffer.file() {
@@ -361,6 +362,7 @@ impl MultiBuffer {
     }
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn update_path_excerpts(
         &mut self,
         path_key: PathKey,

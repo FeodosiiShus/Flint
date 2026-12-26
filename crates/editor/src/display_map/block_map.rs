@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 5839 lines")
+    expect(file_too_long, reason = "at most 5841 lines")
 )]
 use super::{
     Highlights,
@@ -350,6 +350,7 @@ pub enum BlockId {
 }
 
 impl From<BlockId> for ElementId {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from(value: BlockId) -> Self {
         match value {
             BlockId::Custom(CustomBlockId(id)) => ("Block", id).into(),
@@ -1821,6 +1822,7 @@ impl BlockMapWriterCompanion<'_> {
 
 impl BlockMapWriter<'_> {
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn insert(
         &mut self,
         blocks: impl IntoIterator<Item = BlockProperties<Anchor>>,

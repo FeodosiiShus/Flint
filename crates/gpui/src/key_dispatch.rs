@@ -50,7 +50,7 @@
 //!  KeyBinding::new("cmd-k left", pane::SplitLeft, Some("Pane"))
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2201 lines")
+    expect(file_too_long, reason = "at most 2206 lines")
 )]
 
 use crate::{
@@ -221,12 +221,14 @@ impl DispatchTree {
         self.context_stack.push(context);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_focus_id(&mut self, focus_id: FocusId) {
         let node_id = *self.node_stack.last().unwrap();
         self.nodes[node_id.0].focus_id = Some(focus_id);
         self.focusable_node_ids.insert(focus_id, node_id);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn set_view_id(&mut self, view_id: EntityId) {
         if self.view_stack.last().copied() != Some(view_id) {
             let node_id = *self.node_stack.last().unwrap();
@@ -236,6 +238,7 @@ impl DispatchTree {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn pop_node(&mut self) {
         let node = &self.nodes[self.active_node_id().unwrap().0];
         if node.context.is_some() {
@@ -539,6 +542,7 @@ impl DispatchTree {
     }
 
     /// Converts the longest prefix of input to a replay event and returns the rest.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn replay_prefix(
         &self,
         mut input: SmallVec<[Keystroke; 1]>,
@@ -603,6 +607,7 @@ impl DispatchTree {
         &self.nodes[node_id.0]
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn active_node(&mut self) -> &mut DispatchNode {
         let active_node_id = self.active_node_id().unwrap();
         &mut self.nodes[active_node_id.0]

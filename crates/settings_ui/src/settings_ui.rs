@@ -1,11 +1,7 @@
 #![forbid(clippy::mod_module_files)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 6012 lines")
-)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
+    expect(file_too_long, reason = "at most 6010 lines")
 )]
 pub mod components;
 mod page_data;
@@ -401,6 +397,7 @@ impl SettingFieldRenderer {
         )
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn add_renderer<T: 'static>(
         &mut self,
         renderer: impl Fn(
@@ -2151,6 +2148,7 @@ impl SettingsWindow {
         self.scroll_content_to_best_match(&query_words);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_matches(&mut self, cx: &mut Context<SettingsWindow>) {
         self.search_task.take();
         let query = self.search_bar.read(cx).text(cx);

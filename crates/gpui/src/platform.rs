@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 3814 lines")
+    expect(file_too_long, reason = "at most 3816 lines")
 )]
 mod app_menu;
 mod keyboard;
@@ -1621,6 +1621,7 @@ impl PlatformTextSystem for NoopTextSystem {
         Ok((raster_bounds.size, Vec::new()))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn layout_line(&self, text: &str, font_size: Pixels, _runs: &[FontRun]) -> LineLayout {
         let mut position = px(0.);
         let metrics = self.font_metrics(FontId(0));
@@ -3385,6 +3386,7 @@ impl ClipboardString {
 
     /// Return a new clipboard item with the metadata replaced by the given metadata,
     /// after serializing it as JSON.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn with_json_metadata<T: Serialize>(mut self, metadata: T) -> Self {
         self.metadata = Some(serde_json::to_string(&metadata).unwrap());
         self

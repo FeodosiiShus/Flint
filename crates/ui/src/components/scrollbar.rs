@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1767 lines")
+    expect(file_too_long, reason = "at most 1768 lines")
 )]
 use std::{any::Any, fmt::Debug, ops::Not, time::Duration};
 use web_time::Instant;
@@ -1216,6 +1216,7 @@ impl<T: ScrollableHandle> Element for ScrollbarElement<T> {
     }
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn prepaint(
         &mut self,
         id: Option<&GlobalElementId>,

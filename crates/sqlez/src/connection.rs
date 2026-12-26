@@ -149,6 +149,7 @@ impl Connection {
         self.backup_main(&destination)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn sql_has_syntax_error(&self, sql: &str) -> Option<(String, usize)> {
         let sql = CString::new(sql).unwrap();
         let mut remaining_sql = sql.as_c_str();

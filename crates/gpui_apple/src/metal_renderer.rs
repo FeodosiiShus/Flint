@@ -1,6 +1,6 @@
 #![cfg_attr(
     all(dylint_lib = "lints", target_os = "macos"),
-    expect(file_too_long, reason = "at most 1794 lines")
+    expect(file_too_long, reason = "at most 1830 lines")
 )]
 use crate::backdrop_blur::{self, BackdropBlur};
 use crate::metal_atlas::MetalAtlas;
@@ -251,6 +251,10 @@ impl MetalRenderer {
     #[cfg_attr(
         target_os = "macos",
         expect(clippy::too_many_lines, reason = "Has to be split")
+    )]
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::unwrap_used, reason = "Has to return an error")
     )]
     fn new_internal(
         device: metal::Device,
@@ -855,6 +859,10 @@ impl MetalRenderer {
         Ok(command_buffer.to_owned())
     }
 
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     fn draw_paths_to_intermediate(
         &self,
         paths: &[Path<ScaledPixels>],
@@ -1010,6 +1018,10 @@ impl MetalRenderer {
         );
     }
 
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     fn draw_paths_from_intermediate(
         &self,
         paths: &[Path<ScaledPixels>],
@@ -1235,6 +1247,10 @@ impl MetalRenderer {
         );
     }
 
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     fn draw_surfaces(
         &mut self,
         surfaces: &[PaintSurface],
@@ -1334,6 +1350,10 @@ impl MetalRenderer {
     }
 }
 
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::unwrap_used, reason = "Has to return an error")
+)]
 fn new_command_encoder_for_texture<'a>(
     command_buffer: &'a metal::CommandBufferRef,
     texture: &'a metal::TextureRef,
@@ -1396,6 +1416,10 @@ fn read_texture_to_image(texture: &metal::TextureRef) -> Result<RgbaImage> {
     RgbaImage::from_raw(width, height, pixels).context("failed to create RgbaImage from pixel data")
 }
 
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::unwrap_used, reason = "Has to return an error")
+)]
 fn build_pipeline_state(
     device: &metal::DeviceRef,
     library: &metal::LibraryRef,
@@ -1433,6 +1457,10 @@ fn build_pipeline_state(
 }
 
 /// A pipeline for the full-screen backdrop blur passes, which replace their target's pixels.
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::unwrap_used, reason = "Has to return an error")
+)]
 fn build_backdrop_pass_pipeline_state(
     device: &metal::DeviceRef,
     library: &metal::LibraryRef,
@@ -1459,6 +1487,10 @@ fn build_backdrop_pass_pipeline_state(
         .expect("could not create render pipeline state")
 }
 
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::unwrap_used, reason = "Has to return an error")
+)]
 fn build_path_sprite_pipeline_state(
     device: &metal::DeviceRef,
     library: &metal::LibraryRef,
@@ -1493,6 +1525,10 @@ fn build_path_sprite_pipeline_state(
         .expect("could not create render pipeline state")
 }
 
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::unwrap_used, reason = "Has to return an error")
+)]
 fn build_path_rasterization_pipeline_state(
     device: &metal::DeviceRef,
     library: &metal::LibraryRef,

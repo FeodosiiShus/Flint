@@ -1,11 +1,7 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 20802 lines")
-)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
+    expect(file_too_long, reason = "at most 20908 lines")
 )]
 mod agent_activity;
 mod autosave;
@@ -1047,6 +1043,7 @@ struct ProjectItemRegistry {
 }
 
 impl ProjectItemRegistry {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn register<T: ProjectItem>(&mut self) {
         self.build_project_item_fns_by_type.insert(
             TypeId::of::<T::Item>(),
@@ -1186,6 +1183,7 @@ struct FollowableViewDescriptor {
 impl Global for FollowableViewRegistry {}
 
 impl FollowableViewRegistry {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn register<I: FollowableItem>(cx: &mut App) {
         cx.default_global::<Self>().0.insert(
             TypeId::of::<I>(),
@@ -1300,6 +1298,7 @@ impl SerializableItemRegistry {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn register_serializable_item<I: SerializableItem>(cx: &mut App) {
     let serialized_item_kind = I::serialized_item_kind();
 
@@ -3314,6 +3313,7 @@ impl Workspace {
         self.debugger_provider = Some(Arc::new(provider));
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn prompt_for_open_path(
         &mut self,
         path_prompt_options: PathPromptOptions,
@@ -3364,6 +3364,7 @@ impl Workspace {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn prompt_for_new_path(
         &mut self,
         lister: DirectoryLister,
@@ -3655,6 +3656,7 @@ impl Workspace {
         let _ = self.send_keystrokes_impl(keystrokes, window, cx);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn send_keystrokes_impl(
         &mut self,
         keystrokes: Vec<Keystroke>,
@@ -5745,6 +5747,7 @@ impl Workspace {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn move_pane_to_border(&mut self, direction: SplitDirection, cx: &mut Context<Self>) {
         if self
             .center
@@ -6105,6 +6108,7 @@ impl Workspace {
         cx.notify();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn remove_pane(
         &mut self,
         pane: Entity<Pane>,
@@ -6874,6 +6878,7 @@ impl Workspace {
         self.serialize_workspace_internal(window, cx)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn force_remove_pane(
         &mut self,
         pane: &Entity<Pane>,

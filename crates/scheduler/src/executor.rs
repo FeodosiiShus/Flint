@@ -722,6 +722,7 @@ impl<T> std::fmt::Debug for FallibleTask<T> {
 impl<T: 'static> Future for Task<T> {
     type Output = T;
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
         // SAFETY: `Task` never pins its contents: the inner handles are `Unpin` and
         // re-pinned with `Pin::new`, and the `T` in `Ready` is a finished output that

@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1036 lines")
+    expect(file_too_long, reason = "at most 1037 lines")
 )]
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
 use anyhow::Result;
@@ -505,6 +505,7 @@ impl SearchQuery {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn search(
         &self,
         buffer: &BufferSnapshot,

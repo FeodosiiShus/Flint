@@ -5,11 +5,7 @@
 )]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 4011 lines")
-)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
+    expect(file_too_long, reason = "at most 4094 lines")
 )]
 mod application_menu;
 mod title_bar_settings;
@@ -524,6 +520,7 @@ impl Render for TitleBar {
 }
 
 impl TitleBar {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new(
         id: impl Into<ElementId>,
         workspace: &Workspace,

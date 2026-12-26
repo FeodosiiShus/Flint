@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 3202 lines")
+    expect(file_too_long, reason = "at most 3210 lines")
 )]
 use std::{
     borrow::Cow,
@@ -423,6 +423,7 @@ async fn test_folders_with_different_server_settings_keep_their_own_servers(
     );
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn open_in_two_folders_after_the_first_server_runs(
     adapter: FakeLspAdapter,
     cx: &mut TestAppContext,
@@ -2398,6 +2399,7 @@ async fn test_initialization_options_contributions_without_own_options(cx: &mut 
     );
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn project_with_rust_server(
     fs: Arc<FakeFs>,
     root: &str,
@@ -2430,6 +2432,7 @@ async fn project_with_rust_server(
     (project, server_id)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn buffer_paths(buffer: &Entity<Buffer>, cx: &TestAppContext) -> (String, PathBuf) {
     buffer.read_with(cx, |buffer, cx| {
         let file = File::from_dyn(buffer.file()).unwrap();
@@ -2446,6 +2449,7 @@ fn worktree_roots(project: &Entity<Project>, cx: &TestAppContext) -> Vec<PathBuf
     })
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn worktree_entries(project: &Entity<Project>, cx: &TestAppContext) -> Vec<String> {
     project.read_with(cx, |project, cx| {
         let worktree = project.worktrees(cx).next().unwrap();
@@ -2487,6 +2491,7 @@ impl PauseTest {
         .await
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn with_adapter(adapter: FakeLspAdapter, cx: &mut TestAppContext) -> Self {
         init_test(cx);
         let fs = FakeFs::new(cx.executor());
@@ -2580,6 +2585,7 @@ fn error(message: &str) -> lsp::Diagnostic {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn publish(server: &lsp::FakeLanguageServer, path: &str, messages: &[&str]) {
     server.notify::<lsp::notification::PublishDiagnostics>(lsp::PublishDiagnosticsParams {
         uri: Uri::from_file_path(path).unwrap(),
@@ -2991,6 +2997,7 @@ async fn test_answers_of_rust_analyzer_while_it_loads_do_not_replace_kept_diagno
 }
 
 /// Offers to rename `main` to `start` in `fn main() {}`.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn rename_edit(document_version: Option<i32>) -> lsp::WorkspaceEdit {
     let uri = Uri::from_file_path(path!("/project/main.rs")).unwrap();
     let edit = lsp::TextEdit::new(
@@ -3035,6 +3042,7 @@ fn code_action_adapter() -> FakeLspAdapter {
 
 /// Requests a code action, restarts the server, optionally with a line added at the top of the
 /// file meanwhile, and returns the outcome of applying the action together with the text.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn apply_action_of_a_stopped_server(
     edit: Option<lsp::WorkspaceEdit>,
     changes_file: bool,

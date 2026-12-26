@@ -1,7 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 use assets::Assets;
 use gpui::{Entity, KeyBinding, StyleRefinement, WindowOptions, prelude::*, rgb};
 use language::LanguageRegistry;
@@ -37,6 +33,7 @@ Remember, markdown processors may have slight differences and extensions, so alw
 
 "#;
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn main() {
     env_logger::init();
     gpui_platform::application().with_assets(Assets).run(|cx| {

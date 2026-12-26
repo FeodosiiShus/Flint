@@ -40,6 +40,7 @@ use std::{
 ///
 /// Note: this function is not intended to be used directly. Rather, it is
 /// public so that it can be used from the `property_test` macro.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn seed_strategy() -> impl Strategy<Value = u64> {
     match std::env::var("SEED") {
         Ok(val) => Just(val.parse().unwrap()).boxed(),

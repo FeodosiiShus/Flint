@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 4234 lines")
+    expect(file_too_long, reason = "at most 4244 lines")
 )]
 mod conflict_set_tests {
     use std::{path::Path, sync::mpsc};
@@ -207,6 +207,7 @@ mod conflict_set_tests {
         );
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn conflict_sides(text: &str) -> Vec<(String, String)> {
         let buffer = Buffer::new(
             ReplicaId::LOCAL,
@@ -2888,6 +2889,7 @@ mod git_log_backend_tests {
         });
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn oid(byte: u8) -> Oid {
         Oid::from_bytes(&[byte; 20]).unwrap()
     }
@@ -2922,6 +2924,7 @@ mod git_log_backend_tests {
         )
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn project_with_repository(
         cx: &mut TestAppContext,
     ) -> (Arc<FakeFs>, Entity<Project>, Entity<Repository>) {
@@ -3474,6 +3477,7 @@ mod repository_operation_tests {
     }
 
     impl ModifiedFile {
+        #[expect(clippy::unwrap_used, reason = "Has to return an error")]
         async fn open(cx: &mut TestAppContext) -> Self {
             crate::init_test(cx);
             let fs = FakeFs::new(cx.background_executor.clone());
@@ -3526,6 +3530,7 @@ mod repository_operation_tests {
             release_queue
         }
 
+        #[expect(clippy::unwrap_used, reason = "Has to return an error")]
         fn stage_row(&self, row: u32, cx: &mut TestAppContext) {
             self.project
                 .update(cx, |project, cx| {
@@ -3539,6 +3544,7 @@ mod repository_operation_tests {
             cx.executor().run_until_parked();
         }
 
+        #[expect(clippy::unwrap_used, reason = "Has to return an error")]
         fn unstage_row(&self, row: u32, cx: &mut TestAppContext) {
             self.project
                 .update(cx, |project, cx| {
@@ -3569,6 +3575,7 @@ mod repository_operation_tests {
             })
         }
 
+        #[expect(clippy::unwrap_used, reason = "Has to return an error")]
         fn committed_and_staged_text(&self) -> (String, String) {
             self.fs
                 .with_git_state(Path::new(path!("/root/.git")), false, |state| {
@@ -3993,6 +4000,7 @@ mod committed_text_syntax_tests {
         fs.set_head_and_index_for_repo(Path::new(GIT_DIRECTORY), &[("main.rs", text.to_string())]);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn open_buffer(project: &Entity<Project>, cx: &mut TestAppContext) -> Entity<Buffer> {
         project
             .update(cx, |project, cx| project.open_local_buffer(FILE, cx))
@@ -4001,6 +4009,7 @@ mod committed_text_syntax_tests {
     }
 
     /// What an editor does for the marks in its gutter.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn open_display_diff(
         project: &Entity<Project>,
         buffer: &Entity<Buffer>,
@@ -4071,6 +4080,7 @@ mod committed_text_syntax_tests {
         (updates, subscription)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn replace(buffer: &Entity<Buffer>, old: &str, new: &str, cx: &mut TestAppContext) {
         buffer.update(cx, |buffer, cx| {
             let start = buffer.text().find(old).unwrap();

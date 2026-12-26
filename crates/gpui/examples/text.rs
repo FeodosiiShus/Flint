@@ -1,7 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 use std::{
     borrow::Cow,
     ops::{Deref, DerefMut},
@@ -365,6 +361,7 @@ impl Render for TextExample {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     application().run(|cx: &mut App| {
         cx.set_menus(vec![Menu {

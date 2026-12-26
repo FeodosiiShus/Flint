@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 4007 lines")
+    expect(file_too_long, reason = "at most 4008 lines")
 )]
 use crate::{
     ActiveDebugLine, Anchor, Autoscroll, BufferSerialization, Capability, Editor, EditorEvent,
@@ -89,6 +89,7 @@ impl FollowableItem for Editor {
         self.remote_id
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_state_proto(
         workspace: Entity<Workspace>,
         remote_id: ViewId,

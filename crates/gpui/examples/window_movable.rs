@@ -1,7 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 use gpui::{
     App, Bounds, Context, FocusHandle, Window, WindowBounds, WindowOptions, div, prelude::*, px,
     rgb, size,
@@ -38,6 +34,7 @@ impl Render for ExampleWindow {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn open_test_window(
     cx: &mut App,
     bounds: Bounds<gpui::Pixels>,

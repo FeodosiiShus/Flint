@@ -78,8 +78,8 @@ impl Editor {
         self.handle_input(text, window, cx);
     }
 
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     #[expect(clippy::excessive_nesting, reason = "Has to be split")]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn handle_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text: Arc<str> = text.into();
 

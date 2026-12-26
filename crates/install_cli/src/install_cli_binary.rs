@@ -21,6 +21,7 @@ actions!(
 /// or `None` if the user dismissed the macOS administrator authentication
 /// prompt. Returns an error if the install could not be completed, most
 /// commonly because the user is not an admin.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn install_script(cx: &AsyncApp) -> Result<Option<PathBuf>> {
     let cli_path = cx.update(|cx| cx.path_for_auxiliary_executable("cli"))?;
     let link_path = Path::new("/usr/local/bin/flint");

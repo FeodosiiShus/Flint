@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1856 lines")
+    expect(file_too_long, reason = "at most 1857 lines")
 )]
 use super::{
     Highlights,
@@ -42,6 +42,7 @@ impl TabMap {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn sync(
         &mut self,
         fold_snapshot: FoldSnapshot,

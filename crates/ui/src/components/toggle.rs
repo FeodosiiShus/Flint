@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1383 lines")
+    expect(file_too_long, reason = "at most 1384 lines")
 )]
 use gpui::{
     AnyElement, AnyView, ClickEvent, ElementId, Hsla, IntoElement, KeybindingKeystroke, Keystroke,
@@ -1159,6 +1159,7 @@ impl Component for Switch {
         "A switch component that represents binary states like on/off"
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
         v_flex()
             .gap_6()

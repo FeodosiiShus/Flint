@@ -66,6 +66,7 @@ struct EditorconfigWorktreeState {
 }
 
 impl EditorconfigStore {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn set_configs(
         &mut self,
         worktree_id: WorktreeId,

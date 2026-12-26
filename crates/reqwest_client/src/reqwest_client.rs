@@ -5,10 +5,6 @@
     clippy::too_many_lines
 )]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 use std::error::Error;
 use std::sync::{LazyLock, OnceLock};
 use std::{borrow::Cow, mem, pin::Pin, task::Poll, time::Duration};
@@ -27,6 +23,7 @@ use reqwest::{
 
 const DEFAULT_CAPACITY: usize = 4096;
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 static REDACT_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"key=[^&]+").unwrap());
 
 pub struct ReqwestClient {
@@ -282,6 +279,7 @@ impl http_client::HttpClient for ReqwestClient {
         self.user_agent.as_ref()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn send(
         &self,
         req: http::Request<http_client::AsyncBody>,

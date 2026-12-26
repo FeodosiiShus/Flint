@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 5276 lines")
+    expect(file_too_long, reason = "at most 5278 lines")
 )]
 use git_ui_core::askpass_modal::AskPassModal;
 pub(crate) use git_ui_core::notifications::{open_output, show_error_toast};
@@ -89,6 +89,7 @@ actions!(
     ]
 );
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn prompt<T>(
     msg: &str,
     detail: Option<&str>,
@@ -917,6 +918,7 @@ impl GitPanel {
         .detach();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn commit_message_buffer(&self, cx: &App) -> Entity<Buffer> {
         self.commit_editor
             .read(cx)

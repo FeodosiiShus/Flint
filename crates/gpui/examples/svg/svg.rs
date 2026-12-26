@@ -1,7 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 use std::fs;
 use std::path::PathBuf;
 
@@ -72,6 +68,7 @@ impl Render for SvgExample {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     application()
         .with_assets(Assets {

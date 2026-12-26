@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1194 lines")
+    expect(file_too_long, reason = "at most 1195 lines")
 )]
 use crate::{FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, point, px};
 use collections::FxHashMap;
@@ -194,6 +194,7 @@ impl LineLayout {
         (left, right)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn compute_wrap_boundaries(
         &self,
         text: &str,

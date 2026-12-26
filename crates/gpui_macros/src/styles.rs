@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1422 lines")
+    expect(file_too_long, reason = "at most 1423 lines")
 )]
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -666,6 +666,7 @@ fn generate_predefined_setter(
     method
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn generate_custom_value_setter(
     visibility: Visibility,
     prefix: &str,

@@ -2,6 +2,7 @@ use crate::migrations::migrate_language_setting;
 use anyhow::Result;
 use serde_json::Value;
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn flatten_code_actions_formatters(value: &mut Value) -> Result<()> {
     migrate_language_setting(value, |value, _path| {
         let Some(obj) = value.as_object_mut() else {

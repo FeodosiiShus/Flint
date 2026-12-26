@@ -5,10 +5,6 @@
     clippy::too_many_lines
 )]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 #![allow(non_snake_case)]
 
 pub mod error;
@@ -747,6 +743,7 @@ entity_messages!(
 );
 
 impl From<Timestamp> for SystemTime {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from(val: Timestamp) -> Self {
         UNIX_EPOCH
             .checked_add(Duration::new(val.seconds, val.nanos))

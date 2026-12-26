@@ -1,7 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use fuzzy::CharBag;
 use path::{PathStyle, rel_path::RelPath};
@@ -231,6 +227,7 @@ fn generate_path_strings(count: usize) -> &'static [String] {
     Box::leak(paths)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn generate_nucleo_path_candidates(
     paths: &'static [String],
 ) -> Vec<fuzzy_nucleo::PathMatchCandidate<'static>> {
@@ -246,6 +243,7 @@ fn generate_nucleo_path_candidates(
         .collect()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn generate_fuzzy_path_candidates(
     paths: &'static [String],
 ) -> Vec<fuzzy::PathMatchCandidate<'static>> {

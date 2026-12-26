@@ -5,10 +5,6 @@
     clippy::too_many_lines
 )]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 pub use derive_refineable::Refineable;
 
 /// A trait for types that can be refined with partial updates.
@@ -117,6 +113,7 @@ impl<S: Refineable + Default> Cascade<S> {
     ///
     /// The base refinement is always present and serves as the foundation
     /// for the cascade.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn base(&mut self) -> &mut S::Refinement {
         self.0[0].as_mut().unwrap()
     }
@@ -133,6 +130,7 @@ impl<S: Refineable + Default> Cascade<S> {
     ///
     /// Refinements are applied in order, with later slots taking precedence.
     /// Empty slots (`None`) are skipped during merging.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn merged(&self) -> S::Refinement {
         let mut merged = self.0[0].clone().unwrap();
         for refinement in self.0.iter().skip(1).flatten() {

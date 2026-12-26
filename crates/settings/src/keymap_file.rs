@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2946 lines")
+    expect(file_too_long, reason = "at most 2948 lines")
 )]
 use anyhow::{Context as _, Result};
 use collections::{BTreeMap, HashMap, IndexMap};
@@ -226,6 +226,7 @@ impl KeymapFile {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn load_asset_cached(asset_path: &str, cx: &App) -> anyhow::Result<Vec<KeyBinding>> {
         static CACHED: std::sync::OnceLock<KeymapFile> = std::sync::OnceLock::new();
         let keymap = CACHED
@@ -269,6 +270,7 @@ impl KeymapFile {
         keymap_file.load_keymap(cx)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn load_keymap(&self, cx: &App) -> KeymapFileLoadResult {
         // Accumulate errors in order to support partial load of user keymap in the presence of
         // errors in context and binding parsing.

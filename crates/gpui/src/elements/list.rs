@@ -8,7 +8,7 @@
 //! If all of your elements are the same height, see [`crate::UniformList`] for a simpler API
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2992 lines")
+    expect(file_too_long, reason = "at most 2996 lines")
 )]
 
 use crate::{
@@ -1029,6 +1029,7 @@ impl StateInner {
     }
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn layout_items(
         &mut self,
         available_width: Option<Pixels>,
@@ -1534,6 +1535,7 @@ impl Element for List {
         (layout_id, ())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn prepaint(
         &mut self,
         _id: Option<&GlobalElementId>,
@@ -1724,12 +1726,14 @@ impl<'a> sum_tree::Dimension<'a, ListItemSummary> for Height {
 }
 
 impl sum_tree::SeekTarget<'_, ListItemSummary, ListItemSummary> for Count {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn cmp(&self, other: &ListItemSummary, _: ()) -> std::cmp::Ordering {
         self.0.partial_cmp(&other.count).unwrap()
     }
 }
 
 impl sum_tree::SeekTarget<'_, ListItemSummary, ListItemSummary> for Height {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn cmp(&self, other: &ListItemSummary, _: ()) -> std::cmp::Ordering {
         self.0.partial_cmp(&other.height).unwrap()
     }

@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2498 lines")
+    expect(file_too_long, reason = "at most 2531 lines")
 )]
 use gpui::{Hsla, Rgba};
 
@@ -385,6 +385,7 @@ pub fn default_color_scales() -> ColorScales {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn gray() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Gray",
@@ -449,6 +450,7 @@ pub(crate) fn gray() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn mauve() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Mauve",
@@ -513,6 +515,7 @@ pub(crate) fn mauve() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn slate() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Slate",
@@ -577,6 +580,7 @@ pub(crate) fn slate() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn sage() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Sage",
@@ -641,6 +645,7 @@ pub(crate) fn sage() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn olive() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Olive",
@@ -705,6 +710,7 @@ pub(crate) fn olive() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn sand() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Sand",
@@ -769,6 +775,7 @@ pub(crate) fn sand() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn gold() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Gold",
@@ -833,6 +840,7 @@ pub(crate) fn gold() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn bronze() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Bronze",
@@ -897,6 +905,7 @@ pub(crate) fn bronze() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn brown() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Brown",
@@ -961,6 +970,7 @@ pub(crate) fn brown() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn yellow() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Yellow",
@@ -1025,6 +1035,7 @@ pub(crate) fn yellow() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn amber() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Amber",
@@ -1089,6 +1100,7 @@ pub(crate) fn amber() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn orange() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Orange",
@@ -1153,6 +1165,7 @@ pub(crate) fn orange() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn tomato() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Tomato",
@@ -1217,6 +1230,7 @@ pub(crate) fn tomato() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn red() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Red",
@@ -1281,6 +1295,7 @@ pub(crate) fn red() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn ruby() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Ruby",
@@ -1345,6 +1360,7 @@ pub(crate) fn ruby() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn crimson() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Crimson",
@@ -1409,6 +1425,7 @@ pub(crate) fn crimson() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn pink() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Pink",
@@ -1473,6 +1490,7 @@ pub(crate) fn pink() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn plum() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Plum",
@@ -1537,6 +1555,7 @@ pub(crate) fn plum() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn purple() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Purple",
@@ -1601,6 +1620,7 @@ pub(crate) fn purple() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn violet() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Violet",
@@ -1665,6 +1685,7 @@ pub(crate) fn violet() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn iris() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Iris",
@@ -1729,6 +1750,7 @@ pub(crate) fn iris() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn indigo() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Indigo",
@@ -1793,6 +1815,7 @@ pub(crate) fn indigo() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn blue() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Blue",
@@ -1857,6 +1880,7 @@ pub(crate) fn blue() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn cyan() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Cyan",
@@ -1921,6 +1945,7 @@ pub(crate) fn cyan() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn teal() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Teal",
@@ -1985,6 +2010,7 @@ pub(crate) fn teal() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn jade() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Jade",
@@ -2049,6 +2075,7 @@ pub(crate) fn jade() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn green() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Green",
@@ -2113,6 +2140,7 @@ pub(crate) fn green() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn grass() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Grass",
@@ -2177,6 +2205,7 @@ pub(crate) fn grass() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn lime() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Lime",
@@ -2241,6 +2270,7 @@ pub(crate) fn lime() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn mint() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Mint",
@@ -2305,6 +2335,7 @@ pub(crate) fn mint() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn sky() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Sky",
@@ -2369,6 +2400,7 @@ pub(crate) fn sky() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn black() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "Black",
@@ -2433,6 +2465,7 @@ pub(crate) fn black() -> ColorScaleSet {
     .unwrap()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn white() -> ColorScaleSet {
     StaticColorScaleSet {
         scale: "White",

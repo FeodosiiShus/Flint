@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2538 lines")
+    expect(file_too_long, reason = "at most 2545 lines")
 )]
 #[cfg(test)]
 mod syntax_map_tests;
@@ -52,6 +52,7 @@ pub struct SyntaxSnapshot {
 // Dropping deep treesitter Trees can be quite slow due to deallocating lots of memory.
 // To avoid blocking the main thread, we offload the drop operation to a background thread.
 impl Drop for SyntaxSnapshot {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn drop(&mut self) {
         static DROP_TX: LazyLock<std::sync::mpsc::Sender<SumTree<SyntaxLayerEntry>>> =
             LazyLock::new(|| {
@@ -1708,6 +1709,7 @@ fn has_parent(args: &[QueryPredicateArg], mat: &QueryMatch) -> bool {
         .is_some_and(|p| p.kind() == parent_kind.as_ref())
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn join_ranges(
     a: impl Iterator<Item = Range<usize>>,
     b: impl Iterator<Item = Range<usize>>,
@@ -1853,6 +1855,7 @@ impl<'a> InjectionLanguages<'a> {
 }
 
 #[ztracing::instrument(skip_all)]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn get_injections(
     config: &InjectionConfig,
     text: &BufferSnapshot,
@@ -2018,6 +2021,7 @@ fn get_injections(
 ///
 /// Returns a new vector of ranges, and the range of the vector that was changed,
 /// from the previous `ranges` vector.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn splice_included_ranges(
     mut ranges: Vec<tree_sitter::Range>,
     removed_ranges: &[Range<usize>],
@@ -2445,18 +2449,21 @@ impl QueryCursorHandle {
 impl Deref for QueryCursorHandle {
     type Target = QueryCursor;
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn deref(&self) -> &Self::Target {
         self.0.as_ref().unwrap()
     }
 }
 
 impl DerefMut for QueryCursorHandle {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.0.as_mut().unwrap()
     }
 }
 
 impl Drop for QueryCursorHandle {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn drop(&mut self) {
         let mut cursor = self.0.take().unwrap();
         cursor.set_byte_range(0..usize::MAX);

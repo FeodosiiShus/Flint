@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 10521 lines")
+    expect(file_too_long, reason = "at most 10546 lines")
 )]
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
@@ -661,6 +661,7 @@ impl FocusHandle {
 }
 
 impl Clone for FocusHandle {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn clone(&self) -> Self {
         Self::for_id(self.id, &self.handles).unwrap()
     }
@@ -675,6 +676,7 @@ impl PartialEq for FocusHandle {
 impl Eq for FocusHandle {}
 
 impl Drop for FocusHandle {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn drop(&mut self) {
         self.handles
             .read()
@@ -1562,6 +1564,7 @@ const GLASS_RULE_THICKNESS: Pixels = px(2.);
 
 impl Window {
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn new(
         handle: AnyWindowHandle,
         options: WindowOptions,
@@ -3520,6 +3523,7 @@ impl Window {
     /// Produces a new frame and assigns it to `rendered_frame`. To actually show
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
         // Drain every draw in profiler builds so a previous frame's
         // first-invalidation timestamp can't be attributed to this one.
@@ -3817,6 +3821,7 @@ impl Window {
         self.refresh();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn draw_roots(&mut self, cx: &mut App) {
         self.invalidator.set_phase(DrawPhase::Prepaint);
         self.tooltip_bounds.take();
@@ -4532,6 +4537,7 @@ impl Window {
     /// to the given closure. The state returned by the closure will be stored so it can be referenced
     /// when drawing the next frame. This method should only be called as part of element drawing.
     #[inline(always)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn with_element_state<S, R>(
         &mut self,
         global_id: &GlobalElementId,
@@ -4655,6 +4661,7 @@ impl Window {
     /// both prepaint and paint. When `None`, no additional clipping is applied.
     ///
     /// This method should only be called as part of the prepaint phase of element drawing.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn defer_draw(
         &mut self,
         element: AnyElement,
@@ -5470,6 +5477,7 @@ impl Window {
     ///
     /// This method should only be called as part of the request_layout or prepaint phase of element drawing.
     #[must_use]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn request_layout(
         &mut self,
         style: Style,
@@ -5499,6 +5507,7 @@ impl Window {
     /// returns a `Size`.
     ///
     /// This method should only be called as part of the request_layout or prepaint phase of element drawing.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn request_measured_layout<F>(&mut self, style: Style, measure: F) -> LayoutId
     where
         F: Fn(Size<Option<Pixels>>, Size<AvailableSpace>, &mut Window, &mut App) -> Size<Pixels>
@@ -5519,6 +5528,7 @@ impl Window {
     /// After calling it, you can request the bounds of the given layout node id or any descendant.
     ///
     /// This method should only be called as part of the prepaint phase of element drawing.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn compute_layout(
         &mut self,
         layout_id: LayoutId,
@@ -5536,6 +5546,7 @@ impl Window {
     /// GPUI itself automatically in order to pass your element its `Bounds` automatically.
     ///
     /// This method should only be called as part of element drawing.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
         self.invalidator.debug_assert_prepaint();
 
@@ -5632,6 +5643,7 @@ impl Window {
     }
 
     /// Get the entity ID for the currently rendering view
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn current_view(&self) -> EntityId {
         self.invalidator.debug_assert_paint_or_prepaint();
         self.rendered_entity_stack.last().copied().unwrap()
@@ -6220,6 +6232,7 @@ impl Window {
         });
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
         let hit_test = self.rendered_frame.hit_test(self.mouse_position());
         if hit_test != self.mouse_hit_test {

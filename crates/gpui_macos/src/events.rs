@@ -26,6 +26,10 @@ pub(crate) const ESCAPE_KEY: u16 = 0x1b;
 const TAB_KEY: u16 = 0x09;
 const SHIFT_TAB_KEY: u16 = 0x19;
 
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::unwrap_used, reason = "Has to return an error")
+)]
 pub fn key_to_native(key: &str) -> Cow<'_, str> {
     use cocoa::appkit::*;
     let code = match key {

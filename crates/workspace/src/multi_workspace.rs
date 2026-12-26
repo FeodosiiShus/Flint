@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2568 lines")
+    expect(file_too_long, reason = "at most 2569 lines")
 )]
 use anyhow::{Context as _, Result};
 use fs::Fs;
@@ -1611,6 +1611,7 @@ impl MultiWorkspace {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn create_test_workspace(
         &mut self,
         window: &mut Window,

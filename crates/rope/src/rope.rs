@@ -5,11 +5,7 @@
 )]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2573 lines")
-)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
+    expect(file_too_long, reason = "at most 2570 lines")
 )]
 mod chunk;
 mod offset_utf16;
@@ -157,6 +153,7 @@ impl Rope {
         self.slice(start..end)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn push(&mut self, mut text: &str) {
         self.chunks.update_last(
             |last_chunk| {

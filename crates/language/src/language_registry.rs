@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1975 lines")
+    expect(file_too_long, reason = "at most 1977 lines")
 )]
 use crate::available_languages::{AvailableLanguage, LanguageOrigin};
 use crate::{
@@ -772,6 +772,7 @@ impl LanguageRegistry {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn load_language(
         self: &Arc<Self>,
         language_id: LanguageId,
@@ -935,6 +936,7 @@ impl LanguageRegistry {
         self.load_language(language_id)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn get_or_load_grammar(
         self: &Arc<Self>,
         name: Arc<str>,

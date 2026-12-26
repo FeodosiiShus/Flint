@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 15774 lines")
+    expect(file_too_long, reason = "at most 15777 lines")
 )]
 mod conflict_set;
 pub mod diff_buffer_list;
@@ -7104,6 +7104,7 @@ impl RepositorySnapshot {
         Self::abs_path_to_repo_path_inner(&self.work_directory_abs_path, abs_path, self.path_style)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn repo_path_to_abs_path(&self, repo_path: &RepoPath) -> PathBuf {
         let repo_path = repo_path.display(self.path_style);
         PathBuf::from(
@@ -13201,6 +13202,7 @@ pub fn linked_worktree_short_name(
     Some(name.into())
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn get_permalink_in_rust_registry_src(
     provider_registry: Arc<GitHostingProviderRegistry>,
     path: PathBuf,
@@ -15415,6 +15417,7 @@ async fn load_revisions_of_files(
 /// remotes, and worktrees first so the UI can react sooner, then compute file
 /// state and emit those events immediately after.
 #[expect(clippy::too_many_lines, reason = "Has to be split")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn compute_snapshot(
     this: Entity<Repository>,
     backend: Arc<dyn GitRepository>,

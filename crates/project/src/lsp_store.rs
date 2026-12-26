@@ -11,7 +11,7 @@
 //! Most of the interesting work happens at the local layer, as bulk of the complexity is with managing the lifecycle of language servers. The actual implementation of the LSP protocol is handled by [`lsp`] crate.
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 18156 lines")
+    expect(file_too_long, reason = "at most 18176 lines")
 )]
 pub mod code_lens;
 mod document_colors;
@@ -1668,6 +1668,7 @@ impl LocalLspStore {
             })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn execute_code_action_kind_locally(
         lsp_store: WeakEntity<LspStore>,
         mut buffers: Vec<Entity<Buffer>>,
@@ -1736,6 +1737,7 @@ impl LocalLspStore {
         Ok(project_transaction)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn format_locally(
         lsp_store: WeakEntity<LspStore>,
         mut buffers: Vec<FormattableBuffer>,
@@ -1838,6 +1840,7 @@ impl LocalLspStore {
     }
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn format_buffer_locally(
         lsp_store: WeakEntity<LspStore>,
         buffer: &FormattableBuffer,
@@ -2084,6 +2087,7 @@ impl LocalLspStore {
     }
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn apply_formatter(
         formatter: &Formatter,
         lsp_store: &WeakEntity<LspStore>,
@@ -2741,6 +2745,7 @@ impl LocalLspStore {
         Ok(())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn format_ranges_via_lsp(
         this: &WeakEntity<LspStore>,
         buffer_handle: &Entity<Buffer>,
@@ -2885,6 +2890,7 @@ impl LocalLspStore {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn format_via_lsp(
         this: &WeakEntity<LspStore>,
         buffer: &Entity<Buffer>,
@@ -3844,6 +3850,7 @@ impl LocalLspStore {
         Ok(())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn deserialize_text_edits(
         this: Entity<LspStore>,
         buffer_to_edit: Entity<Buffer>,
@@ -3971,6 +3978,7 @@ impl LocalLspStore {
     }
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) async fn deserialize_workspace_edit(
         this: Entity<LspStore>,
         edit: lsp::WorkspaceEdit,
@@ -4246,6 +4254,7 @@ impl LocalLspStore {
         Ok(project_transaction)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn on_lsp_workspace_edit(
         this: WeakEntity<LspStore>,
         params: lsp::ApplyWorkspaceEditParams,
@@ -5185,6 +5194,7 @@ impl LspStore {
         None
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new_local(
         buffer_store: Entity<BufferStore>,
         worktree_store: Entity<WorktreeStore>,
@@ -5677,6 +5687,7 @@ impl LspStore {
         self.buffer_reload_tasks.insert(buffer_id, task);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn register_buffer_with_language_servers(
         &mut self,
         buffer: &Entity<Buffer>,
@@ -7013,6 +7024,7 @@ impl LspStore {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn apply_code_action(
         &self,
         buffer_handle: Entity<Buffer>,
@@ -8683,6 +8695,7 @@ impl LspStore {
         Ok(())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn resolve_completion_remote(
         project_id: u64,
         server_id: LanguageServerId,
@@ -8783,6 +8796,7 @@ impl LspStore {
         Ok(())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn apply_additional_edits_for_completion(
         &self,
         buffer_handle: Entity<Buffer>,
@@ -12989,6 +13003,7 @@ impl LspStore {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn symbol_signature(&self, abs_path: &Path) -> [u8; 32] {
         let mut hasher = Sha256::new();
         hasher.update(abs_path.to_string_lossy().as_bytes());
@@ -13470,6 +13485,7 @@ impl LspStore {
 
     // Returns a list of all of the worktrees which no longer have a language server and the root path
     // for the stopped server
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn stop_local_language_server(
         &mut self,
         server_id: LanguageServerId,
@@ -13938,6 +13954,7 @@ impl LspStore {
         Ok(())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn lsp_to_document_diagnostics(
         &mut self,
         document_abs_path: PathBuf,
@@ -14109,6 +14126,7 @@ impl LspStore {
     }
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn insert_newly_running_language_server(
         &mut self,
         adapter: Arc<CachedLspAdapter>,
@@ -14792,6 +14810,7 @@ impl LspStore {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn serialize_completion(completion: &CoreCompletion) -> proto::Completion {
         let mut serialized_completion = proto::Completion {
             old_replace_start: Some(serialize_anchor(&completion.replace_range.start)),
@@ -14903,6 +14922,7 @@ impl LspStore {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn serialize_code_action(action: &CodeAction) -> proto::CodeAction {
         let (kind, lsp_action) = match &action.lsp_action {
             LspAction::Action(code_action) => (

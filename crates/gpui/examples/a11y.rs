@@ -25,10 +25,6 @@
 //!     - "1. Write code"
 //!     - "2. Run tests"
 //!     - "3. Ship it"
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 
 use gpui::{
     AccessibleAction, App, Bounds, Context, FocusHandle, KeyBinding, Role, SharedString, Toggled,
@@ -225,6 +221,7 @@ impl Render for A11yDemo {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     application().run(|cx: &mut App| {
         cx.bind_keys([

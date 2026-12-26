@@ -1,7 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 use std::ops::Range;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
@@ -16,6 +12,7 @@ use util::RandomCharIter;
 ///
 /// The string is biased towards characters expected to occur in text or likely to exercise edge
 /// cases.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn generate_random_text(rng: &mut StdRng, len: usize) -> String {
     let mut str = String::with_capacity(len);
     let mut chars = RandomCharIter::new(rng);

@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1767 lines")
+    expect(file_too_long, reason = "at most 1769 lines")
 )]
 use scheduler::Instant;
 use std::{cell::Cell, rc::Rc, time::Duration};
@@ -262,6 +262,7 @@ impl<E: IntoElement + 'static> Element for SpringAnimationElement<E> {
         None
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn request_layout(
         &mut self,
         global_id: Option<&GlobalElementId>,
@@ -393,6 +394,7 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
         None
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn request_layout(
         &mut self,
         global_id: Option<&GlobalElementId>,

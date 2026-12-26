@@ -289,6 +289,7 @@ impl Deref for ThreadSafeConnection {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn background_thread_queue() -> WriteQueueConstructor {
     use std::sync::mpsc::channel;
 

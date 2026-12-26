@@ -1,6 +1,6 @@
 #![cfg_attr(
     all(dylint_lib = "lints", target_os = "macos"),
-    expect(file_too_long, reason = "at most 1785 lines")
+    expect(file_too_long, reason = "at most 1797 lines")
 )]
 use crate::{
     AppleActivity, AppleDispatcher, BoolExt, MacDisplay, MacKeyboardLayout, MacKeyboardMapper,
@@ -96,6 +96,10 @@ fn app_classes() -> &'static AppClasses {
     CLASSES.get_or_init(build_classes)
 }
 
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::unwrap_used, reason = "Has to return an error")
+)]
 fn build_classes() -> AppClasses {
     // SAFETY: each class is declared once, under a name nothing else registers, and every method
     // added takes the arguments its selector passes.
@@ -631,6 +635,10 @@ impl Platform for MacPlatform {
         }
     }
 
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     fn restart(&self, binary_path: Option<PathBuf>, arguments: Vec<std::ffi::OsString>) {
         use std::os::unix::process::CommandExt as _;
 
@@ -1416,6 +1424,10 @@ impl Platform for MacPlatform {
     }
 }
 
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::unwrap_used, reason = "Has to return an error")
+)]
 unsafe fn path_from_objc(path: id) -> PathBuf {
     let len = msg_send![path, lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
     let bytes = unsafe { path.UTF8String() as *const u8 };

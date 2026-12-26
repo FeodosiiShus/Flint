@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1018 lines")
+    expect(file_too_long, reason = "at most 1019 lines")
 )]
 use crate::{
     Project, ProjectEntryId, ProjectItem, ProjectPath,
@@ -563,6 +563,7 @@ impl RemoteImageStore {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn handle_create_image_for_peer(
         &mut self,
         envelope: TypedEnvelope<proto::CreateImageForPeer>,

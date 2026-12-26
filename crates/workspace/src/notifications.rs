@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1764 lines")
+    expect(file_too_long, reason = "at most 1765 lines")
 )]
 use crate::{
     MultiWorkspace, SuppressNotification, Toast, Workspace, workspace_error::WorkspaceError,
@@ -1516,6 +1516,7 @@ impl<R> DetachAndPromptErr<R> for Task<anyhow::Result<R>>
 where
     R: 'static,
 {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn prompt_err(
         self,
         msg: &str,

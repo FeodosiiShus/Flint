@@ -5,10 +5,6 @@
     clippy::too_many_lines
 )]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 use std::collections::BTreeMap;
 
 const KNOWN_SHADOWED_KEYS: &[(&str, &str, &str)] = &[("SettingsContent", "terminal", "project")];
@@ -59,6 +55,7 @@ fn no_key_collisions_between_named_fields_and_flattened_sections() {
     );
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn property_names<T: schemars::JsonSchema>() -> Vec<String> {
     let schema = schemars::schema_for!(T);
     let value = serde_json::to_value(&schema).unwrap();

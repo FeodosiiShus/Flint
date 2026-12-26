@@ -1,11 +1,7 @@
 #![forbid(clippy::mod_module_files)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 12846 lines")
-)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
+    expect(file_too_long, reason = "at most 12854 lines")
 )]
 #![allow(rustdoc::private_intra_doc_links)]
 //! This is the place where everything editor-related is stored (data-wise) and displayed (ui-wise).
@@ -4704,6 +4700,7 @@ impl Editor {
         self.context_menu_options = Some(options);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn current_user_player_color(&self, cx: &mut App) -> PlayerColor {
         if self.read_only(cx) {
             cx.theme().players().read_only()
@@ -5036,6 +5033,7 @@ impl Editor {
         });
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only(cx) {
             return;
@@ -5499,6 +5497,7 @@ impl Editor {
         });
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn delete_line(&mut self, _: &DeleteLine, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only(cx) {
             return;
@@ -7160,6 +7159,7 @@ impl Editor {
             .join("\n")
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn convert_to_rot47(
         &mut self,
         _: &ConvertToRot47,
@@ -7315,6 +7315,7 @@ impl Editor {
         self.selection_drag_state = SelectionDragState::None;
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn duplicate(
         &mut self,
         upwards: bool,
@@ -8278,6 +8279,7 @@ impl Editor {
         ))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn perform_format(
         &mut self,
         project: Entity<Project>,
@@ -10315,6 +10317,7 @@ impl Editor {
         );
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn open_buffers_in_workspace(
         workspace: WeakEntity<Workspace>,
         new_selections_by_buffer: HashMap<
@@ -10429,6 +10432,7 @@ impl Editor {
         });
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn selection_replacement_ranges(
         &self,
         range: Range<MultiBufferOffsetUtf16>,
@@ -10458,6 +10462,7 @@ impl Editor {
 
     /// Copy the highlighted chunks to the clipboard as JSON. The format is an array of lines,
     /// with each line being an array of {text, highlight} objects.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn copy_highlight_json(
         &mut self,
         _: &CopyHighlightJson,
@@ -10669,6 +10674,7 @@ impl Editor {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn register_action<A: Action>(
         &mut self,
         listener: impl Fn(&A, &mut Window, &mut App) + 'static,
@@ -10794,6 +10800,7 @@ impl Editor {
             .and_then(|item| item.to_any_mut()?.downcast_mut::<T>())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn character_dimensions(&self, window: &mut Window, cx: &mut App) -> CharacterDimensions {
         let text_layout_details = self.text_layout_details(window, cx);
         let style = &text_layout_details.editor_style;
@@ -11680,6 +11687,7 @@ impl SemanticsProvider for WeakEntity<Project> {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn consume_contiguous_rows(
     contiguous_row_selections: &mut Vec<Selection<Point>>,
     selection: &Selection<Point>,

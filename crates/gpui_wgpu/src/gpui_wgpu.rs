@@ -3,10 +3,6 @@
     clippy::let_underscore_must_use,
     clippy::mod_module_files
 )]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
-)]
 // Flint ships for macOS only; this renderer serves the Linux build used in
 // development containers.
 #![cfg(target_os = "linux")]

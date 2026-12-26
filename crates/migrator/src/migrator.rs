@@ -20,11 +20,7 @@
 )]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 5094 lines")
-)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
+    expect(file_too_long, reason = "at most 5092 lines")
 )]
 
 use anyhow::{Context as _, Result};
@@ -81,6 +77,7 @@ fn migrate(text: &str, patterns: MigrationPatterns, query: &Query) -> Result<Opt
 
 /// Runs the provided migrations on the given text.
 /// Will automatically return `Ok(None)` if there's no content to migrate.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_migrations(text: &str, migrations: &[MigrationType]) -> Result<Option<String>> {
     if text.is_empty() {
         return Ok(None);
@@ -394,6 +391,7 @@ define_query!(
 );
 
 // custom query
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 static EDIT_PREDICTION_SETTINGS_MIGRATION_QUERY: LazyLock<Query> = LazyLock::new(|| {
     Query::new(
         &tree_sitter_json::LANGUAGE.into(),

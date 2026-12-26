@@ -1,11 +1,7 @@
 #![forbid(clippy::mod_module_files)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 4882 lines")
-)]
-#![expect(
-    clippy::unwrap_used,
-    reason = "Older code, has to return errors instead"
+    expect(file_too_long, reason = "at most 4883 lines")
 )]
 pub mod bookmark_store;
 pub mod buffer_store;
@@ -1275,6 +1271,7 @@ impl Project {
     }
 
     #[cfg(feature = "test-support")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn example(
         root_paths: impl IntoIterator<Item = &Path>,
         cx: &mut AsyncApp,
@@ -1330,6 +1327,7 @@ impl Project {
     }
 
     #[cfg(feature = "test-support")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn test_project(
         fs: Arc<dyn Fs>,
         root_paths: impl IntoIterator<Item = &Path>,
@@ -1780,6 +1778,7 @@ impl Project {
     ///
     /// `new_path` is a relative path to worktree root.
     /// If root entry is renamed then its new root name is used instead.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn rename_entry(
         &mut self,
         entry_id: ProjectEntryId,
@@ -3873,6 +3872,7 @@ impl Project {
     }
 
     // Collab sends UpdateWorktree protos as messages
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn handle_update_worktree(
         this: Entity<Self>,
         envelope: TypedEnvelope<proto::UpdateWorktree>,
@@ -4300,6 +4300,7 @@ impl Project {
     }
 
     #[cfg(feature = "test-support")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn git_scans_complete(&self, cx: &Context<Self>) -> Task<()> {
         use futures::future::join_all;
         cx.spawn(async move |this, cx| {

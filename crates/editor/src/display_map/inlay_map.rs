@@ -6,7 +6,7 @@
 //! [`InlaySnapshot`], which holds a sum tree of [`Transform`]s.
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2643 lines")
+    expect(file_too_long, reason = "at most 2647 lines")
 )]
 
 use crate::{
@@ -273,6 +273,7 @@ impl<'a> Iterator for InlayChunks<'a> {
 
     #[ztracing::instrument(skip_all)]
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn next(&mut self) -> Option<Self::Item> {
         if self.output_offset == self.max_output_offset {
             return None;
@@ -494,6 +495,7 @@ impl Iterator for InlayBufferRows<'_> {
     type Item = RowInfo;
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn next(&mut self) -> Option<Self::Item> {
         let buffer_row = if self.inlay_row == 0 {
             self.buffer_rows.next().unwrap()
@@ -758,6 +760,7 @@ impl InlayMap {
 
     #[cfg(test)]
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn randomly_mutate(
         &mut self,
         next_inlay_id: &mut usize,
@@ -1405,6 +1408,7 @@ impl BufferOffsetToInlayPointCursor<'_> {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn push_isomorphic(sum_tree: &mut SumTree<Transform>, summary: MBTextSummary) {
     if summary.len == MultiBufferOffset(0) {
         return;
