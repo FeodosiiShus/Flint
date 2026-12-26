@@ -1435,7 +1435,6 @@ impl WorkspaceDb {
     }
 
     pub(crate) async fn save_workspace(&self, workspace: SerializedWorkspace) {
-        eprintln!("DUMP save {:?} {:?} {:?} {:?}", workspace.id, workspace.paths.paths(), workspace.session_id, workspace.window_id);
         let paths = workspace.paths.serialize();
         let identity_paths = workspace.identity_paths.map(|paths| paths.serialize());
         log::debug!("Saving workspace at location: {:?}", workspace.location);

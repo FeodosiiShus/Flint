@@ -7412,10 +7412,21 @@ mod tests {
 
     /// Ends the app without giving it a chance to store anything.
     fn start_again(app_state: &Arc<AppState>, cx: &mut TestAppContext) {
-        for window in workspace_windows(cx) {
-            window
-                .update(cx, |_, window, _| window.remove_window())
-                .unwrap();
+        // A process that ends opens no more windows. Here what it had started runs on, so also
+        // take away what it opens while the first windows are going.
+        let mut rounds = 0;
+        while !workspace_windows(cx).is_empty() {
+            rounds += 1;
+            assert!(rounds < 10, "the ended launch keeps opening windows");
+            for window in workspace_windows(cx) {
+                window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .unwrap();
+            }
+            cx.run_until_parked();
+        }
+        if rounds > 1 {
+            eprintln!("DUMP a window opened after the end: {rounds} rounds");
         }
         cx.run_until_parked();
         cx.update(|cx| {
@@ -7609,28 +7620,6 @@ mod tests {
         assert_eq!(unsaved_texts(cx), ["more notes"]);
     }
 
-    fn dump(cx: &mut TestAppContext, label: &str) {
-        let db = cx.update(|cx| workspace::WorkspaceDb::global(cx));
-        let rows = db
-            .select::<(i64, Option<String>, Option<String>, Option<i64>)>(
-                "SELECT workspace_id, paths, session_id, window_id FROM workspaces",
-            )
-            .unwrap()()
-        .unwrap();
-        eprintln!("DUMP {label} workspaces {rows:?}");
-        let editors = db
-            .select::<(i64, i64, Option<String>)>(
-                "SELECT item_id, workspace_id, contents FROM editors",
-            )
-            .unwrap()()
-        .unwrap();
-        eprintln!("DUMP {label} editors {editors:?}");
-        let session = cx.update(|cx| {
-            AppState::global(cx).session.read(cx).id().to_string()
-        });
-        eprintln!("DUMP {label} session {session}");
-    }
-
     #[gpui::test]
     async fn test_quitting_while_windows_are_restored_loses_nothing(cx: &mut TestAppContext) {
         const TICKS_BETWEEN_QUITS: usize = 40;
@@ -7667,13 +7656,7 @@ mod tests {
                 } else {
                     quit_and_start_again(&app_state, cx).await;
                 }
-                if crash && ticks_before_quit == 280 {
-                    dump(cx, "after crash");
-                }
                 restore_last_session(&app_state, cx).await;
-                if crash && ticks_before_quit == 280 {
-                    dump(cx, "after restore");
-                }
                 assert_eq!(
                     (unsaved_texts(cx), open_projects(cx), cx.windows().len()),
                     (expected_texts.clone(), expected_projects.clone(), 2),

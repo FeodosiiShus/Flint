@@ -2188,14 +2188,6 @@ impl Workspace {
                 }
             }
 
-            eprintln!(
-                "DUMP open roots {:?} restored {:?} found {:?} others {:?} requesting {:?}",
-                project_paths.iter().map(|(path, _)| path).collect::<Vec<_>>(),
-                restored_workspace,
-                serialized_workspace.as_ref().map(|ws| ws.id),
-                workspaces_in_other_windows,
-                requesting_window.map(|window| window.window_id())
-            );
             let workspace_id = if let Some(serialized_workspace) = serialized_workspace.as_ref() {
                 serialized_workspace.id
             } else {
@@ -6926,7 +6918,6 @@ impl Workspace {
             let session_id = self.session_id.clone();
             let window_id = window.window_handle().window_id().as_u64();
             return cx.background_spawn(async move {
-                eprintln!("DUMP move {database_id:?} {session_id:?} {window_id}");
                 db.move_to_session(database_id, session_id, Some(window_id))
                     .await
                     .log_err();
