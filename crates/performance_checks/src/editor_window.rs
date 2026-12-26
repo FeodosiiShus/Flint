@@ -32,6 +32,9 @@ const FILES: usize = 2_000;
 const CHANGED_FILES: usize = 300;
 const OPEN_TABS: usize = 20;
 const LINES_PER_FILE: usize = 200;
+/// GPUI keeps presenting the same frame for a second after input that comes 60 times a second or
+/// more often, which would count here as frames. A user doesn't scroll or type faster.
+const INPUT_PAUSE: Duration = Duration::from_millis(25);
 const IDLE_CHECKS: usize = 40;
 const IDLE_PAUSE: Duration = Duration::from_millis(50);
 /// Where the sidebar and the editor are in every design of the window.
@@ -281,6 +284,7 @@ impl EditorWindow {
     fn scroll(&mut self, (x, y): (f32, f32), step_count: usize) -> Shown {
         let mut shown = Shown::default();
         for _ in 0..step_count {
+            thread::sleep(INPUT_PAUSE);
             shown.add(self.record(|window| {
                 window.update(|window, cx| {
                     window.dispatch_event(
@@ -302,6 +306,7 @@ impl EditorWindow {
     pub fn type_text(&mut self, text: &str) -> Shown {
         let mut shown = Shown::default();
         for character in text.chars() {
+            thread::sleep(INPUT_PAUSE);
             shown.add(self.record(|window| {
                 window.update(|window, cx| {
                     let keystroke = gpui::Keystroke {
