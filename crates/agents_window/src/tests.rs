@@ -1574,6 +1574,13 @@ pub(crate) mod window {
         let launcher = crate::sidebar::tests::silent_agent();
         let (_view, mut cx) = open(app_state, vec![PathBuf::from("/code/app")], launcher, cx);
         cx.run_until_parked();
+        cx.simulate_resize(gpui::size(px(1280.), px(760.)));
+        draw_agents_window(&mut cx);
+        let whole_folder = cx
+            .debug_bounds("agent-folder")
+            .expect("the folder is painted")
+            .size
+            .width;
         cx.simulate_resize(gpui::size(px(640.), px(760.)));
         draw_agents_window(&mut cx);
 
@@ -1587,7 +1594,7 @@ pub(crate) mod window {
         let folder = cx
             .debug_bounds("agent-folder")
             .expect("the folder is painted");
-        assert!(folder.size.width > px(40.), "{folder:?}");
+        assert_eq!(folder.size.width, whole_folder, "a short name stays whole");
     }
 
     #[gpui::test]

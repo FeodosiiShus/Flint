@@ -6415,13 +6415,18 @@ impl AgentsWindow {
             .into_any_element()
     }
 
-    fn render_start_model_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_start_model_picker(
+        &self,
+        is_narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let harness = self.selected_harness;
         let catalog = self.model_catalogs.get(&harness);
         let full_label = self.start_model_label(harness, catalog);
         let name = full_label.strip_prefix("Claude ").unwrap_or(&full_label);
-        // The card has no room for a longer one in a narrow window.
-        let label = SharedString::from(util::truncate_and_trailoff(name, 24));
+        // A narrow window's card has no room for a long one.
+        let limit = if is_narrow { 24 } else { 60 };
+        let label = SharedString::from(util::truncate_and_trailoff(name, limit));
         let tooltip = format!("Model: {name}");
         let weak_this = cx.weak_entity();
         let builder = Self::start_model_menu_builder(weak_this.clone(), harness);
@@ -6536,9 +6541,8 @@ impl AgentsWindow {
             .with_handle(self.folder_menu.clone())
             .anchor(Anchor::TopLeft)
             .trigger_with_tooltip(
-                Button::new("agent-folder", label)
+                Button::new("agent-folder", util::truncate_and_trailoff(&label, 24))
                     .style(ButtonStyle::Subtle)
-                    .truncate(true)
                     .tab_index(5isize)
                     .focus_ring()
                     .label_size(LabelSize::Small)
@@ -6687,7 +6691,7 @@ impl AgentsWindow {
             })
     }
 
-    fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let harness_buttons = Harness::ALL
             .iter()
             .map(|harness| self.render_harness_button(*harness, cx))
@@ -6697,7 +6701,10 @@ impl AgentsWindow {
         .then(|| missing_harness_message(self.selected_harness));
         let is_repository = self.checkouts.is_repository;
         let mode_picker = self.render_start_mode_picker(cx).into_any_element();
-        let model_picker = self.render_start_model_picker(cx).into_any_element();
+        let is_narrow = window.viewport_size().width < px(900.);
+        let model_picker = self
+            .render_start_model_picker(is_narrow, cx)
+            .into_any_element();
         let effort_picker = self.render_start_effort_picker(cx);
         let folder_chip = self.render_folder_chip(cx).into_any_element();
         let checkout_chip = is_repository.then(|| self.render_checkout_chip(cx).into_any_element());
@@ -6832,10 +6839,9 @@ impl AgentsWindow {
             .gap(px(2.))
             .items_center()
             .child(
-                // A short name stays whole beside a long branch.
+                // The branch gives way, so that a short name stays whole.
                 div()
                     .flex_none()
-                    .max_w(relative(0.5))
                     .debug_selector(|| "agent-folder".into())
                     .child(folder_chip),
             )
@@ -7195,7 +7201,7 @@ impl AgentsWindow {
             let page = v_flex().size_full().into_any_element();
             return ui::island(page, cx).into_any_element();
         }
-        let start_page = self.render_composer(cx).into_any_element();
+        let start_page = self.render_composer(window, cx).into_any_element();
         ui::island(start_page, cx).into_any_element()
     }
 }
