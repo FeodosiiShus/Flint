@@ -65,7 +65,7 @@ PERFORMANCE_SCRIPT = "script/ci-performance"
 APP_PACKAGES = ("zed", "cli")
 TEST_SUPPORT_PACKAGES = ("fs", "project", "worktree")
 JOBS = ("format", "audit", "check-app", "clippy", "dylint", "memory", "performance")
-DRAFT_JOBS = ("format", "audit", "performance")
+DRAFT_JOBS = ("format", "audit")
 # The jobs of run-checks.yml in which another job is only some steps.
 SHARED_JOBS = {"audit": "format", "check-app": "clippy"}
 
