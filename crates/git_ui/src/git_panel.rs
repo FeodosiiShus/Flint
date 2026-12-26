@@ -328,6 +328,19 @@ pub struct GitPanel {
 
 const COMMIT_EDITOR_LINES: usize = 18;
 
+/// The message after the repository's buffer takes over from the one shown while it loaded.
+/// `typed` stays first, so that the cursor stays behind it. A draft that typing started from was
+/// in view while it was edited, so what was made of it replaces it.
+fn merge_draft(typed: String, draft: String, started_with: &str) -> String {
+    if typed.trim().is_empty() {
+        draft
+    } else if draft.trim().is_empty() || draft == typed || draft == started_with {
+        typed
+    } else {
+        format!("{typed}\n\n{draft}")
+    }
+}
+
 pub(crate) fn commit_message_editor(
     commit_message_buffer: Entity<Buffer>,
     project: Entity<Project>,
@@ -570,6 +583,7 @@ impl GitPanel {
         let git_store = self.project.read(cx).git_store().clone();
         let mut commit_messages = self.pending_commit_message_restores.clone();
         for repository in git_store.read(cx).repositories().values() {
+            let repository_id = repository.entity_id();
             let repository = repository.read(cx);
             let work_directory_abs_path = repository
                 .work_directory_abs_path
@@ -578,7 +592,18 @@ impl GitPanel {
             if active_work_directory_abs_path.as_deref() == Some(work_directory_abs_path.as_str()) {
                 continue;
             }
-            if let Some(buffer) = repository.commit_message_buffer() {
+            let stand_in = || {
+                // Only once its draft has moved into the stand-in does that speak for it.
+                self.loading_commit_buffers
+                    .iter()
+                    .find(|(id, buffer)| {
+                        **id == repository_id
+                            && !commit_messages.contains_key(&work_directory_abs_path)
+                            && !buffer.read(cx).is_empty()
+                    })
+                    .map(|(_, buffer)| buffer)
+            };
+            if let Some(buffer) = repository.commit_message_buffer().or_else(stand_in) {
                 let text = buffer.read(cx).text();
                 if text.trim().is_empty() {
                     commit_messages.remove(&work_directory_abs_path);
@@ -995,7 +1020,8 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) -> bool {
         if commit_editor_focus_handle.contains_focused(window, cx) {
-            if self.head_commit(cx).is_some() {
+            // The last commit's message would land in the stand-in and be merged with the draft.
+            if self.head_commit(cx).is_some() && !self.is_loading_commit_message() {
                 if !self.amend_pending {
                     self.toggle_amend_pending(cx);
                 } else {
@@ -2115,11 +2141,7 @@ impl GitPanel {
                     // in order to be able to restore it in case there's a
                     // disconnect.
                     git_panel._commit_message_buffer_subscription =
-                        Some(cx.subscribe(&buffer, |git_panel, _, event, cx| {
-                            if matches!(event, BufferEvent::Edited { .. }) {
-                                git_panel.serialize(cx);
-                            }
-                        }));
+                        Some(Self::serialize_on_edit(&buffer, cx));
 
                     // Check whether there's a pending commit message for this
                     // repository and, if that's the case, update the buffer's
@@ -2143,17 +2165,7 @@ impl GitPanel {
 
                     if let Some((typed, started_with)) = typed_while_loading {
                         buffer.update(cx, |buffer, cx| {
-                            // What was typed stays first, so that the cursor stays behind it.
-                            // A draft the typing started from was in view while it was edited.
-                            let draft = buffer.text();
-                            let message = if draft.trim().is_empty()
-                                || draft == typed
-                                || draft == started_with
-                            {
-                                typed
-                            } else {
-                                format!("{typed}\n\n{draft}")
-                            };
+                            let message = merge_draft(typed, buffer.text(), &started_with);
                             buffer.set_text(message, cx);
                         });
                     }
@@ -2193,6 +2205,11 @@ impl GitPanel {
                 log::error!("failed to reopen the commit buffer: {error:#}");
                 git_panel
                     .update(cx, |git_panel, cx| {
+                        git_panel.keep_loading_commit_buffer(
+                            &active_repo,
+                            &active_repository_abs_path,
+                            cx,
+                        );
                         if git_panel.pending_commit_modal.take().is_some() {
                             git_panel.show_error_toast("commit", error, cx);
                         }
@@ -2242,6 +2259,50 @@ impl GitPanel {
         }
         self._commit_message_buffer_subscription = None;
         cx.notify();
+    }
+
+    /// When a repository's commit buffer fails to load, the stand-in takes its place, so that
+    /// the repository can still be committed to.
+    fn keep_loading_commit_buffer(
+        &mut self,
+        repository: &Entity<Repository>,
+        work_directory_abs_path: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(buffer) = self
+            .loading_commit_buffers
+            .get(&repository.entity_id())
+            .cloned()
+        else {
+            return;
+        };
+        if buffer != self.commit_message_buffer(cx) {
+            return;
+        }
+        if let Some(restored) = self
+            .pending_commit_message_restores
+            .remove(work_directory_abs_path)
+        {
+            self.amend_pending = restored.amend_pending;
+            self.original_commit_message = restored.original_message;
+            if let Some(draft) = restored.message {
+                buffer.update(cx, |buffer, cx| {
+                    let started_with = buffer.base_text().to_string();
+                    let message = merge_draft(buffer.text(), draft, &started_with);
+                    buffer.set_text(message, cx);
+                });
+            }
+        }
+        self._commit_message_buffer_subscription = Some(Self::serialize_on_edit(&buffer, cx));
+        cx.notify();
+    }
+
+    fn serialize_on_edit(buffer: &Entity<Buffer>, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe(buffer, |git_panel, _, event, cx| {
+            if matches!(event, BufferEvent::Edited { .. }) {
+                git_panel.serialize(cx);
+            }
+        })
     }
 
     /// Whether the editor doesn't show the active repository's commit message yet.
