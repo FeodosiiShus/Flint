@@ -115,7 +115,7 @@ Lists the running [language servers](languages.md) with their status, version an
 
 ### Project
 
-The name of the project stands above its files; click it to close or open the whole tree. The colour of a name says its state: changed, new, or ignored or excluded. An open folder stays plain, because its files show their own state; a closed one is coloured when something inside is new or changed.
+Long names end in an ellipsis; hover one for the whole path, or set `"project_panel": { "scrollbar": { "horizontal_scroll": true } }` to scroll sideways. The name of the project stands above its files; click it to close or open the whole tree. The colour of a name says its state: changed, new, or ignored or excluded. An open folder stays plain, because its files show their own state; a closed one is coloured when something inside is new or changed.
 
 - The ⌖ button selects the current file in the tree. To do that automatically, set `"project_panel": { "auto_reveal_entries": true }`.
 - Right-click a folder and choose Mark Directory As → Excluded to keep Flint from scanning, searching and checking it. Cancel Exclusion undoes it. `node_modules` is excluded by default through the `excluded_directories` setting, which takes more patterns.

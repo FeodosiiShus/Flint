@@ -286,3 +286,99 @@ async fn the_column_is_768_pixels_wide_with_736_pixels_of_text(cx: &mut TestAppC
     let text = assert_bounds(cx, "thread-tool-2");
     assert!((text.size.width - px(736.)).abs() <= px(1.), "{text:?}");
 }
+
+#[gpui::test]
+async fn a_running_command_and_a_question_are_worded_without_a_prompt_sign(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.ask(
+                "ask-1",
+                "session/request_permission",
+                json!({
+                    "sessionId": "session-1",
+                    "toolCall": {"toolCallId": "push", "title": "git push", "kind": "execute",
+                        "status": "pending", "rawInput": {"command": "git push"}},
+                    "options": [
+                        {"optionId": "yes", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "no", "name": "Deny", "kind": "reject_once"}
+                    ],
+                }),
+            ),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    push_entries(
+        &view,
+        cx,
+        vec![command_tool("cmd-1", ToolCallStatus::InProgress)],
+    );
+    view.read_with(cx, |view, cx| {
+        let thread = view.thread.read(cx);
+        let words = thread
+            .shown_entries()
+            .last()
+            .and_then(super::super::steps::live_words);
+        assert_eq!(words.as_deref(), Some("Running cargo check"));
+    });
+    draw(cx);
+    draw(cx);
+
+    let title = assert_bounds(cx, "question-title");
+    let allow = assert_bounds(cx, "permission-option-0-0");
+    let deny = assert_bounds(cx, "permission-option-0-1");
+    assert!(allow.top() > title.bottom());
+    assert!(
+        allow.left() - title.left() < px(4.),
+        "the answers stand at the left: {allow:?} {title:?}"
+    );
+    assert!(deny.left() > allow.right());
+
+    click_at(cx, "permission-option-0-0");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(!has_bounds(cx, "question-title"));
+}
+
+#[gpui::test]
+async fn an_opened_command_is_not_said_again_above_its_output(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.run_until_parked();
+    let mut command = tool_entry(
+        "cmd",
+        "cargo check",
+        ToolKind::Execute,
+        ToolCallStatus::Completed,
+        None,
+        Some(json!({"command": "cargo check"})),
+        None,
+    );
+    command.output = Some("Finished".into());
+    push_entries(
+        &view,
+        cx,
+        vec![
+            ThreadEntry::Tool(command),
+            read_tool(0, ToolCallStatus::Completed),
+        ],
+    );
+    click_at(cx, "thread-steps-0");
+    click_at(cx, "thread-tool-header-0");
+    draw(cx);
+
+    assert_bounds(cx, "tool-command");
+    assert!(!has_bounds(cx, "command-text"));
+}
