@@ -585,7 +585,11 @@ impl GitPanel {
                 }
             }
         }
-        if let Some(work_directory_abs_path) = active_work_directory_abs_path {
+        // A placeholder buffer says nothing about the repository's saved draft.
+        if let Some(work_directory_abs_path) = active_work_directory_abs_path
+            && (self._commit_message_buffer_subscription.is_some()
+                || !self.commit_message_buffer(cx).read(cx).is_empty())
+        {
             let text = self.commit_message_buffer(cx).read(cx).text();
             let trimmed_text = text.trim();
             let use_buffer_text = !trimmed_text.is_empty()
@@ -2067,6 +2071,18 @@ impl GitPanel {
             )
         });
         let load_template = self.load_commit_template(cx);
+        // Until this repository's buffer loads, the editor must not keep showing another's
+        // message: a commit would send it here.
+        if self._commit_message_buffer_subscription.is_some()
+            && active_repo.read(cx).commit_message_buffer() != Some(&self.commit_message_buffer(cx))
+        {
+            let placeholder = cx.new(|cx| Buffer::local("", cx));
+            let project = self.project.clone();
+            self.commit_editor =
+                cx.new(|cx| commit_message_editor(placeholder, project, window, cx));
+            self._commit_message_buffer_subscription = None;
+            cx.notify();
+        }
 
         self.reopen_commit_buffer_task = cx.spawn_in(window, async move |git_panel, cx| {
             let result = async {
@@ -2085,7 +2101,8 @@ impl GitPanel {
                         .filter(|placeholder| {
                             placeholder.read(cx).has_edits_since(&Default::default())
                         })
-                        .map(|placeholder| placeholder.read(cx).text());
+                        .map(|placeholder| placeholder.read(cx).text())
+                        .filter(|text| !text.trim().is_empty());
 
                     if git_panel
                         .commit_editor
@@ -2137,9 +2154,17 @@ impl GitPanel {
                         }
                     }
 
-                    if let Some(text) = typed_before_load {
+                    if let Some(typed) = typed_before_load {
                         buffer.update(cx, |buffer, cx| {
-                            buffer.set_text(text, cx);
+                            // What was typed stays first, so that the cursor stays behind it.
+                            let draft = buffer.text();
+                            let message = if draft.trim().is_empty() || typed.contains(draft.trim())
+                            {
+                                typed
+                            } else {
+                                format!("{typed}\n\n{draft}")
+                            };
+                            buffer.set_text(message, cx);
                         });
                     }
                     cx.notify();

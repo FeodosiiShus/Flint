@@ -281,7 +281,8 @@ impl CommitModal {
 
             self.commit_editor = Self::build_commit_editor(&git_panel, window, cx);
             self.commit_editor.update(cx, |editor, cx| {
-                if editor.text(cx) == old_text {
+                let text = editor.text(cx);
+                if text == old_text || !old_text.is_empty() && text.starts_with(&old_text) {
                     editor.change_selections(Default::default(), window, cx, |editor_selections| {
                         editor_selections.select_ranges(selections)
                     });
