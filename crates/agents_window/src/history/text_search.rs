@@ -118,7 +118,8 @@ impl HistoryView {
                 this.update_items(cx);
                 // Unless the user has moved into the list, the first result is selected.
                 if this.filter_is_focused(window, cx) {
-                    this.selection = this.sessions().next().map(|(_, id)| id);
+                    let first = this.sessions().next().map(|(_, id)| id);
+                    this.selection = first;
                 }
             })
             .log_err();
