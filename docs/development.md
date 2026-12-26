@@ -71,30 +71,12 @@ To debug a test by hand:
 | The app in a finished DMG                                     | `script/test-mac-app <path to the DMG>`                       |
 | The scripts in `script/`                                      | `python3 -m unittest discover -s script/tests`                |
 
-`bash script/check-static` runs the checks that build nothing: formatting, the limits for code, typos, shell scripts, keymaps, licenses, protobuf files and unused dependencies. It needs `typos`, `shellcheck`, `pnpm`, `buf` and `cargo-shear`. To run it before every commit, save this as `.git/hooks/pre-commit` and make the file executable:
+`bash script/check-static` runs the checks that build nothing: formatting, typos, shell scripts, keymaps, licenses, protobuf files and unused dependencies. It needs `typos`, `shellcheck`, `pnpm`, `buf` and `cargo-shear`. To run it before every commit, save this as `.git/hooks/pre-commit` and make the file executable:
 
 ```sh
 #!/bin/sh
 exec bash script/check-static
 ```
-
-### Limits for code
-
-`script/check-code-limits` reads the Rust files that a branch changes and refuses what makes the code hard to work with:
-
-| Rule                                   | Limit                                                                      |
-| -------------------------------------- | -------------------------------------------------------------------------- |
-| Lines of a file                        | 1000, or 1500 for a file with tests                                        |
-| Lines of a function                    | 150                                                                        |
-| Cognitive complexity of a function     | 40: one for each branch, loop and mix of `&&` and `\|\|`, more when nested |
-| `.unwrap()` outside tests              | None, except in `from_settings`. `.expect("why")` is allowed               |
-| `let _ =` outside tests                | None                                                                       |
-| `mod.rs`, `include!`, `rustfmt::skip`  | No new ones                                                                |
-| `#[allow]` or `#[expect]` of the above | No new ones                                                                |
-
-What broke a rule before it existed is listed in [`.config/code-limits.txt`](../.config/code-limits.txt) and may only become less than it is on `main`. After an improvement, or when the list has a merge conflict, run `script/check-code-limits --update` and commit the list.
-
-Claude Code, Codex and omp run it by themselves after every edit and before `git push`. Codex asks once whether you trust the hooks of the project: open `/hooks` and allow them.
 
 `bash script/clippy` runs Clippy and, if `cargo-dylint` and `dylint-link` are installed, the project's [own lints](../tooling/lints/README.md).
 
@@ -106,7 +88,7 @@ Claude Code, Codex and omp run it by themselves after every edit and before `git
 
 | Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, the limits for code, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
+| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
 | [`mutants.yml`](../.github/workflows/mutants.yml)         | On pull requests that change Rust code                             | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
 | [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests, the app, and a test of that app, on one Mac runner                                                     |
 | [`measure-main.yml`](../.github/workflows/measure-main.yml) | On every push to `main` | Measures the speed of `main`, for pull requests to compare with |

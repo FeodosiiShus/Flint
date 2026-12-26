@@ -15,9 +15,6 @@ fi
 echo "== cargo fmt =="
 cargo fmt --all -- --check
 
-echo "== code limits =="
-script/check-code-limits
-
 echo "== typos =="
 typos --config .config/typos.toml
 

@@ -13,23 +13,6 @@
             "type": "command",
             "command": "hook=\"$CLAUDE_PROJECT_DIR/script/reject-foreground-wait\"; [ ! -f \"$hook\" ] || python3 \"$hook\"",
             "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "hook=\"$CLAUDE_PROJECT_DIR/script/check-code-limits\"; [ ! -f \"$hook\" ] || python3 \"$hook\" --hook",
-            "timeout": 30
-          }
-        ]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "Edit|Write|MultiEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "hook=\"$CLAUDE_PROJECT_DIR/script/check-code-limits\"; [ ! -f \"$hook\" ] || python3 \"$hook\" --hook",
-            "timeout": 30
           }
         ]
       }

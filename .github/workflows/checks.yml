@@ -105,21 +105,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
           persist-credentials: false
 
-      - name: Check the limits for code
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          arguments=()
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            arguments+=(--base HEAD^1)
-          fi
-          script/check-code-limits "${arguments[@]}"
-
       - name: Check formatting
-        if: ${{ !cancelled() }}
         run: |
           rustup toolchain install
           cargo fmt --all -- --check

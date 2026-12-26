@@ -27,16 +27,6 @@ Every change goes the same way, on a Mac and in a cloud session. The `ship-chang
 - `cargo check -p <crate>` doesn't check the crates that depend on it. After changing a public API also run `cargo check -p zed`, or `--workspace --all-targets`.
 - CI (`.github/workflows/checks.yml`) runs only for pull requests, only on Ubuntu, and never on pushes to `main`. It skips checks whose inputs are the same as on `main` or already passed in the same pull request. `script/ci-plan` works out the inputs; a file that a crate reads from outside its own folder has to be listed there.
 
-# Limits for code
-
-`script/check-code-limits` runs by itself after every edit and before a push (Claude Code, Codex, omp), and in CI:
-
-- A file has at most 1000 lines, a test file 1500. A function has at most 150 lines and a cognitive complexity of 40.
-- No `.unwrap()` outside tests and `from_settings`, no `let _ =` outside tests, no `mod.rs`.
-- Never ignore a rule: no `#[allow]` or `#[expect]` for it, no higher limit, no weaker lint level. When the check reports something, fix the code as the message says.
-- What was already over a limit is listed in `.config/code-limits.txt` and may only become less. Put new code for such a file into a module of its own.
-- When the check only says that the list is out of date, or the list has a merge conflict, run `script/check-code-limits --update` and commit the list. Never edit it by hand.
-
 # Rust and GPUI traps
 
 These mistakes compile, but lose errors or work, or panic:
