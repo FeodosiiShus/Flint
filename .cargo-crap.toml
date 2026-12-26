@@ -29,7 +29,7 @@ exclude = [
     "**/visual_test.rs",
     "**/visual_test_context.rs",
     # Code for other systems.
-    "**/scap_screen_capture.rs",
+    "**/platform/*_screen_capture.rs",
     "crates/net/**",
     "crates/ztracing/src/web.rs",
 ]
