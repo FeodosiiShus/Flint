@@ -4,7 +4,6 @@ use std::{
     hash::{DefaultHasher, Hash as _, Hasher as _},
     path::Path,
     process::Command,
-    rc::Rc,
     sync::Arc,
     thread,
     time::Duration,
@@ -22,7 +21,7 @@ use project::{LocalProjectFlags, Project};
 use project_panel::ProjectPanel;
 use search_everywhere::SearchPanel;
 use settings::SettingsStore;
-use workspace::{AppState, MultiWorkspace, Pane, Workspace};
+use workspace::{MultiWorkspace, Pane, Workspace};
 
 use crate::{
     AppContext, WindowContext, agents::app_state, draw_until_still, start_app_on, wait_for,
@@ -203,7 +202,7 @@ impl EditorWindow {
                         .worktrees(cx)
                         .next()
                         .expect("the project has a folder");
-                    let name = util::rel_path::RelPath::unix(&file_name(index))
+                    let name = util::rel_path::RelPath::from_unix_str(&file_name(index))
                         .expect("the file name is a relative path")
                         .into_arc();
                     let path = (worktree.read(cx).id(), name);

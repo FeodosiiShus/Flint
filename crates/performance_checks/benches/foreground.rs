@@ -100,7 +100,7 @@ fn switch_sessions(mut agents: OpenAgents) -> OpenAgents {
 
 fn window_with_tree() -> EditorWindow {
     let mut window = EditorWindow::open();
-    window.prepare(project_panel::ToggleFocus);
+    window.prepare(zed_actions::project_panel::ToggleFocus);
     window
 }
 

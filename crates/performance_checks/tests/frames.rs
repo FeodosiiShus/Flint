@@ -105,7 +105,7 @@ fn editor_window() -> Vec<(&'static str, Shown, Shown)> {
     assert_eq!(window.tab_count(), 20);
     let mut scenarios = Vec::new();
 
-    window.prepare(project_panel::ToggleFocus);
+    window.prepare(zed_actions::project_panel::ToggleFocus);
     scenarios.push((
         "scrolling in the project tree",
         expected(0, 1),
@@ -121,7 +121,7 @@ fn editor_window() -> Vec<(&'static str, Shown, Shown)> {
         "switching the tabs of the left side",
         expected(0, 1),
         window.repeat(
-            &[&project_panel::ToggleFocus, &changes_panel::ToggleFocus],
+            &[&zed_actions::project_panel::ToggleFocus, &changes_panel::ToggleFocus],
             3,
         ),
     ));
