@@ -1,28 +1,36 @@
-name: Warm Rust cache
+name: Build main for pull requests
 
 on:
   push:
     branches:
       - main
     paths:
-      - "**/Cargo.toml"
+      - "crates/**"
+      - "assets/**"
+      - "tooling/**"
+      - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
-      - tooling/lints/rust-toolchain.toml
-      - .cargo/config.toml
-      - .github/actions/setup-rust/action.yml
+      - clippy.toml
+      - ".cargo/**"
+      - ".github/actions/**"
       - .github/workflows/warm-cache.yml
+      - script/ci-source-times
   schedule:
     - cron: "17 3 * * 1,4"
   workflow_dispatch:
+    inputs:
+      start-fresh:
+        description: Build everything again instead of continuing the last build
+        type: boolean
+        default: false
 
 permissions:
   actions: write
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+env:
+  START_FRESH: ${{ github.event_name == 'schedule' || inputs.start-fresh == true }}
 
 defaults:
   run:
@@ -33,6 +41,10 @@ jobs:
     name: linux-tests
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    concurrency:
+      group: build-linux-tests-${{ github.ref }}
+    env:
+      FEATURES: fs/test-support,project/test-support,worktree/test-support
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -44,23 +56,35 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           cache-key: linux-tests
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          start-fresh: ${{ env.START_FRESH }}
           test-environment: "true"
 
-      - name: Compile the test targets
-        if: steps.setup.outputs.cache-hit != 'true'
-        run: cargo nextest run --no-run --locked --workspace --tests --features fs/test-support,project/test-support,worktree/test-support
+      - name: Compile every test
+        if: steps.setup.outputs.build-restored != 'true'
+        run: cargo nextest run --no-run --locked --workspace --tests --features "$FEATURES"
 
-      - name: Make room for the new cache
-        if: steps.setup.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: script/delete-old-caches linux-tests
+      - name: Compile the libraries that changed
+        if: steps.setup.outputs.build-restored == 'true'
+        run: cargo build --locked --workspace --lib --test launch_from_git --features "$FEATURES"
+
+      - name: Leave out the test programs
+        run: |
+          find target/debug/deps -type f -perm -u+x ! -name '*.so' -delete
+          find target/debug -maxdepth 1 -type f -delete
+
+      - name: Save the build
+        uses: ./.github/actions/save-build
+        with:
+          cache-key: linux-tests
+          build-key: ${{ steps.setup.outputs.build-key }}
+          build-paths: ${{ steps.setup.outputs.build-paths }}
 
   linux-check:
     name: linux-check
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    concurrency:
+      group: build-linux-check-${{ github.ref }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -72,26 +96,27 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           cache-key: linux-check
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          start-fresh: ${{ env.START_FRESH }}
 
       - name: Check app crates compile
-        if: steps.setup.outputs.cache-hit != 'true'
         run: cargo check --locked --package zed --package cli
 
       - name: Run clippy
-        if: steps.setup.outputs.cache-hit != 'true'
-        run: cargo clippy --locked --workspace --all-targets
+        run: cargo clippy --locked --workspace --all-targets -- --deny warnings
 
-      - name: Make room for the new cache
-        if: steps.setup.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: script/delete-old-caches linux-check
+      - name: Save the build
+        uses: ./.github/actions/save-build
+        with:
+          cache-key: linux-check
+          build-key: ${{ steps.setup.outputs.build-key }}
+          build-paths: ${{ steps.setup.outputs.build-paths }}
 
   linux-performance:
     name: linux-performance
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    concurrency:
+      group: build-linux-performance-${{ github.ref }}
     env:
       CARGO_PROFILE_RELEASE_FAST_DEBUG: line-tables-only
     steps:
@@ -105,24 +130,27 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           cache-key: linux-performance
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          start-fresh: ${{ env.START_FRESH }}
 
       - name: Compile the benchmarks
-        if: steps.setup.outputs.cache-hit != 'true'
         run: cargo bench --no-run --locked --package performance_checks --features bench-support --profile release-fast
 
-      - name: Make room for the new cache
-        if: steps.setup.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: script/delete-old-caches linux-performance
+      - name: Leave out the benchmarks
+        run: rm -r target/release-fast/build/performance_checks
+
+      - name: Save the build
+        uses: ./.github/actions/save-build
+        with:
+          cache-key: linux-performance
+          build-key: ${{ steps.setup.outputs.build-key }}
+          build-paths: ${{ steps.setup.outputs.build-paths }}
 
   linux-dylint:
     name: linux-dylint
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    env:
-      CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+    concurrency:
+      group: build-linux-dylint-${{ github.ref }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -134,21 +162,22 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           cache-key: linux-dylint
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          lint-toolchain: "true"
+          start-fresh: ${{ env.START_FRESH }}
 
       - name: Install dylint tools and pinned nightly
-        if: steps.setup.outputs.cache-hit != 'true'
-        run: |
-          cargo install --locked cargo-dylint@6.3.2 dylint-link@6.3.2
-          toolchain="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
-          rustup toolchain install "$toolchain" --component rustc-dev,rust-src,llvm-tools-preview --profile minimal
+        run: script/install-dylint
 
-      - name: Run dylint once
-        if: steps.setup.outputs.cache-hit != 'true'
-        run: cargo dylint --all -- --locked -p title_bar
+      - name: Run our lints on every crate
+        run: script/lint-own-rules
 
-      - name: Make room for the new cache
-        if: steps.setup.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: script/delete-old-caches linux-dylint
+      - name: Compile the custom lint UI tests
+        working-directory: tooling/lints
+        run: cargo test --no-run
+
+      - name: Save the build
+        uses: ./.github/actions/save-build
+        with:
+          cache-key: linux-dylint
+          build-key: ${{ steps.setup.outputs.build-key }}
+          build-paths: ${{ steps.setup.outputs.build-paths }}

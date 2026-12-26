@@ -64,10 +64,25 @@ PERFORMANCE_PACKAGE = "performance_checks"
 PERFORMANCE_SCRIPT = "script/ci-performance"
 APP_PACKAGES = ("zed", "cli")
 TEST_SUPPORT_PACKAGES = ("fs", "project", "worktree")
-JOBS = ("format", "audit", "check-app", "clippy", "dylint", "memory", "performance")
+JOBS = (
+    "format",
+    "audit",
+    "check-app",
+    "clippy",
+    "unused-dependencies",
+    "dylint",
+    "lint-tests",
+    "memory",
+    "performance",
+)
 DRAFT_JOBS = ("format", "audit")
 # The jobs of run-checks.yml in which another job is only some steps.
-SHARED_JOBS = {"audit": "format", "check-app": "clippy"}
+SHARED_JOBS = {
+    "audit": "format",
+    "check-app": "clippy",
+    "unused-dependencies": "clippy",
+    "lint-tests": "dylint",
+}
 
 TEST_TARGET_DIRECTORIES = ("tests/", "benches/", "examples/")
 TEST_ATTRIBUTE = "#[cfg(test)]"
@@ -183,6 +198,13 @@ class Snapshot:
             if path.startswith(SCANNED_SOURCE_PREFIX) and path.endswith(SCANNED_SOURCE_SUFFIX)
         }
 
+    def files_named(self, *endings: str) -> dict[str, str]:
+        return {
+            path: content_digest
+            for path, content_digest in self.source_digests.items()
+            if path.endswith(endings)
+        }
+
     def package_containing(self, path: str) -> str | None:
         for parent in Path(path).parents:
             if name := self.names_by_directory.get(parent.as_posix()):
@@ -295,14 +317,14 @@ class Snapshot:
         """None when the workspace has nothing for the job to check."""
         match job:
             case "format":
-                # loq reads every Rust file of the repository, also outside the workspace, and
-                # cargo-shear reads the manifests.
-                read_files = {
-                    path: content_digest
-                    for path, content_digest in self.source_digests.items()
-                    if path.endswith((".rs", "/Cargo.toml")) or path == FILE_LENGTHS
-                }
-                inputs: object = [self.global_digest, self.lint_files, read_files]
+                # loq reads every Rust file of the repository, also outside the workspace.
+                inputs: object = [
+                    self.global_digest,
+                    self.lint_files,
+                    self.files_named(".rs", FILE_LENGTHS),
+                ]
+            case "unused-dependencies":
+                inputs = [self.global_digest, self.files_named(".rs", "Cargo.toml")]
             case "audit":
                 # `cargo audit` reads its settings from the second file.
                 files = (LOCKFILE, ".cargo/audit.toml")
@@ -315,6 +337,10 @@ class Snapshot:
             case "dylint":
                 names = sorted(self.packages)
                 inputs = [[self.inputs(name, with_tests=True) for name in names], self.lint_files]
+            case "lint-tests":
+                if not self.lint_files:
+                    return None
+                inputs = [self.global_digest, self.lint_files]
             case "memory" | "performance":
                 inputs = self.measured_code(self)
                 if inputs is None:

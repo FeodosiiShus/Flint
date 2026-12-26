@@ -36,7 +36,9 @@ jobs:
       check-app: ${{ steps.plan.outputs.check-app }}
       audit: ${{ steps.plan.outputs.audit }}
       clippy: ${{ steps.plan.outputs.clippy }}
+      unused-dependencies: ${{ steps.plan.outputs.unused-dependencies }}
       dylint: ${{ steps.plan.outputs.dylint }}
+      lint-tests: ${{ steps.plan.outputs.lint-tests }}
       memory: ${{ steps.plan.outputs.memory }}
       performance: ${{ steps.plan.outputs.performance }}
       measured-code: ${{ steps.plan.outputs.measured-code }}
@@ -52,6 +54,8 @@ jobs:
           persist-credentials: false
 
       - name: Test the scripts
+        id: script-tests
+        background: true
         run: python3 -B -m unittest discover --start-directory script/tests
 
       # Caches written by a pull request can only be read by the same pull request.
@@ -126,6 +130,9 @@ jobs:
           retention-days: 1
           overwrite: true
 
+      - name: Wait for the tests of the scripts
+        wait: script-tests
+
   checks:
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'Draft checks' || 'Full checks' }}
     needs: plan
@@ -142,7 +149,9 @@ jobs:
       format: ${{ needs.plan.outputs.format == 'true' }}
       check-app: ${{ needs.plan.outputs.check-app == 'true' }}
       clippy: ${{ needs.plan.outputs.clippy == 'true' }}
+      unused-dependencies: ${{ needs.plan.outputs.unused-dependencies == 'true' }}
       dylint: ${{ needs.plan.outputs.dylint == 'true' }}
+      lint-tests: ${{ needs.plan.outputs.lint-tests == 'true' }}
       memory: ${{ needs.plan.outputs.memory == 'true' }}
       performance: ${{ needs.plan.outputs.performance == 'true' }}
       audit: ${{ needs.plan.outputs.audit == 'true' }}

@@ -1,0 +1,38 @@
+name: Save the build
+description: Keep the build of this job, with the times of its sources, in place of the earlier one.
+
+inputs:
+  cache-key:
+    description: Name of the build, as for setup-rust.
+    required: true
+  build-key:
+    description: The output `build-key` of setup-rust.
+    required: true
+  build-paths:
+    description: The output `build-paths` of setup-rust.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Remember the times of the sources
+      shell: bash
+      run: |
+        script/ci-source-times remember
+        du -sh target
+        df -h /
+
+    - name: Save the build
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ inputs.build-paths }}
+        key: ${{ inputs.build-key }}
+
+    - name: Delete the earlier builds
+      if: github.ref == 'refs/heads/main'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        KEY_PREFIX: build-${{ inputs.cache-key }}-
+        BUILD_KEY: ${{ inputs.build-key }}
+      run: script/delete-old-caches "$KEY_PREFIX" "$BUILD_KEY"

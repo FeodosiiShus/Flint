@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+readonly DYLINT_VERSION=6.3.2
+
+cd "$(dirname "$0")/.."
+toolchain="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
+
+rustup toolchain install "${toolchain}" --profile minimal --component rustc-dev,rust-src,llvm-tools-preview
+if [[ "${1:-}" != "--only-toolchain" ]]; then
+  cargo install --locked "cargo-dylint@${DYLINT_VERSION}" "dylint-link@${DYLINT_VERSION}"
+fi

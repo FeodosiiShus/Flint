@@ -39,4 +39,4 @@ The first run builds the lints and takes a while. `script/clippy` also runs them
 
 `single-lint` exists because `DYLINT_RUSTFLAGS` alone isn't enough: Cargo doesn't notice when it changes and repeats old results, and a silenced lint only comes back with `--force-warn`. The script cleans the crate and sets both.
 
-In CI, the `dylint` job of [`checks.yml`](../../.github/workflows/checks.yml) runs the lint tests and checks the `title_bar` crate with every lint except `entity_update_in_render`.
+In CI, the job "Dylint" checks every crate with [`script/lint-own-rules`](../../script/lint-own-rules), and any finding fails it. The tests of the lints run when something in this folder changed.

@@ -217,6 +217,9 @@ class SelectionTest(PlanTest):
         (self.root / "crates/engine/src/gears.rs").unlink()
         self.assertEqual(self.retested(), {"engine", "panel", "zed", "ui"})
 
+    def test_without_lints_of_our_own_there_is_nothing_to_test(self):
+        self.assertIsNone(self.base.job_key("lint-tests"))
+
 
 class ManifestTest(PlanTest):
     def test_raising_the_app_version_retests_only_the_app(self):
@@ -254,7 +257,10 @@ class ManifestTest(PlanTest):
 
     def test_unused_dependencies_are_checked_when_only_a_manifest_changed(self):
         self.append("crates/engine/Cargo.toml", "\n[package.metadata.changed]\n")
-        self.assertNotEqual(self.snapshot().job_key("format"), self.base.job_key("format"))
+        self.assertNotEqual(
+            self.snapshot().job_key("unused-dependencies"),
+            self.base.job_key("unused-dependencies"),
+        )
 
     def test_only_the_locked_versions_and_its_settings_need_an_audit(self):
         def needs_audit():
@@ -521,6 +527,32 @@ class LoadTest(unittest.TestCase):
         self.assertTrue(ci_plan.is_heavy(ci_plan.PendingChecks({"ui": "key"}, {})))
 
 
+class LintTest(PlanTest):
+    def setUp(self):
+        super().setUp()
+        self.write("tooling/lints/src/lib.rs", "")
+        self.base = self.snapshot()
+
+    def changed_lint_jobs(self):
+        head = self.snapshot()
+        return {
+            job
+            for job in ("dylint", "lint-tests")
+            if head.job_key(job) != self.base.job_key(job)
+        }
+
+    def test_the_lints_check_every_crate_with_its_tests(self):
+        for path in ("crates/helper/src/helper.rs", "crates/engine/tests/integration.rs"):
+            with self.subTest(path):
+                self.append(path)
+                self.assertEqual(self.changed_lint_jobs(), {"dylint"})
+                self.base = self.snapshot()
+
+    def test_a_changed_lint_is_tested_and_checks_everything_again(self):
+        self.append("tooling/lints/src/lib.rs")
+        self.assertEqual(self.changed_lint_jobs(), {"dylint", "lint-tests"})
+
+
 class MeasuredCodeTest(PlanTest):
     def setUp(self):
         super().setUp()
@@ -664,6 +696,13 @@ class RecordTest(unittest.TestCase):
     def test_a_failing_test_the_report_does_not_explain_records_nothing(self):
         self.report(0, 100, JUNIT.format(panel=""))
         self.assertEqual(self.passed(), set())
+
+    def test_the_lint_tests_pass_only_with_their_job(self):
+        self.plan["jobs"]["lint-tests"] = "key-lint-tests"
+        for result in ("failure", "skipped", "cancelled"):
+            with self.subTest(result):
+                self.assertEqual(self.passed({"dylint": {"result": result}}), set())
+        self.assertEqual(self.passed({"dylint": {"result": "success"}}), {"key-lint-tests"})
 
 
 class RepositoryTest(unittest.TestCase):

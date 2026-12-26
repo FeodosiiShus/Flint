@@ -115,7 +115,7 @@ Code that is only compiled on macOS isn't checked on pull requests, because they
 | [`coverage.yml`](../.github/workflows/coverage.yml)       | Every Sunday on `main`, or by hand                                 | Reports [where tests are missing the most](#find-code-without-tests)                                                    |
 | [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests, the app, and a test of that app, on one Mac runner                                                     |
 | [`measure-main.yml`](../.github/workflows/measure-main.yml) | On every push to `main` | Measures the speed of `main`, for pull requests to compare with |
-| [`warm-cache.yml`](../.github/workflows/warm-cache.yml)   | Twice a week, and when dependencies or toolchains change on `main` | Fills the build caches that pull requests use                                                                           |
+| [`warm-cache.yml`](../.github/workflows/warm-cache.yml)   | After every merge that changes code, and twice a week from scratch | Builds `main` and keeps the result, so that pull requests only compile what they change |
 
 Pushes to `main` and to branches without a pull request are not checked.
 
@@ -128,6 +128,17 @@ Pushes to `main` and to branches without a pull request are not checked.
 - Changes to the checks themselves, to the toolchain or to build profiles run everything. So does starting the workflow by hand.
 
 At most three full runs work at the same time. Others wait for their turn in the order they came, without taking a runner. A new push goes to the end of the queue. Drafts, and pull requests that change nothing the larger checks depend on, don't wait. Closing a pull request, or turning it back into a draft, cancels its run. The number of runs and of parallel test jobs is in one line of `script/ci-plan`, at `FULL_RUN_SLOTS`. The jobs themselves are in [`run-checks.yml`](../.github/workflows/run-checks.yml).
+
+### Why a pull request compiles only what it changes
+
+Every job starts on an empty machine. Without help, each of them would compile all crates of Flint again: the tests once for every machine, Clippy, our own lints and the performance checks. Instead, `warm-cache.yml` builds `main` after every merge and saves the `target` folder. A job of a pull request restores the newest one.
+
+Cargo compiles a crate again when one of its files is newer than the last build, and in a fresh checkout every file is new. So [`script/ci-source-times`](../script/ci-source-times) remembers the time of every file and folder together with the build, and gives it back to those that have the same content in the pull request. Everything else counts as changed. `cargo-hold` and `timelord`, which do the same, leave out folders. Then `proto`, whose build script watches a folder, and every crate built on it were compiled again each time.
+
+- The programs of the tests aren't saved, because they take several gigabytes. Each job links those it runs.
+- The build settings for these jobs are in [`cargo-config.toml`](../.github/actions/setup-rust/cargo-config.toml).
+- After a change of the toolchain or of these settings nothing can be reused until `warm-cache.yml` has finished once on `main`. Until then the jobs take about half an hour.
+- To build from scratch by hand: Actions → Build main for pull requests → Run workflow, with "start-fresh".
 
 Tests that need macOS are listed in the `macos` profile of [`.config/nextest.toml`](../.config/nextest.toml). They run with the macOS build, not on pull requests.
 

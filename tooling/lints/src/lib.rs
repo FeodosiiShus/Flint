@@ -19,7 +19,7 @@ use rustc_hir::def_id::DefId;
 use rustc_hir::intravisit::{Visitor, walk_expr};
 use rustc_hir::{
     Closure, ClosureKind, CoroutineDesugaring, CoroutineKind, CoroutineSource, Expr, ExprKind,
-    YieldSource,
+    HirId, MatchSource, Node, YieldSource,
 };
 use rustc_lint::{LateContext, LateLintPass};
 use rustc_middle::hir::nested_filter;
@@ -135,7 +135,7 @@ impl<'tcx> LateLintPass<'tcx> for SharedStringFromStrLiteral {
     fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
         // Do not descend into macro-expanded code: we'd be suggesting edits to
         // spans the user cannot actually touch.
-        if expr.span.from_expansion() {
+        if expr.span.from_expansion() || cx.tcx.sess.is_test_crate() {
             return;
         }
 
@@ -401,7 +401,10 @@ rustc_session::declare_lint! {
     /// ### What it does
     ///
     /// Flags `async { … }` and `async move { … }` blocks whose body contains
-    /// no `.await` expression at their own nesting level.
+    /// no `.await` expression at their own nesting level. Does not flag a block
+    /// whose future is passed to a function or method call, stored in a struct
+    /// literal field, or returned from a closure, because those positions
+    /// require a future.
     ///
     /// ### Why is this bad?
     ///
@@ -428,6 +431,73 @@ rustc_session::declare_lint! {
 }
 
 rustc_session::declare_lint_pass!(AsyncBlockWithoutAwait => [ASYNC_BLOCK_WITHOUT_AWAIT]);
+
+fn is_await_desugar_call(cx: &LateContext<'_>, call_id: HirId) -> bool {
+    matches!(
+        cx.tcx.parent_hir_node(call_id),
+        Node::Expr(Expr {
+            kind: ExprKind::Match(scrutinee, _, MatchSource::AwaitDesugar),
+            ..
+        }) if scrutinee.hir_id == call_id
+    )
+}
+
+fn future_is_required<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) -> bool {
+    let mut child_id = expr.hir_id;
+    for (parent_id, node) in cx.tcx.hir_parent_iter(expr.hir_id) {
+        match node {
+            Node::Block(block) => {
+                if !block.expr.is_some_and(|tail| tail.hir_id == child_id) {
+                    return false;
+                }
+            }
+            Node::ExprField(_) => return true,
+            Node::Arm(arm) => {
+                if arm.body.hir_id != child_id {
+                    return false;
+                }
+            }
+            Node::Expr(parent) => match &parent.kind {
+                ExprKind::Block(..)
+                | ExprKind::DropTemps(..)
+                | ExprKind::Use(..)
+                | ExprKind::AddrOf(..) => {}
+                ExprKind::If(cond, ..) => {
+                    if cond.hir_id == child_id {
+                        return false;
+                    }
+                }
+                ExprKind::Match(scrutinee, ..) => {
+                    if scrutinee.hir_id == child_id {
+                        return false;
+                    }
+                }
+                ExprKind::Closure(closure) => {
+                    return matches!(closure.kind, ClosureKind::Closure)
+                        && cx.tcx.hir_body(closure.body).value.hir_id == child_id;
+                }
+                ExprKind::Call(_, args) => {
+                    if args.iter().any(|arg| arg.hir_id == child_id) {
+                        return !is_await_desugar_call(cx, parent_id);
+                    }
+                    return false;
+                }
+                ExprKind::MethodCall(_, receiver, args, _) => {
+                    if args.iter().any(|arg| arg.hir_id == child_id) {
+                        return true;
+                    }
+                    if receiver.hir_id != child_id {
+                        return false;
+                    }
+                }
+                _ => return false,
+            },
+            _ => return false,
+        }
+        child_id = parent_id;
+    }
+    false
+}
 
 impl<'tcx> LateLintPass<'tcx> for AsyncBlockWithoutAwait {
     fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
@@ -469,7 +539,7 @@ impl<'tcx> LateLintPass<'tcx> for AsyncBlockWithoutAwait {
         };
         walk_expr(&mut visitor, body.value);
 
-        if !visitor.found_await {
+        if !visitor.found_await && !future_is_required(cx, expr) {
             span_lint_and_help(
                 cx,
                 ASYNC_BLOCK_WITHOUT_AWAIT,

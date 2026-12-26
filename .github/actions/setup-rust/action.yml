@@ -1,12 +1,18 @@
 name: Set up Rust
-description: Install the system dependencies and Rust toolchains, and optionally restore the Rust cache.
+description: Install the system dependencies and Rust toolchains, and optionally restore an earlier build.
 
 inputs:
   cache-key:
-    description: Shared key of the Rust cache; empty disables the cache.
+    description: Name of the earlier build; empty restores nothing.
     default: ""
   save-cache:
-    description: Whether to save the Rust cache after the job.
+    description: Whether to save the Rust cache after the job. Only for macOS, warm-cache.yml saves the builds of Linux.
+    default: "false"
+  lint-toolchain:
+    description: Whether to install the nightly toolchain that our lints are built with.
+    default: "false"
+  start-fresh:
+    description: Whether to build everything again on Linux, which drops what is no longer used from the saved build.
     default: "false"
   test-environment:
     description: Whether to prepare nightly cargo with workspace feature unification, GPUI leak detection, cargo-nextest and the graphics drivers.
@@ -14,38 +20,30 @@ inputs:
 
 outputs:
   cache-hit:
-    description: Whether the Rust cache matched its key exactly.
+    description: Whether the Rust cache of macOS matched its key exactly.
     value: ${{ steps.cache.outputs.cache-hit }}
+  build-restored:
+    description: Whether a build of Linux was restored.
+    value: ${{ steps.build.outputs.cache-matched-key != '' }}
+  build-key:
+    description: The key to save the build of this job with.
+    value: ${{ steps.names.outputs.key }}
+  build-paths:
+    description: What belongs to a saved build.
+    value: ${{ steps.names.outputs.paths }}
 
 runs:
   using: composite
   steps:
-    - name: Install Linux build dependencies
+    - name: Start to install the packages and toolchains
       if: runner.os == 'Linux'
       shell: bash
       env:
         TEST_ENVIRONMENT: ${{ inputs.test-environment }}
+        LINT_TOOLCHAIN: ${{ inputs.lint-toolchain }}
       run: |
-        packages=(
-          libasound2-dev
-          libclang-dev
-          libfontconfig1-dev
-          libfreetype-dev
-          libxkbcommon-dev
-          libxkbcommon-x11-dev
-          nasm
-          pkg-config
-        )
-        if [ "$TEST_ENVIRONMENT" = "true" ]; then
-          packages+=(libegl1 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers)
-        fi
-        apt_options=(
-          -o Acquire::Retries=5
-          -o Acquire::http::Timeout=15
-          -o Acquire::https::Timeout=15
-        )
-        sudo apt-get "${apt_options[@]}" update
-        sudo apt-get "${apt_options[@]}" install -y "${packages[@]}"
+        "${GITHUB_ACTION_PATH}/in-background" start packages "${GITHUB_ACTION_PATH}/install-linux-packages"
+        "${GITHUB_ACTION_PATH}/in-background" start toolchains "${GITHUB_ACTION_PATH}/install-toolchains"
 
     - name: Check Xcode and Metal toolchain
       if: runner.os == 'macOS'
@@ -65,15 +63,61 @@ runs:
         fi
 
     - name: Install Rust toolchain from rust-toolchain.toml
+      if: runner.os == 'macOS'
       shell: bash
+      env:
+        TEST_ENVIRONMENT: ${{ inputs.test-environment }}
+        LINT_TOOLCHAIN: ${{ inputs.lint-toolchain }}
       run: |
         # rust-cache keys on every installed toolchain, so the runner image's own stable
         # would turn each image update into a cache miss.
         rustup toolchain uninstall stable || true
-        rustup toolchain install
-        rustup show active-toolchain
-        rustc --version
-        cargo --version
+        "${GITHUB_ACTION_PATH}/install-toolchains"
+
+    - name: Install cargo-nextest
+      if: inputs.test-environment == 'true'
+      uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+      with:
+        tool: nextest
+
+    - name: Name the build
+      id: names
+      if: runner.os == 'Linux' && inputs.cache-key != ''
+      shell: bash
+      env:
+        PREFIX: build-${{ inputs.cache-key }}-${{ hashFiles('rust-toolchain.toml', 'tooling/lints/rust-toolchain.toml', '.cargo/config.toml', '.github/actions/setup-rust/cargo-config.toml') }}-
+      run: |
+        {
+          echo "prefix=${PREFIX}"
+          echo "key=${PREFIX}${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "paths<<END"
+          printf '%s\n' \
+            '~/.cargo/registry/index' '~/.cargo/registry/cache' '~/.cargo/git' \
+            '~/.cargo/.crates.toml' '~/.cargo/.crates2.json' \
+            '~/.cargo/bin/cargo-dylint' '~/.cargo/bin/dylint-link' '~/.dylint_drivers' \
+            target tooling/lints/target
+          echo "END"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore the newest build of main
+      id: build
+      if: runner.os == 'Linux' && inputs.cache-key != '' && inputs.start-fresh != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ steps.names.outputs.paths }}
+        key: ${{ steps.names.outputs.key }}
+        restore-keys: ${{ steps.names.outputs.prefix }}
+
+    - name: Tell Cargo which files changed since that build
+      if: steps.build.outputs.cache-matched-key != ''
+      shell: bash
+      run: script/ci-source-times restore
+
+    - name: Wait for the packages and toolchains
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        "${GITHUB_ACTION_PATH}/in-background" finish packages toolchains
 
     - name: Export the Cargo environment
       shell: bash
@@ -84,11 +128,14 @@ runs:
           echo "CARGO_INCREMENTAL=0"
           echo "CARGO_TERM_COLOR=always"
           echo "RUST_BACKTRACE=1"
-          echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only"
         } >> "$GITHUB_ENV"
+        if [ "$RUNNER_OS" = "Linux" ]; then
+          cp "${GITHUB_ACTION_PATH}/cargo-config.toml" ~/.cargo/config.toml
+        else
+          echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only" >> "$GITHUB_ENV"
+        fi
         if [ "$TEST_ENVIRONMENT" = "true" ]; then
           nightly="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
-          rustup toolchain install "$nightly" --profile minimal
           stable_rustc="$(rustup which rustc)"
           stable_rustdoc="$(rustup which rustdoc)"
           {
@@ -101,15 +148,9 @@ runs:
           } >> "$GITHUB_ENV"
         fi
 
-    - name: Install cargo-nextest
-      if: inputs.test-environment == 'true'
-      uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
-      with:
-        tool: nextest
-
     - name: Cache Rust build
       id: cache
-      if: inputs.cache-key != ''
+      if: runner.os == 'macOS' && inputs.cache-key != ''
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         shared-key: ${{ inputs.cache-key }}

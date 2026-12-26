@@ -71,7 +71,6 @@ jobs:
           persist-credentials: false
 
       # Only reads the cache of the ordinary tests, so it takes no space from other caches.
-      # Coverage changes just the crates of this workspace, which are never in it.
       - name: Set up Rust
         uses: ./.github/actions/setup-rust
         with:

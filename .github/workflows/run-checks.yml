@@ -14,7 +14,13 @@ on:
       clippy:
         type: boolean
         required: true
+      unused-dependencies:
+        type: boolean
+        required: true
       dylint:
+        type: boolean
+        required: true
+      lint-tests:
         type: boolean
         required: true
       memory:
@@ -57,24 +63,17 @@ jobs:
 
       - name: Check formatting
         if: inputs.format
+        background: true
         run: |
-          rustup toolchain install
-          cargo fmt --all -- --check
+          toolchain="$(awk -F'"' '/^channel/ {print $2}' rust-toolchain.toml)"
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt
+          cargo "+$toolchain" fmt --all -- --check
 
       # The limits are in loq.toml. Nothing is compiled.
       - name: Check that no file is too long
-        if: ${{ !cancelled() && inputs.format }}
+        if: inputs.format
+        background: true
         run: pipx run loq==0.2.0 check
-
-      - name: Install cargo-shear
-        if: ${{ !cancelled() && inputs.format }}
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
-        with:
-          tool: cargo-shear
-
-      - name: Check for unused dependencies
-        if: ${{ !cancelled() && inputs.format }}
-        run: cargo shear --locked --deny-warnings
 
       - name: Install cargo-audit
         if: ${{ !cancelled() && inputs.audit }}
@@ -90,7 +89,7 @@ jobs:
 
   clippy:
     name: Clippy
-    if: inputs.clippy || inputs.check-app
+    if: inputs.clippy || inputs.check-app || inputs.unused-dependencies
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -116,13 +115,21 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.clippy }}
         run: cargo clippy --locked --workspace --all-targets -- --deny warnings
 
+      - name: Install cargo-shear
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.unused-dependencies }}
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        with:
+          tool: cargo-shear
+
+      - name: Check for unused dependencies
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.unused-dependencies }}
+        run: cargo shear --locked --deny-warnings
+
   dylint:
     name: Dylint
-    if: inputs.dylint
+    if: inputs.dylint || inputs.lint-tests
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    env:
-      CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -131,29 +138,24 @@ jobs:
 
       # Restored before the install, so `cargo install` finds the cached dylint binaries.
       - name: Set up Rust
+        id: setup
         uses: ./.github/actions/setup-rust
         with:
           cache-key: linux-dylint
+          lint-toolchain: "true"
 
       - name: Install dylint tools and pinned nightly
-        run: |
-          # The release tooling/lints/Cargo.toml pins dylint_linting and dylint_testing to.
-          cargo install --locked cargo-dylint@6.3.2 dylint-link@6.3.2
-          toolchain="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
-          rustup toolchain install "$toolchain" --component rustc-dev,rust-src,llvm-tools-preview --profile minimal
+        id: install
+        run: script/install-dylint
 
-      # Deny the custom lints proven green on title_bar. entity_update_in_render
-      # is excluded: TitleBar::render intentionally syncs the platform
-      # titlebar (set_button_layout/set_children) during render, so that lint
-      # fires there by design. Widen the scope only from a green baseline.
-      - name: Run custom dylint suite on title_bar
+      - name: Run our lints on every crate
+        if: inputs.dylint
         run: |
           set -o pipefail
-          DYLINT_RUSTFLAGS="-D shared_string_from_str_literal -D async_block_without_await -D blocking_io_on_foreground -D map_lookup_then_insert -D notify_in_render -D owned_string_into_shared" \
-            cargo dylint --all -- --locked -p title_bar 2>&1 | tee "${RUNNER_TEMP}/dylint.log"
+          script/lint-own-rules 2>&1 | tee "${RUNNER_TEMP}/dylint.log"
 
       - name: Run custom lint UI tests
-        if: always()
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.lint-tests }}
         working-directory: tooling/lints
         run: |
           set -o pipefail
