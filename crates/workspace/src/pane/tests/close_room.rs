@@ -1,9 +1,62 @@
 use super::*;
 use crate::dock::test::TestPanel;
-use gpui::{Bounds, Pixels};
+use gpui::{Bounds, EventEmitter, FocusHandle, Focusable, Pixels, Render, SharedString};
 
 const CLOSE_GAP: Pixels = px(4.);
 const LONG_NAME: &str = "a_very_long_file_name_that_needs_all_of_its_tab.rs";
+
+/// `TestItem` draws no name on its tab, and the name is what the cross must not cover.
+struct NamedItem {
+    name: SharedString,
+    is_dirty: bool,
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<()> for NamedItem {}
+
+impl Focusable for NamedItem {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for NamedItem {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().track_focus(&self.focus_handle)
+    }
+}
+
+impl crate::Item for NamedItem {
+    type Event = ();
+
+    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+        self.name.clone()
+    }
+
+    fn is_dirty(&self, _: &App) -> bool {
+        self.is_dirty
+    }
+}
+
+fn add_named_item(pane: &Entity<Pane>, name: &str, is_dirty: bool, cx: &mut VisualTestContext) {
+    let name = SharedString::from(name.to_string());
+    pane.update_in(cx, |pane, window, cx| {
+        let item = cx.new(|cx| NamedItem {
+            name,
+            is_dirty,
+            focus_handle: cx.focus_handle(),
+        });
+        pane.add_item(Box::new(item), false, false, None, window, cx);
+    });
+}
+
+fn names(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Vec<SharedString> {
+    pane.read_with(cx, |pane, cx| {
+        pane.items()
+            .map(|item| item.tab_content_text(0, cx))
+            .collect()
+    })
+}
 
 async fn open_pane(cx: &mut TestAppContext) -> (Entity<Pane>, &mut VisualTestContext) {
     init_test(cx);
@@ -38,9 +91,9 @@ fn assert_cross_beside_the_name(
     close_position: ClosePosition,
     cx: &mut VisualTestContext,
 ) {
-    add_labeled_item(pane, "first.rs", false, cx);
-    add_labeled_item(pane, "second.rs", false, cx);
-    add_labeled_item(pane, name, false, cx);
+    add_named_item(pane, "first.rs", false, cx);
+    add_named_item(pane, "second.rs", false, cx);
+    add_named_item(pane, name, false, cx);
     pane.update_in(cx, |pane, window, cx| {
         pane.activate_item(0, false, false, window, cx)
     });
@@ -56,6 +109,10 @@ fn assert_cross_beside_the_name(
     };
     let at_rest = drawn_row(cx);
     let (tab, content) = at_rest[2];
+    assert!(
+        content.size.width > px(0.),
+        "the name is drawn: {content:?}"
+    );
 
     cx.simulate_mouse_move(content.center(), None, Modifiers::none());
     cx.run_until_parked();
@@ -73,7 +130,7 @@ fn assert_cross_beside_the_name(
 
     cx.simulate_click(close.center(), Modifiers::none());
     cx.run_until_parked();
-    assert_item_labels(pane, ["first.rs*", "second.rs"], cx);
+    assert_eq!(names(pane, cx), ["first.rs", "second.rs"]);
 }
 
 #[gpui::test]
@@ -102,9 +159,9 @@ async fn a_cross_at_the_left_never_covers_the_name(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_dot_and_the_cross_share_one_place(cx: &mut TestAppContext) {
     let (pane, cx) = open_pane(cx).await;
-    add_labeled_item(&pane, "same.rs", true, cx);
-    add_labeled_item(&pane, "same.rs", false, cx);
-    add_labeled_item(&pane, "open.rs", false, cx);
+    add_named_item(&pane, "same.rs", true, cx);
+    add_named_item(&pane, "same.rs", false, cx);
+    add_named_item(&pane, "open.rs", false, cx);
     pane.update_in(cx, |pane, window, cx| {
         pane.activate_item(2, false, false, window, cx)
     });
