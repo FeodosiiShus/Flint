@@ -15,7 +15,7 @@ use gpui::{
 };
 use picker::{Picker, PickerDelegate};
 use project::git_store::Repository;
-use ui::{GatedSurface as _, ReadyGate, SurfaceKind, prelude::*};
+use ui::{GatedSurface as _, ReadyGate, SurfaceKind, SurfaceMotion, prelude::*};
 use workspace::{ModalView, Workspace};
 
 use self::delegate::{
@@ -436,7 +436,7 @@ impl Render for BranchesPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let popup_size =
             SurfaceKind::Popup.fit_to_viewport(self.popup_size(cx), window.viewport_size());
-        v_flex()
+        let popup = v_flex()
             .debug_selector(|| DEBUG_SELECTOR.to_string())
             .occlude()
             .relative()
@@ -518,7 +518,18 @@ impl Render for BranchesPopup {
             .child(self.render_drag_area(cx))
             .child(self.render_resize_handle(ResizeEdge::Right, cx))
             .child(self.render_resize_handle(ResizeEdge::Bottom, cx))
-            .child(self.render_resize_handle(ResizeEdge::BottomRight, cx))
+            .child(self.render_resize_handle(ResizeEdge::BottomRight, cx));
+        // The modal layer brings in the dialog; the popover has no such host.
+        match self.style {
+            BranchesPopupStyle::Popover => SurfaceMotion::MENU.present_when_ready(
+                ("branches-popup", cx.entity_id()),
+                popup,
+                self.gate.is_revealed(),
+                None,
+                cx,
+            ),
+            BranchesPopupStyle::Modal => popup.into_any_element(),
+        }
     }
 }
 

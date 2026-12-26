@@ -461,6 +461,20 @@ async fn the_model_command_taken_from_the_list_opens_the_card(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn the_card_fades_in_and_takes_keys_from_its_first_frame(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+    run_command("/model", cx);
+
+    ui::assert_fades_in(cx, |cx| cx.simulate_keystrokes("right"));
+    ui::assert_stands_still(cx);
+    assert_eq!(provider(&view, cx), Some("Anthropic"));
+}
+
+#[gpui::test]
 async fn typing_filters_and_arrows_change_the_provider(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = omp_agent();

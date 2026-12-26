@@ -2056,7 +2056,7 @@ impl Render for ComposerArea {
             .suggestions_loading
             .set_loading(is_searching, cx);
         let suggestions = self.render_suggestions(cx);
-        let model_hub = self.render_model_hub();
+        let model_hub = self.render_model_hub(cx);
         self.fit_placeholder(window, cx);
         let composer = self.render_composer(window, cx);
         let footer = self.render_footer(window, cx);
