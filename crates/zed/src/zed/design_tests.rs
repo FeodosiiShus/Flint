@@ -1730,19 +1730,15 @@ mod design_pixels {
                     .map(|pair| changed_percent(&pair[0], &pair[1])),
             )
             .collect::<Vec<_>>();
-        let distances = if moving || last_frame.is_some() {
-            frames
-                .last()
-                .map(|last| {
-                    frames
-                        .iter()
-                        .map(|frame| color_distance(frame, last))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let distances = frames
+            .last()
+            .map(|last| {
+                frames
+                    .iter()
+                    .map(|frame| color_distance(frame, last))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         let verdict = film_verdict(&changes, &distances, moving || last_frame.is_some());
         match verdict {
             FilmVerdict::Settled { settled, .. }
@@ -2438,7 +2434,7 @@ mod tool_window_film {
 
     use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
 
-    use super::super::ui_script::FILM_CHANGE_THRESHOLD;
+    use super::super::ui_script::changed_pixels;
     use super::*;
 
     /// Everything that is painted, by name or by place and color.
@@ -2484,47 +2480,21 @@ mod tool_window_film {
     fn changed_cells(before: &image::RgbaImage, after: &image::RgbaImage) -> Vec<(u32, u32)> {
         assert_eq!(before.dimensions(), after.dimensions());
         let (width, height) = after.dimensions();
-        let row_bytes = width as usize * 4;
-        let before_raw = before.as_raw();
-        let after_raw = after.as_raw();
-        let mut cells = Vec::new();
-        for top in (0..height).step_by(CELL as usize) {
-            for left in (0..width).step_by(CELL as usize) {
-                let columns = CELL.min(width - left);
-                let rows = CELL.min(height - top);
-                let mut changed = 0;
-                for row in top..top + rows {
-                    let start = row as usize * row_bytes + left as usize * 4;
-                    let end = start + columns as usize * 4;
-                    let before_row = &before_raw[start..end];
-                    let after_row = &after_raw[start..end];
-                    if before_row == after_row {
-                        continue;
-                    }
-                    for (before_pixel, after_pixel) in
-                        before_row.chunks_exact(4).zip(after_row.chunks_exact(4))
-                    {
-                        if before_pixel[0].abs_diff(after_pixel[0]) > FILM_CHANGE_THRESHOLD
-                            || before_pixel[1].abs_diff(after_pixel[1]) > FILM_CHANGE_THRESHOLD
-                            || before_pixel[2].abs_diff(after_pixel[2]) > FILM_CHANGE_THRESHOLD
-                            || before_pixel[3].abs_diff(after_pixel[3]) > FILM_CHANGE_THRESHOLD
-                        {
-                            changed += 1;
-                            if changed >= CHANGED_PIXELS_IN_A_CELL {
-                                break;
-                            }
-                        }
-                    }
-                    if changed >= CHANGED_PIXELS_IN_A_CELL {
-                        break;
-                    }
-                }
-                if changed >= CHANGED_PIXELS_IN_A_CELL {
-                    cells.push((left, top));
-                }
-            }
-        }
-        cells
+        (0..height)
+            .step_by(CELL as usize)
+            .flat_map(|top| {
+                (0..width)
+                    .step_by(CELL as usize)
+                    .map(move |left| (left, top))
+            })
+            .filter(|(left, top)| {
+                let size = (CELL.min(width - left), CELL.min(height - top));
+                let cell = |image: &image::RgbaImage| {
+                    image::imageops::crop_imm(image, *left, *top, size.0, size.1).to_image()
+                };
+                changed_pixels(&cell(before), &cell(after)) >= CHANGED_PIXELS_IN_A_CELL
+            })
+            .collect()
     }
 
     fn describe_change(cells: &[(u32, u32)]) -> String {

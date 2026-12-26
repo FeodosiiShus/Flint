@@ -39,7 +39,7 @@ defaults:
 jobs:
   linux-tests:
     name: linux-tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     concurrency:
       group: build-linux-tests-${{ github.ref }}
@@ -81,7 +81,7 @@ jobs:
 
   linux-check:
     name: linux-check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     concurrency:
       group: build-linux-check-${{ github.ref }}

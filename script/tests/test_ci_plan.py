@@ -461,7 +461,8 @@ class ShardTest(PlanTest):
 
     def test_short_tests_share_one_machine(self):
         budget = ci_plan.MINIMUM_SHARD_BUDGET_SECONDS
-        self.assertEqual(len(self.shards(engine=budget / 3, panel=budget / 3)), 1)
+        shards = self.shards(engine=budget / 3, panel=budget / 3, ui=0, zed=0)
+        self.assertEqual(len(shards), 1)
 
     def test_long_tests_are_spread_over_a_limited_number_of_machines(self):
         budget = ci_plan.MINIMUM_SHARD_BUDGET_SECONDS

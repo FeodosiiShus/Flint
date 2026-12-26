@@ -1,7 +1,3 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1354 lines")
-)]
 use crate::{App, AppContext, GpuiBorrow, VisualContext, Window, seal::Sealed};
 use anyhow::{Context as _, Result};
 use collections::FxHashSet;
@@ -1210,24 +1206,25 @@ impl fmt::Debug for BacktraceFormatter {
         f.add_context()?;
         let mut strip = true;
         for frame in self.0.frames() {
-            if let [symbol, ..] = frame.symbols()
-                && let Some(name) = symbol.name()
-            {
-                match format!("{name:#}").as_str() {
+            let names = frame
+                .symbols()
+                .iter()
+                .filter_map(|symbol| Some(format!("{:#}", symbol.name()?)))
+                .collect::<Vec<_>>();
+            if names.iter().any(|name| name.ends_with("handle_created")) {
+                strip = false;
+                continue;
+            }
+            match names.first().map(String::as_str) {
+                Some(
                     "test::run_test_in_process"
-                    | "scheduler::executor::spawn_local_with_source_location::impl$1::poll<core::pin::Pin<alloc::boxed::Box<dyn$<core::future::future::Future<assoc$<Output,enum2$<core::result::Result<workspace::OpenResult,anyhow::Error> > > > >,alloc::alloc::Global> > >" => {
-                        strip = true
-                    }
-                    name if name.ends_with("handle_created") => {
-                        strip = false;
-                        continue;
-                    }
-                    "zed::main" => {
-                        strip = true;
-                        f.frame().backtrace_frame(frame)?;
-                    }
-                    _ => {}
+                    | "scheduler::executor::spawn_local_with_source_location::impl$1::poll<core::pin::Pin<alloc::boxed::Box<dyn$<core::future::future::Future<assoc$<Output,enum2$<core::result::Result<workspace::OpenResult,anyhow::Error> > > > >,alloc::alloc::Global> > >",
+                ) => strip = true,
+                Some("zed::main") => {
+                    strip = true;
+                    f.frame().backtrace_frame(frame)?;
                 }
+                _ => {}
             }
             if strip {
                 continue;

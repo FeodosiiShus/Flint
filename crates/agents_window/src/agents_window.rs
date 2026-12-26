@@ -4,10 +4,6 @@
     clippy::mod_module_files,
     clippy::unwrap_used
 )]
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 7764 lines")
-)]
 mod acp;
 mod adapter_install;
 mod checkout_watch;
@@ -4928,7 +4924,9 @@ impl AgentsWindow {
         self.failed_fetch = None;
         self.refused_worktree = None;
         let Some(folder) = self.selected_folder.clone() else {
-            self.error = Some("Choose a folder for the agent to work in.".into());
+            self.error = Some(SharedString::new_static(
+                "Choose a folder for the agent to work in.",
+            ));
             cx.notify();
             return;
         };
@@ -4958,7 +4956,9 @@ impl AgentsWindow {
             CheckoutMode::ExistingWorktree => match self.selected_worktree.clone() {
                 Some(path) => CheckoutChoice::ExistingWorktree { path },
                 None => {
-                    self.error = Some("Choose one of the folder's worktrees.".into());
+                    self.error = Some(SharedString::new_static(
+                        "Choose one of the folder's worktrees.",
+                    ));
                     cx.notify();
                     return;
                 }
@@ -6650,7 +6650,7 @@ impl AgentsWindow {
             .selected_folder
             .as_ref()
             .map(|folder| folder.to_string_lossy().to_string().into())
-            .unwrap_or_else(|| "The folder the agent works in".into());
+            .unwrap_or_else(|| SharedString::new_static("The folder the agent works in"));
         let mut folders = self.folders.clone();
         for folder in self.session_folders(cx) {
             if !folders.contains(&folder) {

@@ -80,41 +80,32 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
 rustc_session::declare_lint! {
     /// ### What it does
     ///
-    /// Flags `gpui::SharedString` values constructed from a string literal by
-    /// any path other than `SharedString::new_static`.
+    /// Flags `gpui::SharedString` values constructed from a string literal
+    /// longer than 23 bytes by any path other than
+    /// `SharedString::new_static`.
     ///
     /// ### Why is this bad?
     ///
-    /// `SharedString` wraps a `SmolStr`. `SmolStr::from` either copies the
-    /// bytes into inline storage (literals ≤ 23 bytes) or allocates a fresh
-    /// `Arc<str>` on the heap (literals > 23 bytes). `SharedString::new_static`
-    /// does neither: it stores the `'static` pointer directly. For a string
-    /// literal the constant-pointer path is always available and strictly
-    /// cheaper.
+    /// `SharedString` wraps a `SmolStr`. For a literal longer than 23 bytes,
+    /// `SmolStr::from` allocates a fresh `Arc<str>` on the heap on every call.
+    /// `SharedString::new_static` stores the `'static` pointer directly
+    /// instead. Shorter literals are stored inline, so they are left alone.
     ///
     /// This lint fires on `SharedString::from("…")`, `SharedString::new("…")`,
     /// `<SharedString as From<_>>::from("…")`, and `"…".into()` whose inferred
-    /// target type is `SharedString`. It does not fire on
-    /// `SharedString::new_static(…)`.
-    ///
-    /// The lint distinguishes two tiers of wastefulness:
-    /// * Literals > 23 bytes trigger a heap allocation per call site, flagged
-    ///   at full severity.
-    /// * Literals ≤ 23 bytes "only" pay a memcpy; still strictly worse than
-    ///   `new_static`, but cheaper to leave alone.
+    /// target type is `SharedString`, when the literal exceeds 23 bytes. It
+    /// does not fire on `SharedString::new_static(…)`.
     ///
     /// ### Example
     ///
     /// ```ignore
     /// let s: SharedString = SharedString::from("Right-click for more options");
-    /// let t: SharedString = "hello".into();
     /// ```
     ///
     /// Use instead:
     ///
     /// ```ignore
     /// let s = SharedString::new_static("Right-click for more options");
-    /// let t = SharedString::new_static("hello");
     /// ```
     pub SHARED_STRING_FROM_STR_LITERAL,
     Warn,
@@ -147,6 +138,10 @@ impl<'tcx> LateLintPass<'tcx> for SharedStringFromStrLiteral {
         let Some(literal) = extract_literal_source(cx, expr) else {
             return;
         };
+
+        if literal.contents.len() <= SMOL_STR_INLINE_CAP {
+            return;
+        }
 
         emit_shared_string(cx, expr.span, literal);
     }
@@ -285,7 +280,6 @@ fn emit_shared_string(cx: &LateContext<'_>, call_span: Span, literal: LiteralSou
         replace_span,
     } = literal;
     let byte_len = contents.len();
-    let over_inline = byte_len > SMOL_STR_INLINE_CAP;
 
     // Use the original source text for the replacement where possible so we
     // preserve raw-string syntax, escapes, etc. Fall back to debug-formatting
@@ -296,27 +290,15 @@ fn emit_shared_string(cx: &LateContext<'_>, call_span: Span, literal: LiteralSou
 
     let suggestion = format!("SharedString::new_static({replacement_lit})");
 
-    let primary_msg = if over_inline {
-        "this `SharedString` construction heap-allocates on every call"
-    } else {
-        "this `SharedString` construction copies the literal on every call"
-    };
-
     span_lint_and_then(
         cx,
         SHARED_STRING_FROM_STR_LITERAL,
         call_span,
-        primary_msg,
+        "this `SharedString` construction heap-allocates on every call",
         |diag| {
-            if over_inline {
-                diag.note(format!(
+            diag.note(format!(
                 "the literal is {byte_len} bytes, which exceeds `SmolStr`'s {SMOL_STR_INLINE_CAP}-byte inline capacity, so `SmolStr::from` allocates an `Arc<str>` here",
             ));
-            } else {
-                diag.note(format!(
-                "the literal is {byte_len} bytes (≤ {SMOL_STR_INLINE_CAP}) so it stays inline, but the copy is still avoidable",
-            ));
-            }
             diag.note("`SharedString::new_static` stores the `'static` pointer directly and performs no allocation or copy");
             diag.span_suggestion(
                 replace_span,

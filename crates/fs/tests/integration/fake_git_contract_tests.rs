@@ -1,7 +1,7 @@
 use std::{path::Path, sync::Arc};
 
 use anyhow::{Context as _, Result, ensure};
-use collections::HashMap;
+use collections::{HashMap, hash_map::Entry};
 use fs::*;
 use git::{
     repository::{
@@ -442,15 +442,14 @@ async fn differences_of(
     executor: &BackgroundExecutor,
     cx: &TestAppContext,
 ) -> Result<Vec<String>> {
-    if !templates.contains_key(&state.head) {
-        let template = prepare_real_template(state.head)
-            .await
-            .context("preparing the real repository template")?;
-        templates.insert(state.head, template);
-    }
-    let template = templates
-        .get(&state.head)
-        .context("the real repository template was prepared")?;
+    let template = match templates.entry(state.head) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => entry.insert(
+            prepare_real_template(state.head)
+                .await
+                .context("preparing the real repository template")?,
+        ),
+    };
     let directory = TempDir::new()?;
     let root = directory.path().canonicalize()?;
     prepare_real(&root, template.path(), state)

@@ -12,7 +12,7 @@ Lints for mistakes that Clippy doesn't know about, most of them specific to GPUI
 | `map_lookup_then_insert`         | Looking up a key in a map or set and then inserting it, where `entry` or a plain `insert` needs one search         |
 | `notify_in_render`               | `Context::notify()` inside `Render::render`                                                                        |
 | `owned_string_into_shared`       | A string literal turned into a `String` first, on its way to a `SharedString`, `Arc<str>`, `Rc<str>` or `Cow<str>` |
-| `shared_string_from_str_literal` | `SharedString::new` or `from` on a literal, where `SharedString::new_static` avoids a copy                         |
+| `shared_string_from_str_literal` | `SharedString::new` or `from` on a literal over 23 bytes, which is copied to the heap on every call                |
 
 ## Install
 

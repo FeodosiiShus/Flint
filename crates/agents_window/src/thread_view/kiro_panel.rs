@@ -1,10 +1,6 @@
 //! What Kiro's terminal shows with `/context`, `/mcp`, `/tools`, `/hooks`,
 //! `/prompts`, `/knowledge` and `/rewind`, as one panel over the composer,
 //! and the consent scope of its permission prompts.
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1535 lines")
-)]
 
 use gpui::{AnyElement, App, Context, Focusable as _, SharedString, WeakEntity, Window};
 use serde_json::json;
@@ -132,8 +128,12 @@ impl ComposerArea {
     /// What else Kiro does with the conversation: compaction.
     pub(super) fn render_kiro_status(&self, cx: &App) -> Option<AnyElement> {
         let kiro = self.thread.read(cx).kiro()?;
-        kiro.compacting
-            .then(|| status_row(IconName::ArrowCircle, "Compacting the conversation…".into()))
+        kiro.compacting.then(|| {
+            status_row(
+                IconName::ArrowCircle,
+                SharedString::new_static("Compacting the conversation…"),
+            )
+        })
     }
 
     pub(super) fn render_kiro_panel(&self, tab: KiroTab, cx: &Context<Self>) -> Option<AnyElement> {
@@ -1012,7 +1012,7 @@ mod tests {
             let option = option(value, &[value, "off"]);
             assert_eq!(
                 kiro::toggled(&option),
-                Some((true, "off".to_string().into())),
+                Some((true, "off".into())),
                 "{value}"
             );
         }
@@ -1024,7 +1024,7 @@ mod tests {
             let option = option(value, &["on", value]);
             assert_eq!(
                 kiro::toggled(&option),
-                Some((false, "on".to_string().into())),
+                Some((false, "on".into())),
                 "{value}"
             );
         }

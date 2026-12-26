@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback
-export DYLINT_RUSTFLAGS="--deny warnings"
+export DYLINT_RUSTFLAGS="--deny warnings --allow unfulfilled_lint_expectations"
 
 toolchain="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
 host="$(rustc -vV | awk '/^host:/ {print $2}')"

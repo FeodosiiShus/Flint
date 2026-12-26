@@ -623,7 +623,7 @@ impl CachedTool {
             started_subagents_summary(&subagents)
         };
         if tool.background {
-            summary.detail = Some("Running in the background".into());
+            summary.detail = Some(SharedString::new_static("Running in the background"));
         }
         summary.label = one_line(summary.label);
         Self {

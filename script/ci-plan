@@ -99,11 +99,11 @@ MODULE_PATH = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
 
 NEXTEST_TESTS_FAILED = 100
 
-# Every shard sets up its machine and compiles the crates that most tests share, which takes about
-# four minutes. The costs below are only what a crate adds to that.
+# Every shard sets up its machine and restores the build of main, which takes about a minute. The
+# costs below are only what a crate adds to that.
 SOURCE_BYTES_PER_COMPILE_SECOND = 116_000
 TESTS_AT_ONCE = 4
-MINIMUM_SHARD_BUDGET_SECONDS = 300
+MINIMUM_SHARD_BUDGET_SECONDS = 120
 # How many full runs of checks.yml work at once, and into how many shards each splits its tests when
 # it is alone and when it is not. Next to the tests a full run has five jobs, so one run that began
 # alone and two that came later use (5 + 9) + 2 * (5 + 5) = 34 of 40 runners.

@@ -480,7 +480,7 @@ async fn capture_windows(name: &str, frames: u32, output: &Path, cx: &mut AsyncA
 }
 
 /// A channel difference below this is the glass's own noise and does not count as a change.
-pub(super) const FILM_CHANGE_THRESHOLD: u8 = 6;
+const FILM_CHANGE_THRESHOLD: u8 = 6;
 /// A frame that changes this much of the window, in percent, is where a surface appears.
 const FILM_APPEARANCE_PERCENT: f64 = 0.5;
 /// A frame after the surface appeared that changes this much, in percent, is a flicker: the

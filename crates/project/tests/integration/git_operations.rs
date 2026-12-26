@@ -1,12 +1,8 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 4211 lines")
-)]
 #![allow(clippy::disallowed_methods)]
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     path::{Path, PathBuf},
     process::{Command, Output},
     rc::Rc,
@@ -3464,17 +3460,21 @@ fn insert_reference_status(
         index_status: StatusCode::Deleted,
         worktree_status: StatusCode::Added,
     });
-    match statuses.get_mut(&path) {
-        None => {
-            statuses.insert(path, status);
+    match statuses.entry(path) {
+        Entry::Vacant(entry) => {
+            entry.insert(status);
         }
-        Some(existing) => {
-            if *existing == DELETED_IN_INDEX && status == FileStatus::Untracked {
-                *existing = deleted_in_index_and_added_in_worktree;
-            } else if *existing == FileStatus::Untracked && status == DELETED_IN_INDEX {
-                *existing = deleted_in_index_and_added_in_worktree;
-            } else if *existing != status {
-                panic!("unexpected duplicate git status for {path}: {existing:?} and {status:?}");
+        Entry::Occupied(mut entry) => {
+            let existing = *entry.get();
+            if existing == DELETED_IN_INDEX && status == FileStatus::Untracked {
+                *entry.get_mut() = deleted_in_index_and_added_in_worktree;
+            } else if existing == FileStatus::Untracked && status == DELETED_IN_INDEX {
+                *entry.get_mut() = deleted_in_index_and_added_in_worktree;
+            } else if existing != status {
+                panic!(
+                    "unexpected duplicate git status for {}: {existing:?} and {status:?}",
+                    entry.key()
+                );
             }
         }
     }

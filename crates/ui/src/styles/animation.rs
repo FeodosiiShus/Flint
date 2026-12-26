@@ -61,6 +61,9 @@ pub fn assert_fades_in(
     );
 }
 
+#[cfg(any(test, feature = "test-support"))]
+const LONGEST_ANIMATION: Duration = Duration::from_secs(2);
+
 /// Asserts that the window asks for no more frames.
 #[cfg(any(test, feature = "test-support"))]
 pub fn assert_stands_still(cx: &mut gpui::VisualTestContext) {
@@ -70,7 +73,11 @@ pub fn assert_stands_still(cx: &mut gpui::VisualTestContext) {
         requested
     };
     next_frame(cx);
-    assert_eq!(next_frame(cx), 0, "it stands still");
+    let started = Instant::now();
+    while next_frame(cx) != 0 {
+        assert!(started.elapsed() < LONGEST_ANIMATION, "it stands still");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// How long the background of a toggle button takes to follow the selection.

@@ -85,7 +85,7 @@ runs:
       if: runner.os == 'Linux' && inputs.cache-key != ''
       shell: bash
       env:
-        PREFIX: build-${{ inputs.cache-key }}-${{ hashFiles('rust-toolchain.toml', 'tooling/lints/rust-toolchain.toml', '.cargo/config.toml', '.github/actions/setup-rust/cargo-config.toml') }}-
+        PREFIX: build-${{ inputs.cache-key }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'tooling/lints/rust-toolchain.toml', '.cargo/config.toml', '.github/actions/setup-rust/cargo-config.toml') }}-
       run: |
         {
           echo "prefix=${PREFIX}"

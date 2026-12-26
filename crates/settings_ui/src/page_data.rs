@@ -1,7 +1,3 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 9560 lines")
-)]
 use gpui::{Action, App};
 use itertools::Itertools as _;
 use settings::{LanguageSettingsContent, SemanticTokens, SettingsContent};
@@ -376,6 +372,7 @@ fn general_page(cx: &App) -> SettingsPage {
 }
 
 #[expect(clippy::too_many_lines, reason = "Has to be split")]
+#[cfg_attr(dylint_lib = "lints", expect(shared_string_from_str_literal))]
 fn appearance_page() -> SettingsPage {
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn theme_section() -> [SettingsPageItem; 3] {
@@ -1739,6 +1736,7 @@ fn appearance_page() -> SettingsPage {
     }
 }
 
+#[cfg_attr(dylint_lib = "lints", expect(shared_string_from_str_literal))]
 fn keymap_page() -> SettingsPage {
     fn keybindings_section() -> [SettingsPageItem; 2] {
         [

@@ -56,7 +56,7 @@ jobs:
   measure:
     name: Coverage (${{ matrix.shard.name }})
     needs: plan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     strategy:
       fail-fast: false

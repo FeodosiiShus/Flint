@@ -1,8 +1,4 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 8690 lines")
-)]
 pub mod project_panel_settings;
 mod restore;
 mod undo;
@@ -5108,8 +5104,7 @@ impl ProjectPanel {
         cx: &mut Context<Self>,
     ) {
         let mut paths: Vec<Arc<Path>> = paths.iter().map(|path| Arc::from(path.clone())).collect();
-
-        let open_file_after_drop = paths.len() == 1 && paths[0].is_file();
+        let open_file_path = (paths.len() == 1).then(|| paths[0].clone());
 
         let Some((target_directory, worktree, fs)) = maybe!({
             let project = self.project.read(cx);
@@ -5130,6 +5125,10 @@ impl ProjectPanel {
         let workspace = self.workspace.clone();
 
         cx.spawn_in(window, async move |this, cx| {
+            let open_file_after_drop = match open_file_path {
+                Some(path) => cx.background_spawn(async move { path.is_file() }).await,
+                None => false,
+            };
             let result = async {
                 let local_target_directory = worktree.read_with(cx, |worktree, _| {
                     worktree

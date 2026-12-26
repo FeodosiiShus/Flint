@@ -1,7 +1,3 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1141 lines")
-)]
 use std::{
     ops::Range,
     sync::{Arc, atomic::AtomicBool},
@@ -673,9 +669,10 @@ impl ModelHub {
         let omp = &self.thread.read(cx).omp;
         let (text, color) = match omp.catalog_error.clone().or_else(|| omp.error.clone()) {
             Some(error) => (error, Color::Error),
-            None if omp.loading && omp.config.is_none() => {
-                ("Reading omp's settings…".into(), Color::Muted)
-            }
+            None if omp.loading && omp.config.is_none() => (
+                SharedString::new_static("Reading omp's settings…"),
+                Color::Muted,
+            ),
             None => return None,
         };
         Some(

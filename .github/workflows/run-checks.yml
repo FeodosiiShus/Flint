@@ -90,7 +90,7 @@ jobs:
   clippy:
     name: Clippy
     if: inputs.clippy || inputs.check-app || inputs.unused-dependencies
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
       - name: Check out repository
@@ -293,7 +293,7 @@ jobs:
   test:
     name: Tests (${{ matrix.shard.name }})
     if: inputs.shards != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     strategy:
       fail-fast: false
