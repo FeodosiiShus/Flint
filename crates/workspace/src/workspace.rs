@@ -71,9 +71,9 @@ use gpui::{
     AsyncWindowContext, Axis, Bounds, ClipboardItem, Context, CursorStyle, Decorations,
     DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Global, HitboxBehavior,
     Hsla, KeyContext, Keystroke, ManagedView, MouseButton, PathPromptOptions, Point, PromptLevel,
-    Render, ResizeEdge, Size, Stateful, Subscription, SystemWindowTabController, Task, TaskExt,
-    Tiling, WeakEntity, WindowBounds, WindowHandle, WindowId, WindowOptions, actions, canvas,
-    point, relative, size, transparent_black,
+    Render, ResizeEdge, Size, Stateful, StyleRefinement, Subscription, SystemWindowTabController,
+    Task, TaskExt, Tiling, WeakEntity, WindowBounds, WindowHandle, WindowId, WindowOptions,
+    actions, canvas, point, relative, size, transparent_black,
 };
 pub use history_manager::*;
 pub use item::{
@@ -9222,6 +9222,10 @@ impl Render for Workspace {
                                         .when(zoomed_view.is_some(), |this| this.opacity(0.))
                                 })
                                 .children(zoomed_view.map(|zoomed_view| {
+                                    // Cached like the panes beside it, so that what moves around
+                                    // it does not draw the editor or terminal again.
+                                    let zoomed_view = zoomed_view
+                                        .cached(StyleRefinement::default().v_flex().size_full());
                                     let zoomed_element = match zoomed_paddings {
                                         (None, None) => zoomed_view.into_any_element(),
                                         (left, right) => h_flex()
@@ -14861,6 +14865,103 @@ mod tests {
         });
         cx.run_until_parked();
         (workspace, panels, cx)
+    }
+
+    /// Stands for the editor, which is expensive to draw.
+    struct CountedItem {
+        focus_handle: FocusHandle,
+        draws: usize,
+    }
+
+    impl EventEmitter<()> for CountedItem {}
+
+    impl Focusable for CountedItem {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for CountedItem {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.draws += 1;
+            div().size_full()
+        }
+    }
+
+    impl Item for CountedItem {
+        type Event = ();
+
+        fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+            "counted".into()
+        }
+    }
+
+    fn add_counted_item(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Entity<CountedItem> {
+        let item = cx.new(|cx| CountedItem {
+            focus_handle: cx.focus_handle(),
+            draws: 0,
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+        });
+        cx.run_until_parked();
+        item
+    }
+
+    struct ButtonDialog {
+        focus_handle: FocusHandle,
+    }
+
+    impl EventEmitter<DismissEvent> for ButtonDialog {}
+    impl ModalView for ButtonDialog {}
+
+    impl Focusable for ButtonDialog {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for ButtonDialog {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(300.))
+                .h(px(200.))
+                .track_focus(&self.focus_handle)
+                .child(
+                    ui::Modal::new("dialog", None).child(
+                        div()
+                            .debug_selector(|| "dialog-button".into())
+                            .child(ui::Button::new("dialog-button", "Go")),
+                    ),
+                )
+        }
+    }
+
+    #[gpui::test]
+    async fn hovering_dialogs_and_headers_fades_without_drawing_the_editor(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
+        let item = add_counted_item(&workspace, cx);
+        let draws = |cx: &mut VisualTestContext| item.read_with(cx, |item, _| item.draws);
+        cx.dispatch_action(ToggleLeftDock);
+        cx.run_until_parked();
+
+        let position = painted_bounds("ICON-Ellipsis", cx).center();
+        ui::assert_hover_fades_in(cx, position, draws);
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_modal(window, cx, |_, cx| ButtonDialog {
+                focus_handle: cx.focus_handle(),
+            });
+        });
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        let position = painted_bounds("dialog-button", cx).center();
+        ui::assert_hover_fades_in(cx, position, draws);
     }
 
     fn painted_bounds(selector: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {

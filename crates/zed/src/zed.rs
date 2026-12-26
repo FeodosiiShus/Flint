@@ -7412,10 +7412,18 @@ mod tests {
 
     /// Ends the app without giving it a chance to store anything.
     fn start_again(app_state: &Arc<AppState>, cx: &mut TestAppContext) {
-        for window in workspace_windows(cx) {
-            window
-                .update(cx, |_, window, _| window.remove_window())
-                .unwrap();
+        // A process that ends opens no more windows. Here what it had started runs on, so also
+        // take away what it opens while the first windows are going.
+        let mut rounds = 0;
+        while !workspace_windows(cx).is_empty() {
+            rounds += 1;
+            assert!(rounds < 10, "the ended launch keeps opening windows");
+            for window in workspace_windows(cx) {
+                window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .unwrap();
+            }
+            cx.run_until_parked();
         }
         cx.run_until_parked();
         cx.update(|cx| {
@@ -7607,6 +7615,30 @@ mod tests {
         start_again(&app_state, cx);
         restore_last_session(&app_state, cx).await;
         assert_eq!(unsaved_texts(cx), ["more notes"]);
+    }
+
+    #[gpui::test]
+    async fn test_an_empty_window_of_a_project_does_not_hide_the_notes_of_another(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "second": { "b.txt": "b" } }))
+            .await;
+        let with_notes = open_in_new_window(path!("/root/second"), &app_state, cx).await;
+        write_untitled_file(with_notes, "notes of the second project", cx);
+        // Opened later, so it is the more recent of the two stored workspaces.
+        open_in_new_window(path!("/root/second"), &app_state, cx).await;
+        cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+        cx.run_until_parked();
+
+        start_again(&app_state, cx);
+        restore_last_session(&app_state, cx).await;
+
+        assert_eq!(unsaved_texts(cx), ["notes of the second project"]);
+        assert_eq!(cx.windows().len(), 2);
     }
 
     #[gpui::test]

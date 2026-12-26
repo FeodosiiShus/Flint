@@ -466,7 +466,20 @@ async fn the_card_fades_in_and_takes_keys_from_its_first_frame(cx: &mut TestAppC
     let launcher = omp_agent();
     let cli = HubCli::new(Some(listing()));
     let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
-    cx.update(|_, cx| ui::enable_surface_motion(true, cx));
+    cx.update(|_, cx| {
+        ui::enable_surface_motion(true, cx);
+        use gpui::UpdateGlobal as _;
+        // The smooth caret runs on the real clock and would ask for frames after typing.
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .editor
+                    .cursor_animation
+                    .get_or_insert_default()
+                    .enabled = Some(false);
+            });
+        });
+    });
     run_command("/model", cx);
 
     ui::assert_fades_in(cx, |cx| cx.simulate_keystrokes("right"));
