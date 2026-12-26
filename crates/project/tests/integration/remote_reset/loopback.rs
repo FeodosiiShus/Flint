@@ -19,10 +19,18 @@ use gpui::TestAppContext;
 use parking_lot::Mutex;
 use rpc::{
     AnyProtoClient, ProtoClient, ProtoMessageHandlerSet,
-    proto::{self, Envelope},
+    proto::{self, Envelope, ErrorCodeExt as _, ErrorExt as _},
 };
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Server {
+    Current,
+    /// Answers `GitResetConfirmed` the way a server does that doesn't know the message.
+    WithoutConfirmedReset,
+}
+
 struct Loopback {
+    unknown_message: Option<&'static str>,
     handler_set: Mutex<ProtoMessageHandlerSet>,
     outgoing: mpsc::UnboundedSender<Envelope>,
     pending: Mutex<HashMap<u32, oneshot::Sender<Envelope>>>,
@@ -97,6 +105,20 @@ fn deliver(
                 let message =
                     proto::build_typed_envelope(proto::PeerId::default(), Instant::now(), envelope)
                         .expect("message should have a payload");
+                let name = message.payload_type_name();
+                if receiver.unknown_message == Some(name) {
+                    let error = proto::ErrorCode::Internal
+                        .message(format!("message {name} was not handled"))
+                        .to_proto();
+                    let response = proto::EnvelopedMessage::into_envelope(
+                        error,
+                        0,
+                        Some(message.message_id()),
+                        None,
+                    );
+                    receiver.post(response).ok();
+                    continue;
+                }
                 let handled = ProtoMessageHandlerSet::handle_message(
                     &receiver.handler_set,
                     message,
@@ -116,19 +138,22 @@ fn deliver(
 }
 
 /// Returns the clients of the two sides.
-pub fn connect(cx: &mut TestAppContext) -> (AnyProtoClient, AnyProtoClient) {
+pub fn connect(server: Server, cx: &mut TestAppContext) -> (AnyProtoClient, AnyProtoClient) {
     let (to_server, from_client) = mpsc::unbounded();
     let (to_client, from_server) = mpsc::unbounded();
-    let side = |outgoing| {
+    let side = |outgoing, unknown_message| {
         Arc::new(Loopback {
+            unknown_message,
             handler_set: Default::default(),
             outgoing,
             pending: Default::default(),
             next_id: AtomicU32::new(1),
         })
     };
-    let client = side(to_server);
-    let server = side(to_client);
+    let unknown_to_server =
+        (server == Server::WithoutConfirmedReset).then_some("GitResetConfirmed");
+    let client = side(to_server, None);
+    let server = side(to_client, unknown_to_server);
     deliver(from_server, client.clone(), cx);
     deliver(from_client, server.clone(), cx);
     (AnyProtoClient::new(client), AnyProtoClient::new(server))

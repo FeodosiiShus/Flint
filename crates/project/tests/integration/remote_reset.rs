@@ -19,7 +19,7 @@ use rpc::AnyProtoClient;
 use tempfile::TempDir;
 use util::paths::PathStyle;
 
-use self::loopback::connect;
+use self::loopback::{Server, connect};
 
 const PROJECT_ID: u64 = 1;
 
@@ -64,7 +64,7 @@ struct RemoteProject {
 }
 
 /// A client that shows `main`, connected to a server with the branches `main` and `feature`.
-async fn remote_project(cx: &mut TestAppContext) -> RemoteProject {
+async fn remote_project(server_version: Server, cx: &mut TestAppContext) -> RemoteProject {
     crate::init_test(cx);
     cx.executor().allow_parking();
 
@@ -82,7 +82,7 @@ async fn remote_project(cx: &mut TestAppContext) -> RemoteProject {
     let main_tip = commit(&work_directory, "main");
 
     let (server_project, _, _) = crate::open_real_git_project(&work_directory, cx).await;
-    let (client, server) = connect(cx);
+    let (client, server) = connect(server_version, cx);
 
     let client_store = cx.update(|cx| {
         let client: AnyProtoClient = client;
@@ -152,7 +152,7 @@ async fn reset_main(
 }
 
 async fn assert_reset_of_a_switched_branch_is_refused(mode: ResetMode, cx: &mut TestAppContext) {
-    let remote = remote_project(cx).await;
+    let remote = remote_project(Server::Current, cx).await;
     let directory = &remote.work_directory;
     git(directory, &["switch", "-q", "feature"]);
     std::fs::write(directory.join("a.txt"), "uncommitted").expect("file should be written");
@@ -187,7 +187,7 @@ async fn hard_reset_leaves_a_branch_the_server_switched_to(cx: &mut TestAppConte
 
 #[gpui::test]
 async fn hard_reset_moves_the_confirmed_branch(cx: &mut TestAppContext) {
-    let remote = remote_project(cx).await;
+    let remote = remote_project(Server::Current, cx).await;
 
     reset_main(&remote, ResetMode::Hard, cx)
         .await
@@ -199,4 +199,58 @@ async fn hard_reset_moves_the_confirmed_branch(cx: &mut TestAppContext) {
         git(directory, &["rev-parse", "feature"]),
         remote.feature_tip
     );
+}
+
+#[gpui::test]
+async fn a_server_without_the_confirmation_resets_nothing(cx: &mut TestAppContext) {
+    let remote = remote_project(Server::WithoutConfirmedReset, cx).await;
+
+    let error = reset_main(&remote, ResetMode::Hard, cx)
+        .await
+        .expect_err("the reset should be refused");
+
+    assert_eq!(
+        format!("{error:#}"),
+        "Nothing was reset: the server is too old to check which branch you confirmed. \
+         Update the server and try again."
+    );
+    let directory = &remote.work_directory;
+    assert_eq!(git(directory, &["rev-parse", "main"]), remote.main_tip);
+}
+
+/// `Repository::reset` sends what an older client sends for every reset.
+#[gpui::test]
+async fn an_older_client_can_only_reset_softly(cx: &mut TestAppContext) {
+    let remote = remote_project(Server::Current, cx).await;
+    let directory = &remote.work_directory;
+
+    for mode in [ResetMode::Mixed, ResetMode::Hard, ResetMode::Keep] {
+        let error = reset_unconfirmed(&remote, mode, cx)
+            .await
+            .expect_err("the reset should be refused");
+        assert_eq!(
+            format!("{error:#}"),
+            "Nothing was reset: your app did not say which branch you confirmed. \
+             Update it and try again."
+        );
+        assert_eq!(git(directory, &["rev-parse", "main"]), remote.main_tip);
+    }
+
+    reset_unconfirmed(&remote, ResetMode::Soft, cx)
+        .await
+        .expect("a soft reset should still work");
+    assert_eq!(git(directory, &["rev-parse", "main"]), remote.first);
+}
+
+async fn reset_unconfirmed(
+    remote: &RemoteProject,
+    mode: ResetMode,
+    cx: &mut TestAppContext,
+) -> Result<()> {
+    let target = remote.first.clone();
+    remote
+        .repository
+        .update(cx, |repository, cx| repository.reset(target, mode, cx))
+        .await
+        .expect("reset job should finish")
 }
