@@ -2,6 +2,7 @@
 //! read in the background, and only while the card is in sight.
 
 use std::{
+    collections::HashSet,
     hash::{DefaultHasher, Hash as _, Hasher as _},
     path::{Path, PathBuf},
     rc::Rc,
@@ -78,29 +79,10 @@ fn bare_paths(text: &str) -> impl Iterator<Item = &str> {
         })
 }
 
-/// Whether a text can name a file at all. An answer is asked this for every piece of it that
-/// arrives, so prose is not read as Markdown a second time.
-fn may_name_files(text: &str) -> bool {
-    text.contains("![")
-        || text.match_indices('.').any(|(dot, _)| {
-            let after = text.get(dot + 1..).unwrap_or_default();
-            let length = after
-                .find(|character: char| !character.is_ascii_alphanumeric())
-                .unwrap_or(after.len());
-            length > 0
-                && after.get(..length).is_some_and(|extension| {
-                    is_handed_over(Path::new(&format!("file.{extension}")))
-                })
-        })
-}
-
 /// The files an answer names in its text: its links and pictures, and the paths it writes out.
 /// Code blocks are left alone.
 pub(super) fn files_in_text(text: &str, directory: &Path) -> Vec<AgentFile> {
     let mut files = Vec::new();
-    if !may_name_files(text) {
-        return files;
-    }
     let mut in_code_block = false;
     let mut in_link = 0_usize;
     for event in TextMergeStream::new(Parser::new(text)) {
@@ -144,16 +126,109 @@ pub(super) fn resolved(
     files: impl IntoIterator<Item = AgentFile>,
     directory: &Path,
 ) -> Vec<AgentFile> {
-    let mut resolved: Vec<AgentFile> = Vec::new();
-    for mut file in files {
-        if let FileSource::Local(path) = &mut file.source {
-            *path = directory.join(&path).components().collect::<PathBuf>();
+    let mut known = HashSet::new();
+    files
+        .into_iter()
+        .filter_map(|mut file| {
+            if let FileSource::Local(path) = &mut file.source {
+                *path = directory.join(&path).components().collect::<PathBuf>();
+            }
+            known.insert(file.source.clone()).then_some(file)
+        })
+        .collect()
+}
+
+/// The files of one answer, kept while its text arrives. A finished paragraph is read once, so a
+/// new piece of the answer costs no more in a long one than in a short one.
+#[derive(Default)]
+pub(super) struct AnswerFiles {
+    /// The length of the text and the number of files sent with it, as last seen.
+    seen: Option<(usize, usize)>,
+    /// Up to where the text is read for good, and what it names.
+    read: usize,
+    named: Vec<AgentFile>,
+    /// Up to where the lines are looked at for the end of a paragraph.
+    scanned: usize,
+    /// The marker and the start of the code block that is open.
+    fence: Option<(&'static str, usize)>,
+    after_blank_line: bool,
+    files: Rc<[AgentFile]>,
+}
+
+/// Whether a line at the margin starts what can be read without the lines before it.
+fn starts_block(line: &str) -> bool {
+    let after_number = line.trim_start_matches(|character: char| character.is_ascii_digit());
+    line.starts_with("- ")
+        || line.starts_with("* ")
+        || line.starts_with('|')
+        || (after_number.len() < line.len() && after_number.starts_with(". "))
+}
+
+impl AnswerFiles {
+    pub(super) fn update(
+        &mut self,
+        text: &str,
+        sent: &[AgentFile],
+        directory: &Path,
+    ) -> Rc<[AgentFile]> {
+        if self.seen == Some((text.len(), sent.len())) {
+            return self.files.clone();
         }
-        if resolved.iter().all(|known| known.source != file.source) {
-            resolved.push(file);
+        if self.seen.is_some_and(|(length, _)| text.len() < length)
+            || !text.is_char_boundary(self.scanned)
+        {
+            *self = Self::default();
+        }
+        self.seen = Some((text.len(), sent.len()));
+        self.read_finished_paragraphs(text, directory);
+        // Code is left alone, so an open block is not read at all.
+        let end = self.fence.map_or(text.len(), |(_, start)| start);
+        let growing = text.get(self.read..end).unwrap_or_default();
+        self.files = resolved(
+            sent.iter()
+                .cloned()
+                .chain(self.named.iter().cloned())
+                .chain(files_in_text(growing, directory)),
+            directory,
+        )
+        .into();
+        self.files.clone()
+    }
+
+    fn read_finished_paragraphs(&mut self, text: &str, directory: &Path) {
+        let rest = text.get(self.scanned..).unwrap_or_default();
+        for line in rest.split_inclusive('\n') {
+            if !line.ends_with('\n') {
+                break;
+            }
+            let start = self.scanned;
+            self.scanned += line.len();
+            let trimmed = line.trim();
+            if let Some((marker, _)) = self.fence {
+                if trimmed.starts_with(marker) && trimmed.trim_start_matches(marker).is_empty() {
+                    self.fence = None;
+                }
+                continue;
+            }
+            if trimmed.is_empty() {
+                self.after_blank_line = true;
+                continue;
+            }
+            // An indented line goes on with what is above it.
+            if !line.starts_with(char::is_whitespace)
+                && (self.after_blank_line || starts_block(line))
+                && let Some(finished) = text.get(self.read..start)
+            {
+                self.named.extend(files_in_text(finished, directory));
+                self.read = start;
+            }
+            self.after_blank_line = false;
+            let marker = ["```", "~~~"]
+                .into_iter()
+                .find(|marker| trimmed.starts_with(marker));
+            self.fence = marker.map(|marker| (marker, start));
         }
     }
-    resolved
 }
 
 #[derive(Default)]
@@ -269,8 +344,9 @@ struct CardState {
 }
 
 impl CardState {
-    fn new(file: AgentFile, cx: &mut Context<Self>) -> Self {
+    fn new(file: AgentFile, is_typing: bool, cx: &mut Context<Self>) -> Self {
         let preview = AppState::try_global(cx)
+            .filter(|_| !is_typing)
             .map(|app_state| cx.background_spawn(preview_of(file, app_state.fs.clone())));
         Self {
             preview: Preview::default(),
@@ -413,7 +489,7 @@ struct FileCard {
     selector: String,
     file: AgentFile,
     /// The agent may still be writing the file, so it is read again once the turn ends.
-    is_working: bool,
+    is_typing: bool,
     timeline: WeakEntity<Timeline>,
 }
 
@@ -423,14 +499,15 @@ impl RenderOnce for FileCard {
             on_right_press,
             selector,
             file,
-            is_working,
+            is_typing,
             timeline,
         } = self;
         let mut hasher = DefaultHasher::new();
-        (&file, is_working).hash(&mut hasher);
+        (&file, is_typing).hash(&mut hasher);
         let key = ElementId::NamedInteger(selector.clone().into(), hasher.finish());
-        let state =
-            window.use_keyed_state(key.clone(), cx, |_, cx| CardState::new(file.clone(), cx));
+        let state = window.use_keyed_state(key.clone(), cx, |_, cx| {
+            CardState::new(file.clone(), is_typing, cx)
+        });
         let preview = &state.read(cx).preview;
         let (detail, thumbnail, is_missing) = (
             preview.detail.clone(),
@@ -541,7 +618,7 @@ impl RenderOnce for FileCard {
 pub(super) fn render_file_cards(
     prefix: &str,
     files: &[AgentFile],
-    is_working: bool,
+    is_typing: bool,
     timeline: WeakEntity<Timeline>,
 ) -> Option<AnyElement> {
     let target = timeline.clone();
@@ -562,9 +639,35 @@ pub(super) fn render_file_cards(
                 on_right_press: on_right_press.clone(),
                 selector: format!("{prefix}-file-{index}"),
                 file: file.clone(),
-                is_working,
+                is_typing,
                 timeline: timeline.clone(),
             }))
             .into_any_element()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_that_arrives_in_pieces_names_the_same_files() {
+        let text = "See [a](out/a.mp4).\nStill `out/b.png`.\n\n```sh\nplay /tmp/no.mp4\n\n\
+            [no](out/no.zip)\n```\n- ![c](out/c.png)\n- and [again](out/a.mp4)\n\n  \
+            goes on with ./d.pdf\n\n| e |\n|---|\n| [e](out/e.zip) |\n\nLast ./f.mp3";
+        let directory = Path::new("/code/app");
+        let whole = resolved(files_in_text(text, directory), directory);
+        assert_eq!(whole.len(), 6);
+        let mut answer = AnswerFiles::default();
+        let mut files = answer.update("", &[], directory);
+        for (end, character) in text.char_indices() {
+            let end = end + character.len_utf8();
+            files = answer.update(&text[..end], &[], directory);
+        }
+        assert_eq!(&files[..], &whole[..]);
+        assert!(
+            answer.read > text.len() / 2,
+            "finished paragraphs are not read again"
+        );
+    }
 }
