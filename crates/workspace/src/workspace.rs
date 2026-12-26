@@ -8870,108 +8870,111 @@ impl Render for Workspace {
                     .flex()
                     .flex_col()
                     .child(
-                    self.render_frame_area(
-                        div()
-                            .id("workspace")
-                            .relative()
-                            .flex_1()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .overflow_hidden()
-                            .child({
-                                let this = cx.entity();
-                                canvas(
-                                    move |bounds, window, cx| {
-                                        this.update(cx, |this, cx| {
-                                            let bounds_changed = this.bounds != bounds;
-                                            this.bounds = bounds;
+                        self.render_frame_area(
+                            div()
+                                .id("workspace")
+                                .relative()
+                                .flex_1()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .overflow_hidden()
+                                .child({
+                                    let this = cx.entity();
+                                    canvas(
+                                        move |bounds, window, cx| {
+                                            this.update(cx, |this, cx| {
+                                                let bounds_changed = this.bounds != bounds;
+                                                this.bounds = bounds;
 
-                                            if bounds_changed {
-                                                this.left_dock.update(cx, |dock, cx| {
-                                                    dock.clamp_panel_size(
-                                                        bounds.size.width,
-                                                        window,
-                                                        cx,
-                                                    )
-                                                });
+                                                if bounds_changed {
+                                                    this.left_dock.update(cx, |dock, cx| {
+                                                        dock.clamp_panel_size(
+                                                            bounds.size.width,
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    });
 
-                                                this.right_dock.update(cx, |dock, cx| {
-                                                    dock.clamp_panel_size(
-                                                        bounds.size.width,
-                                                        window,
-                                                        cx,
-                                                    )
-                                                });
+                                                    this.right_dock.update(cx, |dock, cx| {
+                                                        dock.clamp_panel_size(
+                                                            bounds.size.width,
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    });
 
-                                                this.bottom_dock.update(cx, |dock, cx| {
-                                                    dock.clamp_panel_size(
-                                                        bounds.size.height,
-                                                        window,
-                                                        cx,
-                                                    )
-                                                });
+                                                    this.bottom_dock.update(cx, |dock, cx| {
+                                                        dock.clamp_panel_size(
+                                                            bounds.size.height,
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    });
+                                                }
+                                            })
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .size_full()
+                                })
+                                .when(self.zoomed.is_none(), |this| {
+                                    this.on_drag_move(cx.listener(
+                                        move |workspace,
+                                              e: &DragMoveEvent<DraggedDock>,
+                                              window,
+                                              cx| {
+                                            if workspace.previous_dock_drag_coordinates
+                                                != Some(e.event.position)
+                                            {
+                                                workspace.previous_dock_drag_coordinates =
+                                                    Some(e.event.position);
+
+                                                match e.drag(cx).0 {
+                                                    DockPosition::Left => {
+                                                        workspace.resize_left_dock(
+                                                            e.event.position.x
+                                                                - workspace.bounds.left(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                    DockPosition::Right => {
+                                                        workspace.resize_right_dock(
+                                                            workspace.bounds.right()
+                                                                - e.event.position.x,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                    DockPosition::Bottom => {
+                                                        // The handle lies in the middle of the
+                                                        // gap above the island.
+                                                        workspace.resize_bottom_dock(
+                                                            workspace.bounds.bottom()
+                                                                - e.event.position.y
+                                                                + ui::IslandMetrics::current(cx)
+                                                                    .half_gap(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                };
+                                                workspace.serialize_workspace(window, cx);
                                             }
-                                        })
-                                    },
-                                    |_, _, _, _| {},
-                                )
-                                .absolute()
-                                .size_full()
-                            })
-                            .when(self.zoomed.is_none(), |this| {
-                                this.on_drag_move(cx.listener(
-                                    move |workspace, e: &DragMoveEvent<DraggedDock>, window, cx| {
-                                        if workspace.previous_dock_drag_coordinates
-                                            != Some(e.event.position)
-                                        {
-                                            workspace.previous_dock_drag_coordinates =
-                                                Some(e.event.position);
-
-                                            match e.drag(cx).0 {
-                                                DockPosition::Left => {
-                                                    workspace.resize_left_dock(
-                                                        e.event.position.x
-                                                            - workspace.bounds.left(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }
-                                                DockPosition::Right => {
-                                                    workspace.resize_right_dock(
-                                                        workspace.bounds.right()
-                                                            - e.event.position.x,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }
-                                                DockPosition::Bottom => {
-                                                    // The handle lies in the middle of the
-                                                    // gap above the island.
-                                                    workspace.resize_bottom_dock(
-                                                        workspace.bounds.bottom()
-                                                            - e.event.position.y
-                                                            + ui::IslandMetrics::current(cx)
-                                                                .half_gap(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }
-                                            };
-                                            workspace.serialize_workspace(window, cx);
-                                        }
-                                    },
-                                ))
-                            })
-                            .child({
-                                // A bottom side that reaches under the sidebar keeps a
-                                // gap to the window's edge, like every island.
-                                let gap_at_left = if self.left_dock.read(cx).is_open() {
-                                    ui::IslandMetrics::current(cx).gap
-                                } else {
-                                    Pixels::ZERO
-                                };
-                                let docks_and_center = match bottom_dock_layout {
+                                        },
+                                    ))
+                                })
+                                .child({
+                                    // A bottom side that reaches under the sidebar keeps a
+                                    // gap to the window's edge, like every island.
+                                    let gap_at_left = if self.left_dock.read(cx).is_open() {
+                                        ui::IslandMetrics::current(cx).gap
+                                    } else {
+                                        Pixels::ZERO
+                                    };
+                                    let docks_and_center = match bottom_dock_layout {
                                     BottomDockLayout::Full => div()
                                         .flex()
                                         .flex_col()
@@ -9215,66 +9218,71 @@ impl Render for Workspace {
                                             cx,
                                         )),
                                 };
-                                docks_and_center
-                                    .when(zoomed_view.is_some(), |this| this.opacity(0.))
-                            })
-                            .children(zoomed_view.map(|zoomed_view| {
-                                let zoomed_element = match zoomed_paddings {
-                                    (None, None) => zoomed_view.into_any_element(),
-                                    (left, right) => h_flex()
+                                    docks_and_center
+                                        .when(zoomed_view.is_some(), |this| this.opacity(0.))
+                                })
+                                .children(zoomed_view.map(|zoomed_view| {
+                                    let zoomed_element = match zoomed_paddings {
+                                        (None, None) => zoomed_view.into_any_element(),
+                                        (left, right) => h_flex()
+                                            .size_full()
+                                            .when_some(left, |this, padding| {
+                                                this.child(padding.border_r_1().debug_selector(
+                                                    || "zoomed_centered_layout_left_padding".into(),
+                                                ))
+                                            })
+                                            .child(
+                                                div()
+                                                    .size_full()
+                                                    .debug_selector(|| {
+                                                        "zoomed_centered_layout_content".into()
+                                                    })
+                                                    .child(zoomed_view),
+                                            )
+                                            .when_some(right, |this, padding| {
+                                                this.child(padding.border_l_1().debug_selector(
+                                                    || {
+                                                        "zoomed_centered_layout_right_padding"
+                                                            .into()
+                                                    },
+                                                ))
+                                            })
+                                            .into_any_element(),
+                                    };
+                                    let zoomed_content = div()
                                         .size_full()
-                                        .when_some(left, |this, padding| {
-                                            this.child(padding.border_r_1().debug_selector(|| {
-                                                "zoomed_centered_layout_left_padding".into()
-                                            }))
+                                        .when(self.zoomed_position.is_some(), |this| {
+                                            this.uncovered_surface(cx)
+                                        })
+                                        .child(zoomed_element);
+                                    let gap = ui::IslandMetrics::current(cx).gap;
+                                    let overlay = div()
+                                        .occlude()
+                                        .absolute()
+                                        .inset_0()
+                                        .when(self.left_dock.read(cx).is_open(), |this| {
+                                            this.pl(gap)
                                         })
                                         .child(
-                                            div()
-                                                .size_full()
-                                                .debug_selector(|| {
-                                                    "zoomed_centered_layout_content".into()
-                                                })
-                                                .child(zoomed_view),
-                                        )
-                                        .when_some(right, |this, padding| {
-                                            this.child(padding.border_l_1().debug_selector(|| {
-                                                "zoomed_centered_layout_right_padding".into()
-                                            }))
-                                        })
-                                        .into_any_element(),
-                                };
-                                let zoomed_content = div()
-                                    .size_full()
-                                    .when(self.zoomed_position.is_some(), |this| {
-                                        this.uncovered_surface(cx)
-                                    })
-                                    .child(zoomed_element);
-                                let gap = ui::IslandMetrics::current(cx).gap;
-                                let overlay = div()
-                                    .occlude()
-                                    .absolute()
-                                    .inset_0()
-                                    .when(self.left_dock.read(cx).is_open(), |this| this.pl(gap))
-                                    .child(
-                                        ui::island(zoomed_content, cx)
-                                            .debug_selector(|| "zoomed_island".into()),
-                                    );
+                                            ui::island(zoomed_content, cx)
+                                                .debug_selector(|| "zoomed_island".into()),
+                                        );
 
-                                if !WorkspaceSettings::get_global(cx).zoomed_padding {
-                                    return overlay;
-                                }
+                                    if !WorkspaceSettings::get_global(cx).zoomed_padding {
+                                        return overlay;
+                                    }
 
-                                match self.zoomed_position {
-                                    Some(DockPosition::Left) => overlay.right_2(),
-                                    Some(DockPosition::Right) => overlay.left_2(),
-                                    Some(DockPosition::Bottom) => overlay.top_2(),
-                                    None => overlay.top_2().bottom_2().left_2().right_2(),
-                                }
-                            }))
-                            .children(self.render_notifications(window, cx)),
-                        cx,
+                                    match self.zoomed_position {
+                                        Some(DockPosition::Left) => overlay.right_2(),
+                                        Some(DockPosition::Right) => overlay.left_2(),
+                                        Some(DockPosition::Bottom) => overlay.top_2(),
+                                        None => overlay.top_2().bottom_2().left_2().right_2(),
+                                    }
+                                }))
+                                .children(self.render_notifications(window, cx)),
+                            cx,
+                        ),
                     ),
-                ),
             )
     }
 }
