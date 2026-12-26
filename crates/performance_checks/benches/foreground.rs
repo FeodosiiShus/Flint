@@ -150,6 +150,8 @@ library_benchmark_group!(
 main!(
     config = LibraryBenchmarkConfig::default()
         .pass_through_env("HOME")
+        // The editor finds git through it, and gungraun starts with an empty environment.
+        .env("PATH", "/usr/bin:/bin")
         .tool(
             Callgrind::with_args(["--cache-sim=no"])
                 .soft_limits([(EventKind::Ir, ALLOWED_GROWTH_PERCENT)])
