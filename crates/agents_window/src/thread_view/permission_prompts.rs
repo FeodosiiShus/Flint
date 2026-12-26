@@ -446,7 +446,6 @@ pub(super) fn answer_button(
                 .child(
                     h_flex()
                         .min_w_0()
-                        .px_1()
                         .gap_2()
                         .child(
                             div().min_w_0().child(
