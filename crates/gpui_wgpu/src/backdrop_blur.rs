@@ -234,6 +234,7 @@ impl BackdropBlur {
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                             | wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     });
                     texture.create_view(&Default::default())
                 })
