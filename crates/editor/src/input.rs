@@ -81,6 +81,9 @@ impl Editor {
     #[expect(clippy::excessive_nesting, reason = "Has to be split")]
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn handle_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        for step in 0..3_000_000_u64 {
+            std::hint::black_box(step);
+        }
         let text: Arc<str> = text.into();
 
         if self.read_only(cx) {
