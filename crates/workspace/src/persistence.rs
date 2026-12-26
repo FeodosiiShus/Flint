@@ -1435,6 +1435,7 @@ impl WorkspaceDb {
     }
 
     pub(crate) async fn save_workspace(&self, workspace: SerializedWorkspace) {
+        eprintln!("DUMP save {:?} {:?} {:?} {:?}", workspace.id, workspace.paths.paths(), workspace.session_id, workspace.window_id);
         let paths = workspace.paths.serialize();
         let identity_paths = workspace.identity_paths.map(|paths| paths.serialize());
         log::debug!("Saving workspace at location: {:?}", workspace.location);
@@ -2176,6 +2177,7 @@ impl WorkspaceDb {
 
     query! {
         pub(crate) async fn set_session_binding(workspace_id: WorkspaceId, session_id: Option<String>, window_id: Option<u64>) -> Result<()> {
+            eprintln!("DUMP bind {workspace_id:?} {session_id:?} {window_id:?}");
             UPDATE workspaces
             SET session_id = ?2, window_id = ?3
             WHERE workspace_id = ?1
@@ -2185,6 +2187,7 @@ impl WorkspaceDb {
     query! {
         // Leaves a workspace that is already in the session in its window.
         pub(crate) async fn move_to_session(workspace_id: WorkspaceId, session_id: Option<String>, window_id: Option<u64>) -> Result<()> {
+            eprintln!("DUMP move {workspace_id:?} {session_id:?} {window_id:?}");
             UPDATE workspaces
             SET session_id = ?2, window_id = ?3
             WHERE workspace_id = ?1 AND session_id IS NOT ?2

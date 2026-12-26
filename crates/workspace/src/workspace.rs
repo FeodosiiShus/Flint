@@ -2188,6 +2188,14 @@ impl Workspace {
                 }
             }
 
+            eprintln!(
+                "DUMP open roots {:?} restored {:?} found {:?} others {:?} requesting {:?}",
+                paths_to_open,
+                restored_workspace,
+                serialized_workspace.as_ref().map(|ws| ws.id),
+                workspaces_in_other_windows,
+                requesting_window.map(|window| window.window_id())
+            );
             let workspace_id = if let Some(serialized_workspace) = serialized_workspace.as_ref() {
                 serialized_workspace.id
             } else {
