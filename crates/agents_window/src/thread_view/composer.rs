@@ -2304,6 +2304,15 @@ fn footer_parts_row(parts: Vec<FooterPart>, with_separators: bool) -> Div {
         .children(elements)
 }
 
+/// The card has room to spell out the short names of the line under the message field.
+fn limit_name(label: &SharedString) -> SharedString {
+    match label.as_ref() {
+        "5h" => "5 hours".into(),
+        "7d" => "7 days".into(),
+        _ => label.clone(),
+    }
+}
+
 /// The card of the limits. A plain tooltip stops at the width of a sentence, which cuts it off.
 struct UsageCard {
     rows: Vec<(SharedString, SharedString)>,
@@ -2339,7 +2348,7 @@ fn usage_details_table(rows: &[(SharedString, SharedString)]) -> AnyElement {
                         div()
                             .w(px(92.))
                             .flex_none()
-                            .child(Label::new(label.clone()).color(Color::Muted)),
+                            .child(Label::new(limit_name(label)).color(Color::Muted)),
                     )
                     .child(div().flex_1().min_w_0().child(Label::new(amount)))
                     .children(
