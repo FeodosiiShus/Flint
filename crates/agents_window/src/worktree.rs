@@ -183,13 +183,32 @@ pub async fn changed_paths(fs: &dyn Fs, found: &FolderRepository) -> Result<Chan
             .iter()
             .any(|repository| file.starts_with(repository))
     });
+    let common_directory = found.repository.main_repository_path();
+    let mut folders = Vec::new();
+    for path in repositories {
+        let folder = found.work_directory.join(path.as_std_path());
+        // Where another session works, unless a subagent of this one does, which is read apart.
+        if !is_linked_worktree(fs, &folder, &common_directory).await {
+            folders.push(folder);
+        }
+    }
     Ok(ChangedPaths {
         files,
-        repositories: repositories
-            .iter()
-            .map(|path| found.work_directory.join(path.as_std_path()))
-            .collect(),
+        repositories: folders,
     })
+}
+
+async fn is_linked_worktree(fs: &dyn Fs, folder: &Path, common_directory: &Path) -> bool {
+    // Only a `.git` file leads elsewhere; a repository has a folder of that name.
+    let Ok(dot_git) = fs.load(&folder.join(".git")).await else {
+        return false;
+    };
+    let Some(git_directory) = dot_git.trim().strip_prefix("gitdir:") else {
+        return false;
+    };
+    let git_directory = resolve_symlinks(fs, &folder.join(git_directory.trim())).await;
+    let worktrees = resolve_symlinks(fs, &common_directory.join("worktrees")).await;
+    git_directory.starts_with(worktrees)
 }
 
 /// What the last commit has of a file.

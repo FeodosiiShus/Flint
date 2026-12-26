@@ -311,6 +311,14 @@ impl CommandCheck {
                 if compared.len() >= MAX_CHECKOUTS {
                     break;
                 }
+                // Opening a repository that was read already would cost a Git process each time.
+                if fs
+                    .canonicalize(&folder)
+                    .await
+                    .is_ok_and(|folder| compared.contains(&folder))
+                {
+                    continue;
+                }
                 if let Some(checkout) = Checkout::unread(fs, &folder, git_binary)
                     .await
                     .log_err()
@@ -832,6 +840,18 @@ mod tests {
             git(&folder, &["add", "-A"]);
             git(&folder, &["commit", "-m", "second"]);
         };
+        let changes = changes_of(&folder, command, cx).await;
+
+        assert_eq!(changes, []);
+    }
+
+    #[gpui::test]
+    async fn a_linked_worktree_inside_the_repository_is_not_part_of_it(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, folder) = repository(&[("a.txt", "one\r\n")]);
+        git(&folder, &["worktree", "add", "trees/other", "-b", "other"]);
+
+        let command = || write(&folder, "trees/other/a.txt", "two\r\n");
         let changes = changes_of(&folder, command, cx).await;
 
         assert_eq!(changes, []);
