@@ -1,7 +1,7 @@
 use gpui::Modifiers;
 use serde_json::from_value;
 
-use super::controls_tests::{busy_agent, type_and_send};
+use super::controls_tests::{busy_agent, requests, type_and_send};
 use super::view_tests::{answer, queued_messages};
 use super::*;
 use crate::thread::{AgentQuota, ThreadStatus, TurnStats};

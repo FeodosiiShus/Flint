@@ -26,7 +26,7 @@ use crate::{
     },
 };
 
-fn requests(launcher: &Arc<FakeLauncher>, name: &str) -> Vec<Value> {
+pub(super) fn requests(launcher: &Arc<FakeLauncher>, name: &str) -> Vec<Value> {
     launcher
         .agent()
         .received
