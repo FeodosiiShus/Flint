@@ -896,7 +896,8 @@ fn get_item_color(has_background_image: bool, cx: &App) -> ItemColors {
         default: if has_background_image {
             gpui::transparent_black()
         } else {
-            colors.panel_background
+            // The panel lies on the window's frame.
+            colors.background
         },
         hover: fills.hover,
         marked: fills.open,
@@ -6794,7 +6795,18 @@ impl ProjectPanel {
                     cx.stop_propagation();
                 }),
             )
-            .when(is_sticky, |this| this.child(ui::island_cover_layer()))
+            .when(is_sticky, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(cx.theme().colors().background)
+                        // The frame is a glass surface, which would drop this fill and let
+                        // the rows below show through.
+                        .keep_glass_fill()
+                        .child(ui::frame_image_layer(gpui::Corners::default())),
+                )
+            })
             .child(
                 div()
                     .absolute()
@@ -8381,7 +8393,7 @@ impl Render for ProjectPanel {
                         if horizontal_scroll {
                             scrollbars = scrollbars.with_track_along(
                                 ScrollAxes::Horizontal,
-                                cx.theme().colors().panel_background,
+                                cx.theme().colors().background,
                             );
                         }
                         scrollbars.notify_content()
