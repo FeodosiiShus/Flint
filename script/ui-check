@@ -4,6 +4,7 @@
   script/ui-check start                          build Flint and open a made-up project
   script/ui-check tree                           what the window shows: roles and names
   script/ui-check click 'button[name="Commit"]'  click with the mouse, once the element holds still
+  script/ui-check wait 'tab[name="Files"]'       wait until it is shown; with --gone, until it is gone
   script/ui-check type 'some text'               type into what has the focus
   script/ui-check key p --held Meta,Shift        press a shortcut of the Mac app
   script/ui-check screenshot --out after.png     save a picture
@@ -120,14 +121,21 @@ def start(arguments):
     binary = Path(options["binary"]).resolve() if options["binary"] else build()
     OUTPUT.mkdir(parents=True, exist_ok=True)
     began = time.monotonic()
-    scale = float(options["scale"])
-    desktop = flint_app.start_desktop(scale)
+    try:
+        scale = float(options["scale"])
+        settings = json.loads(options["settings"])
+    except ValueError as error:
+        raise CheckError(f"--scale takes a number and --settings JSON: {error}") from error
     opened = [] if options["start_page"] else paths or None
-    settings = json.loads(options["settings"])
     if options["start_page"]:
         # By default Flint opens an empty file when there is nothing to restore.
         settings.setdefault("restore_on_startup", "launchpad")
-    flint = flint_app.start(desktop, binary, OUTPUT / "output.log", settings, opened, scale)
+    desktop = flint_app.start_desktop(scale)
+    try:
+        flint = flint_app.start(desktop, binary, OUTPUT / "output.log", settings, opened, scale)
+    except BaseException:
+        desktop.stop()
+        raise
     state = {
         "desktop": str(desktop.folder),
         "environment": desktop.environment,
@@ -137,7 +145,7 @@ def start(arguments):
     }
     STATE.write_text(json.dumps(state, indent=2))
     first = ["windows"] if opened is not None else ["find", flint_app.PROJECT_IS_OPEN]
-    shown = flint_app.wait_until(lambda: not flint.is_running or xa11y(first, quiet=True) == 0, 60)
+    shown = flint_app.wait_until(lambda: not flint.is_running or ask_xa11y(first).returncode == 0, 60)
     if not shown or not flint.is_running:
         reason = flint.why_it_ended()
         stop([])
@@ -171,37 +179,56 @@ def stop(_arguments):
         print("Flint has ended and left nothing behind")
 
 
-def xa11y(arguments, quiet=False, capture=False):
-    """Runs a command of xa11y on the running Flint and returns its exit status."""
-    if arguments[0] in WITHOUT_FLINT:
-        return subprocess.run([str(Path(python()).parent / "xa11y"), *arguments]).returncode
-    desktop, flint = session()
-    if arguments[0] in TARGETED and not {"--pid", "--app", "--shell"} & set(arguments):
-        arguments = [*arguments, "--pid", str(flint.process_id)]
-    environment = {**os.environ, **desktop.environment}
-    command = [str(Path(python()).parent / "xa11y"), *arguments]
-    if arguments[0] == "tree":
-        # The object paths are longer than all the rest and of no use here.
-        shown = subprocess.run(command, env=environment, stdout=subprocess.PIPE, text=True)
-        print(re.sub(r' id="/org/a11y[^"]*"', "", shown.stdout), end="")
-        return shown.returncode
-    if capture:
-        return subprocess.run(command, env=environment, stdout=subprocess.PIPE, text=True)
-    output = subprocess.DEVNULL if quiet else None
-    status = subprocess.run(command, env=environment, stdout=output, stderr=output).returncode
-    if status != 0 and not flint.is_running:
-        print(f"Flint has ended. {flint.why_it_ended()}\nIts log: {flint.log}", file=sys.stderr)
-    return status
+def ask_xa11y(arguments):
+    program = str(Path(python()).parent / "xa11y")
+    environment = dict(os.environ)
+    if arguments[0] not in WITHOUT_FLINT:
+        desktop, flint = session()
+        environment.update(desktop.environment)
+        if arguments[0] in TARGETED and not {"--pid", "--app", "--shell"} & set(arguments):
+            arguments = [*arguments, "--pid", str(flint.process_id)]
+    return subprocess.run([program, *arguments], env=environment, capture_output=True, text=True)
+
+
+def show(result):
+    """Prints what a command said, and why Flint has ended if that is what went wrong."""
+    # The object paths are longer than all the rest and of no use here.
+    print(re.sub(r' id="/org/a11y[^"]*"', "", result.stdout), end="")
+    print(result.stderr, end="", file=sys.stderr)
+    if result.returncode != 0 and STATE.exists():
+        _, flint = session()
+        if not flint.is_running:
+            print(f"Flint has ended. {flint.why_it_ended()}\nIts log: {flint.log}", file=sys.stderr)
+    return result.returncode
 
 
 def click(arguments):
     """click SELECTOR [--button right] [--count 2] [--held Meta], or click --at X,Y"""
     if arguments and not arguments[0].startswith("--"):
-        found = xa11y(["find", arguments[0], "-o", "center", "--stable"], capture=True)
+        found = ask_xa11y(["find", arguments[0], "-o", "center", "--stable"])
         if found.returncode != 0:
-            return found.returncode
+            return show(found)
         arguments = ["--at", found.stdout.strip(), *arguments[1:]]
-    return xa11y(["click", *arguments])
+    return show(ask_xa11y(["click", *arguments]))
+
+
+def wait(arguments):
+    """wait SELECTOR [--gone]: wait up to 10 seconds until an element is shown, or until it is gone"""
+    selectors = [argument for argument in arguments if argument != "--gone"]
+    if len(selectors) != 1:
+        raise CheckError(wait.__doc__)
+    desktop, flint = session()
+    state = "hidden" if "--gone" in arguments else "visible"
+    program = f"""
+import sys, xa11y
+try:
+    xa11y.App.by_pid(int(sys.argv[1])).locator(sys.argv[2]).wait_{state}(10)
+except xa11y.XA11yError as error:
+    sys.exit(str(error))
+"""
+    command = [python(), "-c", program, str(flint.process_id), selectors[0]]
+    environment = {**os.environ, **desktop.environment}
+    return show(subprocess.run(command, env=environment, capture_output=True, text=True))
 
 
 def run_tests(arguments):
@@ -217,7 +244,7 @@ def run_tests(arguments):
     return subprocess.run([python(), "-B", "-m", "pytest", *arguments], cwd=UI_TESTS).returncode
 
 
-COMMANDS = {"start": start, "stop": stop, "click": click, "test": run_tests}
+COMMANDS = {"start": start, "stop": stop, "click": click, "wait": wait, "test": run_tests}
 
 
 def main():
@@ -230,7 +257,7 @@ def main():
         print(command.__doc__ or __doc__)
         return 0
     try:
-        return (command(arguments[1:]) if command else xa11y(arguments)) or 0
+        return (command(arguments[1:]) if command else show(ask_xa11y(arguments))) or 0
     except (CheckError, flint_app.FlintError) as error:
         print(error, file=sys.stderr)
         return 1

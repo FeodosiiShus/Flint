@@ -76,7 +76,8 @@ class Flint:
 
     @property
     def is_running(self):
-        return is_running(self.process_id)
+        # The number alone may belong to another process by now.
+        return any(process_id == self.process_id for process_id, _ in marked_processes(self.folder))
 
     def why_it_ended(self):
         lines = self.log.read_text(errors="replace").splitlines() if self.log.exists() else []
@@ -239,10 +240,6 @@ def flint_environment(desktop, folder, home, programs, scale):
         "GPUI_X11_SCALE_FACTOR": str(scale),
         "VK_DRIVER_FILES": str(next(VULKAN_DRIVERS.glob(SOFTWARE_VULKAN))),
         "RUST_BACKTRACE": "1",
-        # Nobody listens there, so every request fails at once.
-        "HTTP_PROXY": "http://127.0.0.1:9",
-        "HTTPS_PROXY": "http://127.0.0.1:9",
-        "NO_PROXY": "",
     }
 
 
@@ -256,7 +253,16 @@ def start_desktop(scale=1):
         raise FlintError(f"Install {' '.join(packages)} first")
     folder = Path(tempfile.mkdtemp(prefix="flint-desktop-"))
     desktop = Desktop(folder, base_environment(folder))
-    environment = desktop.environment
+    try:
+        fill_desktop(desktop, scale)
+    except BaseException:
+        desktop.stop()
+        raise
+    return desktop
+
+
+def fill_desktop(desktop, scale):
+    folder, environment = desktop.folder, desktop.environment
     width, height = (int(int(side) * scale) for side in WINDOW_SIZE.split("x"))
     reader, writer = os.pipe()
     screen = f"{width}x{height}x24"
@@ -269,7 +275,6 @@ def start_desktop(scale=1):
     with os.fdopen(reader) as numbers:
         number = numbers.readline().strip()
     if not number:
-        desktop.stop()
         raise FlintError("Xvfb did not start")
     environment["DISPLAY"] = f":{number}"
     (folder / "openbox.xml").write_text(WINDOW_MANAGER)
@@ -283,26 +288,36 @@ def start_desktop(scale=1):
     environment["DBUS_SESSION_BUS_ADDRESS"] = bus.stdout.readline().strip()
     # Flint builds its accessibility tree once a screen reader is said to be there.
     spawn([str(ACCESSIBILITY_BUS), "--launch-immediately", "--a11y=1", "--screen-reader=1"], environment)
-    return desktop
+
+
+def without_network():
+    """The start of a command that runs without any network, not even that of this machine."""
+    for command in (["unshare", "--net"], ["unshare", "--map-current-user", "--net"]):
+        if subprocess.run([*command, "true"], capture_output=True).returncode == 0:
+            return command
+    raise FlintError('Flint can\'t be cut off from the network here: "unshare --net" isn\'t allowed')
 
 
 def start(desktop, binary, log, settings=None, paths=None, scale=1):
     """Starts `binary` with the demo project, or with `paths`."""
+    if not os.access(binary, os.X_OK):
+        raise FlintError(f"{binary} is not a program")
+    command = [*without_network(), str(binary)]
     folder = Path(tempfile.mkdtemp(prefix="flint-ui-"))
-    home, programs = make_home(folder, settings or {})
-    project = folder / "weather"
-    make_project(project)
-    opened = [str(project)] if paths is None else [str(path) for path in paths]
     try:
+        home, programs = make_home(folder, settings or {})
+        project = folder / "weather"
+        make_project(project)
+        opened = [str(project)] if paths is None else [str(path) for path in paths]
         with log.open("w") as output:
             process = spawn(
-                [str(binary), "--user-data-dir", str(folder / "data"), *opened],
+                [*command, "--user-data-dir", str(folder / "data"), *opened],
                 flint_environment(desktop, folder, home, programs, scale),
                 cwd=home,
                 stdout=output,
                 stderr=subprocess.STDOUT,
             )
-    except OSError as error:
+    except BaseException:
         shutil.rmtree(folder)
-        raise FlintError(f"{binary} doesn't start: {error}") from error
+        raise
     return Flint(folder, log, process.pid, project)

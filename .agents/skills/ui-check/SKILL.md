@@ -23,12 +23,16 @@ script/ui-check tree                        # roles and names of what is shown
 script/ui-check screenshot --out before.png
 script/ui-check click 'button[name="Search everywhere"]'
 script/ui-check type forecast
-script/ui-check find 'tab[name="Files"]'    # state and place of one element
+script/ui-check wait list_item              # the results are there
+script/ui-check screenshot --out search.png
 script/ui-check key Escape
+script/ui-check wait 'tab[name="Files"]' --gone
 script/ui-check screenshot --out after.png
 npx --yes odiff-bin@4.5.1 before.png after.png difference.png
 script/ui-check stop
 ```
+
+After every step, wait for what it should change before you read the tree or take a picture: input returns at once, and Flint draws a moment later.
 
 Look at the pictures too. Decide each step by what the last one showed.
 
