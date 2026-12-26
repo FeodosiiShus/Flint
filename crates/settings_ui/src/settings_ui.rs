@@ -4310,8 +4310,7 @@ impl ProjectSettingsUpdateQueue {
                 cached_buffer
                     .update(cx, |buffer, cx| buffer.reload(cx))
                     .await
-                    .context("Failed to reload settings file")?
-                    .context("Failed to reload settings file")?;
+                    .context("Failed to reload settings file")??;
             }
             cached_buffer
         } else {
