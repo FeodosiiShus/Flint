@@ -294,14 +294,14 @@ fn status_color_added_is_success() {
 }
 
 #[test]
-fn status_color_deleted_is_error() {
+fn status_color_deleted_is_the_counters_red() {
     assert_eq!(
         status_color(tracked(StatusCode::Deleted, StatusCode::Unmodified)),
-        Color::Error
+        Color::Deleted
     );
     assert_eq!(
         status_color(tracked(StatusCode::Unmodified, StatusCode::Deleted)),
-        Color::Error
+        Color::Deleted
     );
 }
 

@@ -76,7 +76,7 @@ fn status_color(status: FileStatus) -> Color {
     } else if status.is_untracked() || status.is_created() {
         Color::Success
     } else if status.is_deleted() {
-        Color::Error
+        Color::Deleted
     } else {
         Color::Modified
     }
@@ -92,6 +92,23 @@ fn deleted_label(count: u32) -> Label {
     Label::new(format!("\u{2212}{count}"))
         .size(detail_size())
         .color(Color::Deleted)
+}
+
+/// Conflicts first and deletions last. Between them project files come before those in dot
+/// folders, and a file comes before its companions: `button.tsx`, then `button.module.css`.
+fn list_order(entry: &StatusEntry) -> (u8, bool, &str, usize, &str) {
+    let path = entry.repo_path.as_unix_str();
+    let (parent, file_name) = path.rsplit_once('/').unwrap_or(("", path));
+    let rank = if entry.status.is_conflicted() {
+        0
+    } else if entry.status.is_deleted() {
+        2
+    } else {
+        1
+    };
+    let is_hidden = parent.split('/').any(|folder| folder.starts_with('.'));
+    let suffixes = file_name.matches('.').count();
+    (rank, is_hidden, parent, suffixes, file_name)
 }
 
 pub struct ChangesPanel {
@@ -192,6 +209,8 @@ impl ChangesPanel {
                     .collect()
             })
             .unwrap_or_default();
+        self.entries
+            .sort_by(|first, second| list_order(first).cmp(&list_order(second)));
         (self.added, self.deleted) = self
             .entries
             .iter()
@@ -297,17 +316,22 @@ impl ChangesPanel {
                     .log_err();
             }))
             .child(
-                h_flex().flex_none().w(STATUS_WIDTH).justify_center().child(
-                    Label::new(status_letter(entry.status))
-                        .size(detail_size())
-                        .color(status_color(entry.status)),
-                ),
+                h_flex()
+                    .flex_none()
+                    .ml(px(1.))
+                    .w(STATUS_WIDTH)
+                    .justify_center()
+                    .child(
+                        Label::new(status_letter(entry.status))
+                            .size(detail_size())
+                            .color(status_color(entry.status)),
+                    ),
             )
             .child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .ml(px(7.))
+                    .ml(px(6.))
                     .gap(px(6.))
                     .child(
                         div()
@@ -467,6 +491,43 @@ mod deep_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_list_is_ordered_as_designed() {
+        use git::status::StatusCode::{Added, Deleted, Modified};
+        let entry = |path: &str, status_code: git::status::StatusCode| StatusEntry {
+            repo_path: RepoPath::new(path).expect("a relative path"),
+            status: FileStatus::Tracked(git::status::TrackedStatus {
+                index_status: status_code,
+                worktree_status: git::status::StatusCode::Unmodified,
+            }),
+            diff_stat: None,
+            staged_diff_stat: None,
+            unstaged_diff_stat: None,
+        };
+        let mut entries = [
+            entry(".agents/references/variables.md", Modified),
+            entry("packages/ui/src/button.module.css", Modified),
+            entry("packages/ui/src/button.test.tsx", Added),
+            entry("packages/ui/src/button.tsx", Modified),
+            entry("packages/ui/src/old-button.css", Deleted),
+        ];
+        entries.sort_by(|first, second| list_order(first).cmp(&list_order(second)));
+        let names = entries
+            .iter()
+            .filter_map(|entry| entry.repo_path.as_unix_str().rsplit('/').next())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "button.tsx",
+                "button.module.css",
+                "button.test.tsx",
+                "variables.md",
+                "old-button.css"
+            ]
+        );
+    }
 
     #[test]
     fn folder_labels_keep_at_most_two_short_folders() {
