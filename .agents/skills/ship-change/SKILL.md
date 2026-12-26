@@ -69,7 +69,7 @@ As soon as the full checks are green, merge without asking:
 script/ci-watch merge <number>
 ```
 
-It refuses unless the full checks of the latest commit passed. The checks of a draft never count, even when the commit is the same. `.claude/settings.json` allows it without a prompt, but only as a command of its own, so don't chain it with others. Don't merge in another way, and never while a job is red, still running or cancelled.
+It refuses unless the full checks of the latest commit passed. The checks of a draft never count, even when the commit is the same. Neither does a run that was started by hand, because it tests the branch without merging it into `main`. `.claude/settings.json` allows it without a prompt, but only as a command of its own, so don't chain it with others. Don't merge in another way, and never while a job is red, still running or cancelled.
 
 ## 4. Publish
 

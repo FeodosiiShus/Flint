@@ -10,7 +10,7 @@ Every change goes the same way, on a Mac and in a cloud session. The `ship-chang
 2. Don't run tests on this machine. Compile at most the crate you edit, then push and open the pull request as a draft. A draft gets quick checks: formatting and the tests of the crates it edits.
 3. Wait with `script/ci-watch checks`, which ends at the first failed job. Don't wait for the other jobs: collect the fixes for everything that is known to be wrong, and push them together.
 4. When the draft is green and you plan no more changes, mark it as ready. That starts the full checks, also without a new commit. Wait for them in the same way. If they show that more than a small fix is needed, turn the pull request back into a draft.
-5. Merge with `script/ci-watch merge <number>` as soon as the full checks are green, without asking. Never merge before that. The checks of a draft never allow a merge.
+5. Merge with `script/ci-watch merge <number>` as soon as the full checks are green, without asking. Never merge before that. The checks of a draft, or a run started by hand, never allow a merge.
 6. If the app changed, publish it once from `main`, when everything planned is merged, and don't build single pull requests on macOS: `script/publish-mac` on a Mac, `script/ci-watch build` everywhere else.
 
 - After a push GitHub still reports failures of the run that the push cancelled, most often "Checks result". Before acting on a CI notification, run `script/ci-watch status` and ignore every run that it calls OUT OF DATE.
