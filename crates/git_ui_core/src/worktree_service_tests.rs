@@ -633,7 +633,7 @@ fn worktree_creation_target_remote_empty_branch_name() {
     );
 }
 
-fn init_service_test(cx: &mut TestAppContext) {
+pub(super) fn init_service_test(cx: &mut TestAppContext) {
     zlog::init_test();
     cx.update(|cx| {
         let settings_store = SettingsStore::test(cx);
