@@ -5558,11 +5558,8 @@ impl AgentsWindow {
                             .collect::<Vec<_>>();
                         let mut put_back = HashSet::new();
                         for file in taken_back {
-                            let Some(before) = file.before else {
-                                continue;
-                            };
                             match worktree::text_on_disk(fs.as_ref(), &file.path).await {
-                                Ok(disk) if disk == before => {
+                                Ok(disk) if disk == file.before => {
                                     put_back.insert(file.path);
                                 }
                                 Ok(_) => {}

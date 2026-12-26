@@ -379,6 +379,22 @@ async fn work_that_is_put_back_leaves_the_changes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn an_edit_that_is_taken_back_and_put_back_leaves_the_changes(cx: &mut TestAppContext) {
+    let mut checkout = Checkout::new(&[("a.rs", "one\n")], cx).await;
+    checkout.write("a.rs", "one\nmine\n").await;
+    let id = checkout.start(Harness::ClaudeCode);
+    checkout.write("a.rs", "one\n").await;
+    checkout.edit("a", "a.rs", "mine", "MINE");
+    checkout.run_command("git checkout -- .");
+    end_turn(&checkout.agent());
+    checkout.assert_changes(id, &[("a.rs", Some("one\nmine\n"), "one\n")]);
+
+    checkout.write("a.rs", "one\nmine\n").await;
+    checkout.run_command("git stash pop");
+    checkout.assert_changes(id, &[]);
+}
+
+#[gpui::test]
 async fn a_commit_takes_what_commands_changed(cx: &mut TestAppContext) {
     let mut checkout = Checkout::new(&[("a.rs", "one\n"), ("b.rs", "one\n")], cx).await;
     let id = checkout.start(Harness::ClaudeCode);

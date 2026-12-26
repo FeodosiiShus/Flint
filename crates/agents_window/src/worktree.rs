@@ -267,6 +267,21 @@ pub async fn committed_files(
     committed
 }
 
+/// The files of `HEAD` as a checkout writes them, with its line endings and filters. A filter
+/// that fails, such as one that is not installed, leaves them as they are stored.
+pub(crate) async fn load_as_checked_out(
+    repository: &dyn GitRepository,
+    revisions: Vec<String>,
+) -> Result<Vec<Option<Vec<u8>>>> {
+    match repository.load_revisions_filtered(revisions.clone()).await {
+        Ok(contents) => Ok(contents),
+        Err(error) => {
+            log::warn!("filtering committed files: {error:#}");
+            repository.load_revisions(revisions).await
+        }
+    }
+}
+
 async fn committed_in_repository(
     fs: &dyn Fs,
     found: &FolderRepository,
@@ -291,7 +306,7 @@ async fn committed_in_repository(
         .iter()
         .map(|(_, repo_path)| format!("HEAD:{}", repo_path.as_unix_str()))
         .collect();
-    let committed_texts = found.repository.load_revisions_filtered(revisions).await?;
+    let committed_texts = load_as_checked_out(found.repository.as_ref(), revisions).await?;
     let head = if in_repository
         .iter()
         .any(|(path, _)| taken_back.contains_key(*path))
