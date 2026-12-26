@@ -94,12 +94,9 @@ fn deliver(
                     }
                     continue;
                 }
-                let message = proto::build_typed_envelope(
-                    proto::PeerId::default(),
-                    Instant::now(),
-                    envelope,
-                )
-                .expect("message should have a payload");
+                let message =
+                    proto::build_typed_envelope(proto::PeerId::default(), Instant::now(), envelope)
+                        .expect("message should have a payload");
                 let handled = ProtoMessageHandlerSet::handle_message(
                     &receiver.handler_set,
                     message,

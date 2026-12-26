@@ -95,9 +95,8 @@ async fn remote_project(cx: &mut TestAppContext) -> RemoteProject {
                 WorktreeIdCounter::default(),
             )
         });
-        let buffer_store = cx.new(|cx| {
-            BufferStore::remote(worktree_store.clone(), client.clone(), PROJECT_ID, cx)
-        });
+        let buffer_store = cx
+            .new(|cx| BufferStore::remote(worktree_store.clone(), client.clone(), PROJECT_ID, cx));
         let git_store = cx.new(|cx| {
             GitStore::remote(
                 &worktree_store,
@@ -137,7 +136,11 @@ async fn remote_project(cx: &mut TestAppContext) -> RemoteProject {
     }
 }
 
-async fn reset_main(remote: &RemoteProject, mode: ResetMode, cx: &mut TestAppContext) -> Result<()> {
+async fn reset_main(
+    remote: &RemoteProject,
+    mode: ResetMode,
+    cx: &mut TestAppContext,
+) -> Result<()> {
     let target = remote.first.clone();
     remote
         .repository
@@ -156,7 +159,10 @@ async fn assert_reset_of_a_switched_branch_is_refused(mode: ResetMode, cx: &mut 
 
     let result = reset_main(&remote, mode, cx).await;
 
-    assert_eq!(git(directory, &["rev-parse", "feature"]), remote.feature_tip);
+    assert_eq!(
+        git(directory, &["rev-parse", "feature"]),
+        remote.feature_tip
+    );
     assert_eq!(git(directory, &["rev-parse", "main"]), remote.main_tip);
     assert_eq!(
         std::fs::read_to_string(directory.join("a.txt")).expect("file should be read"),
@@ -189,5 +195,8 @@ async fn hard_reset_moves_the_confirmed_branch(cx: &mut TestAppContext) {
 
     let directory = &remote.work_directory;
     assert_eq!(git(directory, &["rev-parse", "main"]), remote.first);
-    assert_eq!(git(directory, &["rev-parse", "feature"]), remote.feature_tip);
+    assert_eq!(
+        git(directory, &["rev-parse", "feature"]),
+        remote.feature_tip
+    );
 }
