@@ -10,6 +10,8 @@ from script_loader import load_script
 ci_watch = load_script("ci-watch")
 
 OLD, NEW = "a" * 40, "b" * 40
+MERGE, MAIN = "d" * 40, "e" * 40
+PLAN = f"Plan (merge {MERGE})"
 FULL, DRAFT = "Checks result", "Draft checks result"
 NOW = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
 
@@ -244,7 +246,11 @@ class ReportTest(unittest.TestCase):
 
 
 class MergeTest(unittest.TestCase):
-    def merge(self, *runs, state="open", draft=False, base="main", jobs=(job(FULL),)):
+    def merge(self, *runs, state="open", draft=False, base="main", jobs=(job(PLAN), job(FULL)), **main):
+        """`main` says how the tested main and the current one differ."""
+        tested = main.get("tested", MAIN)
+        changed = main.get("changed", [])
+        onto = main.get("onto", MAIN)
         pull = {
             "state": state,
             "draft": draft,
@@ -258,6 +264,16 @@ class MergeTest(unittest.TestCase):
             if path.endswith("/merge"):
                 merges.append(arguments)
                 return json.dumps({"sha": "c" * 40})
+            if path.endswith(f"/git/commits/{MERGE}"):
+                parents = [{"sha": tested}, {"sha": main.get("head", NEW)}]
+                return json.dumps({"parents": parents})
+            if "/git/commits/" in path:
+                return json.dumps({"parents": [{"sha": onto}, {"sha": NEW}]})
+            if "matching-refs" in path:
+                return json.dumps([{"ref": "refs/heads/main", "object": {"sha": MAIN}}])
+            if "/compare/" in path:
+                files = [{"filename": name} for name in changed]
+                return json.dumps({"status": main.get("status", "ahead"), "files": files})
             if "/pulls/" in path:
                 return json.dumps(pull)
             if "/jobs?" in path:
@@ -318,6 +334,41 @@ class MergeTest(unittest.TestCase):
             self.assertEqual(merges, [])
             self.assertIn("are not green", output)
 
+    def test_never_merges_when_main_has_moved_since_the_checks(self):
+        green = run("completed", "success", commit=NEW)
+        for main in (
+            {"changed": ["crates/ui/src/ui.rs"]},
+            {"changed": ["docs/guide.md", "script/ci-plan"]},
+            {"changed": ["crates/ui/README.md"]},
+            {"changed": ["docs/guide.md"] * 300},
+            {"changed": [], "status": "diverged"},
+        ):
+            merged, merges, output = self.merge(green, tested=OLD, **main)
+            self.assertFalse(merged)
+            self.assertEqual(merges, [])
+            self.assertIn("tested main at aaaaaaa, not at eeeeeee", output)
+            self.assertIn("Merge origin/main into the branch", output)
+
+    def test_merges_when_only_documentation_changed_on_main(self):
+        green = run("completed", "success", commit=NEW)
+        merged, _, output = self.merge(green, tested=OLD, changed=["docs/guide.md"])
+        self.assertTrue(merged)
+        self.assertNotIn("Warning", output)
+
+    def test_never_merges_when_the_run_does_not_say_what_it_tested(self):
+        green = run("completed", "success", commit=NEW)
+        for options in ({"jobs": [job("Plan"), job(FULL)]}, {"head": OLD}):
+            merged, merges, output = self.merge(green, **options)
+            self.assertFalse(merged)
+            self.assertEqual(merges, [])
+            self.assertIn("don't say which main they tested", output)
+
+    def test_warns_when_main_moved_during_the_merge(self):
+        green = run("completed", "success", commit=NEW)
+        merged, _, output = self.merge(green, onto=OLD, changed=["crates/ui/src/ui.rs"])
+        self.assertTrue(merged)
+        self.assertIn("Warning: main moved to aaaaaaa during the merge", output)
+
     def test_a_run_started_by_hand_does_not_allow_a_merge(self):
         by_hand = run("completed", "success", commit=NEW, event="workflow_dispatch")
         merged, merges, output = self.merge(by_hand)
@@ -326,7 +377,7 @@ class MergeTest(unittest.TestCase):
         self.assertIn("no checks ran", output)
 
     def test_a_partial_rerun_counts_only_once_its_result_is_there(self):
-        repeated = [job("Plan"), job("Clippy"), job("Tests (editor)")]
+        repeated = [job(PLAN), job("Clippy"), job("Tests (editor)")]
         running = run("in_progress", attempt=2, commit=NEW)
         self.assertFalse(self.merge(running, jobs=[*repeated, job(FULL)])[0])
         finished = run("completed", "success", attempt=2, commit=NEW)

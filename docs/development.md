@@ -53,7 +53,7 @@ The tests run in GitHub Actions for every pull request, so there is no need to r
 script/ci-watch checks
 ```
 
-It stops at the first failed job and prints the reason. The last lines name the commit, the run and what to do next. `replaced` means that the branch has a newer commit, so the result doesn't count. `passed (draft checks only)` means that the full checks are still missing: mark the pull request as ready to start them. `script/ci-watch merge <number>` merges only after the full checks of the latest commit passed.
+It stops at the first failed job and prints the reason. The last lines name the commit, the run and what to do next. `replaced` means that the branch has a newer commit, so the result doesn't count. `passed (draft checks only)` means that the full checks are still missing: mark the pull request as ready to start them. `script/ci-watch merge <number>` merges only after the full checks passed for the latest commit, merged with the current `main`. If `main` has changed since, merge it into your branch and push; only what that changes is checked again. Changes of `main` in nothing but documentation don't count.
 
 `script/ci-watch status` shows the newest checks and macOS build of the current branch without waiting, and whether they belong to its latest commit. Add `--ref <branch>` for another branch.
 
@@ -116,13 +116,15 @@ Code that is only compiled on macOS isn't checked on pull requests, because they
 
 Pushes to `main` and to branches without a pull request are not checked.
 
-[`script/ci-plan`](../script/ci-plan) decides what a pull request has to run and splits the tests into at most 5 parallel jobs. A check is skipped when nothing it depends on differs from `main`, or when it already passed for the same code earlier in the same pull request:
+[`script/ci-plan`](../script/ci-plan) decides what a pull request has to run and splits the tests into at most 5 parallel jobs, or 3 while another full run works or waits. A check is skipped when nothing it depends on differs from `main`, or when it already passed for the same code earlier in the same pull request:
 
 - A change to a crate runs its tests and those of the crates built on it. A change that is only in tests runs just that crate.
 - A draft leaves out the crates that are only built on the edited ones, and every check except formatting. They run once the pull request is marked as ready, even without a new commit. Turning it back into a draft cancels them.
 - After a failure, the next push repeats what failed and what the push changed.
 - A new version number, or one updated dependency, only affects the crates that use it.
 - Changes to the checks themselves, to the toolchain or to build profiles run everything. So does starting the workflow by hand.
+
+At most two full runs work at the same time. Others wait for their turn in the order they came, without taking a runner. A new push goes to the end of the queue. Drafts, and pull requests that change nothing the larger checks depend on, don't wait. Closing a pull request, or turning it back into a draft, cancels its run. The number is `FULL_RUN_SLOTS` in `script/ci-plan`. The jobs themselves are in [`run-checks.yml`](../.github/workflows/run-checks.yml).
 
 Tests that need macOS are listed in the `macos` profile of [`.config/nextest.toml`](../.config/nextest.toml). They run with the macOS build, not on pull requests.
 

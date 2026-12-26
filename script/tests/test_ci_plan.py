@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from script_loader import load_script
 
@@ -343,10 +344,23 @@ class DraftTest(PlanTest):
 
 
 class ShardTest(PlanTest):
-    def shards(self, **test_seconds):
+    def shards(self, maximum=ci_plan.MAXIMUM_SHARDS, **test_seconds):
         head = self.snapshot()
         timings = {name: seconds * ci_plan.TESTS_AT_ONCE for name, seconds in test_seconds.items()}
-        return ci_plan.build_shards(ci_plan.package_costs(head, head.packages, timings))
+        costs = ci_plan.package_costs(head, head.packages, timings)
+        return ci_plan.build_shards(costs, maximum)
+
+    def test_fewer_machines_run_the_same_tests(self):
+        budget = ci_plan.MINIMUM_SHARD_BUDGET_SECONDS
+        for maximum in (ci_plan.MAXIMUM_SHARDS, ci_plan.MAXIMUM_SHARDS_WHEN_BUSY):
+            shards = self.shards(maximum, engine=100 * budget, panel=budget, zed=budget)
+            self.assertEqual(len(shards), maximum)
+            whole = [name for shard in shards if not shard.partition for name in shard.packages]
+            self.assertEqual(sorted(whole), sorted(set(MEMBERS) - {"engine"}))
+            parts = sorted(shard.partition for shard in shards if shard.partition)
+            self.assertEqual(
+                parts, [f"slice:{index}/{len(parts)}" for index in range(1, len(parts) + 1)]
+            )
 
     def test_short_tests_share_one_machine(self):
         budget = ci_plan.MINIMUM_SHARD_BUDGET_SECONDS
@@ -360,6 +374,52 @@ class ShardTest(PlanTest):
         engine = sorted(shard.partition for shard in shards if shard.packages == ["engine"])
         self.assertEqual(engine, [f"slice:{index}/{len(engine)}" for index in range(1, len(engine) + 1)])
         self.assertGreater(len(engine), 1)
+
+
+class LoadTest(unittest.TestCase):
+    def load(self, places, unfinished, own_run=9):
+        def answer(repository, path, query):
+            if path.startswith("workflows/checks.yml"):
+                return unfinished if "status=queued" in path else set()
+            return places[int(path.split("&")[0].rsplit("-", 1)[1])]
+
+        output = io.StringIO()
+        with (
+            mock.patch.object(ci_plan, "github_ids", side_effect=answer),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            ci_plan.load("owner/name", own_run)
+        return output.getvalue().split()
+
+    def test_a_run_alone_gets_all_shards(self):
+        finished = {1: {1, 2}, 2: {3}}
+        self.assertEqual(self.load(finished, set()), ["slot=1", "maximum-shards=5"])
+
+    def test_a_run_takes_the_place_with_the_shortest_queue(self):
+        self.assertEqual(
+            self.load({1: {1, 2}, 2: {3}}, {1, 2, 3}), ["slot=2", "maximum-shards=3"]
+        )
+        self.assertEqual(self.load({1: {1}, 2: {3}}, {3}), ["slot=1", "maximum-shards=3"])
+
+    def test_a_run_does_not_wait_for_itself(self):
+        self.assertEqual(self.load({1: {9}, 2: set()}, {9}), ["slot=1", "maximum-shards=5"])
+
+    def test_without_an_answer_it_assumes_that_others_run(self):
+        output = io.StringIO()
+        problem = subprocess.CalledProcessError(1, "gh")
+        with (
+            mock.patch.object(ci_plan, "github_ids", side_effect=problem),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            ci_plan.load("owner/name", 8)
+        self.assertEqual(output.getvalue().split(), ["slot=1", "maximum-shards=3"])
+
+    def test_only_runs_with_more_than_quick_checks_take_a_place(self):
+        self.assertFalse(ci_plan.is_heavy(ci_plan.PendingChecks({}, {"format": "key"})))
+        self.assertTrue(ci_plan.is_heavy(ci_plan.PendingChecks({}, {"clippy": "key"})))
+        self.assertTrue(ci_plan.is_heavy(ci_plan.PendingChecks({"ui": "key"}, {})))
 
 
 class MeasuredCodeTest(PlanTest):

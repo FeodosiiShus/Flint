@@ -14,8 +14,9 @@
       and whether they belong to its latest commit.
 
   script/ci-watch merge PULL_REQUEST
-      Merge a pull request into main if the full checks of its latest commit passed. Refuses
-      otherwise, also when only the checks of a draft passed.
+      Merge a pull request into main if the full checks passed for its latest commit merged with the
+      current main. Refuses otherwise, also when only the checks of a draft passed. Changes of main
+      in nothing but documentation don't count.
 
 The last lines name the commit, the run and its attempt, and what to do next.
 Exit status: 0 passed or merged, 1 failed or not merged, 3 cancelled or replaced by a newer commit.
@@ -47,12 +48,22 @@ MAXIMUM_EXCERPT_LINES = 120
 
 FAILED_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
 LOG_TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?")
+# The name of the job "Plan" in checks.yml has the merge commit that GitHub made for the run.
+TESTED_MERGE = re.compile(r"Plan \(merge ([0-9a-f]{40})\)")
+# GitHub names at most this many changed files.
+MAXIMUM_COMPARED_FILES = 300
 FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
 # Colors, window titles and links, cursor movements, and what is left of a cut sequence.
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b")
 ALLOW_ESCAPES = "--allow-escape-sequences"
 PASSED_TEST = re.compile(r"^\s*PASS \[")
 ERROR_LINE = re.compile(r"^\s*error(\[|:)|^\s*FAIL \[|^Diff in |\bFAILED\b|panicked at|^##\[error\]")
+
+
+UPDATE_BRANCH = (
+    "Merge origin/main into the branch, push, and wait for script/ci-watch checks. Only what the "
+    "merge changed is checked again"
+)
 
 
 class State(enum.Enum):
@@ -84,6 +95,16 @@ def full_checks_passed(run, jobs):
     return checks_state(run, jobs) is State.PASSED and any(
         job["name"] == RESULT_JOB and job["conclusion"] == "success" for job in jobs
     )
+
+
+def tested_merge(jobs):
+    matches = (TESTED_MERGE.fullmatch(job["name"]) for job in jobs)
+    return next((match[1] for match in matches if match), None)
+
+
+def is_documentation(path):
+    # ci-plan counts every file inside a crate as its input.
+    return path.endswith(".md") and not path.startswith("crates/")
 
 
 def result_name(workflow, state, run, jobs):
@@ -218,6 +239,7 @@ class Repository:
         self.git = f"repos/{name}/git"
         self.pulls = f"repos/{name}/pulls"
         self.commits = f"repos/{name}/commits"
+        self.compare = f"repos/{name}/compare"
 
     def latest_run(self, workflow, query):
         path = f"{self.actions}/workflows/{workflow}/runs?per_page=1&{query}"
@@ -241,6 +263,29 @@ class Repository:
             if github_json(f"{self.pulls}/{pull['number']}")["mergeable"] is False:
                 return pull["number"]
         return None
+
+    def tested_base(self, jobs, commit):
+        """The commit of the base branch that a run has merged `commit` with."""
+        if not (merge := tested_merge(jobs)):
+            return None
+        parents = [parent["sha"] for parent in github_json(f"{self.git}/commits/{merge}")["parents"]]
+        return parents[0] if len(parents) == 2 and parents[1] == commit else None
+
+    def is_equivalent(self, tested, current):
+        """Whether the checks can't tell `current` from the older commit `tested`."""
+        if tested == current:
+            return True
+        comparison = github_json(f"{self.compare}/{tested}...{current}")
+        files = comparison["files"]
+        return (
+            comparison["status"] == "ahead"
+            and len(files) < MAXIMUM_COMPARED_FILES
+            and all(
+                is_documentation(path)
+                for file in files
+                for path in (file["filename"], file.get("previous_filename", file["filename"]))
+            )
+        )
 
     def branch_head(self, branch):
         # Unlike "git/ref", this answers with an empty list when the branch is gone.
@@ -380,6 +425,7 @@ class Repository:
         pull = github_json(f"{self.pulls}/{number}")
         commit = pull["head"]["sha"]
         run = self.latest_checks(commit)
+        jobs = self.jobs(run["id"]) if run else []
         if pull["state"] != "open" or pull["draft"]:
             obstacle = "it is closed or a draft"
         elif pull["base"]["ref"] != "main":
@@ -389,8 +435,12 @@ class Repository:
         elif run["status"] != "completed" or run["conclusion"] != "success":
             result = run["conclusion"] or run["status"]
             obstacle = f"the checks of its latest commit {commit[:7]} are not green: {result}"
-        elif not full_checks_passed(run, self.jobs(run["id"])):
+        elif not full_checks_passed(run, jobs):
             obstacle = f"only the draft checks ran for its latest commit {commit[:7]}"
+        elif not (tested := self.tested_base(jobs, commit)):
+            obstacle = f"its checks don't say which main they tested. {UPDATE_BRANCH}"
+        elif not self.is_equivalent(tested, main := self.branch_head("main")):
+            obstacle = f"its checks tested main at {tested[:7]}, not at {main[:7]}. {UPDATE_BRANCH}"
         else:
             # With "sha" GitHub refuses if the branch has moved since.
             merged = json.loads(
@@ -400,6 +450,13 @@ class Repository:
                 )
             )  # fmt: skip
             say(f"Result: merged #{number}, commit {commit[:7]}, into main as {merged['sha'][:7]}")
+            # GitHub can't be told which main to merge into, so main may have moved a moment before.
+            onto = github_json(f"{self.git}/commits/{merged['sha']}")["parents"][0]["sha"]
+            if not self.is_equivalent(tested, onto):
+                say(
+                    f"Warning: main moved to {onto[:7]} during the merge, so this combination was "
+                    "not tested. Tell whoever coordinates the merges, and check main."
+                )
             return True
         say(f"Result: not merged #{number}, {obstacle}")
         return False
