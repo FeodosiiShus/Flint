@@ -7,6 +7,7 @@ use std::{
 use anyhow::{Context as _, Result, anyhow};
 use askpass::AskPassDelegate;
 use fs::Fs;
+use futures::StreamExt as _;
 use git::repository::{Branch, FetchOptions, GitRepository, Remote, RepoPath};
 use git_ui_core::worktree_dialog::{
     NewWorktreeRequest, RepositoryRefs, WorktreeBranch, WorktreeFormBackend, WorktreeFormRepository,
@@ -103,7 +104,13 @@ impl WorktreeFormBackend for FolderWorktreeFormBackend {
                     .with_context(|| format!("{} is not in a git repository", folder.display()))?;
             let repository = folder_repository.repository.as_ref();
             let branches = repository.branches().await?;
-            let worktrees = repository.worktrees().await?;
+            let mut worktrees = Vec::new();
+            for worktree in repository.worktrees().await? {
+                // A deleted folder holds neither its branch nor its path any more.
+                if fs.is_dir(&worktree.path).await {
+                    worktrees.push(worktree);
+                }
+            }
             let default_branch = repository.default_branch(true).await.log_err().flatten();
             let anchor_path = worktrees
                 .iter()
@@ -411,6 +418,7 @@ pub async fn create_worktree_or_roll_back(
     request: &NewWorktreeRequest,
 ) -> Result<PathBuf> {
     let repository = folder_repository.repository.as_ref();
+    forget_deleted_worktrees(fs, repository, request).await?;
     let was_listed = listed_worktree(fs, repository, &request.path)
         .await?
         .is_some();
@@ -443,6 +451,66 @@ pub async fn create_worktree_or_roll_back(
         }
     }
     created
+}
+
+/// Git keeps a worktree whose folder was deleted listed, and its branch and path taken.
+/// Unregisters those that are in the way of `request`.
+async fn forget_deleted_worktrees(
+    fs: &dyn Fs,
+    repository: &dyn GitRepository,
+    request: &NewWorktreeRequest,
+) -> Result<()> {
+    let requested_path = resolve_symlinks(fs, &request.path).await;
+    for worktree in list_worktrees(repository).await? {
+        // Without a branch only the registration keeps the commits made there.
+        let Some(branch) = &worktree.branch else {
+            continue;
+        };
+        let is_in_the_way = branch == request.branch_name()
+            || resolve_symlinks(fs, &worktree.path).await == requested_path;
+        if worktree.is_main || !is_in_the_way || fs.is_dir(&worktree.path).await {
+            continue;
+        }
+        // A folder whose parent is missing too may be on a drive that is not connected.
+        let has_parent = match worktree.path.parent() {
+            Some(parent) => fs.is_dir(parent).await,
+            None => false,
+        };
+        anyhow::ensure!(
+            has_parent,
+            "the worktree {} is out of reach; connect its drive, or run `git worktree prune` \
+             if it is gone for good",
+            worktree.path.display()
+        );
+        let common_directory = repository.main_repository_path();
+        anyhow::ensure!(
+            !holds_submodules(fs, &common_directory, &worktree.path).await?,
+            "the deleted worktree {} still has submodule repositories; \
+             run `git worktree prune` once nothing in them is needed",
+            worktree.path.display()
+        );
+        repository.remove_worktree(worktree.path, false).await?;
+    }
+    Ok(())
+}
+
+async fn holds_submodules(fs: &dyn Fs, common_directory: &Path, worktree: &Path) -> Result<bool> {
+    let registrations = common_directory.join("worktrees");
+    if !fs.is_dir(&registrations).await {
+        return Ok(false);
+    }
+    let dot_git = resolve_symlinks(fs, &worktree.join(".git")).await;
+    let mut entries = fs.read_dir(&registrations).await?;
+    while let Some(entry) = entries.next().await {
+        let entry = entry?;
+        let Some(registered) = fs.load(&entry.join("gitdir")).await.log_err() else {
+            continue;
+        };
+        if resolve_symlinks(fs, Path::new(registered.trim_end())).await == dot_git {
+            return Ok(fs.is_dir(&entry.join("modules")).await);
+        }
+    }
+    Ok(false)
 }
 
 fn has_local_branch(branches: &[Branch], name: &str) -> bool {
@@ -532,12 +600,186 @@ pub async fn orphaned_worktree(
     )
 }
 
+/// The files and folders in the worktree that git ignores, which deleting it takes along
+/// without a word. Files come first: a `.env` matters more than a build folder.
+pub async fn ignored_paths(worktree: &Path, git_binary: Option<&Path>) -> Result<Vec<String>> {
+    let listing = git_output(
+        git_binary.unwrap_or(Path::new("git")),
+        worktree,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+    )
+    .await?;
+    let mut paths = listing
+        .split_terminator('\0')
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
+    paths.sort_by_key(|path| path.ends_with('/'));
+    Ok(paths)
+}
+
 pub async fn remove_worktree(fs: &dyn Fs, path: &Path, git_binary: Option<&Path>) -> Result<()> {
     let Some(repository) = repository_for_folder(fs, path, git_binary).await? else {
         return Err(anyhow!("{} is not in a git repository", path.display()));
     };
     let repository = fs.open_repo(&repository.repository.main_repository_path(), git_binary)?;
-    repository.remove_worktree(path.to_path_buf(), false).await
+    let Err(error) = repository.remove_worktree(path.to_path_buf(), false).await else {
+        return Ok(());
+    };
+    // Git removes a worktree that has submodules only by force, whatever state they are in.
+    // The message can be translated, so `.gitmodules` counts too.
+    if !error.to_string().contains("submodule") && !fs.is_file(&path.join(".gitmodules")).await {
+        return Err(error);
+    }
+    ensure_nothing_is_lost(fs, git_binary.unwrap_or(Path::new("git")), path).await?;
+    repository.remove_worktree(path.to_path_buf(), true).await
+}
+
+// The checks follow Orca's `worktree-removal-preflight.ts` and `worktree-submodule-repositories.ts`.
+async fn ensure_nothing_is_lost(fs: &dyn Fs, git: &Path, worktree: &Path) -> Result<()> {
+    let name_of = |path: &Path, root: &Path| {
+        format!(
+            "the submodule {}",
+            path.strip_prefix(root).unwrap_or(path).display()
+        )
+    };
+    let mut checkouts = vec![worktree.to_path_buf()];
+    while let Some(checkout) = checkouts.pop() {
+        let index = git_output(git, &checkout, &["ls-files", "--stage", "-z"]).await?;
+        for entry in index.split('\0') {
+            let Some((_, gitlink)) = entry
+                .strip_prefix("160000 ")
+                .and_then(|entry| entry.split_once('\t'))
+            else {
+                continue;
+            };
+            let submodule = checkout.join(gitlink);
+            let name = name_of(&submodule, worktree);
+            if fs.metadata(&submodule.join(".git")).await?.is_none() {
+                // `git status` doesn't see files in a submodule that is not checked out.
+                if fs.is_dir(&submodule).await {
+                    anyhow::ensure!(
+                        fs.read_dir(&submodule).await?.next().await.is_none(),
+                        "{name} is not checked out, but its folder has files"
+                    );
+                }
+                continue;
+            }
+            let status = git_output(
+                git,
+                &submodule,
+                &[
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=all",
+                    "--ignored",
+                    "--ignore-submodules=none",
+                ],
+            )
+            .await?;
+            anyhow::ensure!(
+                status.is_empty(),
+                "{name} has modified, untracked or ignored files"
+            );
+            // `git status` skips the files that are marked as unchanged.
+            let marks = git_output(git, &submodule, &["ls-files", "-v", "-z"]).await?;
+            for entry in marks.split('\0') {
+                if let Some((mark, path)) = entry.split_once(' ')
+                    && (mark == "S" || mark.chars().any(|mark| mark.is_ascii_lowercase()))
+                {
+                    anyhow::ensure!(
+                        fs.metadata(&submodule.join(path)).await?.is_none(),
+                        "{name} has files that git is told not to check for changes"
+                    );
+                }
+            }
+            ensure_pushed(git, &submodule, &[], &name).await?;
+            checkouts.push(submodule);
+        }
+    }
+
+    // A submodule's repository goes with the worktree, also when it is not checked out any more.
+    let git_directory = git_output(git, worktree, &["rev-parse", "--absolute-git-dir"]).await?;
+    let modules = Path::new(git_directory.trim_end()).join("modules");
+    let mut directories = vec![modules.clone()];
+    while let Some(directory) = directories.pop() {
+        if !fs.is_dir(&directory).await {
+            continue;
+        }
+        let mut entries = fs.read_dir(&directory).await?;
+        while let Some(entry) = entries.next().await {
+            let entry = entry?;
+            if !fs.is_dir(&entry).await {
+                return Err(anyhow!("{} is not a submodule repository", entry.display()));
+            }
+            if !fs.is_file(&entry.join("HEAD")).await {
+                directories.push(entry);
+                continue;
+            }
+            let name = name_of(&entry, &modules);
+            let linked = entry.join("worktrees");
+            if fs.is_dir(&linked).await {
+                anyhow::ensure!(
+                    fs.read_dir(&linked).await?.next().await.is_none(),
+                    "{name} has worktrees of its own"
+                );
+            }
+            ensure_pushed(git, &entry, &["--git-dir=.", "--work-tree=."], &name).await?;
+            directories.push(entry.join("modules"));
+        }
+    }
+
+    let status = git_output(
+        git,
+        worktree,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+    )
+    .await?;
+    anyhow::ensure!(status.is_empty(), "it has modified or untracked files");
+    Ok(())
+}
+
+async fn ensure_pushed(git: &Path, directory: &Path, location: &[&str], name: &str) -> Result<()> {
+    let mut arguments = location.to_vec();
+    arguments.extend([
+        "rev-list",
+        "--max-count=1",
+        "--all",
+        "--reflog",
+        "--not",
+        "--remotes",
+    ]);
+    let unpushed = git_output(git, directory, &arguments).await?;
+    anyhow::ensure!(unpushed.is_empty(), "{name} has commits that no remote has");
+    Ok(())
+}
+
+async fn git_output(git: &Path, directory: &Path, arguments: &[&str]) -> Result<String> {
+    let output = util::command::new_command(git)
+        .arg("--no-optional-locks")
+        .args(arguments)
+        .current_dir(directory)
+        .output()
+        .await?;
+    anyhow::ensure!(
+        output.status.success(),
+        "git failed in {}: {}",
+        directory.display(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    // A path read lossily would look like a missing one, and so like nothing to lose.
+    String::from_utf8(output.stdout).context("git printed a path that is not unicode")
 }
 
 pub fn session_directory(folder_repository: &FolderRepository, worktree: &Path) -> PathBuf {
