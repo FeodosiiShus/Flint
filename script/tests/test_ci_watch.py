@@ -247,10 +247,18 @@ class ReportTest(unittest.TestCase):
 
 class MergeTest(unittest.TestCase):
     def merge(self, *runs, state="open", draft=False, base="main", jobs=(job(PLAN), job(FULL)), **main):
-        """`main` says how the tested main and the current one differ."""
+        """`main` has the main that was tested, the current ones, and what has to be repeated."""
         tested = main.get("tested", MAIN)
-        changed = main.get("changed", [])
-        onto = main.get("onto", MAIN)
+        current = list(main.get("current", [MAIN]))
+        self.compared = []
+
+        def repeat(*commits):
+            self.compared.append(commits)
+            answer = main.get("repeat", [])
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
         pull = {
             "state": state,
             "draft": draft,
@@ -267,13 +275,9 @@ class MergeTest(unittest.TestCase):
             if path.endswith(f"/git/commits/{MERGE}"):
                 parents = [{"sha": tested}, {"sha": main.get("head", NEW)}]
                 return json.dumps({"parents": parents})
-            if "/git/commits/" in path:
-                return json.dumps({"parents": [{"sha": onto}, {"sha": NEW}]})
             if "matching-refs" in path:
-                return json.dumps([{"ref": "refs/heads/main", "object": {"sha": MAIN}}])
-            if "/compare/" in path:
-                files = [{"filename": name} for name in changed]
-                return json.dumps({"status": main.get("status", "ahead"), "files": files})
+                commit = current.pop(0) if len(current) > 1 else current[0]
+                return json.dumps([{"ref": "refs/heads/main", "object": {"sha": commit}}])
             if "/pulls/" in path:
                 return json.dumps(pull)
             if "/jobs?" in path:
@@ -284,7 +288,8 @@ class MergeTest(unittest.TestCase):
             found = [run_ for run_ in runs if run_["event"] == "pull_request"]
             return json.dumps({"workflow_runs": found})
 
-        merged, output = watch(lambda repository: repository.merge(5), github)
+        with mock.patch.object(ci_watch, "checks_to_repeat", repeat):
+            merged, output = watch(lambda repository: repository.merge(5), github)
         return merged, merges, output
 
     def test_merges_exactly_the_commit_whose_checks_passed(self):
@@ -334,26 +339,40 @@ class MergeTest(unittest.TestCase):
             self.assertEqual(merges, [])
             self.assertIn("are not green", output)
 
-    def test_never_merges_when_main_has_moved_since_the_checks(self):
+    def test_names_the_checks_that_the_current_main_makes_necessary_again(self):
         green = run("completed", "success", commit=NEW)
-        for main in (
-            {"changed": ["crates/ui/src/ui.rs"]},
-            {"changed": ["docs/guide.md", "script/ci-plan"]},
-            {"changed": ["crates/ui/README.md"]},
-            {"changed": ["docs/guide.md"] * 300},
-            {"changed": [], "status": "diverged"},
-        ):
-            merged, merges, output = self.merge(green, tested=OLD, **main)
+        merged, merges, output = self.merge(green, tested=OLD, repeat=["clippy", "tests of ui"])
+        self.assertFalse(merged)
+        self.assertEqual(merges, [])
+        self.assertEqual(self.compared, [(OLD, NEW, MAIN)])
+        self.assertIn("To repeat: clippy, tests of ui.", output)
+        self.assertIn("the next one to be merged, merge origin/main", output)
+
+    def test_merges_when_main_moved_without_changing_an_input(self):
+        green = run("completed", "success", commit=NEW)
+        merged, merges, _ = self.merge(green, tested=OLD)
+        self.assertTrue(merged)
+        self.assertEqual(len(merges), 1)
+
+    def test_never_merges_when_the_inputs_can_not_be_compared(self):
+        green = run("completed", "success", commit=NEW)
+        failed_fetch = ci_watch.subprocess.CalledProcessError(1, "git", stderr="no such commit")
+        for error in (RuntimeError("conflict"), ValueError("no JSON"), OSError("gone"), failed_fetch):
+            merged, merges, output = self.merge(green, repeat=error)
             self.assertFalse(merged)
             self.assertEqual(merges, [])
-            self.assertIn("tested main at aaaaaaa, not at eeeeeee", output)
-            self.assertIn("Merge origin/main into the branch", output)
+            self.assertIn("can't be compared", output)
 
-    def test_merges_when_only_documentation_changed_on_main(self):
+    def test_compares_again_when_main_moves_before_the_merge(self):
         green = run("completed", "success", commit=NEW)
-        merged, _, output = self.merge(green, tested=OLD, changed=["docs/guide.md"])
+        merged, _, _ = self.merge(green, current=[OLD, MAIN])
         self.assertTrue(merged)
-        self.assertNotIn("Warning", output)
+        self.assertEqual(self.compared, [(MAIN, NEW, OLD), (MAIN, NEW, MAIN)])
+
+        merged, merges, output = self.merge(green, current=[OLD, MAIN] * 9)
+        self.assertFalse(merged)
+        self.assertEqual(merges, [])
+        self.assertIn("main keeps moving", output)
 
     def test_never_merges_when_the_run_does_not_say_what_it_tested(self):
         green = run("completed", "success", commit=NEW)
@@ -362,12 +381,6 @@ class MergeTest(unittest.TestCase):
             self.assertFalse(merged)
             self.assertEqual(merges, [])
             self.assertIn("don't say which main they tested", output)
-
-    def test_warns_when_main_moved_during_the_merge(self):
-        green = run("completed", "success", commit=NEW)
-        merged, _, output = self.merge(green, onto=OLD, changed=["crates/ui/src/ui.rs"])
-        self.assertTrue(merged)
-        self.assertIn("Warning: main moved to aaaaaaa during the merge", output)
 
     def test_a_run_started_by_hand_does_not_allow_a_merge(self):
         by_hand = run("completed", "success", commit=NEW, event="workflow_dispatch")

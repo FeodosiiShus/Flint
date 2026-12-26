@@ -15,8 +15,8 @@
 
   script/ci-watch merge PULL_REQUEST
       Merge a pull request into main if the full checks passed for its latest commit merged with the
-      current main. Refuses otherwise, also when only the checks of a draft passed. Changes of main
-      in nothing but documentation don't count.
+      current main. Refuses otherwise, also when only the checks of a draft passed. When main has
+      moved, script/ci-plan says which checks have other inputs now and have to be repeated.
 
 The last lines name the commit, the run and its attempt, and what to do next.
 Exit status: 0 passed or merged, 1 failed or not merged, 3 cancelled or replaced by a newer commit.
@@ -32,6 +32,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 DEFAULT_REPOSITORY = "FeodosiiShus/Flint"
 CHECKS_WORKFLOW = "checks.yml"
@@ -44,14 +45,13 @@ RESULT_JOBS = (RESULT_JOB, DRAFT_RESULT_JOB)
 POLL_SECONDS = 20
 RUN_START_TIMEOUT = timedelta(minutes=5)
 API_ATTEMPTS = 6
+MERGE_ATTEMPTS = 3
 MAXIMUM_EXCERPT_LINES = 120
 
 FAILED_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
 LOG_TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?")
 # The name of the job "Plan" in checks.yml has the merge commit that GitHub made for the run.
 TESTED_MERGE = re.compile(r"Plan \(merge ([0-9a-f]{40})\)")
-# GitHub names at most this many changed files.
-MAXIMUM_COMPARED_FILES = 300
 FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
 # Colors, window titles and links, cursor movements, and what is left of a cut sequence.
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b")
@@ -61,8 +61,9 @@ ERROR_LINE = re.compile(r"^\s*error(\[|:)|^\s*FAIL \[|^Diff in |\bFAILED\b|panic
 
 
 UPDATE_BRANCH = (
-    "Merge origin/main into the branch, push, and wait for script/ci-watch checks. Only what the "
-    "merge changed is checked again"
+    "If this pull request is the next one to be merged, merge origin/main into the branch, push, and "
+    "wait for script/ci-watch checks. Otherwise wait for your turn: every merge before yours would "
+    "make you repeat it"
 )
 
 
@@ -102,9 +103,17 @@ def tested_merge(jobs):
     return next((match[1] for match in matches if match), None)
 
 
-def is_documentation(path):
-    # ci-plan counts every file inside a crate as its input.
-    return path.endswith(".md") and not path.startswith("crates/")
+def checks_to_repeat(tested_base, head, base):
+    """What ci-plan says has other inputs in a merge with `base` than in the one that was tested."""
+    if tested_base == base:
+        return []
+    git("fetch", "--quiet", "origin", tested_base, head, base)
+    command = [str(Path(__file__).with_name("ci-plan")), "repeat"]
+    command += ["--tested-base", tested_base, "--head", head, "--base", base]
+    completed = subprocess.run(command, capture_output=True, text=True, check=False)
+    if completed.returncode != 0:
+        raise RuntimeError(completed.stderr.strip() or completed.stdout.strip())
+    return json.loads(completed.stdout)
 
 
 def result_name(workflow, state, run, jobs):
@@ -239,7 +248,6 @@ class Repository:
         self.git = f"repos/{name}/git"
         self.pulls = f"repos/{name}/pulls"
         self.commits = f"repos/{name}/commits"
-        self.compare = f"repos/{name}/compare"
 
     def latest_run(self, workflow, query):
         path = f"{self.actions}/workflows/{workflow}/runs?per_page=1&{query}"
@@ -270,22 +278,6 @@ class Repository:
             return None
         parents = [parent["sha"] for parent in github_json(f"{self.git}/commits/{merge}")["parents"]]
         return parents[0] if len(parents) == 2 and parents[1] == commit else None
-
-    def is_equivalent(self, tested, current):
-        """Whether the checks can't tell `current` from the older commit `tested`."""
-        if tested == current:
-            return True
-        comparison = github_json(f"{self.compare}/{tested}...{current}")
-        files = comparison["files"]
-        return (
-            comparison["status"] == "ahead"
-            and len(files) < MAXIMUM_COMPARED_FILES
-            and all(
-                is_documentation(path)
-                for file in files
-                for path in (file["filename"], file.get("previous_filename", file["filename"]))
-            )
-        )
 
     def branch_head(self, branch):
         # Unlike "git/ref", this answers with an empty list when the branch is gone.
@@ -421,45 +413,57 @@ class Repository:
             say(f"\n{name}: {result}, {describe(run, head)}\n{run['html_url']}")
             say(summarize_jobs(jobs, datetime.now(timezone.utc)))
 
+    def merge_obstacle(self, pull, commit):
+        run = self.latest_checks(commit)
+        if pull["state"] != "open" or pull["draft"]:
+            return "it is closed or a draft"
+        if pull["base"]["ref"] != "main":
+            return f"it goes into {pull['base']['ref']}, not into main"
+        if not run:
+            return f"no checks ran for its latest commit {commit[:7]}"
+        if run["status"] != "completed" or run["conclusion"] != "success":
+            result = run["conclusion"] or run["status"]
+            return f"the checks of its latest commit {commit[:7]} are not green: {result}"
+        jobs = self.jobs(run["id"])
+        if not full_checks_passed(run, jobs):
+            return f"only the draft checks ran for its latest commit {commit[:7]}"
+        if not (tested := self.tested_base(jobs, commit)):
+            return f"its checks don't say which main they tested. {UPDATE_BRANCH}"
+        return self.outdated_checks(tested, commit)
+
+    def outdated_checks(self, tested, commit):
+        for _ in range(MERGE_ATTEMPTS):
+            main = self.branch_head("main")
+            try:
+                repeat = checks_to_repeat(tested, commit, main)
+            except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+                reason = getattr(error, "stderr", None) or error
+                return f"the inputs of its checks can't be compared with main at {main[:7]}: {reason}"
+            if repeat:
+                return (
+                    f"main is at {main[:7]}, and its checks ran with {tested[:7]}. To repeat: "
+                    f"{', '.join(repeat)}. {UPDATE_BRANCH}"
+                )
+            # Comparing takes a while, and what was compared has to be what gets merged.
+            if self.branch_head("main") == main:
+                return None
+        return "main keeps moving. Try again"
+
     def merge(self, number):
         pull = github_json(f"{self.pulls}/{number}")
         commit = pull["head"]["sha"]
-        run = self.latest_checks(commit)
-        jobs = self.jobs(run["id"]) if run else []
-        if pull["state"] != "open" or pull["draft"]:
-            obstacle = "it is closed or a draft"
-        elif pull["base"]["ref"] != "main":
-            obstacle = f"it goes into {pull['base']['ref']}, not into main"
-        elif not run:
-            obstacle = f"no checks ran for its latest commit {commit[:7]}"
-        elif run["status"] != "completed" or run["conclusion"] != "success":
-            result = run["conclusion"] or run["status"]
-            obstacle = f"the checks of its latest commit {commit[:7]} are not green: {result}"
-        elif not full_checks_passed(run, jobs):
-            obstacle = f"only the draft checks ran for its latest commit {commit[:7]}"
-        elif not (tested := self.tested_base(jobs, commit)):
-            obstacle = f"its checks don't say which main they tested. {UPDATE_BRANCH}"
-        elif not self.is_equivalent(tested, main := self.branch_head("main")):
-            obstacle = f"its checks tested main at {tested[:7]}, not at {main[:7]}. {UPDATE_BRANCH}"
-        else:
-            # With "sha" GitHub refuses if the branch has moved since.
-            merged = json.loads(
-                github(
-                    "--method", "PUT", f"{self.pulls}/{number}/merge",
-                    "--raw-field", "merge_method=merge", "--raw-field", f"sha={commit}",
-                )
-            )  # fmt: skip
-            say(f"Result: merged #{number}, commit {commit[:7]}, into main as {merged['sha'][:7]}")
-            # GitHub can't be told which main to merge into, so main may have moved a moment before.
-            onto = github_json(f"{self.git}/commits/{merged['sha']}")["parents"][0]["sha"]
-            if not self.is_equivalent(tested, onto):
-                say(
-                    f"Warning: main moved to {onto[:7]} during the merge, so this combination was "
-                    "not tested. Tell whoever coordinates the merges, and check main."
-                )
-            return True
-        say(f"Result: not merged #{number}, {obstacle}")
-        return False
+        if obstacle := self.merge_obstacle(pull, commit):
+            say(f"Result: not merged #{number}, {obstacle}")
+            return False
+        # With "sha" GitHub refuses if the branch has moved since.
+        merged = json.loads(
+            github(
+                "--method", "PUT", f"{self.pulls}/{number}/merge",
+                "--raw-field", "merge_method=merge", "--raw-field", f"sha={commit}",
+            )
+        )  # fmt: skip
+        say(f"Result: merged #{number}, commit {commit[:7]}, into main as {merged['sha'][:7]}")
+        return True
 
 
 def git(*arguments):

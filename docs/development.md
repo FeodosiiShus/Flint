@@ -53,7 +53,7 @@ The tests run in GitHub Actions for every pull request, so there is no need to r
 script/ci-watch checks
 ```
 
-It stops at the first failed job and prints the reason. The last lines name the commit, the run and what to do next. `replaced` means that the branch has a newer commit, so the result doesn't count. `passed (draft checks only)` means that the full checks are still missing: mark the pull request as ready to start them. `script/ci-watch merge <number>` merges only after the full checks passed for the latest commit, merged with the current `main`. If `main` has changed since, merge it into your branch and push; only what that changes is checked again. Changes of `main` in nothing but documentation don't count.
+It stops at the first failed job and prints the reason. The last lines name the commit, the run and what to do next. `replaced` means that the branch has a newer commit, so the result doesn't count. `passed (draft checks only)` means that the full checks are still missing: mark the pull request as ready to start them. `script/ci-watch merge <number>` merges only after the full checks passed for the latest commit, merged with the current `main`. If `main` has moved since, it compares what each check reads, and merges at once when nothing of it is different. Otherwise it names the checks to repeat: merge `main` into your branch and push, and only those run again. It needs the repository with its history, because it makes the merge on your machine to compare it.
 
 `script/ci-watch status` shows the newest checks and macOS build of the current branch without waiting, and whether they belong to its latest commit. Add `--ref <branch>` for another branch.
 
@@ -124,7 +124,7 @@ Pushes to `main` and to branches without a pull request are not checked.
 - A new version number, or one updated dependency, only affects the crates that use it.
 - Changes to the checks themselves, to the toolchain or to build profiles run everything. So does starting the workflow by hand.
 
-At most two full runs work at the same time. Others wait for their turn in the order they came, without taking a runner. A new push goes to the end of the queue. Drafts, and pull requests that change nothing the larger checks depend on, don't wait. Closing a pull request, or turning it back into a draft, cancels its run. The number is `FULL_RUN_SLOTS` in `script/ci-plan`. The jobs themselves are in [`run-checks.yml`](../.github/workflows/run-checks.yml).
+At most two full runs work at the same time. Others wait for their turn in the order they came, without taking a runner. A new push goes to the end of the queue. Drafts, and pull requests that change nothing the larger checks depend on, don't wait. Closing a pull request, or turning it back into a draft, cancels its run. The number of runs and of parallel test jobs is in one line of `script/ci-plan`, at `FULL_RUN_SLOTS`. The jobs themselves are in [`run-checks.yml`](../.github/workflows/run-checks.yml).
 
 Tests that need macOS are listed in the `macos` profile of [`.config/nextest.toml`](../.config/nextest.toml). They run with the macOS build, not on pull requests.
 

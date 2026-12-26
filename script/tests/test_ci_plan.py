@@ -290,6 +290,63 @@ class PassedKeysTest(PlanTest):
         self.assertEqual(set(everything.tests), set(MEMBERS))
 
 
+class RepeatTest(PlanTest):
+    """`self.base` is the main that was tested."""
+
+    def repeat(self, change_main, change_pull):
+        change_pull()
+        tested = self.snapshot()
+        change_main()
+        merge = self.snapshot()
+        for file in self.root.rglob("*"):
+            path = file.relative_to(self.root).as_posix()
+            if file.is_file() and not path.startswith(".git/") and path not in FILES:
+                file.unlink()
+        for path, content in FILES.items():
+            self.write(path, content)
+        change_main()
+        return set(ci_plan.checks_to_repeat(tested, merge, self.snapshot()))
+
+    def test_a_change_of_main_that_no_check_reads_repeats_nothing(self):
+        repeat = self.repeat(
+            lambda: self.append("docs/guide.md"), lambda: self.append("crates/panel/src/panel.rs")
+        )
+        self.assertEqual(repeat, set())
+
+    def test_checks_that_read_both_changes_are_repeated(self):
+        repeat = self.repeat(
+            lambda: self.append("crates/helper/src/helper.rs"),
+            lambda: self.append("crates/panel/src/panel.rs"),
+        )
+        self.assertIn("clippy", repeat)
+        self.assertIn("tests of ui", repeat)
+        # Main has tested its own change, and nothing in this pull request is built on it.
+        for name in ("helper", "panel", "zed", "engine"):
+            self.assertNotIn(f"tests of {name}", repeat)
+
+    def test_a_crate_built_on_both_changes_is_tested_again(self):
+        repeat = self.repeat(
+            lambda: self.append("crates/engine/src/gears.rs"),
+            lambda: self.append("crates/panel/src/panel.rs"),
+        )
+        self.assertIn("tests of panel", repeat)
+        self.assertIn("tests of zed", repeat)
+        self.assertNotIn("tests of engine", repeat)
+
+    def test_the_tests_of_the_scripts_are_repeated_when_both_change_scripts(self):
+        repeat = self.repeat(
+            lambda: self.write("script/one", "1"), lambda: self.write("script/two", "2")
+        )
+        self.assertEqual(repeat, {"script tests"})
+
+    def test_the_audit_is_repeated_when_both_change_the_lockfile(self):
+        repeat = self.repeat(
+            lambda: self.append("Cargo.lock", "\n# main\n"),
+            lambda: self.append("Cargo.lock", "\n# pull request\n"),
+        )
+        self.assertEqual(repeat, {"audit"})
+
+
 class DraftTest(PlanTest):
     def draft(self, passed=frozenset()):
         head = self.snapshot()

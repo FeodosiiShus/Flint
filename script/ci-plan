@@ -84,11 +84,10 @@ NEXTEST_TESTS_FAILED = 100
 SOURCE_BYTES_PER_COMPILE_SECOND = 116_000
 TESTS_AT_ONCE = 4
 MINIMUM_SHARD_BUDGET_SECONDS = 400
-MAXIMUM_SHARDS = 5
-MAXIMUM_SHARDS_WHEN_BUSY = 3
-# How many full runs of checks.yml work at once. A full run uses up to eleven runners, nine
-# when it is not alone, and this repository gets 20.
-FULL_RUN_SLOTS = 2
+# How many full runs of checks.yml work at once, and into how many shards each splits its tests when
+# it is alone and when it is not. Next to the tests a full run has six jobs, so two runs that are
+# not alone use 2 * (6 + 3) = 18 runners. The rest of the runners is for drafts.
+FULL_RUN_SLOTS, MAXIMUM_SHARDS, MAXIMUM_SHARDS_WHEN_BUSY = 2, 5, 3
 SLOT_ARTIFACT = "full-checks-{}"
 UNFINISHED_STATUSES = ("in_progress", "queued", "pending", "waiting", "requested")
 MAXIMUM_PLAUSIBLE_TEST_SECONDS = 1_000_000_000
@@ -670,6 +669,51 @@ def macos_filter_packages(snapshot: Snapshot) -> set[str]:
     return names
 
 
+def merged(base: str, head: str) -> str:
+    """The commit that merges `head` into `base`, made without touching a branch or the checkout."""
+    tree = command_output("git", "merge-tree", "--write-tree", base, head).decode().strip()
+    identity = ("-c", "user.name=ci-plan", "-c", "user.email=ci-plan@localhost")
+    commit = command_output(
+        "git", *identity, "commit-tree", tree, "-p", base, "-p", head, "-m", "Merge for ci-plan"
+    )
+    return commit.decode().strip()
+
+
+def always_run_keys(snapshot: Snapshot) -> dict[str, str]:
+    """The inputs of the checks that checks.yml never skips."""
+    scripts = {
+        path: content_digest
+        for path, content_digest in snapshot.source_digests.items()
+        if path.startswith(("script/", ".github/"))
+    }
+    return {
+        "script tests": digest(["scripts", scripts]),
+        "audit": digest(["audit", snapshot.source_digests[LOCKFILE]]),
+    }
+
+
+def checks_to_repeat(tested: Snapshot, merge: Snapshot, base: Snapshot) -> list[str]:
+    """The checks of `merge` whose inputs are neither those of `tested`, for which all checks
+    passed, nor those of `base`, the branch it goes into."""
+    passed = frozenset(
+        {
+            *(tested.test_key(name) for name in tested.packages),
+            *(key for job in JOBS if (key := tested.job_key(job)) is not None),
+        }
+    )
+    pending = pending_checks(merge, base, passed)
+    known = {*always_run_keys(tested).values(), *always_run_keys(base).values()}
+    always = [name for name, key in always_run_keys(merge).items() if key not in known]
+    return [*always, *pending.jobs, *(f"tests of {name}" for name in pending.tests)]
+
+
+def list_checks_to_repeat(tested_base: str, head: str, base: str) -> None:
+    snapshots = [
+        snapshot_of(revision) for revision in (merged(tested_base, head), merged(base, head), base)
+    ]
+    print(json.dumps(checks_to_repeat(*snapshots)))
+
+
 def is_heavy(pending: PendingChecks) -> bool:
     return bool(pending.tests or pending.jobs.keys() - set(DRAFT_JOBS))
 
@@ -842,6 +886,10 @@ def parse_arguments() -> argparse.Namespace:
     plan_parser.add_argument("--output", type=Path, required=True)
     plan_parser.add_argument("--draft", action="store_true")
     plan_parser.add_argument("--maximum-shards", type=int, default=MAXIMUM_SHARDS)
+    repeat_parser = commands.add_parser("repeat")
+    repeat_parser.add_argument("--tested-base", required=True)
+    repeat_parser.add_argument("--head", required=True)
+    repeat_parser.add_argument("--base", required=True)
     load_parser = commands.add_parser("load")
     load_parser.add_argument("--run", type=int, required=True)
     macos_parser = commands.add_parser("macos-packages")
@@ -869,6 +917,8 @@ def main() -> None:
             arguments.draft,
             arguments.maximum_shards,
         )
+    elif arguments.command == "repeat":
+        list_checks_to_repeat(arguments.tested_base, arguments.head, arguments.base)
     elif arguments.command == "load":
         load(os.environ["GITHUB_REPOSITORY"], arguments.run)
     elif arguments.command == "macos-packages":
