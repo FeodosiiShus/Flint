@@ -4366,9 +4366,10 @@ impl AgentThread {
                 if let Some(error) = text("errorMessage") {
                     notice.push_str(&format!(" after: {error}"));
                 }
-                self.push_notice(notice, false);
+                self.note_omp_retry(notice);
             }
             "_omp/retry/end" => {
+                self.end_omp_retry();
                 if params.get("success").and_then(Value::as_bool) == Some(false) {
                     self.push_notice(
                         match text("finalError") {
