@@ -18,7 +18,7 @@ mod worktree;
 
 use std::{
     cell::Cell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -5448,9 +5448,15 @@ impl AgentsWindow {
             let Ok(files) = thread.read_with(cx, |thread, _| thread.uncommitted_files()) else {
                 return;
             };
+            let Ok(hidden) = thread.read_with(cx, |thread, _| thread.hidden_files()) else {
+                return;
+            };
             let paths = files
                 .iter()
                 .map(|file| file.path.clone())
+                .chain(hidden.iter().map(|file| file.path().to_path_buf()))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
                 .collect::<Vec<_>>();
             let (mut committed_texts, seen_repositories, branch) = cx
                 .background_spawn({
@@ -5478,19 +5484,43 @@ impl AgentsWindow {
                 }
             })
             .ok();
-            let committed = cx
-                .background_spawn(async move {
-                    files
-                        .into_iter()
-                        .filter_map(|file| match committed_texts.remove(&file.path)? {
-                            worktree::Committed::Whole(text) => {
-                                Some(file.as_committed(text.as_deref()))
+            let (uncommitted, committed) = cx
+                .background_spawn({
+                    let fs = fs.clone();
+                    async move {
+                        let mut uncommitted = Vec::new();
+                        for file in hidden {
+                            let Some(head) = committed_texts
+                                .get(file.path())
+                                .and_then(worktree::Committed::uncommitted_text)
+                            else {
+                                continue;
+                            };
+                            match worktree::text_on_disk(fs.as_ref(), file.path()).await {
+                                Ok(disk) => uncommitted
+                                    .extend(file.uncommitted_again(head, disk.as_deref())),
+                                Err(error) => log::debug!("{error:#}"),
                             }
-                            worktree::Committed::Text(text) => file.committed_in(&text),
-                        })
-                        .collect::<Vec<_>>()
+                        }
+                        let committed = files
+                            .into_iter()
+                            .filter_map(|file| match committed_texts.remove(&file.path)? {
+                                worktree::Committed::Whole(text) => {
+                                    Some(file.as_committed(text.as_deref()))
+                                }
+                                worktree::Committed::Text(text) => file.committed_in(&text),
+                                worktree::Committed::Unlike(_) => None,
+                            })
+                            .collect::<Vec<_>>();
+                        (uncommitted, committed)
+                    }
                 })
                 .await;
+            if !uncommitted.is_empty() {
+                thread
+                    .update(cx, |thread, cx| thread.note_uncommitted(uncommitted, cx))
+                    .ok();
+            }
             if !committed.is_empty() {
                 thread
                     .update(cx, |thread, cx| thread.note_committed(committed, cx))

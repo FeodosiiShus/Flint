@@ -1642,6 +1642,83 @@ impl UncommittedFile {
     }
 }
 
+/// A file some of whose edits are committed, which therefore are not listed.
+pub(crate) struct HiddenFile {
+    committed: UncommittedFile,
+    /// The edits made since, which are listed.
+    later: Vec<Arc<FileDiff>>,
+}
+
+impl HiddenFile {
+    pub(crate) fn path(&self) -> &Path {
+        &self.committed.path
+    }
+
+    /// For a file that is not as in the last commit: what of its hidden edits that commit still
+    /// has, if the disk has more of them, as after `git stash pop` or `git reset --soft`.
+    /// `head` is the commit's text and `disk` the file's, `None` where there is no file.
+    pub(crate) fn uncommitted_again(
+        self,
+        head: Option<&str>,
+        disk: Option<&str>,
+    ) -> Option<UncommittedFile> {
+        let Self {
+            mut committed,
+            later,
+        } = self;
+        if !committed.written.is_empty() {
+            let disk = disk.unwrap_or_default();
+            if head == Some(disk) || !committed.written.contains(&hash_of(disk)) {
+                return None;
+            }
+            let first = committed.edits.first()?;
+            committed.edits = head
+                .filter(|head| committed.written.contains(&hash_of(head)))
+                .map(|head| {
+                    Arc::new(FileDiff {
+                        path: first.path.clone(),
+                        old_text: first.old_text.clone(),
+                        new_text: head.to_string(),
+                    })
+                })
+                .into_iter()
+                .collect();
+            return Some(committed);
+        }
+        let mut edits = committed.edits.clone();
+        edits.extend(later);
+        let last_text = &edits.last()?.new_text;
+        // How many of the edits, from the first one on, are written in the text.
+        let written_in = |text: &str| {
+            if last_text == text {
+                return edits.len();
+            }
+            let file = UncommittedFile {
+                path: committed.path.clone(),
+                edits: edits.clone(),
+                written: Vec::new(),
+                taken_back_after: None,
+            };
+            file.committed_in(text).map_or(0, |file| file.edits.len())
+        };
+        let in_head = head.map_or(0, written_in);
+        if in_head >= committed.edits.len() {
+            return None;
+        }
+        let on_disk = match disk {
+            // Someone has made a new file where the agent's was deleted.
+            Some(disk) if head.is_none() && last_text.is_empty() && !disk.is_empty() => 0,
+            Some(disk) => written_in(disk),
+            None if last_text.is_empty() => edits.len(),
+            None => 0,
+        };
+        (on_disk > in_head).then(|| {
+            committed.edits.truncate(in_head);
+            committed
+        })
+    }
+}
+
 fn hash_of(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
@@ -4473,16 +4550,57 @@ impl AgentThread {
             .map(|(diff, source)| UncommittedFile {
                 path: diff.path().to_path_buf(),
                 edits: source.edits.clone(),
-                written: self
-                    .recorded_changes
-                    .files
-                    .iter()
-                    .find(|recorded| recorded.diff.path == diff.path())
-                    .map(|recorded| recorded.written.clone())
-                    .unwrap_or_default(),
+                written: self.written_by_omp(diff.path()),
                 taken_back_after: None,
             })
             .collect()
+    }
+
+    pub(crate) fn hidden_files(&self) -> Vec<HiddenFile> {
+        let listed = self.uncommitted_files();
+        self.committed_edits
+            .iter()
+            .map(|(path, committed)| HiddenFile {
+                committed: UncommittedFile {
+                    path: path.clone(),
+                    edits: committed.edits.clone(),
+                    written: self.written_by_omp(path),
+                    taken_back_after: None,
+                },
+                later: listed
+                    .iter()
+                    .find(|file| &file.path == path)
+                    .map(|file| file.edits.clone())
+                    .unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    fn written_by_omp(&self, path: &Path) -> Vec<u64> {
+        self.recorded_changes
+            .files
+            .iter()
+            .find(|recorded| recorded.diff.path == path)
+            .map(|recorded| recorded.written.clone())
+            .unwrap_or_default()
+    }
+
+    /// Lists again what [`HiddenFile::uncommitted_again`] found to be no longer committed.
+    pub(crate) fn note_uncommitted(
+        &mut self,
+        files: Vec<UncommittedFile>,
+        cx: &mut Context<Self>,
+    ) {
+        for file in files {
+            if file.edits.is_empty() {
+                self.committed_edits.remove(&file.path);
+            } else if let Some(committed) = self.committed_edits.get_mut(&file.path) {
+                committed.edits = file.edits;
+                committed.taken_back_after = None;
+            }
+        }
+        self.restore_command_changes();
+        self.refresh_changed_files(cx);
     }
 
     pub(crate) fn note_committed(&mut self, files: Vec<UncommittedFile>, cx: &mut Context<Self>) {
@@ -4639,17 +4757,11 @@ impl AgentThread {
             edits.insert(position.map_or(0, |position| position + 1), &change.diff);
             *writes += change.writes;
         }
-        let covered = self
-            .command_changes
-            .covered
+        let covered = command_changes
             .iter()
-            .map(Weak::as_ptr)
-            .chain(
-                command_changes
-                    .iter()
-                    .flat_map(|change| &change.covers)
-                    .map(Arc::as_ptr),
-            )
+            .chain(&self.command_changes.committed)
+            .flat_map(|change| &change.covers)
+            .map(Arc::as_ptr)
             .collect::<HashSet<_>>();
         for (edits, _) in &mut files {
             edits.retain(|edit| !covered.contains(&Arc::as_ptr(&edit.file)));

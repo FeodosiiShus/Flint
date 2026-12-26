@@ -158,6 +158,33 @@ pub enum Committed {
     Whole(Option<String>),
     /// This text, which is not the one the file has now.
     Text(String),
+    /// Not the file as it is: the commit has no such file, or the file is gone and the commit
+    /// still has this text.
+    Unlike(Option<String>),
+}
+
+impl Committed {
+    /// The commit's text of a file that is not as in the commit, if it is not.
+    pub fn uncommitted_text(&self) -> Option<Option<&str>> {
+        match self {
+            Committed::Whole(_) => None,
+            Committed::Text(text) => Some(Some(text)),
+            Committed::Unlike(text) => Some(text.as_deref()),
+        }
+    }
+}
+
+/// The text of the file, or `None` if there is no file.
+pub async fn text_on_disk(fs: &dyn Fs, path: &Path) -> Result<Option<String>> {
+    let Some(metadata) = fs.metadata(path).await? else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        !metadata.is_dir && !metadata.is_fifo && metadata.len <= MAX_DIFF_BYTES as u64,
+        "{} has no text to compare",
+        path.display()
+    );
+    fs.load(path).await.map(Some)
 }
 
 /// What the last commit has of those of `paths` that are not as the agent left them, each read in
@@ -264,8 +291,17 @@ async fn committed_in_repository(
             .filter(|text| text.len() <= MAX_DIFF_BYTES);
         if changed.contains(&repo_path) {
             // The deletion of a file that the commit still has is not committed.
-            if let Some(text) = text.filter(|_| is_file) {
-                committed.insert(path.clone(), Committed::Text(text));
+            match text {
+                Some(text) if is_file => {
+                    committed.insert(path.clone(), Committed::Text(text));
+                }
+                Some(text) => {
+                    committed.insert(path.clone(), Committed::Unlike(Some(text)));
+                }
+                None if !is_in_commit => {
+                    committed.insert(path.clone(), Committed::Unlike(None));
+                }
+                None => {}
             }
         } else if is_in_commit || !is_file {
             committed.insert(path.clone(), Committed::Whole(text));
