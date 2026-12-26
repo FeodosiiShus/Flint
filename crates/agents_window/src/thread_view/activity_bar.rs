@@ -8,7 +8,10 @@ use agent_client_protocol_schema::v1::PlanEntryStatus;
 use editor::{Editor, EditorEvent};
 use gpui::{AnyElement, App, Context, Entity, Focusable as _, SharedString, Stateful, Window};
 use theme::ActiveTheme as _;
-use ui::{ContextMenu, GLASS_RADIUS_SMALL, Tooltip, prelude::*, right_click_menu};
+use ui::{
+    CloseButton, CloseButtonSize, ContextMenu, GLASS_RADIUS_SMALL, Tooltip, prelude::*,
+    right_click_menu,
+};
 use util::ResultExt as _;
 use workspace::AppState;
 
@@ -1030,9 +1033,7 @@ fn render_queued_row(
             ))
             .child(named(
                 format!("thread-queue-remove-{index}"),
-                IconButton::new(("queued-remove", index), IconName::Close)
-                    .icon_size(IconSize::Small)
-                    .icon_color(Color::Muted)
+                CloseButton::new(("queued-remove", index), CloseButtonSize::Header)
                     .aria_label("Remove")
                     .tooltip(Tooltip::text("Remove"))
                     .on_click(cx.listener(move |this, _, _, cx| this.remove_queued(id, cx))),
