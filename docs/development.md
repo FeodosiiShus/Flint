@@ -57,6 +57,8 @@ It stops at the first failed job and prints the reason. The last lines name the 
 
 `script/ci-watch status` shows the newest checks and macOS build of the current branch without waiting, and whether they belong to its latest commit. Add `--ref <branch>` for another branch.
 
+Some tests make random changes to a text or a folder and compare the result with a simpler way to get it. On pull requests they always use the same seeds. "Random seeds" tries 200 new ones for each of them every week. A failure there is a bug on `main`: the log has the line `failing seed: <number>`, and `SEED=<number>` in front of the command below repeats it.
+
 To debug a test by hand:
 
 | What                                                          | Command                                                       |
@@ -90,6 +92,7 @@ exec bash script/check-static
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
 | [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
 | [`mutants.yml`](../.github/workflows/mutants.yml)         | On pull requests that change Rust code                             | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
+| [`random-seeds.yml`](../.github/workflows/random-seeds.yml) | Every Saturday on `main`, or by hand | Runs the tests that make random changes with [seeds they haven't had yet](#test) |
 | [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests, the app, and a test of that app, on one Mac runner                                                     |
 | [`measure-main.yml`](../.github/workflows/measure-main.yml) | On every push to `main` | Measures the speed of `main`, for pull requests to compare with |
 | [`warm-cache.yml`](../.github/workflows/warm-cache.yml)   | Twice a week, and when dependencies or toolchains change on `main` | Fills the build caches that pull requests use                                                                           |
