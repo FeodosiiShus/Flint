@@ -484,7 +484,7 @@ impl Render for TitleBar {
             let height = platform_title_bar_height(window, cx);
             let content_opacity = ui::frame_content_opacity(window.is_window_active());
 
-            v_flex()
+            ui::fade_hover(v_flex(), cx)
                 .w_full()
                 .child(self.platform_titlebar.clone().into_any_element())
                 .child(
@@ -501,7 +501,10 @@ impl Render for TitleBar {
                 this.set_button_layout(button_layout);
                 this.set_children([project_items]);
             });
-            self.platform_titlebar.clone().into_any_element()
+            ui::fade_hover(div(), cx)
+                .w_full()
+                .child(self.platform_titlebar.clone())
+                .into_any_element()
         }
     }
 }
@@ -1672,6 +1675,66 @@ mod tests {
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         (workspace, title_bar, cx)
+    }
+
+    /// Stands for the editor, which is expensive to draw.
+    struct CountedItem {
+        focus_handle: FocusHandle,
+        draws: usize,
+    }
+
+    impl EventEmitter<()> for CountedItem {}
+
+    impl Focusable for CountedItem {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for CountedItem {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.draws += 1;
+            div().size_full()
+        }
+    }
+
+    impl workspace::Item for CountedItem {
+        type Event = ();
+
+        fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+            "counted".into()
+        }
+    }
+
+    fn add_counted_item(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Entity<CountedItem> {
+        let item = cx.new(|cx| CountedItem {
+            focus_handle: cx.focus_handle(),
+            draws: 0,
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+        });
+        cx.run_until_parked();
+        item
+    }
+
+    #[gpui::test]
+    async fn hovering_the_title_bar_fades_without_drawing_the_editor(cx: &mut TestAppContext) {
+        let (workspace, _title_bar, cx) = open_project_title_bar_with_repository(cx, None).await;
+        let item = add_counted_item(&workspace, cx);
+        // The title row shows its own buttons while the sidebar is away.
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_dock(workspace::dock::DockPosition::Left, window, cx);
+        });
+        cx.run_until_parked();
+        let position = cx
+            .debug_bounds(TOOL_WINDOWS_BUTTON_DEBUG_SELECTOR)
+            .expect("the button is painted")
+            .center();
+        ui::assert_hover_fades_in(cx, position, |cx| item.read_with(cx, |item, _| item.draws));
     }
 
     fn update_user_settings(cx: &mut VisualTestContext, update: impl FnOnce(&mut SettingsContent)) {

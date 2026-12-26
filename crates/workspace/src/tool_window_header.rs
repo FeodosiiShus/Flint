@@ -201,7 +201,7 @@ pub(crate) fn render_tool_window_header(
         })
         .trigger(move |_is_menu_open, _window, _cx| div().w_full().h(row_height));
 
-    h_flex()
+    ui::fade_hover(h_flex(), cx)
         .debug_selector(move || format!("tool_window_header_{position_key}"))
         .relative()
         // The menu's element has no size of its own, so its place is given to it here.

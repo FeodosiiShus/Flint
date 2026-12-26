@@ -14863,6 +14863,103 @@ mod tests {
         (workspace, panels, cx)
     }
 
+    /// Stands for the editor, which is expensive to draw.
+    struct CountedItem {
+        focus_handle: FocusHandle,
+        draws: usize,
+    }
+
+    impl EventEmitter<()> for CountedItem {}
+
+    impl Focusable for CountedItem {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for CountedItem {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.draws += 1;
+            div().size_full()
+        }
+    }
+
+    impl Item for CountedItem {
+        type Event = ();
+
+        fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+            "counted".into()
+        }
+    }
+
+    fn add_counted_item(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Entity<CountedItem> {
+        let item = cx.new(|cx| CountedItem {
+            focus_handle: cx.focus_handle(),
+            draws: 0,
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+        });
+        cx.run_until_parked();
+        item
+    }
+
+    struct ButtonDialog {
+        focus_handle: FocusHandle,
+    }
+
+    impl EventEmitter<DismissEvent> for ButtonDialog {}
+    impl ModalView for ButtonDialog {}
+
+    impl Focusable for ButtonDialog {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for ButtonDialog {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(300.))
+                .h(px(200.))
+                .track_focus(&self.focus_handle)
+                .child(
+                    ui::Modal::new("dialog", None).child(
+                        div()
+                            .debug_selector(|| "dialog-button".into())
+                            .child(ui::Button::new("dialog-button", "Go")),
+                    ),
+                )
+        }
+    }
+
+    #[gpui::test]
+    async fn hovering_dialogs_and_headers_fades_without_drawing_the_editor(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
+        let item = add_counted_item(&workspace, cx);
+        let draws = |cx: &mut VisualTestContext| item.read_with(cx, |item, _| item.draws);
+        cx.dispatch_action(ToggleLeftDock);
+        cx.run_until_parked();
+
+        let position = painted_bounds("ICON-Ellipsis", cx).center();
+        ui::assert_hover_fades_in(cx, position, draws);
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_modal(window, cx, |_, cx| ButtonDialog {
+                focus_handle: cx.focus_handle(),
+            });
+        });
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        let position = painted_bounds("dialog-button", cx).center();
+        ui::assert_hover_fades_in(cx, position, draws);
+    }
+
     fn painted_bounds(selector: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
         cx.debug_bounds(selector)
             .unwrap_or_else(|| panic!("{selector} is painted"))
