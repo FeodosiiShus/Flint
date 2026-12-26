@@ -1128,7 +1128,7 @@ impl Inspector {
             )
             .children(self.expand_button.map(|expanded| {
                 let listener = cx.listener(|_, _, _, cx| cx.emit(InspectorEvent::ToggleExpanded));
-                expand_button(expanded, listener)
+                expand_button(expanded, listener, cx)
             }))
             .when(self.covers_conversation, |this| {
                 this.child(named(

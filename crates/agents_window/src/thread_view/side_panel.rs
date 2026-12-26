@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use db::kvp::KeyValueStore;
 use gpui::{ClickEvent, DragMoveEvent, Empty, MouseButton, MouseUpEvent, Task, actions};
-use ui::{IconButtonShape, IslandMetrics, ResizeHandle, Tooltip};
+use ui::{IslandMetrics, ResizeHandle, Tooltip, tab_row_button};
 use util::ResultExt as _;
 
 use super::*;
@@ -281,6 +281,7 @@ pub(crate) fn browse_files_button(
 pub(crate) fn expand_button(
     expanded: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
 ) -> impl IntoElement {
     let (icon, label) = if expanded {
         (IconName::Minimize, "Restore Panel")
@@ -296,10 +297,7 @@ pub(crate) fn expand_button(
         .flex_none()
         .debug_selector(move || selector.into())
         .child(
-            IconButton::new("inspector-expand", icon)
-                .shape(IconButtonShape::Square)
-                .icon_size(IconSize::Small)
-                .icon_color(Color::Muted)
+            tab_row_button(IconButton::new("inspector-expand", icon), cx)
                 .tooltip(Tooltip::for_action_title(label, &ToggleReviewExpanded))
                 .on_click(on_click),
         )
