@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::thread::{FileDiff, MessageSpeed, SubagentStatus};
+use crate::thread::{FileDiff, SubagentStatus};
 
 #[test]
 fn token_counts_read_like_omp() {
@@ -197,19 +197,6 @@ fn a_long_turn_shows_its_time_as_the_clock_did() {
     assert_eq!(
         took(Duration::from_millis(59_940)),
         "59.9s · $0.05 this turn"
-    );
-}
-
-#[test]
-fn an_answer_that_took_minutes_says_so() {
-    let speed = MessageSpeed {
-        tokens: 18_430.,
-        generating: Duration::from_secs(1_843),
-        is_exact: true,
-    };
-    assert_eq!(
-        message_speed_label(speed).as_deref(),
-        Some("10.0 tok/s · 30m 43s")
     );
 }
 
@@ -910,25 +897,6 @@ fn live_rate_label_uses_compact_kilo_suffix() {
 #[test]
 fn live_rate_label_uses_compact_mega_suffix() {
     assert_eq!(live_rate_label(1_000_000.0), "~1M tok/s");
-}
-
-#[test]
-fn a_message_line_marks_an_estimate() {
-    let speed = |tokens: f64, milliseconds: u64, is_exact: bool| MessageSpeed {
-        tokens,
-        generating: Duration::from_millis(milliseconds),
-        is_exact,
-    };
-    assert_eq!(
-        message_speed_label(speed(130., 3_100, false)).as_deref(),
-        Some("~41.9 tok/s · 3.1s")
-    );
-    assert_eq!(
-        message_speed_label(speed(130., 3_100, true)).as_deref(),
-        Some("41.9 tok/s · 3.1s")
-    );
-    assert_eq!(message_speed_label(speed(130., 249, true)), None);
-    assert_eq!(message_speed_label(speed(7., 3_100, true)), None);
 }
 
 #[test]

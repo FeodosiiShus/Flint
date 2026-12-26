@@ -1,12 +1,15 @@
 mod acp;
 mod adapter_install;
+mod design;
 mod harness;
 mod history;
 mod inspector;
+mod notifications;
 mod open_in_editor;
 mod open_timer;
 mod opening;
 mod session_switcher;
+mod session_titles;
 mod shell_environment;
 mod sidebar;
 mod text_style;
@@ -47,9 +50,9 @@ use picker::Picker;
 use theme::ActiveTheme as _;
 use ui::{
     ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize, ContextMenu,
-    ContextMenuEntry, GLASS_RADIUS_MEDIUM, Indicator, IslandMetrics, KeyBinding, PanelEdge,
-    PopoverMenu, PopoverMenuHandle, SurfaceMotion, SurfacePresence, ToolbarWidgetColors, Tooltip,
-    prelude::*, utils::TRAFFIC_LIGHT_PADDING,
+    ContextMenuEntry, GLASS_RADIUS_MEDIUM, Indicator, IslandMetrics, PanelEdge, PopoverMenu,
+    PopoverMenuHandle, SurfaceMotion, SurfacePresence, ToolbarWidgetColors, Tooltip, prelude::*,
+    utils::TRAFFIC_LIGHT_PADDING,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -70,7 +73,7 @@ use opening::StoredConversation;
 use session_switcher::{SessionSwitcher, SessionSwitcherEvent, SwitcherEntry};
 use sidebar::{
     AgentsSidebar, AgentsSidebarEvent, DraggedAgentsSidebar, SessionSummary, SessionWorktree,
-    SidebarSnapshot,
+    SidebarSnapshot, row_fills,
 };
 use text_style::{AgentText, text_field};
 use thread::{
@@ -81,7 +84,8 @@ use thread::{
 use thread_store::{ModelCatalog, ThreadId, ThreadMetadata, ThreadStore, WindowState};
 use thread_view::attachments::{
     Attachment, Incoming, PastedImage, accept_file_drops, append_written, attach, attach_button,
-    attached_images_strip, images_still_marked, insert_written, pick_files, written_attachments,
+    attached_images_strip, hide_image_markers, images_still_marked, insert_written, pick_files,
+    written_attachments,
 };
 use thread_view::composer::ComposerDraft;
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
@@ -141,8 +145,6 @@ const SIDEBAR_DIVIDER_END_INSET: Pixels = px(12.);
 const SIDEBAR_WIDTH_SAVE_DELAY: Duration = Duration::from_millis(300);
 /// How long the user stops typing or moving around before what they left is saved.
 const STATE_SAVE_DELAY: Duration = Duration::from_millis(300);
-const START_PAGE_MAX_WIDTH: Pixels = px(1040.);
-const COMPOSER_CONTROL_RADIUS: Pixels = GLASS_RADIUS_MEDIUM;
 const START_PAGE_BOTTOM_SPACE: Pixels = px(74.);
 const SESSION_TITLE_MAX_WIDTH: Pixels = px(560.);
 /// How long the user rests on a session they step to before its agent starts.
@@ -189,6 +191,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(agent_processes);
     // Reads what the window shows ahead of it.
     opening::prepare(cx);
+    notifications::init(cx);
     // Deferred because an action dispatched in the agents window runs while
     // that window is taken out for the update, so it could not be reused.
     cx.on_action(|_: &OpenAgentsWindow, cx| {
@@ -821,6 +824,7 @@ struct OpenSessionSwitcher {
 }
 
 pub struct AgentsWindow {
+    notifications: notifications::SessionNotifications,
     app_state: Arc<AppState>,
     services: AgentsServices,
     usage: Entity<UsageMonitor>,
@@ -1007,11 +1011,7 @@ impl AgentsWindow {
         });
         let prompt_editor = cx.new(|cx| {
             let mut editor = Editor::auto_height(3, 12, window, cx);
-            editor.set_placeholder_text(
-                "Describe the task, or leave empty to start a chat…",
-                window,
-                cx,
-            );
+            editor.set_placeholder_text("What should the agent do?", window, cx);
             editor
         });
         let sidebar = cx.new(|cx| AgentsSidebar::new(window, cx));
@@ -1093,6 +1093,7 @@ impl AgentsWindow {
         let remembered = load_remembered_choices(cx);
         let remembered_sidebar = load_remembered_sidebar(cx);
         let mut this = Self {
+            notifications: Default::default(),
             app_state,
             services,
             usage,
@@ -3264,6 +3265,7 @@ impl AgentsWindow {
         self.show_session(id, true, window, cx);
         let focus_handle = self.focus_handle(cx);
         window.focus(&focus_handle, cx);
+        self.dismiss_seen_notification(window, cx);
     }
 
     /// Shows the session without taking the focus there or counting it as visited, so what it
@@ -3605,6 +3607,7 @@ impl AgentsWindow {
                 };
                 let written = written_attachments(attachments, &mut this.prompt_images, directory);
                 insert_written(&this.prompt_editor, written, window, cx);
+                hide_image_markers(&this.prompt_editor, &this.prompt_images, window, cx);
                 window.focus(&this.prompt_editor.focus_handle(cx), cx);
                 cx.notify();
             },
@@ -4021,10 +4024,11 @@ impl AgentsWindow {
         .detach_and_log_err(cx);
     }
 
-    fn visit_watched_session(&self, window: &Window, cx: &mut Context<Self>) {
+    fn visit_watched_session(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !window.is_window_active() || !window.is_visible() {
             return;
         }
+        self.dismiss_seen_notification(window, cx);
         let Some(activity_id) = self
             .active_session
             .and_then(|id| self.session(id))
@@ -4038,6 +4042,29 @@ impl AgentsWindow {
     fn restore_session(&mut self, id: ThreadId, cx: &mut Context<Self>) {
         self.store
             .update(cx, |store, cx| store.set_archived(id, false, cx));
+    }
+
+    fn name_session(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        if session.history.title_override.is_some() {
+            return;
+        }
+        let harness = session.harness;
+        let thread = session.thread.clone();
+        let Some(command) = self.agent_command(harness).cloned() else {
+            return;
+        };
+        let Some(program) = session_titles::title_program(harness, &command) else {
+            return;
+        };
+        let commands = self.services.commands.clone();
+        thread.update(cx, |thread, cx| {
+            if let Some(request) = thread.title_request_message() {
+                thread.generate_title(harness, program, request, commands, cx);
+            }
+        });
     }
 
     fn rename_session(&mut self, id: ThreadId, title: SharedString, cx: &mut Context<Self>) {
@@ -4538,6 +4565,7 @@ impl AgentsWindow {
     }
 
     fn clear_session_activity(&self, cx: &mut App) {
+        self.notifications.dismiss_all(cx);
         cx.update_default_global::<AgentActivity, _>(|activity, _| {
             for session in &self.sessions {
                 activity.remove_session(session.activity_id);
@@ -4632,6 +4660,8 @@ impl AgentsWindow {
             None => self.session_after_removal(id, cx),
         };
         let session = self.stop_agent(id, cx);
+        // Only here: a session that merely starts again keeps what it told.
+        self.notifications.forget(id, cx);
         self.recent_sessions.retain(|recent| *recent != id);
         if let Some(open) = &mut self.session_switcher
             && open.previous_session == Some(id)
@@ -4660,6 +4690,7 @@ impl AgentsWindow {
             editor.set_text(draft.text, window, cx);
             editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
         });
+        hide_image_markers(&self.prompt_editor, &self.prompt_images, window, cx);
     }
 
     /// The session shown once `id` is gone: the nearest one of its project, below it before
@@ -5177,6 +5208,7 @@ impl AgentsWindow {
                     return;
                 };
                 this.note_session_worked(id, cx);
+                this.notify_user(id, event, window, cx);
                 if thread.read(cx).status == ThreadStatus::Idle {
                     this.schedule_hibernation(cx);
                 }
@@ -5207,6 +5239,7 @@ impl AgentsWindow {
                     }
                     ThreadEvent::MessageSent => {
                         this.touch_session(id, true, cx);
+                        this.name_session(id, cx);
                         this.schedule_state_save(cx);
                         return;
                     }
@@ -5351,6 +5384,7 @@ impl AgentsWindow {
         let worktree = new_session
             .is_linked_worktree
             .then(|| session_worktree(&new_session.directory, new_session.branch.as_ref()));
+        self.notifications.track(id, thread.read(cx));
         self.sessions.insert(
             0,
             AgentSession {
@@ -5980,11 +6014,12 @@ impl AgentsWindow {
     }
 
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel = thread_view::present_island(
-            &self.sidebar_presence,
+        let content =
+            AnyView::from(self.sidebar.clone()).cached(StyleRefinement::default().size_full());
+        let panel = self.sidebar_presence.present_side_panel(
             "agents-sidebar",
             PanelEdge::Left,
-            AnyView::from(self.sidebar.clone()).cached(StyleRefinement::default().size_full()),
+            content,
             cx,
         );
         if self.sidebar_hidden {
@@ -6100,40 +6135,38 @@ impl AgentsWindow {
     fn render_title_row(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.render_session_title(cx);
         let actions = self.render_session_actions(cx);
+        let sidebar_width = (!self.sidebar_hidden).then(|| self.fitted_sidebar_width(window, cx));
         h_flex()
             .debug_selector(|| "agents-title-row".into())
             .relative()
             .flex_none()
             .w_full()
             .h(platform_title_bar::title_bar_extent(window, cx))
-            .pl(window_controls_inset(window))
             .pr_2()
-            .gap_2()
             .opacity(ui::frame_content_opacity(window.is_window_active()))
             .child(
-                h_flex().flex_1().child(
-                    title_capsule(cx)
-                        .child(self.render_toggle_sidebar_button(cx))
-                        .child(Self::render_new_session_button(cx)),
-                ),
-            )
-            .children(title)
-            .child(
                 h_flex()
-                    .flex_1()
-                    .justify_end()
-                    .children(actions.map(|actions| title_capsule(cx).child(actions))),
+                    .flex_none()
+                    .h_full()
+                    .items_center()
+                    .pl(window_controls_inset(window))
+                    .gap_1()
+                    .when_some(sidebar_width, |this, width| this.w(width))
+                    .child(self.render_toggle_sidebar_button(cx))
+                    .child(Self::render_new_session_button(cx)),
             )
+            .children(title.map(|title| div().flex_initial().min_w_0().pl(px(14.)).child(title)))
+            .child(div().flex_1().min_w_0())
+            .child(h_flex().flex_none().gap_1().children(actions))
     }
 
     fn render_session_title(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (icon, title, project, branch, is_linked_worktree) = match self.active_session() {
+        let (icon, title, project, branch) = match self.active_session() {
             Some(session) => (
                 session.harness.icon(),
                 session.title(cx),
                 session.project.as_ref(),
                 session.branch.clone(),
-                session.worktree.is_some(),
             ),
             None => {
                 let stored = self.store.read(cx).entry(self.active_session?)?;
@@ -6142,30 +6175,23 @@ impl AgentsWindow {
                     stored.display_title(),
                     stored.project.as_ref(),
                     stored.branch.clone(),
-                    stored.is_linked_worktree,
                 )
             }
         };
         let full_title = title.clone();
         let location = SharedString::from(folder_and_branch(project, branch.as_ref()));
-        let folder = folder_name(project);
-        let branch_icon = if is_linked_worktree {
-            IconName::GitWorktree
-        } else {
-            IconName::GitBranch
-        };
         let title_fills = ToolbarWidgetColors::on_frame(cx);
         Some(
-            ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
-                .h_flex()
+            h_flex()
                 .id("agents-session-title")
                 .debug_selector(|| "agents-session-header".into())
                 .flex_initial()
                 .min_w_0()
                 .max_w(SESSION_TITLE_MAX_WIDTH)
                 .h(ui::utils::title_bar_widget_height(cx))
-                .px_2()
-                .gap_1p5()
+                .px(px(8.))
+                .gap(px(8.))
+                .rounded(GLASS_RADIUS_MEDIUM)
                 .cursor_pointer()
                 .hover(|style| style.bg(title_fills.hover))
                 .when(self.session_switcher.is_some(), |this| {
@@ -6174,35 +6200,12 @@ impl AgentsWindow {
                 .child(
                     div()
                         .flex_none()
-                        .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted)),
+                        .child(Icon::new(icon).size(IconSize::Medium).color(Color::Muted)),
                 )
                 .child(
                     div()
                         .min_w_0()
                         .child(Label::new(title).size(LabelSize::Default).truncate()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w_px()
-                        .h_3p5()
-                        .mx_1()
-                        .bg(cx.theme().colors().border),
-                )
-                .child(
-                    h_flex()
-                        .debug_selector(|| "agents-session-subtitle".into())
-                        .flex_none()
-                        .max_w(SESSION_TITLE_MAX_WIDTH * 0.5)
-                        .gap_2()
-                        .child(title_location(
-                            "agents-session-folder",
-                            IconName::Folder,
-                            folder,
-                        ))
-                        .children(branch.map(|branch| {
-                            title_location("agents-session-branch", branch_icon, branch)
-                        })),
                 )
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();
@@ -6230,9 +6233,9 @@ impl AgentsWindow {
             session.map_or(0, |session| session.thread.read(cx).changed_file_count());
         let review_open = session.is_some_and(|session| session.view.read(cx).review_open);
         let review_label = if changed_files == 0 {
-            "Review".to_string()
+            String::new()
         } else {
-            format!("Review · {changed_files}")
+            changed_files.to_string()
         };
         Some(
             h_flex()
@@ -6242,11 +6245,9 @@ impl AgentsWindow {
                     div().debug_selector(|| "toggle-review".into()).child(
                         Button::new("toggle-review", review_label)
                             .style(ButtonStyle::Subtle)
-                            .label_size(LabelSize::Small)
+                            .label_size(LabelSize::Default)
                             .corner_radius(GLASS_RADIUS_MEDIUM)
                             .toggle_state(review_open)
-                            .selected_style(ButtonStyle::Filled)
-                            .selected_label_color(Color::Default)
                             .start_icon(Icon::new(IconName::FileDiff).size(IconSize::Small))
                             .tooltip(Tooltip::for_action_title("Review Changes", &ToggleReview))
                             .on_click({
@@ -6301,36 +6302,49 @@ impl AgentsWindow {
         } else {
             Color::Muted
         };
-        let button = Button::new(
-            SharedString::from(format!("harness-{}", harness.program())),
-            harness.name(),
-        )
-        .style(ButtonStyle::Subtle)
-        .corner_radius(COMPOSER_CONTROL_RADIUS)
-        .size(ButtonSize::Medium)
-        .label_size(LabelSize::Small)
-        .color(color)
-        .start_icon(
-            Icon::new(harness.icon())
-                .size(IconSize::XSmall)
-                .color(color),
-        )
-        .toggle_state(selected)
-        .selected_style(ButtonStyle::Filled)
-        .selected_label_color(Color::Default)
-        .tab_index(0isize)
-        .focus_ring()
-        .when(missing, |this| {
-            this.tooltip(Tooltip::text(format!(
-                "{} is not installed. Install it with: {}",
-                harness.name(),
-                harness.install_hint()
-            )))
-        })
-        .on_click(cx.listener(move |this, _, _, cx| this.select_harness(harness, cx)));
+        let fills = row_fills(cx);
+        let button =
+            ui::ButtonLike::new(SharedString::from(format!("harness-{}", harness.program())))
+                .style(ButtonStyle::Transparent)
+                .size(ButtonSize::Default)
+                .height(px(30.).into())
+                .child(
+                    h_flex()
+                        .px(px(7.))
+                        .gap(design::HARNESS_ICON_GAP)
+                        .child(
+                            Icon::new(harness.icon())
+                                .size(IconSize::Medium)
+                                .color(color),
+                        )
+                        .child(
+                            Label::new(harness.name())
+                                .size(LabelSize::Default)
+                                .color(color),
+                        ),
+                )
+                .aria_label(harness.name())
+                .tab_index(1isize)
+                .focus_ring()
+                .when(missing, |this| {
+                    this.tooltip(Tooltip::text(format!(
+                        "{} is not installed. Install it with: {}",
+                        harness.name(),
+                        harness.install_hint()
+                    )))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.select_harness(harness, cx)));
         div()
             .debug_selector(move || format!("harness-pill-{}", harness.program()))
+            .flex()
+            .items_center()
+            .h(px(30.))
+            .rounded(px(9.))
             .when(missing, |this| this.opacity(0.45))
+            .when(selected, |this| this.bg(fills.open))
+            .when(!selected, |this| {
+                this.hover(move |style| style.bg(fills.hover))
+            })
             .child(button)
             .into_any_element()
     }
@@ -6338,7 +6352,13 @@ impl AgentsWindow {
     fn render_start_model_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let harness = self.selected_harness;
         let catalog = self.model_catalogs.get(&harness);
-        let label = self.start_model_label(harness, catalog);
+        let full_label = self.start_model_label(harness, catalog);
+        let label = SharedString::from(
+            full_label
+                .strip_prefix("Claude ")
+                .unwrap_or(&full_label)
+                .to_owned(),
+        );
         let weak_this = cx.weak_entity();
         let builder = Self::start_model_menu_builder(weak_this.clone(), harness);
         let open_weak_this = weak_this;
@@ -6364,16 +6384,12 @@ impl AgentsWindow {
                     .trigger_with_tooltip(
                         Button::new("start-page-model-picker-trigger", label)
                             .style(ButtonStyle::Subtle)
-                            .size(ButtonSize::Compact)
-                            .label_size(LabelSize::Small)
+                            .size(ButtonSize::Default)
+                            .label_size(LabelSize::Default)
+                            .color(Color::Default)
                             .truncate(true)
-                            .tab_index(0isize)
-                            .focus_ring()
-                            .end_icon(
-                                Icon::new(IconName::ChevronDown)
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Muted),
-                            ),
+                            .tab_index(3isize)
+                            .focus_ring(),
                         Tooltip::text("Model"),
                     ),
             )
@@ -6412,10 +6428,11 @@ impl AgentsWindow {
                         .trigger_with_tooltip(
                             Button::new("start-page-effort-picker-trigger", label)
                                 .style(ButtonStyle::Subtle)
-                                .size(ButtonSize::Compact)
-                                .label_size(LabelSize::Small)
+                                .size(ButtonSize::Default)
+                                .label_size(LabelSize::Default)
+                                .color(Color::Muted)
                                 .truncate(true)
-                                .tab_index(0isize)
+                                .tab_index(4isize)
                                 .focus_ring()
                                 .end_icon(
                                     Icon::new(IconName::ChevronDown)
@@ -6437,7 +6454,7 @@ impl AgentsWindow {
             .unwrap_or_else(|| "Choose a folder…".into());
         let folder_arrow = Icon::new(IconName::ChevronDown)
             .size(IconSize::XSmall)
-            .color(Color::Muted);
+            .color(Color::Placeholder);
         let full_path: SharedString = self
             .selected_folder
             .as_ref()
@@ -6457,13 +6474,14 @@ impl AgentsWindow {
             .trigger_with_tooltip(
                 Button::new("agent-folder", label)
                     .style(ButtonStyle::Subtle)
-                    .tab_index(0isize)
+                    .tab_index(5isize)
                     .focus_ring()
                     .label_size(LabelSize::Small)
+                    .color(Color::Placeholder)
                     .start_icon(
                         Icon::new(IconName::Folder)
                             .size(IconSize::XSmall)
-                            .color(Color::Muted),
+                            .color(Color::Placeholder),
                     )
                     .end_icon(folder_arrow),
                 Tooltip::text(full_path),
@@ -6498,7 +6516,10 @@ impl AgentsWindow {
 
     fn render_checkout_chip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let label: SharedString = match self.checkout_mode {
-            CheckoutMode::Local => "Local".into(),
+            CheckoutMode::Local => match self.checkouts.current_branch() {
+                Some(branch) => format!("Local · {branch}").into(),
+                None => "Local".into(),
+            },
             CheckoutMode::NewWorktree => "New worktree".into(),
             CheckoutMode::ExistingWorktree => self
                 .selected_worktree
@@ -6533,18 +6554,19 @@ impl AgentsWindow {
             .trigger_with_tooltip(
                 Button::new("agent-checkout", label)
                     .style(ButtonStyle::Subtle)
-                    .tab_index(0isize)
+                    .tab_index(6isize)
                     .focus_ring()
                     .label_size(LabelSize::Small)
+                    .color(Color::Placeholder)
                     .start_icon(
                         Icon::new(IconName::GitBranch)
                             .size(IconSize::XSmall)
-                            .color(Color::Muted),
+                            .color(Color::Placeholder),
                     )
                     .end_icon(
                         Icon::new(IconName::ChevronDown)
                             .size(IconSize::XSmall)
-                            .color(Color::Muted),
+                            .color(Color::Placeholder),
                     ),
                 Tooltip::text("Where the agent works"),
             )
@@ -6634,7 +6656,32 @@ impl AgentsWindow {
             .tab_index(0)
             .tab_stop(true);
 
+        let start_button = ui::ButtonLike::new("start-agent-session")
+            .style(ButtonStyle::Transparent)
+            .width(design::ROUND_BUTTON_SIDE)
+            .height(design::ROUND_BUTTON_SIDE.into())
+            .child(
+                Icon::new(IconName::ArrowUp)
+                    .size(IconSize::Medium)
+                    .color(Color::Custom(gpui::white())),
+            )
+            .disabled(starting)
+            .tab_index(2isize)
+            .focus_ring()
+            .aria_label(if starting { "Starting…" } else { "Start" })
+            .when(starting, |this| this.tooltip(Tooltip::text("Starting…")))
+            .when(!starting, |this| {
+                this.tooltip(Tooltip::for_action_title_in(
+                    "Start",
+                    &StartSession,
+                    &prompt_focus_handle,
+                ))
+            })
+            .on_click(
+                cx.listener(|this, _, window, cx| this.start_session(&StartSession, window, cx)),
+            );
         let card = composer_card(cx)
+            .debug_selector(|| "start-session-card".into())
             .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
                 if this.paste_into_prompt(window, cx) {
                     cx.stop_propagation();
@@ -6642,56 +6689,55 @@ impl AgentsWindow {
             }))
             .children(
                 attached_images_strip(&self.prompt_images, &self.prompt_editor, cx)
-                    .map(|strip| strip.px_4().pt_3p5()),
+                    .map(|strip| strip.px(px(12.)).pt(px(12.))),
             )
             .child(
                 div()
                     .key_context("AgentPrompt")
                     .track_focus(&prompt_focus_handle)
-                    .px_4()
-                    .pt_3p5()
-                    .pb_2()
-                    .child(text_field(&self.prompt_editor, AgentText::Body, cx)),
+                    .px(px(15.))
+                    .pt(px(12.))
+                    .pb(px(6.))
+                    .child(text_field(&self.prompt_editor, AgentText::Message, cx)),
             )
             .child(
                 h_flex()
-                    .px_2()
-                    .pb_2()
-                    .gap_2()
-                    .items_end()
+                    .px(px(8.))
+                    .pb(px(8.))
+                    .pt(px(2.))
+                    .gap(px(2.))
+                    .items_center()
                     .justify_between()
+                    .child(attach_button(cx.listener(|_, _, window, cx| {
+                        pick_files(window, cx, |this: &mut Self, paths, window, cx| {
+                            this.attach_to_prompt(Incoming::Files(paths), window, cx)
+                        })
+                    })))
                     .child(
                         h_flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(attach_button(cx.listener(|_, _, window, cx| {
-                                pick_files(window, cx, |this: &mut Self, paths, window, cx| {
-                                    this.attach_to_prompt(Incoming::Files(paths), window, cx)
-                                })
-                            })))
-                            .children(harness_buttons),
-                    )
-                    .child(
-                        div().debug_selector(|| "start-agent-session".into()).child(
-                            Button::new(
-                                "start-agent-session",
-                                if starting { "Starting…" } else { "Start" },
+                            .flex_none()
+                            .items_center()
+                            .gap(px(2.))
+                            .child(model_picker)
+                            .children(
+                                effort_picker
+                                    .map(|picker| div().ml(design::EFFORT_PULL).child(picker)),
                             )
-                            .style(ButtonStyle::Filled)
-                            .corner_radius(COMPOSER_CONTROL_RADIUS)
-                            .size(ButtonSize::Medium)
-                            .disabled(starting)
-                            .tab_index(0isize)
-                            .focus_ring()
-                            .key_binding(KeyBinding::for_action_in(
-                                &StartSession,
-                                &prompt_focus_handle,
-                                cx,
-                            ))
-                            .on_click(cx.listener(
-                                |this, _, window, cx| this.start_session(&StartSession, window, cx),
-                            )),
-                        ),
+                            .child(
+                                div()
+                                    .debug_selector(|| "start-agent-session".into())
+                                    .ml(px(6.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(design::ROUND_BUTTON_SIDE)
+                                            .rounded_full()
+                                            .bg(cx.theme().colors().text_accent)
+                                            .child(start_button),
+                                    ),
+                            ),
                     ),
             );
         let card = accept_file_drops(
@@ -6703,10 +6749,10 @@ impl AgentsWindow {
 
         let location = h_flex()
             .w_full()
-            .px_1()
-            .gap_1()
-            .child(model_picker)
-            .children(effort_picker)
+            .h(px(30.))
+            .px(px(9.))
+            .gap(px(2.))
+            .items_center()
             .child(
                 div()
                     .debug_selector(|| "agent-folder".into())
@@ -6744,27 +6790,34 @@ impl AgentsWindow {
             .overflow_y_scroll()
             .items_center()
             .justify_center()
+            .px(design::COLUMN_MARGIN)
             .child(
-                v_flex()
-                    .w_full()
-                    .max_w(START_PAGE_MAX_WIDTH)
-                    .px_6()
+                design::column()
+                    .flex_col()
                     .pb(START_PAGE_BOTTOM_SPACE)
-                    .gap_3()
                     .child(
                         div()
-                            .px_1()
-                            .pb_1()
-                            .child(Headline::new("New session").size(HeadlineSize::Medium)),
+                            .px(design::COLUMN_INSET)
+                            .pb(px(16.))
+                            .child(Headline::new("New session").size(HeadlineSize::XLarge)),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap(px(4.))
+                            .px(px(8.))
+                            .pb(px(10.))
+                            .children(harness_buttons),
                     )
                     .child(card)
                     .child(location)
-                    .children(worktree_card)
+                    .children(worktree_card.map(|card| div().pt(px(12.)).child(card)))
                     .when_some(missing_harness, |this, warning| {
                         this.child(
                             h_flex()
                                 .debug_selector(|| "missing-harness".into())
-                                .px_1()
+                                .pt(px(12.))
+                                .px(px(8.))
                                 .gap_2()
                                 .child(
                                     Icon::new(IconName::Warning)
@@ -6782,7 +6835,8 @@ impl AgentsWindow {
                         this.child(
                             h_flex()
                                 .debug_selector(|| "start-session-error".into())
-                                .px_1()
+                                .pt(px(12.))
+                                .px(px(8.))
                                 .gap_2()
                                 .child(
                                     Icon::new(IconName::XCircle)
@@ -7199,6 +7253,7 @@ impl Render for AgentsWindow {
             .on_drag_move(cx.listener(Self::drag_sidebar_edge))
             .relative()
             .size_full()
+            .debug_selector(|| "agents-window-frame".into())
             .bg(colors.background)
             .text_color(colors.text)
             .font(ui_font)
@@ -7302,26 +7357,6 @@ fn missing_harness_message(harness: Harness) -> SharedString {
     .into()
 }
 
-fn title_location(selector: &'static str, icon: IconName, text: SharedString) -> Div {
-    h_flex()
-        .debug_selector(move || selector.into())
-        .min_w_0()
-        .gap_1()
-        .child(
-            div()
-                .flex_none()
-                .child(Icon::new(icon).size(IconSize::XSmall).color(Color::Muted)),
-        )
-        .child(
-            div().min_w_0().child(
-                Label::new(text)
-                    .size(LabelSize::Small)
-                    .color(Color::Muted)
-                    .truncate(),
-            ),
-        )
-}
-
 #[cfg(test)]
 fn session_subtitle(session: &AgentSession) -> String {
     folder_and_branch(&session.project, session.branch.as_ref())
@@ -7335,19 +7370,9 @@ fn folder_and_branch(project: &Path, branch: Option<&SharedString>) -> String {
     parts.join(" · ")
 }
 
-/// The glass card both composers are drawn on — the new session page's and a session's — and
-/// the other cards that float with them.
-fn title_capsule(cx: &App) -> Div {
-    ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
-        .h_flex()
-        .flex_none()
-        .h(ui::utils::title_bar_widget_height(cx))
-        .px_0p5()
-        .gap_0p5()
-}
-
 pub(crate) fn field(cx: &App) -> Div {
-    ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
+    design::raised_card(GLASS_RADIUS_MEDIUM, cx)
+        .border_color(gpui::transparent_black())
         .h_flex()
         .flex_none()
         .h_7()
@@ -7361,12 +7386,15 @@ pub(crate) fn floating_card(cx: &App) -> Div {
         .colors()
         .editor_background
         .alpha(1.)
-        .blend(ui::flat_card_fill(cx));
+        .blend(design::raised_fill(cx));
     composer_card(cx).bg(fill)
 }
 
 pub(crate) fn composer_card(cx: &App) -> Div {
-    ui::flat_card(ui::GLASS_RADIUS_LARGE, cx).v_flex().w_full()
+    design::raised_card(design::CARD_RADIUS, cx)
+        .border_color(design::composer_border(cx))
+        .v_flex()
+        .w_full()
 }
 
 #[cfg(test)]

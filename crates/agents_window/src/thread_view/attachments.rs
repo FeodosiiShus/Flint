@@ -1,16 +1,19 @@
 use std::{
+    any::TypeId,
     borrow::Cow,
+    collections::BTreeSet,
     io::Cursor,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use anyhow::{Context as _, Result};
-use editor::{Editor, MultiBufferOffset};
+use editor::display_map::{Crease, FoldPlaceholder};
+use editor::{Editor, MultiBufferOffset, ToOffset as _};
 use fs::Fs;
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, ClipboardEntry, ClipboardItem, Context, Div,
-    Entity, ExternalPaths, Focusable as _, Hsla, Image, ImageFormat, PathPromptOptions, Window,
+    App, AppContext as _, ClickEvent, ClipboardEntry, ClipboardItem, Context, Div, Entity,
+    ExternalPaths, Focusable as _, Hsla, Image, ImageFormat, PathPromptOptions, Window,
 };
 use theme::ActiveTheme as _;
 use ui::{CloseButton, CloseButtonSize, Tooltip, prelude::*};
@@ -20,8 +23,11 @@ use workspace::{AppState, notifications::DetachAndPromptErr as _};
 use super::{composer::ComposerArea, named, pictures::Thumbnail};
 use crate::thread::mentions::mention_text;
 
-const THUMBNAIL_SIZE: Pixels = px(48.);
 const ATTACH_FAILED: &str = "Could not attach the files";
+const REMOVE_INSET: Pixels = px(4.);
+const REMOVE_BACKDROP_SIZE: Pixels = px(20.);
+
+struct ImageMarkerPlaceholder;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PastedImage {
@@ -36,6 +42,54 @@ pub(crate) fn image_marker(number: usize) -> String {
 /// `text` without the markers of `images`, for where they do not go along.
 pub(crate) fn without_markers(text: &str, images: &[PastedImage]) -> String {
     without_marker_numbers(text, images.iter().map(|image| image.number))
+}
+pub(crate) fn without_all_markers(text: &str) -> String {
+    let markers = text
+        .split("[Image #")
+        .skip(1)
+        .filter_map(|rest| rest.split_once(']')?.0.parse::<usize>().ok())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(image_marker)
+        .collect::<Vec<_>>();
+    remove_markers(text, &markers)
+}
+
+pub(crate) fn shown_text(text: &str, images: usize) -> SharedString {
+    if images == 0 {
+        return text.to_string().into();
+    }
+    let markers = text
+        .split("[Image #")
+        .skip(1)
+        .filter_map(|rest| rest.split_once(']')?.0.parse::<usize>().ok())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .take(images)
+        .map(image_marker)
+        .collect::<Vec<_>>();
+    remove_markers(text, &markers).trim().to_string().into()
+}
+
+fn remove_markers(text: &str, markers: &[String]) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let found = markers
+            .iter()
+            .filter_map(|marker| rest.find(marker).map(|start| (start, marker.len())))
+            .min_by_key(|(start, _)| *start);
+        let Some((start, length)) = found else {
+            break;
+        };
+        let (Some(before), Some(after)) = (rest.get(..start), rest.get(start + length..)) else {
+            break;
+        };
+        result.push_str(before);
+        rest = after.strip_prefix(' ').unwrap_or(after);
+    }
+    result.push_str(rest);
+    result
 }
 
 /// `text` without the last marker of each of `numbers`, which is the one that was inserted.
@@ -315,6 +369,60 @@ pub(crate) fn insert_written(
     });
 }
 
+pub(crate) fn hide_image_markers(
+    editor: &Entity<Editor>,
+    images: &[PastedImage],
+    _window: &mut Window,
+    cx: &mut App,
+) {
+    if images.is_empty() {
+        return;
+    }
+    let type_id = TypeId::of::<ImageMarkerPlaceholder>();
+    let placeholder = FoldPlaceholder {
+        render: Arc::new(|_, _, _| gpui::Empty.into_any_element()),
+        constrain_width: false,
+        merge_adjacent: false,
+        type_tag: Some(type_id),
+        collapsed_text: None,
+    };
+    editor.update(cx, |editor, cx| {
+        let text = editor.text(cx);
+        let mut folded = {
+            let snapshot = editor.display_snapshot(cx);
+            let buffer = snapshot.buffer_snapshot();
+            snapshot
+                .folds_in_range(MultiBufferOffset(0)..MultiBufferOffset(text.len()))
+                .map(|fold| fold.range.start.to_offset(buffer)..fold.range.end.to_offset(buffer))
+                .collect::<Vec<_>>()
+        };
+        let mut creases = Vec::new();
+        for image in images {
+            let marker = image_marker(image.number);
+            for (start, found) in text.match_indices(&marker) {
+                let end = start + found.len();
+                let end =
+                    end + usize::from(text.get(end..).is_some_and(|rest| rest.starts_with(' ')));
+                let range = MultiBufferOffset(start)..MultiBufferOffset(end);
+                if folded
+                    .iter()
+                    .any(|fold| fold.start < range.end && range.start < fold.end)
+                {
+                    continue;
+                }
+                folded.push(range.clone());
+                creases.push(Crease::simple(range, placeholder.clone()));
+            }
+        }
+        if creases.is_empty() {
+            return;
+        }
+        editor
+            .display_map
+            .update(cx, |display_map, cx| display_map.fold(creases, cx));
+    });
+}
+
 pub(crate) fn attach_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
@@ -367,13 +475,14 @@ pub(crate) fn attached_images_strip(
 pub(super) fn sent_images(row: usize, images: &[Arc<Image>]) -> Div {
     h_flex()
         .flex_wrap()
+        .justify_end()
         .gap_2()
         .children(images.iter().enumerate().map(|(index, image)| {
             let number = index + 1;
             div()
                 .debug_selector(move || format!("sent-image-{row}-{number}"))
                 .flex_none()
-                .child(Thumbnail::new(image.clone(), THUMBNAIL_SIZE))
+                .child(Thumbnail::new(image.clone()))
         }))
 }
 
@@ -383,25 +492,28 @@ fn thumbnail(pasted: &PastedImage, editor: Entity<Editor>, backdrop: Hsla) -> Di
         .debug_selector(move || format!("attached-image-{number}"))
         .relative()
         .flex_none()
-        .child(Thumbnail::new(pasted.image.clone(), THUMBNAIL_SIZE))
+        .child(Thumbnail::new(pasted.image.clone()))
         .child(
-            div()
-                .absolute()
-                .top_0()
-                .right_0()
-                .rounded_md()
-                .bg(backdrop)
-                .child(named(
-                    format!("remove-attached-image-{number}"),
-                    CloseButton::new(("remove-attached-image", number), CloseButtonSize::Inline)
-                        .icon_color(Color::Default)
-                        .aria_label(format!("Remove Image #{number}"))
-                        .tooltip(Tooltip::text("Remove Image"))
-                        .on_click(move |_, window, cx| {
-                            remove_marker(&editor, number, cx);
-                            window.focus(&editor.focus_handle(cx), cx);
-                        }),
-                )),
+            named(
+                format!("remove-attached-image-{number}"),
+                CloseButton::new(("remove-attached-image", number), CloseButtonSize::Inline)
+                    .icon_color(Color::Default)
+                    .aria_label(format!("Remove Image #{number}"))
+                    .tooltip(Tooltip::text("Remove Image"))
+                    .on_click(move |_, window, cx| {
+                        remove_marker(&editor, number, cx);
+                        window.focus(&editor.focus_handle(cx), cx);
+                    }),
+            )
+            .absolute()
+            .top(REMOVE_INSET)
+            .right(REMOVE_INSET)
+            .size(REMOVE_BACKDROP_SIZE)
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(backdrop),
         )
 }
 
@@ -475,6 +587,7 @@ impl ComposerArea {
                 let written =
                     written_attachments(attachments, &mut this.queued_edit_images, Some(directory));
                 insert_written(&editor, written, window, cx);
+                hide_image_markers(&editor, &this.queued_edit_images, window, cx);
                 cx.notify();
             },
         );
@@ -512,16 +625,8 @@ impl ComposerArea {
         let directory = self.thread.read(cx).directory.as_path();
         let written = written_attachments(attachments, &mut self.pasted_images, Some(directory));
         insert_written(&self.composer, written, window, cx);
+        hide_image_markers(&self.composer, &self.pasted_images, window, cx);
         cx.notify();
-    }
-
-    pub(super) fn render_attach_button(&self, cx: &Context<Self>) -> AnyElement {
-        attach_button(cx.listener(|_, _, window, cx| {
-            pick_files(window, cx, |this: &mut Self, paths, window, cx| {
-                this.attach(Incoming::Files(paths), window, cx)
-            })
-        }))
-        .into_any_element()
     }
 
     /// The pasted images whose marker is still in `text`; the rest were
@@ -842,5 +947,102 @@ mod tests {
         let after_clear = drain_marked_images(&mut pasted_images, "");
         assert!(after_clear.is_empty());
         assert!(pasted_images.is_empty());
+    }
+
+    #[test]
+    fn shown_text_removes_only_the_pictures_own_markers() {
+        assert_eq!(
+            shown_text("look [Image #1] here", 0),
+            "look [Image #1] here"
+        );
+        assert_eq!(shown_text("look [Image #1] here", 1), "look here");
+        assert_eq!(
+            shown_text("[Image #1] [Image #7] page", 1),
+            "[Image #7] page"
+        );
+        assert_eq!(shown_text("[Image #2] [Image #1] see", 2), "see");
+        assert_eq!(shown_text("  [Image #1]  ", 1), "");
+        assert_eq!(shown_text("plain  ", 1), "plain");
+        assert_eq!(shown_text("[Image #1] x [Image #1]", 1), "x");
+    }
+
+    #[test]
+    fn without_all_markers_drops_every_marker_and_one_space() {
+        assert_eq!(
+            without_all_markers("[Image #1] fix [Image #7] this "),
+            "fix this "
+        );
+        assert_eq!(without_all_markers("only [Image #1]"), "only ");
+        assert_eq!(without_all_markers("[Image #1]"), "");
+    }
+
+    #[gpui::test]
+    fn hidden_markers_keep_the_text_and_one_backspace_removes_marker_and_picture(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            workspace::AppState::test(cx);
+            editor::init(cx);
+        });
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let mut editor = Editor::auto_height(1, 4, window, cx);
+            editor.set_text("[Image #1] ", window, cx);
+            editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+            editor
+        });
+        let images = vec![pasted(1)];
+        cx.update(|window, cx| {
+            hide_image_markers(&editor, &images, window, cx);
+        });
+        cx.update(|window, cx| {
+            assert_eq!(editor.read(cx).text(cx), "[Image #1] ");
+            let snapshot = editor.update(cx, |editor, cx| editor.display_snapshot(cx));
+            let folds = snapshot
+                .folds_in_range(MultiBufferOffset(0)..MultiBufferOffset(11))
+                .collect::<Vec<_>>();
+            assert_eq!(folds.len(), 1);
+            assert_eq!(
+                folds[0].range.start.to_offset(snapshot.buffer_snapshot())
+                    ..folds[0].range.end.to_offset(snapshot.buffer_snapshot()),
+                MultiBufferOffset(0)..MultiBufferOffset(11)
+            );
+            assert!(!folds[0].placeholder.constrain_width);
+            assert!(!folds[0].placeholder.merge_adjacent);
+            editor.update(cx, |editor, cx| {
+                editor.backspace(&editor::actions::Backspace, window, cx);
+            });
+        });
+        cx.update(|_, cx| {
+            assert_eq!(editor.read(cx).text(cx), "");
+        });
+        assert!(images_still_marked(images, "").is_empty());
+    }
+
+    #[gpui::test]
+    fn hiding_markers_again_does_not_fold_them_twice(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            workspace::AppState::test(cx);
+            editor::init(cx);
+        });
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let mut editor = Editor::auto_height(1, 4, window, cx);
+            editor.set_text("[Image #1] keep", window, cx);
+            editor
+        });
+        let images = vec![pasted(1)];
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                hide_image_markers(&editor, &images, window, cx);
+            });
+        }
+        cx.update(|_, cx| {
+            let snapshot = editor.update(cx, |editor, cx| editor.display_snapshot(cx));
+            assert_eq!(
+                snapshot
+                    .folds_in_range(MultiBufferOffset(0)..MultiBufferOffset(11))
+                    .count(),
+                1
+            );
+        });
     }
 }
