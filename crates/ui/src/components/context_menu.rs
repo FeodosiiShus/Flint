@@ -2373,8 +2373,8 @@ impl Render for ContextMenu {
         };
 
         let aside = self.documentation_aside.clone();
-        let render_aside = |aside: DocumentationAside, cx: &mut Context<Self>| {
-            WithRemSize::new(ui_font_size)
+        let render_aside = |item: usize, aside: DocumentationAside, cx: &mut Context<Self>| {
+            let surface = WithRemSize::new(ui_font_size)
                 .occlude()
                 .font_family(ui_font_family.clone())
                 .line_height(line_height)
@@ -2384,7 +2384,8 @@ impl Render for ContextMenu {
                 .overflow_hidden()
                 .when(is_wide_window, |this| this.max_w_96())
                 .when(!is_wide_window, |this| this.max_w_48())
-                .child((aside.render)(cx))
+                .child((aside.render)(cx));
+            SurfaceMotion::MENU.present(("context-menu-aside", item), surface, cx)
         };
 
         let render_menu = |cx: &mut Context<Self>, window: &mut Window| {
@@ -2535,7 +2536,7 @@ impl Render for ContextMenu {
                 .child(SurfaceMotion::MENU.present(("context-menu", cx.entity_id()), menu, cx))
                 // Only render the aside once we have trigger bounds to avoid flicker.
                 .when_some(trigger_position, |this, (top, height)| {
-                    this.children(aside.map(|(_, aside)| {
+                    this.children(aside.map(|(item, aside)| {
                         h_flex()
                             .absolute()
                             .when(aside.side == DocumentationSide::Left, |el| {
@@ -2546,7 +2547,7 @@ impl Render for ContextMenu {
                             })
                             .top(top)
                             .h(height)
-                            .child(render_aside(aside, cx))
+                            .child(render_aside(item, aside, cx))
                     }))
                 })
                 .when_some(
@@ -2558,7 +2559,7 @@ impl Render for ContextMenu {
                     },
                 )
         } else {
-            let aside = aside.map(|(_, aside)| render_aside(aside, cx));
+            let aside = aside.map(|(item, aside)| render_aside(item, aside, cx));
             let menu = render_menu(cx, window);
             v_flex()
                 .w_full()
@@ -2584,6 +2585,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
+    use std::time::Duration;
 
     fn focus_menu(menu: &Entity<ContextMenu>, cx: &mut VisualTestContext) {
         cx.update(|window, cx| window.blur(cx));
@@ -2932,5 +2934,72 @@ mod tests {
             reserves_icon_column(&[plain(), submenu(Some(IconName::Check))]),
             "a submenu icon reserves the column"
         );
+    }
+
+    struct Host(Entity<ContextMenu>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .items_start()
+                .child(div().child(self.0.clone()))
+        }
+    }
+
+    #[gpui::test]
+    fn a_submenu_and_an_aside_fade_in_and_take_input(cx: &mut TestAppContext) {
+        // Otherwise focusing the menu selects its first entry, and the aside is there already.
+        cx.disable_accessibility();
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            crate::enable_surface_motion(true, cx);
+        });
+        let chosen = Rc::new(Cell::new(false));
+        // A menu that is the root of its window is as wide as it, which leaves the aside no room.
+        let (host, cx) = cx.add_window_view({
+            let chosen = chosen.clone();
+            |window, cx| {
+                Host(ContextMenu::build(window, cx, |menu, _, _| {
+                    menu.item(
+                        ContextMenuEntry::new("Explained")
+                            .documentation_aside(DocumentationSide::Right, |_| {
+                                div().size_4().bg(gpui::red()).into_any_element()
+                            }),
+                    )
+                    .submenu("More", move |menu, _, _| {
+                        let chosen = chosen.clone();
+                        menu.entry("Inner", None, move |_, _| chosen.set(true))
+                    })
+                }))
+            }
+        });
+        let menu = host.read_with(cx, |host, _| host.0.clone());
+        focus_menu(&menu, cx);
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        crate::assert_stands_still(cx);
+
+        cx.dispatch_action(SelectNext);
+        crate::assert_fades_in(cx, |_| {});
+        crate::assert_stands_still(cx);
+
+        cx.dispatch_action(SelectNext);
+        cx.dispatch_action(SelectChild);
+        crate::assert_fades_in(cx, |_| {});
+        crate::assert_stands_still(cx);
+
+        // Opened again, it takes input before any time has passed.
+        cx.dispatch_action(SelectParent);
+        cx.dispatch_action(SelectChild);
+        // Its first frame, at which it is still invisible.
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.dispatch_action(menu::Confirm);
+        assert!(chosen.get(), "the submenu takes input while it fades in");
     }
 }
