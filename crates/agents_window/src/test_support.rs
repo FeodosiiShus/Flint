@@ -187,11 +187,10 @@ impl AgentLauncher for DesignLauncher {
         let (to_client, incoming) = mpsc::unbounded::<String>();
         let (outgoing, mut from_client) = mpsc::unbounded::<String>();
         let session = self.session;
-        let updates = std::iter::once(
-            json!({"sessionUpdate": "session_info_update", "title": self.title}),
-        )
-        .chain(self.updates.iter().cloned())
-        .collect::<Vec<_>>();
+        let updates =
+            std::iter::once(json!({"sessionUpdate": "session_info_update", "title": self.title}))
+                .chain(self.updates.iter().cloned())
+                .collect::<Vec<_>>();
         let agent = executor.spawn(async move {
             while let Some(line) = from_client.next().await {
                 let Some(message) = serde_json::from_str::<Value>(&line).log_err() else {
@@ -284,11 +283,21 @@ pub fn open_design_conversation(
     let prompt = "See what else in the repo we can prepare and update\n\
         https://github.com/example/project/pull/40";
     let sessions = [
-        (Harness::KiroCli, "/another project", "General coding assistance", "help"),
+        (
+            Harness::KiroCli,
+            "/another project",
+            "General coding assistance",
+            "help",
+        ),
         (Harness::Omp, "/project", "Pull latest main", "pull"),
         (Harness::Omp, "/project", "Fix agents window issues", "fix"),
         (Harness::Omp, "/project", "Review repo updates", prompt),
-        (Harness::Omp, "/project", "Agents window redesign", "redesign"),
+        (
+            Harness::Omp,
+            "/project",
+            "Agents window redesign",
+            "redesign",
+        ),
     ];
     let mut review = None;
     for (harness, directory, title, message) in sessions {

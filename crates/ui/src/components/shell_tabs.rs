@@ -276,8 +276,8 @@ mod tests {
     use super::*;
     use crate::{PILL_TAB_GAP, SIDE_TAB_GAP};
     use gpui::{
-        AppContext as _, Context, FocusHandle, Modifiers, MouseDownEvent, MouseUpEvent, Render, TestAppContext,
-        VisualTestContext, point,
+        AppContext as _, Context, FocusHandle, Modifiers, MouseDownEvent, MouseUpEvent, Render,
+        TestAppContext, VisualTestContext, point,
     };
     use std::time::Duration;
 
@@ -285,9 +285,7 @@ mod tests {
 
     impl Render for TooltipProbe {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .debug_selector(|| "TAB_TOOLTIP".into())
-                .size(px(20.))
+            div().debug_selector(|| "TAB_TOOLTIP".into()).size(px(20.))
         }
     }
 
