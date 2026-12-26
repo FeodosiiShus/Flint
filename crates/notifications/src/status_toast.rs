@@ -37,6 +37,11 @@ impl StatusToast {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn text(&self) -> &SharedString {
+        &self.text
+    }
+
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
         self
