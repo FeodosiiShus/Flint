@@ -1,0 +1,57 @@
+name: Random seeds
+
+# The tests that make random changes always use the same seeds on pull requests, so that a failure
+# there comes from the change. This tries new ones on main.
+on:
+  schedule:
+    - cron: "41 2 * * 6"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Random tests with new seeds
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # Only reads the cache of the ordinary tests, so it takes no space from other caches.
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-tests
+          test-environment: "true"
+
+      - name: Run the tests
+        env:
+          ITERATIONS: 200
+        run: |
+          # No run repeats the seeds of another one, or those that the tests use by themselves.
+          export SEED=$((GITHUB_RUN_NUMBER * 1000))
+          echo "Seeds ${SEED} to $((SEED + ITERATIONS - 1))" >> "$GITHUB_STEP_SUMMARY"
+          arguments=(--locked --profile seeds --tests --features project/test-support,worktree/test-support)
+          for package in buffer_diff diagnostics editor language multi_buffer project rope sum_tree text worktree; do
+            arguments+=(--package "$package")
+          done
+          cargo nextest run "${arguments[@]}" --filterset 'test(random)' 2>&1 | tee "${RUNNER_TEMP}/nextest.log"
+
+      - name: Failure summary
+        if: failure()
+        env:
+          SUMMARY_TITLE: Random tests with new seeds
+          SUMMARY_LOG_NAME: nextest.log
+        run: python3 script/ci-failure-summary.py
