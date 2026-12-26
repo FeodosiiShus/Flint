@@ -1585,6 +1585,7 @@ impl Render for Dock {
                     });
                 deferred(handle)
             };
+            let resize_handle = resizable.then(create_resize_handle);
             let beside_the_editor = position != DockPosition::Bottom;
             // Navigation lies on the frame, content in islands.
             let on_frame = match position {
@@ -1675,7 +1676,7 @@ impl Render for Dock {
                     surface,
                     cx,
                 ))
-                .when(resizable, |this| this.child(create_resize_handle()))
+                .children(resize_handle)
         } else {
             div()
                 .id("dock-panel")
