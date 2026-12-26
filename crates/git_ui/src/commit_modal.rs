@@ -11,7 +11,7 @@ use ui::{
 };
 use zed_actions::{DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFontSize};
 
-use editor::{Editor, EditorElement};
+use editor::{Editor, EditorElement, MultiBufferOffset};
 use gpui::*;
 use workspace::{ModalView, Workspace};
 
@@ -61,6 +61,8 @@ impl ModalContainerProperties {
 pub struct CommitModal {
     git_panel: Entity<GitPanel>,
     commit_editor: Entity<Editor>,
+    /// Stays the same when the editor is replaced, so that the modal layer keeps track of it.
+    focus_handle: FocusHandle,
     properties: ModalContainerProperties,
     branch_list_handle: PopoverMenuHandle<GitPickerPopover>,
     commit_menu_handle: PopoverMenuHandle<ContextMenu>,
@@ -69,8 +71,8 @@ pub struct CommitModal {
 }
 
 impl Focusable for CommitModal {
-    fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
-        self.commit_editor.focus_handle(cx)
+    fn focus_handle(&self, _: &App) -> gpui::FocusHandle {
+        self.focus_handle.clone()
     }
 }
 
@@ -191,10 +193,46 @@ impl CommitModal {
     }
 
     fn new(git_panel: Entity<GitPanel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let panel = git_panel.read(cx);
-        let suggested_commit_message = panel.suggest_commit_message(cx);
+        let commit_editor = Self::build_commit_editor(&git_panel, window, cx);
+        let focus_handle = cx.focus_handle();
 
-        let commit_editor = git_panel.update(cx, |git_panel, cx| {
+        cx.on_focus(&focus_handle, window, |this, window, cx| {
+            this.commit_editor.focus_handle(cx).focus(window, cx);
+        })
+        .detach();
+        cx.on_focus_out(&focus_handle, window, |this, _, window, cx| {
+            if !this.branch_list_handle.is_focused(window, cx)
+                && !this.commit_menu_handle.is_focused(window, cx)
+            {
+                cx.emit(DismissEvent);
+            }
+        })
+        .detach();
+        cx.observe_in(&git_panel, window, Self::follow_git_panel)
+            .detach();
+
+        let properties = ModalContainerProperties::new(window, 50);
+
+        let mut this = Self {
+            git_panel,
+            commit_editor,
+            focus_handle,
+            properties,
+            branch_list_handle: PopoverMenuHandle::default(),
+            commit_menu_handle: PopoverMenuHandle::default(),
+            completion: None,
+            commit_repository: None,
+        };
+        this.update_placeholder(window, cx);
+        this
+    }
+
+    fn build_commit_editor(
+        git_panel: &Entity<GitPanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Editor> {
+        git_panel.update(cx, |git_panel, cx| {
             let buffer = git_panel.commit_message_buffer(cx);
             let panel_editor = git_panel.commit_editor.clone();
             let project = git_panel.project.clone();
@@ -205,40 +243,61 @@ impl CommitModal {
 
                 editor
             })
-        });
-
-        let commit_message = commit_editor.read(cx).text(cx);
-
-        if let Some(suggested_commit_message) = suggested_commit_message
-            && commit_message.is_empty()
-        {
-            commit_editor.update(cx, |editor, cx| {
-                editor.set_placeholder_text(&suggested_commit_message, window, cx);
-            });
-        }
-
-        let focus_handle = commit_editor.focus_handle(cx);
-
-        cx.on_focus_out(&focus_handle, window, |this, _, window, cx| {
-            if !this.branch_list_handle.is_focused(window, cx)
-                && !this.commit_menu_handle.is_focused(window, cx)
-            {
-                cx.emit(DismissEvent);
-            }
         })
-        .detach();
+    }
 
-        let properties = ModalContainerProperties::new(window, 50);
+    /// The panel replaces its buffer once the repository's one has loaded and when the active
+    /// repository changes. It commits its own buffer, so the dialog has to show that one.
+    fn follow_git_panel(
+        &mut self,
+        git_panel: Entity<GitPanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel_buffer = git_panel.read(cx).commit_message_buffer(cx);
+        if self.commit_editor.read(cx).buffer().read(cx).as_singleton() != Some(panel_buffer) {
+            let (old_text, selections) = self.commit_editor.update(cx, |editor, cx| {
+                let snapshot = editor.display_snapshot(cx);
+                let selections = editor
+                    .selections
+                    .all::<MultiBufferOffset>(&snapshot)
+                    .into_iter()
+                    .map(|selection| selection.range())
+                    .collect::<Vec<_>>();
+                (editor.text(cx), selections)
+            });
+            let was_focused = self
+                .commit_editor
+                .focus_handle(cx)
+                .contains_focused(window, cx);
 
-        Self {
-            git_panel,
-            commit_editor,
-            properties,
-            branch_list_handle: PopoverMenuHandle::default(),
-            commit_menu_handle: PopoverMenuHandle::default(),
-            completion: None,
-            commit_repository: None,
+            self.commit_editor = Self::build_commit_editor(&git_panel, window, cx);
+            self.commit_editor.update(cx, |editor, cx| {
+                if editor.text(cx) == old_text {
+                    editor.change_selections(Default::default(), window, cx, |editor_selections| {
+                        editor_selections.select_ranges(selections)
+                    });
+                } else {
+                    editor.move_to_end(&Default::default(), window, cx);
+                }
+            });
+            if was_focused {
+                self.commit_editor.focus_handle(cx).focus(window, cx);
+            }
         }
+        self.update_placeholder(window, cx);
+        cx.notify();
+    }
+
+    /// An empty message is committed as the suggested one, so the dialog has to show it.
+    fn update_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let suggested_commit_message = self.git_panel.read(cx).suggest_commit_message(cx);
+        let placeholder = suggested_commit_message
+            .as_deref()
+            .unwrap_or("Enter commit message");
+        self.commit_editor.update(cx, |editor, cx| {
+            editor.set_placeholder_text(placeholder, window, cx);
+        });
     }
 
     fn commit_editor_element(&self, _window: &mut Window, cx: &mut Context<Self>) -> EditorElement {
@@ -413,7 +472,7 @@ impl CommitModal {
                 y: px(-2.0),
             });
 
-        let focus_handle = self.focus_handle(cx);
+        let focus_handle = self.commit_editor.focus_handle(cx);
 
         let close_kb_hint = ui::KeyBinding::for_action(&menu::Cancel, cx).map(|close_kb| {
             KeybindingHint::new(close_kb, cx.theme().colors().editor_background).suffix("Cancel")
@@ -589,7 +648,7 @@ impl CommitModal {
 
     fn toggle_branch_selector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.branch_list_handle.is_focused(window, cx) {
-            self.focus_handle(cx).focus(window, cx)
+            self.commit_editor.focus_handle(cx).focus(window, cx)
         } else {
             self.branch_list_handle.toggle(window, cx);
         }
@@ -651,6 +710,7 @@ impl Render for CommitModal {
         v_flex()
             .id("commit-modal")
             .key_context("GitCommit")
+            .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::on_commit))
             .on_action(cx.listener(Self::on_toggle_skip_hooks))

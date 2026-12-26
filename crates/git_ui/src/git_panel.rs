@@ -1265,6 +1265,7 @@ impl GitPanel {
             commit_task.await?
         });
         let message_buffer = self.commit_message_buffer(cx);
+        let committed_before_load = self._commit_message_buffer_subscription.is_none();
         let (completion, receiver) = futures::channel::oneshot::channel();
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
@@ -1272,7 +1273,12 @@ impl GitPanel {
                 this.pending_commit.take();
 
                 match &result {
-                    Ok(()) if this.commit_message_buffer(cx) == message_buffer => {
+                    Ok(())
+                        if this.commit_message_buffer(cx) == message_buffer
+                            || committed_before_load
+                                && this.commit_message_buffer(cx).read(cx).text()
+                                    == message_buffer.read(cx).text() =>
+                    {
                         this.set_skip_hooks_enabled(false, cx);
                         if options.amend {
                             this.set_amend_pending(false, cx);
@@ -2070,6 +2076,17 @@ impl GitPanel {
                 // commit editor from attaching to the shared buffer.
                 let buffer = load_buffer.await?;
                 git_panel.update_in(cx, |git_panel, window, cx| {
+                    // Until the first repository buffer is attached, the editor shows a
+                    // placeholder buffer, and whatever was typed into it has to move over.
+                    let typed_before_load = git_panel
+                        ._commit_message_buffer_subscription
+                        .is_none()
+                        .then(|| git_panel.commit_message_buffer(cx))
+                        .filter(|placeholder| {
+                            placeholder.read(cx).has_edits_since(&Default::default())
+                        })
+                        .map(|placeholder| placeholder.read(cx).text());
+
                     if git_panel
                         .commit_editor
                         .read(cx)
@@ -2099,12 +2116,10 @@ impl GitPanel {
                                 git_panel.serialize(cx);
                             }
                         }));
-                })?;
 
-                // Check whether there's a pending commit message for this
-                // repository and, if that's the case, update the buffer's
-                // text.
-                git_panel.update(cx, |git_panel, cx| {
+                    // Check whether there's a pending commit message for this
+                    // repository and, if that's the case, update the buffer's
+                    // text.
                     if let Some(restored_commit_message) = git_panel
                         .pending_commit_message_restores
                         .remove(&active_repository_abs_path)
@@ -2112,7 +2127,6 @@ impl GitPanel {
                         git_panel.amend_pending = restored_commit_message.amend_pending;
                         git_panel.original_commit_message =
                             restored_commit_message.original_message;
-                        cx.notify();
 
                         if let Some(message) = restored_commit_message.message
                             && buffer.read(cx).text().trim().is_empty()
@@ -2122,6 +2136,13 @@ impl GitPanel {
                             });
                         }
                     }
+
+                    if let Some(text) = typed_before_load {
+                        buffer.update(cx, |buffer, cx| {
+                            buffer.set_text(text, cx);
+                        });
+                    }
+                    cx.notify();
                 })?;
 
                 git_panel.update_in(cx, |git_panel, window, cx| {
