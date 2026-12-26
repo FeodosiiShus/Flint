@@ -124,6 +124,9 @@ def start(arguments):
     desktop = flint_app.start_desktop(scale)
     opened = [] if options["start_page"] else paths or None
     settings = json.loads(options["settings"])
+    if options["start_page"]:
+        # By default Flint opens an empty file when there is nothing to restore.
+        settings.setdefault("restore_on_startup", "launchpad")
     flint = flint_app.start(desktop, binary, OUTPUT / "output.log", settings, opened, scale)
     state = {
         "desktop": str(desktop.folder),
