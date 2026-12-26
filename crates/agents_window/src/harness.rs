@@ -6,7 +6,10 @@ use std::{
 use gpui::SharedString;
 use ui::IconName;
 
-use crate::{acp::AgentCommand, thread::omp::YOLO_APPROVAL_MODE};
+use crate::{
+    acp::AgentCommand, thread::omp::YOLO_APPROVAL_MODE,
+    thread_view::attachments::without_all_markers,
+};
 
 /// A command-line coding agent the agents window can chat with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -159,13 +162,13 @@ pub fn installed_version(command: &AgentCommand) -> String {
 
 pub fn session_title(prompt: Option<&str>) -> SharedString {
     const MAX_TITLE_CHARS: usize = 200;
-    let Some(prompt) =
-        prompt.and_then(|prompt| prompt.lines().map(str::trim).find(|line| !line.is_empty()))
-    else {
+    let Some(prompt) = prompt.map(without_all_markers) else {
         return crate::thread::UNTITLED.into();
     };
-    prompt
-        .chars()
+    let Some(line) = prompt.lines().map(str::trim).find(|line| !line.is_empty()) else {
+        return crate::thread::UNTITLED.into();
+    };
+    line.chars()
         .take(MAX_TITLE_CHARS)
         .collect::<String>()
         .into()
@@ -412,6 +415,26 @@ mod tests {
         assert!(title.starts_with("Привет мир Привет"));
         assert!(!title.ends_with('…'));
         assert_eq!(session_title(Some("🦀 crab")).as_ref(), "🦀 crab");
+    }
+
+    #[test]
+    fn picture_markers_are_left_out_of_the_title() {
+        assert_eq!(
+            session_title(Some("[Image #1] Fix the bug")).as_ref(),
+            "Fix the bug"
+        );
+        assert_eq!(
+            session_title(Some("\n[Image #1]\nFix the bug")).as_ref(),
+            "Fix the bug"
+        );
+        assert_eq!(
+            session_title(Some("[Image #1] [Image #2] ")).as_ref(),
+            crate::thread::UNTITLED
+        );
+        assert_eq!(
+            session_title(Some("[Image #7]")).as_ref(),
+            crate::thread::UNTITLED
+        );
     }
 
     #[test]

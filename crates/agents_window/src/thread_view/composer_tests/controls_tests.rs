@@ -412,17 +412,24 @@ async fn the_activity_bar_opens_and_closes_its_parts(cx: &mut TestAppContext) {
     draw(cx);
 
     let bar = assert_bounds(cx, "thread-activity");
-    for part in ["thread-plan", "thread-edits", "thread-queue"] {
-        let part = assert_bounds(cx, part);
-        assert!(part.left() >= bar.left() && part.right() <= bar.right());
-        assert!(part.top() >= bar.top() && part.bottom() <= bar.bottom());
-    }
+    let plan = assert_bounds(cx, "thread-plan");
+    assert!(plan.left() >= bar.left() && plan.right() <= bar.right());
+    assert!(plan.top() >= bar.top() && plan.bottom() <= bar.bottom());
+    let strip = assert_bounds(cx, "thread-strip");
+    let edits = assert_bounds(cx, "thread-edits");
+    assert!(edits.left() >= strip.left() && edits.right() <= strip.right());
+    assert!(edits.top() >= strip.top() && edits.bottom() <= strip.bottom());
+    let composer = assert_bounds(cx, "thread-composer");
+    let queue = assert_bounds(cx, "thread-queue");
+    assert!(queue.left() >= composer.left() && queue.right() <= composer.right());
+    assert!(queue.top() >= composer.top() && queue.bottom() <= strip.top());
+    assert!(!has_bounds(cx, "thread-queue-header"));
+    assert_bounds(cx, "thread-queue-item-0");
     // The second message refused what the agent asked for, so the plan doesn't make room anymore.
     assert_eq!(chosen(&launcher), [json!("no")]);
     for (header, row, is_open) in [
         ("thread-plan-header", "thread-plan-item-1", true),
         ("thread-edits-header", "thread-edit-1", false),
-        ("thread-queue-header", "thread-queue-item-0", true),
     ] {
         assert_eq!(has_bounds(cx, row), is_open, "{row}");
         for step in [!is_open, is_open] {
@@ -692,7 +699,8 @@ async fn a_picture_taken_out_of_a_waiting_message_does_not_go_with_it(cx: &mut T
 
     click_at(cx, "thread-queue-change-0");
     draw(cx);
-    cx.simulate_keystrokes(&["backspace"; 11].join(" "));
+    // The last picture's marker goes as a whole; the space left behind is trimmed.
+    cx.simulate_keystrokes("backspace");
     cx.simulate_keystrokes("enter");
     assert_eq!(queued_messages(&view, cx), ["see [Image #1]", "[Image #1]"]);
     click_at(cx, "thread-queue-change-1");
@@ -892,9 +900,10 @@ async fn folding_the_waiting_messages_ends_the_change_of_one(cx: &mut TestAppCon
     click_at(cx, "thread-queue-change-0");
     draw(cx);
     cx.simulate_input(" changed");
-    click_at(cx, "thread-queue-header");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
     draw(cx);
-    assert!(!has_bounds(cx, "thread-queue-item-0"));
+    assert_bounds(cx, "thread-queue-item-0");
 
     cx.simulate_input("a draft");
     assert_eq!(composer_text(&view, cx), "a draft", "the keys are not lost");
@@ -1391,11 +1400,11 @@ fn composer_has_focus(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> 
     })
 }
 
-/// Clicks `count` times on the start of what `selector` shows.
+/// Clicks `count` times on the start of the last line of what `selector` shows.
 fn click_text(cx: &mut VisualTestContext, selector: &str, count: usize) {
     draw(cx);
     let text = assert_bounds(cx, selector);
-    let position = text.origin + gpui::point(px(24.), px(14.));
+    let position = gpui::point(text.left() + px(24.), text.bottom() - px(11.));
     for click_count in 1..=count {
         cx.simulate_event(gpui::MouseDownEvent {
             button: gpui::MouseButton::Left,
@@ -1959,6 +1968,7 @@ async fn a_tools_file_opens_in_the_editor(cx: &mut TestAppContext) {
         edit.diffs.extend(other.diffs);
     }
     push_entries(&view, cx, vec![edit]);
+    click_at(cx, "thread-steps-0");
     click_at(cx, "thread-tool-header-1");
     draw(cx);
     let name = cx
@@ -2070,6 +2080,8 @@ async fn an_expanded_edit_card_leaves_out_redundant_output(cx: &mut TestAppConte
     }
     push_entries(&view, cx, vec![repeated, succeeded]);
     draw(cx);
+    click_at(cx, "thread-steps-0");
+    draw(cx);
     click_at(cx, "thread-tool-header-0");
     draw(cx);
     assert_bounds(cx, "diff-card");
@@ -2113,6 +2125,8 @@ async fn an_edit_card_leaves_out_the_numbered_lines_around_the_edit(cx: &mut Tes
             edit("other", "[src/sum.py]\n1:def add(a, b):\n2:   return a + b"),
         ],
     );
+    draw(cx);
+    click_at(cx, "thread-steps-0");
     draw(cx);
     click_at(cx, "thread-tool-header-0");
     draw(cx);
@@ -2550,7 +2564,7 @@ async fn images_are_attached_from_disk(cx: &mut TestAppContext) {
         .await;
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     cx.simulate_input("Look at ");
-    click_at(cx, "attach-files");
+    press_composer_menu(cx, "Attach files…");
     cx.simulate_path_prompt_response(|options| {
         assert!(options.files && options.multiple && !options.directories);
         Some(vec![
@@ -2582,7 +2596,7 @@ async fn images_are_attached_from_disk(cx: &mut TestAppContext) {
         "the other file is linked: {blocks:?}"
     );
 
-    click_at(cx, "attach-files");
+    press_composer_menu(cx, "Attach files…");
     cx.simulate_path_prompt_response(|_| {
         Some(vec!["/shots/missing.txt".into(), "/shots/one.png".into()])
     });
@@ -2600,7 +2614,7 @@ async fn agents_without_images_get_a_picked_picture_mentioned(cx: &mut TestAppCo
         .insert_tree("/shots", json!({"one.png": "png"}))
         .await;
     let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
-    click_at(cx, "attach-files");
+    press_composer_menu(cx, "Attach files…");
     cx.simulate_path_prompt_response(|_| Some(vec!["/shots/one.png".into()]));
     cx.run_until_parked();
     assert_eq!(composer_text(&view, cx), "@/shots/one.png ");
@@ -2694,12 +2708,27 @@ async fn stop_shows_at_once_while_kiro_has_not_started(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn closing_the_history_returns_to_the_message_field(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = idle_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(&view, cx, vec![user("old")]);
+    open_composer_menu(cx);
+    open_popover(cx, "MENU_ITEM-New conversation");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.simulate_input("next");
+    assert_eq!(composer_text(&view, cx), "next");
+}
+
+#[gpui::test]
 async fn the_history_button_starts_a_new_conversation(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = idle_agent();
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     push_entries(&view, cx, vec![user("old")]);
-    open_popover(cx, "thread-history");
+    open_composer_menu(cx);
+    open_popover(cx, "MENU_ITEM-New conversation");
     view.read_with(cx, |view, cx| {
         assert!(view.composer_area.read(cx).history_menu.is_deployed())
     });
@@ -2848,10 +2877,12 @@ async fn a_narrow_composer_shrinks_its_drop_downs_and_keeps_the_footer_on_one_li
         assert!(option.right() <= composer.right(), "{selector}: {option:?}");
     }
     let footer = assert_bounds(cx, "session-footer");
-    assert!(footer.size.height < px(30.), "one line: {footer:?}");
-    let status = assert_bounds(cx, "footer-status");
-    assert!(status.right() <= footer.right(), "{status:?} in {footer:?}");
-    assert!(!has_bounds(cx, "footer-credits"), "dropped first");
+    assert_eq!(footer.size.height, px(30.), "one line: {footer:?}");
+    let folder = assert_bounds(cx, "footer-folder");
+    assert!(folder.right() <= footer.right(), "{folder:?} in {footer:?}");
+    let branch = assert_bounds(cx, "footer-branch");
+    assert!(branch.right() <= footer.right(), "{branch:?} in {footer:?}");
+    assert!(!has_bounds(cx, "footer-credits"), "not on the line");
 }
 
 #[gpui::test]
@@ -2867,10 +2898,10 @@ async fn narrow_activity_rows_keep_their_buttons_and_cut_their_text(cx: &mut Tes
     );
     draw(cx);
     draw(cx);
-    let bar = assert_bounds(cx, "thread-activity");
+    let composer = assert_bounds(cx, "thread-composer");
     for selector in ["review-changes", "thread-queue-remove-0"] {
         let button = assert_bounds(cx, selector);
-        assert!(button.right() <= bar.right(), "{selector}: {button:?}");
+        assert!(button.right() <= composer.right(), "{selector}: {button:?}");
     }
     let text = assert_bounds(cx, "thread-queue-text-0");
     assert!(text.size.width >= px(40.), "{text:?}");
@@ -2889,7 +2920,6 @@ async fn the_suggestions_cover_the_queued_messages_without_cutting_them(cx: &mut
     type_and_send(cx, &["first", "second", "third"]);
     draw(cx);
     draw(cx);
-    let cards = assert_bounds(cx, "thread-composer-cards");
     let row = assert_bounds(cx, "thread-queue-item-1");
     cx.simulate_input("/");
     cx.run_until_parked();
@@ -2897,7 +2927,6 @@ async fn the_suggestions_cover_the_queued_messages_without_cutting_them(cx: &mut
     draw(cx);
     let list = assert_bounds(cx, "composer-suggestion-list");
     assert!(list.bottom() <= assert_bounds(cx, "thread-composer").top());
-    assert_eq!(assert_bounds(cx, "thread-composer-cards"), cards);
     assert_eq!(assert_bounds(cx, "thread-queue-item-1"), row);
 }
 
@@ -3194,7 +3223,8 @@ async fn sessions_that_arrive_after_the_history_opens_are_drawn(cx: &mut TestApp
         )
     });
     let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    open_popover(cx, "thread-history");
+    open_composer_menu(cx);
+    open_popover(cx, "MENU_ITEM-Past conversations");
     draw(cx);
     assert_bounds(cx, "session-row-0");
     assert_bounds(cx, "session-row-1");
@@ -3212,7 +3242,8 @@ async fn the_history_says_that_it_loads_and_why_listing_failed(cx: &mut TestAppC
     {
         let launcher = listing_agent(|_, _| {});
         let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-        open_popover(cx, "thread-history");
+        open_composer_menu(cx);
+        open_popover(cx, "MENU_ITEM-Past conversations");
         cx.executor().advance_clock(ui::LOADING_SHOW_DELAY);
         cx.run_until_parked();
         draw(cx);
@@ -3225,7 +3256,8 @@ async fn the_history_says_that_it_loads_and_why_listing_failed(cx: &mut TestAppC
 
     let launcher = listing_agent(|id, agent| agent.fail(id, "the store is locked"));
     let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    open_popover(cx, "thread-history");
+    open_composer_menu(cx);
+    open_popover(cx, "MENU_ITEM-Past conversations");
     draw(cx);
     assert_bounds(cx, "session-row-0");
     assert_bounds(cx, "session-list-error");
@@ -4951,7 +4983,7 @@ async fn kiros_panel_opens_every_tab_and_closes(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = kiro();
     let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
-    click_at(cx, "kiro-panel-toggle");
+    press_composer_menu(cx, "Context");
     assert_eq!(kiro_tab(&view, cx), Some(KiroTab::Context));
     let mut tab_bar = None;
     let mut body_height = None;
@@ -4987,8 +5019,9 @@ async fn kiros_panel_opens_every_tab_and_closes(cx: &mut TestAppContext) {
 
     click_at(cx, "kiro-panel-close");
     assert_eq!(kiro_tab(&view, cx), None);
-    click_at(cx, "kiro-panel-toggle");
-    click_at(cx, "kiro-panel-toggle");
+    press_composer_menu(cx, "Context");
+    assert_eq!(kiro_tab(&view, cx), Some(KiroTab::Context));
+    click_at(cx, "kiro-panel-close");
     assert_eq!(kiro_tab(&view, cx), None);
 }
 
@@ -5005,7 +5038,7 @@ async fn the_wheel_over_kiros_panel_leaves_the_transcript_alone(cx: &mut TestApp
     let launcher = kiro();
     let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
     let entries = (0..80)
-        .map(|id| read_tool(id, ToolCallStatus::Completed))
+        .map(|index| user(&format!("message {index}")))
         .collect();
     push_entries(&view, cx, entries);
     draw(cx);
@@ -5015,7 +5048,7 @@ async fn the_wheel_over_kiros_panel_leaves_the_transcript_alone(cx: &mut TestApp
             (top.item_ix, top.offset_in_item)
         })
     };
-    click_at(cx, "kiro-panel-toggle");
+    press_composer_menu(cx, "Context");
     draw(cx);
     let before = top(cx);
     let body = assert_bounds(cx, "kiro-panel-body");
@@ -5038,7 +5071,7 @@ async fn kiros_panel_fits_a_small_window_with_its_tabs_in_sight(cx: &mut TestApp
     let launcher = kiro();
     let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
     cx.simulate_resize(gpui::size(px(900.), px(500.)));
-    click_at(cx, "kiro-panel-toggle");
+    press_composer_menu(cx, "Context");
     settle_motion(cx);
 
     let cards = assert_bounds(cx, "thread-composer-cards");
@@ -5058,8 +5091,7 @@ async fn omps_panel_fits_a_small_window_with_its_tabs_in_sight(cx: &mut TestAppC
     let app_state = init(cx);
     let (_launcher, _cli, _view, cx) = open_omp(&app_state, cx);
     cx.simulate_resize(gpui::size(px(900.), px(360.)));
-    open_popover(cx, "omp-menu");
-    click_at(cx, "MENU_ITEM-Model roles");
+    press_composer_menu(cx, "Model roles");
     settle_motion(cx);
 
     let cards = assert_bounds(cx, "thread-composer-cards");
@@ -5078,7 +5110,7 @@ async fn kiros_panel_fades_out_over_the_transcript(cx: &mut TestAppContext) {
     let composer = assert_bounds(cx, "thread-composer");
     cx.update(|_, cx| ui::enable_surface_motion(true, cx));
 
-    click_at(cx, "kiro-panel-toggle");
+    press_composer_menu(cx, "Context");
     draw(cx);
     let entering = assert_bounds(cx, "kiro-tab-Context");
     settle_motion(cx);
@@ -5137,8 +5169,8 @@ async fn a_card_above_the_composer_rises_into_place_and_goes_once_answered(
 
 /// Opens the panel on `tab` and returns the requests of `name` once the tab has read its own.
 fn open_kiro(tab: KiroTab, cx: &mut VisualTestContext) {
-    click_at(cx, "kiro-panel-toggle");
-    click_at(cx, &format!("kiro-tab-{}", tab.label()));
+    press_composer_menu(cx, tab.label());
+    cx.run_until_parked();
 }
 
 #[gpui::test]
@@ -5579,7 +5611,7 @@ fn is_panel_revealed(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> O
 async fn omps_panel_with_its_settings_at_hand_is_seen_at_once(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (_launcher, _cli, view, cx) = open_omp(&app_state, cx);
-    open_popover(cx, "omp-menu");
+    open_composer_menu(cx);
     click_at(cx, "MENU_ITEM-Model roles");
     draw(cx);
     assert_eq!(is_panel_revealed(&view, cx), Some(true));
@@ -5593,7 +5625,7 @@ async fn omps_panel_stays_unseen_while_its_settings_are_read(cx: &mut TestAppCon
         view.thread
             .update(cx, |thread, _| thread.set_omp_cli(Arc::new(UnansweringCli)))
     });
-    open_popover(cx, "omp-menu");
+    open_composer_menu(cx);
     click_at(cx, "MENU_ITEM-Model roles");
     draw(cx);
     assert_eq!(is_panel_revealed(&view, cx), Some(false));
@@ -5611,7 +5643,7 @@ async fn omps_panel_stays_unseen_while_its_settings_are_read(cx: &mut TestAppCon
 async fn omps_menu_and_tabs_open_its_panel(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (launcher, cli, view, cx) = open_omp(&app_state, cx);
-    open_popover(cx, "omp-menu");
+    open_composer_menu(cx);
     click_at(cx, "MENU_ITEM-Model roles");
     assert_eq!(omp_tab(&view, cx), Some(OmpTab::Roles));
     for (label, tab) in [
@@ -5639,7 +5671,7 @@ async fn omps_roles_are_set_and_cleared(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (_launcher, cli, _view, cx) = open_omp(&app_state, cx);
     cx.simulate_resize(gpui::size(px(1200.), px(900.)));
-    open_popover(cx, "omp-menu");
+    open_composer_menu(cx);
     click_at(cx, "MENU_ITEM-Model roles");
     draw(cx);
 
@@ -5676,7 +5708,7 @@ async fn omps_agents_are_switched_and_overridden(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (_launcher, cli, view, cx) = open_omp(&app_state, cx);
     cx.simulate_resize(gpui::size(px(1200.), px(900.)));
-    open_popover(cx, "omp-menu");
+    open_composer_menu(cx);
     click_at(cx, "MENU_ITEM-Task agents");
     draw(cx);
     let index = view.read_with(cx, |view, cx| {
@@ -5724,7 +5756,7 @@ async fn omps_agents_keep_what_was_changed_elsewhere(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (_launcher, cli, _view, cx) = open_omp(&app_state, cx);
     cx.simulate_resize(gpui::size(px(1200.), px(900.)));
-    open_popover(cx, "omp-menu");
+    open_composer_menu(cx);
     click_at(cx, "MENU_ITEM-Task agents");
     draw(cx);
     cli.changed_elsewhere.lock().extend([
@@ -5756,7 +5788,7 @@ async fn omps_panel_reads_the_settings_each_time_it_opens(cx: &mut TestAppContex
     let app_state = init(cx);
     let (_launcher, cli, _view, cx) = open_omp(&app_state, cx);
     cx.simulate_resize(gpui::size(px(1200.), px(900.)));
-    open_popover(cx, "omp-menu");
+    open_composer_menu(cx);
     click_at(cx, "MENU_ITEM-Model roles");
     draw(cx);
     assert_bounds(cx, "omp-role-clear-smol");
@@ -5765,7 +5797,7 @@ async fn omps_panel_reads_the_settings_each_time_it_opens(cx: &mut TestAppContex
     cli.changed_elsewhere
         .lock()
         .insert("modelRoles".into(), json!({}));
-    open_popover(cx, "omp-menu");
+    open_composer_menu(cx);
     click_at(cx, "MENU_ITEM-Model roles");
     draw(cx);
     assert!(!has_bounds(cx, "omp-role-clear-smol"));
@@ -5775,7 +5807,7 @@ async fn omps_panel_reads_the_settings_each_time_it_opens(cx: &mut TestAppContex
 async fn omps_extensions_are_switched_by_provider(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (launcher, _cli, _view, cx) = open_omp(&app_state, cx);
-    open_popover(cx, "omp-menu");
+    open_composer_menu(cx);
     click_at(cx, "MENU_ITEM-Extensions");
     click_at(cx, "omp-provider-0");
     assert_eq!(
@@ -5893,7 +5925,7 @@ async fn omps_terminal_hands_the_session_back(cx: &mut TestAppContext) {
     click_at(cx, "omp-pick-up");
     assert!(!is_in_terminal(cx));
 
-    open_popover(cx, "omp-menu");
+    open_composer_menu(cx);
     click_at(
         cx,
         "MENU_ITEM-Continue in omp's terminal (tree, branch, settings…)",
@@ -5916,7 +5948,7 @@ async fn omps_menu_runs_its_commands(cx: &mut TestAppContext) {
         .iter()
         .flat_map(|(_, actions)| *actions);
     for action in actions {
-        open_popover(cx, "omp-menu");
+        open_composer_menu(cx);
         let sent_before = prompts(&launcher).len();
         click_at(cx, &format!("MENU_ITEM-{}", action.label));
         if action.command == "/model" {
@@ -5930,7 +5962,7 @@ async fn omps_menu_runs_its_commands(cx: &mut TestAppContext) {
         let sent = prompts(&launcher).pop().expect("omp is asked");
         assert_eq!(sent[0]["text"], json!(action.command), "{}", action.label);
     }
-    open_popover(cx, "omp-menu");
+    open_composer_menu(cx);
     click_at(cx, "MENU_ITEM-Fork into a copy");
     assert_eq!(requests(&launcher, "session/fork").len(), 1);
 }

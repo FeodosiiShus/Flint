@@ -23,17 +23,17 @@ use gpui::{
 use picker::Picker;
 use theme::ActiveTheme as _;
 use ui::{
-    CircularProgress, ContextMenu, GatedSurface as _, LoadingGate, PopoverMenu, PopoverMenuHandle,
-    ReadyGate, SurfaceMotion, SurfacePresence, Tooltip, prelude::*,
+    ButtonLike, CircularProgress, ContextMenu, ContextMenuEntry, GLASS_RADIUS_MEDIUM,
+    GatedSurface as _, LoadingGate, PopoverMenu, PopoverMenuHandle, ReadyGate, SurfaceMotion,
+    SurfacePresence, Tooltip, prelude::*,
 };
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use super::{
-    TIMELINE_WIDTH,
     activity_bar::ActivitySection,
     attachments::{
-        Incoming, PastedImage, accept_file_drops, attached_images_strip, image_marker,
-        images_still_marked, next_image_number, without_markers,
+        Incoming, PastedImage, accept_file_drops, attached_images_strip, hide_image_markers,
+        image_marker, images_still_marked, next_image_number, pick_files, without_markers,
     },
     child_session_view::SubagentClocks,
     elicitation_card::{ElicitationCard, request_header, request_inset},
@@ -44,16 +44,17 @@ use super::{
     model_hub::ModelHub,
     model_picker::{ModelPickerDelegate, model_button_label},
     named,
-    omp_panel::OmpTab,
+    omp_panel::{OmpTab, add_omp_menu_entries},
     permission_prompts::{PermissionPrompts, is_in_transcript},
     prompt_history::{Recall, RecalledPrompt},
-    session_controls::SessionPickerDelegate,
+    pulse::Pulses,
+    session_controls::{SessionPickerDelegate, history_entry_label},
     suggestions::{EarlyKey, SuggestionKind, Suggestions},
     timeline::EntryKey,
     tool_body::{ToolCache, ToolLook, render_sections},
 };
 use crate::{
-    COMPOSER_CONTROL_RADIUS, SendMessage, StopTurn, composer_card,
+    SendMessage, StopTurn, composer_card, design,
     harness::Harness,
     shell_environment,
     text_style::{AgentText, text_field},
@@ -77,9 +78,12 @@ const SHORT_PLACEHOLDER: &str = "Send follow-up…";
 const COMPOSER_CONTROL_WIDTH: Rems = rems(1.75);
 const MIN_OPTION_WIDTH: Rems = rems(3.5);
 const TRAILING_CONTROLS: usize = 3;
-const FOOTER_ICON_WIDTH: Rems = rems(1.);
-const FOOTER_SEPARATOR_GAPS: Rems = rems(0.5);
-const FOOTER_BRANCH_WIDTH: Rems = rems(6.);
+const FOOTER_SIDE_PADDING: Pixels = px(9.);
+const FOOTER_ITEM_PADDING: Pixels = px(7.);
+const FOOTER_ITEM_GAP: Pixels = px(2.);
+const FOOTER_ICON_SIDE: Pixels = px(14.);
+const FOOTER_ICON_GAP: Pixels = px(5.);
+const FOOTER_BRANCH_WIDTH: Pixels = px(90.);
 /// From here on the agent soon has to forget something.
 const NEARLY_FULL_CONTEXT_PERCENT: f32 = 85.;
 
@@ -189,18 +193,11 @@ enum ComposerCard {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum FooterRank {
-    Status,
+    Folder,
     Branch,
-    Harness,
     Schedule,
     Quota,
-    Cost,
-    Rate,
     Worktree,
-    // Known later than the others, so these give way to all of them.
-    Plan,
-    Credits,
-    Provider,
 }
 
 const USAGE_PROBLEM_SELECTOR: &str = "footer-usage-problem";
@@ -224,6 +221,7 @@ pub(crate) struct ComposerArea {
     pub(super) thread: Entity<AgentThread>,
     pub(super) composer: Entity<Editor>,
     width: Rc<Cell<Pixels>>,
+    pub(super) pulses: Pulses,
     placeholder_shortened: bool,
     placeholder_shown: &'static str,
     pub(super) settled_plan: Vec<PlanItem>,
@@ -359,6 +357,7 @@ impl ComposerArea {
             thread,
             composer,
             width,
+            pulses: Pulses::default(),
             placeholder_shortened: false,
             placeholder_shown: placeholder,
             settled_plan: Vec::new(),
@@ -430,14 +429,17 @@ impl ComposerArea {
         }
     }
 
-    fn column_width(&self, window: &Window) -> Option<Pixels> {
+    fn column_width(&self) -> Option<Pixels> {
         let width = self.width.get();
-        (width > px(0.))
-            .then(|| width.min(px(TIMELINE_WIDTH)) - rems(2.).to_pixels(window.rem_size()))
+        (width > px(0.)).then(|| {
+            (width - design::COLUMN_MARGIN * 2.)
+                .max(px(0.))
+                .min(design::COLUMN_WIDTH)
+        })
     }
 
     fn fit_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(column) = self.column_width(window) else {
+        let Some(column) = self.column_width() else {
             return;
         };
         let full = {
@@ -446,8 +448,13 @@ impl ComposerArea {
                 .message_placeholder()
                 .unwrap_or_else(|| placeholder(thread.harness))
         };
-        let room = column - rems(1.5).to_pixels(window.rem_size());
-        let is_cut = text_width(SharedString::new_static(full), AgentText::Body, window, cx) > room;
+        let room = column - design::COLUMN_INSET * 2.;
+        let is_cut = text_width(
+            SharedString::new_static(full),
+            AgentText::Message,
+            window,
+            cx,
+        ) > room;
         let shown = if is_cut { SHORT_PLACEHOLDER } else { full };
         if is_cut == self.placeholder_shortened && shown == self.placeholder_shown {
             return;
@@ -533,11 +540,13 @@ impl ComposerArea {
         self.recalled = None;
         self.prefill_draft = None;
         self.below_drafts.clear();
-        self.pasted_images = draft.images;
+        let ComposerDraft { text, images } = draft;
+        self.pasted_images = images;
         self.composer.update(cx, |editor, cx| {
-            editor.set_text(draft.text, window, cx);
+            editor.set_text(text, window, cx);
             editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
         });
+        hide_image_markers(&self.composer, &self.pasted_images, window, cx);
         cx.notify();
     }
 
@@ -935,25 +944,27 @@ impl ComposerArea {
         }
     }
 
-    fn render_options(&self, cx: &App) -> Vec<AnyElement> {
+    fn render_control_options(&self, cx: &App) -> (Vec<AnyElement>, Vec<AnyElement>) {
         let thread = self.thread.read(cx);
         if let Some(model) = thread.stored_model() {
-            // The agent has to run before another one can be chosen.
-            let label = model_button_label(&model.choices, &model.current).text();
-            return vec![
-                div()
-                    .min_w_0()
-                    .debug_selector(|| "stored-model".into())
-                    .child(option_trigger("stored-model", label).disabled(true))
-                    .into_any_element(),
-            ];
+            let full = model_button_label(&model.choices, &model.current).text();
+            let shown = without_claude_prefix(full.clone());
+            let stored = div()
+                .min_w_0()
+                .debug_selector(|| "stored-model".into())
+                .child(
+                    option_trigger("stored-model", shown)
+                        .disabled(true)
+                        .tooltip(Tooltip::text(full)),
+                )
+                .into_any_element();
+            return (Vec::new(), vec![stored]);
         }
         let is_kiro = thread.harness == Harness::KiroCli;
         let mut options = thread
             .options
             .iter()
             .filter(|option| {
-                // One model is a choice too when the session runs one that is not offered.
                 let runs_unoffered_model = thread.harness == Harness::Omp
                     && option.category == OptionCategory::Model
                     && !option.choices.is_empty()
@@ -971,25 +982,47 @@ impl ComposerArea {
             OptionCategory::Thinking => 2,
             OptionCategory::Other => 3,
         });
-        options
-            .into_iter()
-            .map(|option| match option.category {
-                OptionCategory::Model => self.render_model_picker(option),
-                OptionCategory::Mode | OptionCategory::Thinking | OptionCategory::Other => {
-                    self.render_option_menu(option)
+        let mut left = Vec::new();
+        let mut models = Vec::new();
+        let mut efforts = Vec::new();
+        for option in options {
+            match option.category {
+                OptionCategory::Model => models.push(option),
+                OptionCategory::Mode | OptionCategory::Other => {
+                    left.push(self.render_option_menu(option, false))
                 }
-            })
-            .collect()
+                OptionCategory::Thinking => efforts.push(option),
+            }
+        }
+        let has_effort = !efforts.is_empty();
+        let mut right = Vec::new();
+        for model in models {
+            right.push(self.render_model_picker(model, has_effort));
+        }
+        for effort in efforts {
+            right.push(self.render_option_menu(effort, true));
+        }
+        (left, right)
     }
 
     /// An option's menu is built when it is opened, from what the option offers then.
-    fn render_option_menu(&self, option: &ThreadOption) -> AnyElement {
+    fn render_option_menu(&self, option: &ThreadOption, on_right: bool) -> AnyElement {
         let id = SharedString::from(format!("thread-option-{}", option.id));
         let selector = id.clone();
         let thread = self.thread.downgrade();
         let option_id = option.id.clone();
         #[cfg(test)]
         let menus_built = self.menus_built.clone();
+        let color = if option.category == OptionCategory::Thinking {
+            Color::Muted
+        } else {
+            Color::Default
+        };
+        let anchor = if on_right {
+            gpui::Anchor::BottomRight
+        } else {
+            gpui::Anchor::BottomLeft
+        };
         div()
             .min_w_0()
             .debug_selector(move || selector.to_string())
@@ -1004,28 +1037,21 @@ impl ComposerArea {
                         option_menu(&thread, &option_id, window, cx)
                     })
                     .trigger_with_tooltip(
-                        option_trigger("option-menu-trigger", option.current_name()),
+                        option_trigger_colored("option-menu-trigger", option.current_name(), color),
                         Tooltip::text(option.name.clone()),
                     )
-                    .anchor(gpui::Anchor::BottomLeft),
+                    .anchor(anchor),
             )
             .into_any_element()
     }
 
     /// Models go in a searchable list grouped by provider: omp offers
     /// hundreds.
-    fn render_model_picker(&self, option: &ThreadOption) -> AnyElement {
+    fn render_model_picker(&self, option: &ThreadOption, with_effort: bool) -> AnyElement {
         let thread = self.thread.downgrade();
         let option_id = option.id.clone();
-        let tooltip: SharedString = match option
-            .choices
-            .iter()
-            .find(|choice| choice.value == option.current)
-            .and_then(|choice| choice.group.clone())
-        {
-            Some(provider) => format!("{} · {provider}", option.name).into(),
-            None => option.name.clone(),
-        };
+        let full = model_button_label(&option.choices, &option.current).text();
+        let shown = without_claude_prefix(full.clone());
         div()
             .min_w_0()
             .debug_selector(|| "thread-model-picker".into())
@@ -1048,13 +1074,10 @@ impl ComposerArea {
                         }))
                     })
                     .trigger_with_tooltip(
-                        option_trigger(
-                            "model-picker-trigger",
-                            model_button_label(&option.choices, &option.current).text(),
-                        ),
-                        Tooltip::text(tooltip),
+                        model_trigger("model-picker-trigger", shown, !with_effort),
+                        Tooltip::text(full),
                     )
-                    .anchor(gpui::Anchor::BottomLeft),
+                    .anchor(gpui::Anchor::BottomRight),
             )
             .into_any_element()
     }
@@ -1078,37 +1101,64 @@ impl ComposerArea {
     fn render_actions(&self, cx: &Context<Self>) -> AnyElement {
         let running = self.thread.read(cx).status.is_running();
         let has_text = !self.composer.read(cx).text(cx).trim().is_empty();
+        let can_send = self.can_send(cx);
         let (icon, title) = if self.sending_queues(cx) {
             (IconName::QueueMessage, "Queue for After This Turn")
         } else {
             (IconName::ArrowUp, "Send")
         };
+        let send_fill = if can_send && has_text {
+            cx.theme().colors().text_accent
+        } else {
+            design::raised_fill(cx)
+        };
+        let send_icon_color = if can_send && has_text {
+            Color::Custom(gpui::white())
+        } else {
+            Color::Placeholder
+        };
+        let stop_fill = if cx.theme().appearance().is_light() {
+            gpui::black().opacity(0.10)
+        } else {
+            gpui::white().opacity(0.14)
+        };
         h_flex()
             .flex_none()
-            .gap_1()
+            .items_center()
+            .gap(px(2.))
             .when(!running || has_text, |this| {
-                this.child(
-                    IconButton::new("send-message", icon)
-                        .style(ButtonStyle::Filled)
-                        .corner_radius(COMPOSER_CONTROL_RADIUS)
-                        .disabled(!self.can_send(cx))
-                        .aria_label(title)
+                let button =
+                    ButtonLike::new("send-message")
+                        .style(ButtonStyle::Transparent)
+                        .width(design::ROUND_BUTTON_SIDE)
+                        .height(design::ROUND_BUTTON_SIDE.into())
+                        .disabled(!can_send)
+                        .aria_label(SharedString::from(title))
                         .tooltip(Tooltip::for_action_title(title, &SendMessage))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.send_or_accept_suggestion(window, cx)
-                        })),
-                )
+                        }))
+                        .child(
+                            Icon::new(icon)
+                                .size(IconSize::Medium)
+                                .color(send_icon_color),
+                        );
+                this.child(round_action_button(icon, send_fill, button))
             })
             .when(running, |this| {
-                this.child(
-                    IconButton::new("stop-turn", IconName::Stop)
-                        .style(ButtonStyle::Filled)
-                        .corner_radius(COMPOSER_CONTROL_RADIUS)
-                        .icon_color(Color::Error)
-                        .aria_label("Stop")
-                        .tooltip(Tooltip::for_action_title("Stop", &StopTurn))
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_turn(cx))),
-                )
+                let button = ButtonLike::new("stop-turn")
+                    .style(ButtonStyle::Transparent)
+                    .width(design::ROUND_BUTTON_SIDE)
+                    .height(design::ROUND_BUTTON_SIDE.into())
+                    .aria_label("Stop")
+                    .tooltip(Tooltip::for_action_title("Stop", &StopTurn))
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_turn(cx)))
+                    .child(
+                        Icon::new(IconName::Stop)
+                            .size(IconSize::Medium)
+                            .color(Color::Default),
+                    );
+                this.child(round_action_button(IconName::Stop, stop_fill, button))
             })
             .into_any_element()
     }
@@ -1158,97 +1208,122 @@ impl ComposerArea {
     }
 
     fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let options = self.render_options(cx);
-        let kiro_button = self.render_kiro_button(cx);
-        let omp_button = self.render_omp_button(cx);
+        let (left_options, right_options) = self.render_control_options(cx);
+        let option_count = left_options.len() + right_options.len();
+        let plus = self.render_plus_button(cx);
         let actions = self.render_actions(cx);
-        let controls = self
-            .render_history_button(cx)
-            .into_iter()
-            .chain(kiro_button.map(IntoElement::into_any_element))
-            .chain(omp_button.map(IntoElement::into_any_element))
-            .chain(Some(self.render_attach_button(cx)))
-            .collect::<Vec<_>>();
         let rem_size = window.rem_size();
         let room = self
-            .column_width(window)
-            .map(|column| column - rems(1.).to_pixels(rem_size));
-        let options_width = MIN_OPTION_WIDTH.to_pixels(rem_size) * options.len() as f32;
-        let controls_width = COMPOSER_CONTROL_WIDTH.to_pixels(rem_size)
-            * (controls.len() + TRAILING_CONTROLS) as f32;
+            .column_width()
+            .map(|column| column - (px(1.) + px(8.)) * 2.);
+        let options_width = MIN_OPTION_WIDTH.to_pixels(rem_size) * option_count as f32;
+        let controls_width =
+            COMPOSER_CONTROL_WIDTH.to_pixels(rem_size) * (1 + TRAILING_CONTROLS) as f32;
         let stacks_options =
-            !options.is_empty() && room.is_some_and(|room| controls_width + options_width > room);
+            option_count > 0 && room.is_some_and(|room| controls_width + options_width > room);
         let wraps_options = room.is_some_and(|room| options_width > room);
-        let options = h_flex()
-            .debug_selector(|| "composer-options".into())
+        let left_options = h_flex()
             .min_w_0()
             .items_center()
-            .gap_0p5()
-            .children(options);
-        let controls = h_flex().gap_1().min_w_0().items_center().children(controls);
+            .gap(px(2.))
+            .children(left_options);
+        let right_options = h_flex()
+            .min_w_0()
+            .items_center()
+            .gap(px(2.))
+            .children(right_options);
         let context_usage = self.render_context_usage(cx);
         let toolbar = if stacks_options {
             v_flex()
                 .min_w_0()
                 .gap_1()
                 .child(
-                    options
+                    h_flex()
                         .w_full()
-                        .when(wraps_options, |options| options.flex_wrap()),
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(2.))
+                        .when(wraps_options, |row| row.flex_wrap())
+                        .child(left_options)
+                        .child(div().flex_1())
+                        .child(right_options),
                 )
                 .child(
-                    controls
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(plus)
                         .child(div().flex_1())
                         .children(context_usage)
                         .child(actions),
                 )
         } else {
-            controls
-                .child(options.flex_1())
+            h_flex()
+                .min_w_0()
+                .items_center()
+                .gap(px(2.))
+                .child(plus)
+                .child(left_options)
+                .child(div().flex_1())
+                .child(right_options)
                 .children(context_usage)
                 .child(actions)
         };
+        let queued = self.render_queue(cx);
+        let strip = self.render_strip(cx);
+        let edits = self.render_edit_files(cx);
         let card = composer_card(cx)
             .debug_selector(|| "thread-composer".into())
             .key_context("AgentComposer")
             .on_action(cx.listener(Self::send_message))
             .on_action(cx.listener(Self::cycle_mode))
-            // Before the editor moves its cursor: the keys walk an open list.
-            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
-                if this.move_suggestion(-1, cx) || this.recall_prompt(Recall::Earlier, window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
-                if this.move_suggestion(1, cx) || this.recall_prompt(Recall::Later, window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
-                if this.paste_attachments(window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &editor::actions::Tab, window, cx| {
-                if this.wait_for_files(EarlyKey::Tab, window, cx) {
-                    cx.stop_propagation();
-                } else if this.has_open_suggestions(cx) {
-                    this.accept_open_suggestion(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .gap_1()
-            .p_2()
+            .overflow_hidden()
+            .children(queued)
+            .children(strip)
+            .children(edits)
             .children(
                 attached_images_strip(&self.pasted_images, &self.composer, cx)
-                    .map(|strip| strip.px_1()),
+                    .map(|strip| strip.pt(px(12.)).px(px(12.))),
             )
             .child(
                 div()
-                    .px_1()
-                    .child(text_field(&self.composer, AgentText::Body, cx)),
+                    .pt(px(12.))
+                    .px(px(15.))
+                    .pb(px(6.))
+                    // On the field alone: the card also holds the box of a waiting message.
+                    // Before the editor moves its cursor: the keys walk an open list.
+                    .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                        if this.move_suggestion(-1, cx)
+                            || this.recall_prompt(Recall::Earlier, window, cx)
+                        {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                        if this.move_suggestion(1, cx)
+                            || this.recall_prompt(Recall::Later, window, cx)
+                        {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
+                        if this.paste_attachments(window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &editor::actions::Tab, window, cx| {
+                        if this.wait_for_files(EarlyKey::Tab, window, cx) {
+                            cx.stop_propagation();
+                        } else if this.has_open_suggestions(cx) {
+                            this.accept_open_suggestion(window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(text_field(&self.composer, AgentText::Message, cx)),
             )
-            .child(toolbar);
+            .child(div().pt(px(2.)).px(px(8.)).pb(px(8.)).child(toolbar));
         accept_file_drops(
             card,
             cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -1256,6 +1331,99 @@ impl ComposerArea {
             }),
         )
         .into_any_element()
+    }
+
+    fn render_plus_button(&self, cx: &Context<Self>) -> AnyElement {
+        let weak_thread = self.thread.downgrade();
+        let weak_view = cx.entity().downgrade();
+        let history_menu = self.history_menu.clone();
+        let menu = PopoverMenu::new("composer-menu")
+            .menu(move |window, cx| {
+                let weak_thread = weak_thread.clone();
+                let weak_view = weak_view.clone();
+                let history_menu = history_menu.clone();
+                Some(ContextMenu::build(
+                    window,
+                    cx,
+                    move |mut menu, _window, cx| {
+                        let attach_view = weak_view.clone();
+                        menu = menu.entry("Attach files…", None, move |window, cx| {
+                            attach_view
+                                .update(cx, |_, cx| {
+                                    pick_files(
+                                        window,
+                                        cx,
+                                        |this: &mut ComposerArea, paths, window, cx| {
+                                            this.attach(Incoming::Files(paths), window, cx);
+                                        },
+                                    );
+                                })
+                                .ok();
+                        });
+                        let history = weak_thread
+                            .read_with(cx, |thread, _| history_entry_label(thread))
+                            .ok()
+                            .flatten();
+                        if let Some(label) = history {
+                            let running = weak_thread
+                                .read_with(cx, |thread, _| thread.status.is_running())
+                                .unwrap_or(true);
+                            let show = history_menu.clone();
+                            menu =
+                                menu.item(ContextMenuEntry::new(label).disabled(running).handler(
+                                    move |window, cx| {
+                                        let show = show.clone();
+                                        // Opened after this menu has given the focus back, so
+                                        // that closing the list returns it there again.
+                                        window.defer(cx, move |window, cx| {
+                                            window
+                                                .defer(cx, move |window, cx| show.show(window, cx));
+                                        });
+                                    },
+                                ));
+                        }
+                        let running = weak_thread
+                            .read_with(cx, |thread, _| thread.status.is_running())
+                            .unwrap_or(true);
+                        let is_kiro = weak_thread
+                            .read_with(cx, |thread, _| thread.kiro().is_some())
+                            .unwrap_or(false);
+                        if is_kiro {
+                            menu = menu.separator();
+                            menu = super::kiro_panel::add_kiro_menu_entries(menu, &weak_view);
+                        } else if !running {
+                            let is_omp = weak_thread
+                                .read_with(cx, |thread, _| thread.harness == Harness::Omp)
+                                .unwrap_or(false);
+                            if is_omp {
+                                menu = menu.separator();
+                                menu = add_omp_menu_entries(menu, &weak_thread, &weak_view);
+                            }
+                        }
+                        menu
+                    },
+                ))
+            })
+            .trigger_with_tooltip(
+                IconButton::new("composer-menu", IconName::Plus)
+                    .icon_size(IconSize::Medium)
+                    .icon_color(Color::Muted)
+                    .box_size(design::ROUND_BUTTON_SIDE)
+                    .corner_radius(GLASS_RADIUS_MEDIUM)
+                    .aria_label("Add files and more"),
+                Tooltip::text("Add files and more"),
+            )
+            .anchor(gpui::Anchor::BottomLeft);
+        let wrapper = h_flex()
+            .relative()
+            .flex_none()
+            .debug_selector(|| "composer-menu".into())
+            .child(menu);
+        wrapper
+            .when_some(self.render_history_menu(cx), |this, history| {
+                this.child(history)
+            })
+            .into_any_element()
     }
 
     /// Has the numbers read with the harness's own sign-in when its agent does
@@ -1298,19 +1466,9 @@ impl ComposerArea {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn footer_status(&self, cx: &App) -> Option<SharedString> {
-        self.footer_parts(cx)
-            .into_iter()
-            .find(|part| part.selector == "footer-status")
-            .map(|part| part.text)
-    }
-
-    /// Reads like omp's status line: what runs and what is left of the
-    /// subscription on the left, what the session holds and spent on the right.
-    fn footer_parts(&self, cx: &App) -> Vec<FooterPart> {
+    pub(super) fn status_text(&self, cx: &App) -> SharedString {
         let thread = self.thread.read(cx);
-        let status: SharedString = match &thread.status {
+        match &thread.status {
             ThreadStatus::Starting
                 if !thread.has_agent_command() && shell_environment::is_slow(cx) =>
             {
@@ -1327,9 +1485,84 @@ impl ComposerArea {
             ThreadStatus::NeedsApproval => "Waiting for approval".into(),
             ThreadStatus::Failed(_) => "Failed".into(),
             ThreadStatus::Closed(_) => "Stopped".into(),
-        };
+        }
+    }
+
+    pub(super) fn status_color(&self, cx: &App) -> Color {
+        let thread = self.thread.read(cx);
+        match &thread.status {
+            ThreadStatus::Failed(_) => Color::Error,
+            ThreadStatus::Idle if thread.last_turn_failed() => Color::Error,
+            ThreadStatus::NeedsApproval => Color::Warning,
+            _ => Color::Muted,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn footer_status(&self, cx: &App) -> Option<SharedString> {
+        Some(self.status_text(cx))
+    }
+
+    pub(crate) fn usage_details(&self, cx: &App) -> Vec<(SharedString, SharedString)> {
+        let thread = self.thread.read(cx);
         let now = Utc::now();
-        let mut parts = Vec::new();
+        let quota = self.quota(cx);
+        let mut rows = Vec::new();
+        if let Some(quota) = &quota {
+            if let Some(plan) = &quota.plan {
+                rows.push((plan.clone(), SharedString::from("")));
+            }
+            for window in &quota.windows {
+                let label: SharedString = usage::quota_label(window).into();
+                let percent = usage::quota_percent(window);
+                let value: SharedString = match usage::quota_reset(window, now) {
+                    Some(reset) => format!("{percent} · resets in {reset}").into(),
+                    None => percent.into(),
+                };
+                rows.push((label, value));
+            }
+        }
+        if thread.harness == Harness::Omp
+            && let Some((provider, _)) = thread.model_route()
+        {
+            rows.push(("Provider".into(), provider.to_string().into()));
+        }
+        if let Some((percent, _)) = self.context_usage(cx) {
+            rows.push(("Context".into(), format!("{percent:.0}%").into()));
+        }
+        let speed = if matches!(thread.status, ThreadStatus::Working { .. }) {
+            thread.live_tokens_per_second().map(live_rate_label)
+        } else {
+            thread.last_turn.as_ref().and_then(turn_rate_label)
+        };
+        if let Some(speed) = speed {
+            rows.push(("Speed".into(), speed.into()));
+        }
+        if let Some(cost) = &thread.cost {
+            let text = if cost.currency.eq_ignore_ascii_case("USD") {
+                format_cost(cost.amount)
+            } else {
+                format!("{:.2} {}", cost.amount, cost.currency)
+            };
+            rows.push(("Cost".into(), text.into()));
+        }
+        if let Some(credits) = quota.as_ref().and_then(|quota| quota.credits.clone()) {
+            rows.push(("Credits".into(), credits));
+        }
+        if let Some(credits) = thread.credits {
+            let label = if quota.as_ref().is_some_and(|quota| quota.credits.is_some()) {
+                "Credits spent"
+            } else {
+                "Credits"
+            };
+            rows.push((label.into(), format_credits(credits).into()));
+        }
+        rows
+    }
+
+    fn footer_parts(&self, cx: &App) -> Vec<FooterPart> {
+        let thread = self.thread.read(cx);
+        let now = Utc::now();
         let agent_quota = thread
             .agent_quota
             .as_ref()
@@ -1375,98 +1608,60 @@ impl ComposerArea {
         };
         let stale_text = stale.as_ref().map(|(text, _)| text.clone());
         let stale_tooltip = stale.as_ref().and_then(|(_, reason)| reason.clone());
-        let mut leading = |rank, selector, icon, text: SharedString, color| {
+        let mut parts = Vec::new();
+        let mut push = |rank,
+                        selector,
+                        icon,
+                        text: SharedString,
+                        color,
+                        is_trailing,
+                        tooltip: Option<SharedString>| {
             parts.push(FooterPart {
                 rank,
                 selector,
                 icon,
                 text,
                 color,
-                is_trailing: false,
-                tooltip: usage_problem
-                    .clone()
-                    .filter(|_| selector == USAGE_PROBLEM_SELECTOR)
-                    .or_else(|| {
-                        stale_tooltip
-                            .clone()
-                            .filter(|_| selector == "footer-usage-stale")
-                    }),
+                is_trailing,
+                tooltip,
             })
         };
-        leading(
-            FooterRank::Harness,
-            "footer-harness",
-            Some(thread.harness.icon()),
-            thread.harness.name().into(),
-            Color::Muted,
+        let folder: SharedString = thread
+            .directory
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| thread.directory.to_string_lossy().into_owned())
+            .into();
+        push(
+            FooterRank::Folder,
+            "footer-folder",
+            Some(IconName::Folder),
+            folder,
+            Color::Placeholder,
+            false,
+            None,
         );
-        if let Some(quota) = self.quota(cx) {
-            if let Some(plan) = quota.plan.clone() {
-                leading(FooterRank::Plan, "footer-plan", None, plan, Color::Accent);
-            }
-            for window in &quota.windows {
-                leading(
-                    FooterRank::Quota,
-                    "footer-quota",
-                    None,
-                    usage::quota_text(window, now).into(),
-                    quota_color(window.used_percent),
-                );
-            }
-            if agent_quota.is_some() && quota.windows.is_empty() && quota.credits.is_none() {
-                leading(
-                    FooterRank::Quota,
-                    "footer-no-usage",
-                    None,
-                    "No usage data".into(),
-                    Color::Muted,
-                );
-            }
-            if let Some(credits) = quota.credits {
-                leading(
-                    FooterRank::Credits,
-                    "footer-quota-credits",
-                    None,
-                    credits,
-                    Color::Muted,
-                );
-            }
-            if let Some(stale_text) = stale_text {
-                leading(
-                    FooterRank::Quota,
-                    "footer-usage-stale",
-                    None,
-                    stale_text,
-                    Color::Muted,
-                );
-            }
-        } else if usage_problem.is_some() {
-            leading(
-                FooterRank::Quota,
-                USAGE_PROBLEM_SELECTOR,
+        push(
+            FooterRank::Branch,
+            "footer-branch",
+            Some(IconName::GitBranch),
+            self.branch.clone().unwrap_or_else(|| "Local".into()),
+            Color::Placeholder,
+            false,
+            None,
+        );
+        if self.is_linked_worktree {
+            push(
+                FooterRank::Worktree,
+                "footer-worktree",
                 None,
-                "Usage unavailable".into(),
-                Color::Muted,
-            );
-        } else if thread.harness != Harness::Omp {
-            leading(
-                FooterRank::Quota,
-                USAGE_PENDING_SELECTOR,
+                "Worktree".into(),
+                Color::Placeholder,
+                false,
                 None,
-                USAGE_PENDING_TEXT.into(),
-                Color::Muted,
             );
         }
         if thread.harness == Harness::Omp {
-            if let Some((provider, _)) = thread.model_route() {
-                leading(
-                    FooterRank::Provider,
-                    "footer-provider",
-                    None,
-                    provider.to_string().into(),
-                    Color::Muted,
-                );
-            }
             for status in [
                 thread.omp.scheduling.loop_status(),
                 thread.omp.scheduling.schedule_status(now),
@@ -1474,112 +1669,124 @@ impl ComposerArea {
             .into_iter()
             .flatten()
             {
-                leading(
+                push(
                     FooterRank::Schedule,
                     "footer-schedule",
                     None,
                     status.into(),
                     Color::Accent,
-                );
-            }
-        }
-
-        let mut trailing = |rank, selector, icon, text: SharedString| {
-            parts.push(FooterPart {
-                rank,
-                selector,
-                icon,
-                text,
-                color: Color::Muted,
-                is_trailing: true,
-                tooltip: None,
-            })
-        };
-        trailing(
-            FooterRank::Branch,
-            "footer-branch",
-            Some(IconName::GitBranch),
-            self.branch.clone().unwrap_or_else(|| "Local".into()),
-        );
-        if self.is_linked_worktree {
-            trailing(
-                FooterRank::Worktree,
-                "footer-worktree",
-                None,
-                "Worktree".into(),
-            );
-        }
-        if matches!(thread.status, ThreadStatus::Working { .. }) {
-            if let Some(rate) = thread.live_tokens_per_second() {
-                trailing(
-                    FooterRank::Rate,
-                    "footer-live-rate",
+                    true,
                     None,
-                    live_rate_label(rate).into(),
                 );
             }
-        } else if let Some(rate) = thread.last_turn.as_ref().and_then(turn_rate_label) {
-            trailing(FooterRank::Rate, "footer-turn-rate", None, rate.into());
         }
-        if let Some(cost) = &thread.cost {
-            trailing(
-                FooterRank::Cost,
-                "footer-cost",
+        if let Some(quota) = self.quota(cx) {
+            for window in &quota.windows {
+                let color = match quota_color(window.used_percent) {
+                    Color::Muted => Color::Placeholder,
+                    color => color,
+                };
+                push(
+                    FooterRank::Quota,
+                    "footer-quota",
+                    None,
+                    format!(
+                        "{} {}",
+                        usage::quota_label(window),
+                        usage::quota_percent(window)
+                    )
+                    .into(),
+                    color,
+                    true,
+                    None,
+                );
+            }
+            if agent_quota.is_some() && quota.windows.is_empty() && quota.credits.is_none() {
+                push(
+                    FooterRank::Quota,
+                    "footer-no-usage",
+                    None,
+                    "No usage data".into(),
+                    Color::Placeholder,
+                    true,
+                    None,
+                );
+            }
+            if quota.windows.is_empty()
+                && let Some(credits) = quota.credits
+            {
+                push(
+                    FooterRank::Quota,
+                    "footer-quota-credits",
+                    None,
+                    credits,
+                    Color::Placeholder,
+                    true,
+                    None,
+                );
+            }
+            if let Some(stale_text) = stale_text {
+                push(
+                    FooterRank::Quota,
+                    "footer-usage-stale",
+                    None,
+                    stale_text,
+                    Color::Placeholder,
+                    true,
+                    stale_tooltip,
+                );
+            }
+        } else if usage_problem.is_some() {
+            push(
+                FooterRank::Quota,
+                USAGE_PROBLEM_SELECTOR,
                 None,
-                if cost.currency.eq_ignore_ascii_case("USD") {
-                    format_cost(cost.amount).into()
-                } else {
-                    format!("{:.2} {}", cost.amount, cost.currency).into()
-                },
+                "Usage unavailable".into(),
+                Color::Placeholder,
+                true,
+                usage_problem,
+            );
+        } else if thread.harness != Harness::Omp {
+            push(
+                FooterRank::Quota,
+                USAGE_PENDING_SELECTOR,
+                None,
+                USAGE_PENDING_TEXT.into(),
+                Color::Placeholder,
+                true,
+                None,
             );
         }
-        if let Some(credits) = thread.credits {
-            trailing(
-                FooterRank::Credits,
-                "footer-credits",
-                None,
-                format_credits(credits).into(),
-            );
-        }
-        let status_selector = if thread.is_stopping() {
-            "footer-stopping"
-        } else {
-            "footer-status"
-        };
-        trailing(FooterRank::Status, status_selector, None, status);
         parts
     }
 
     fn render_footer(&self, window: &Window, cx: &App) -> AnyElement {
         let mut parts = self.footer_parts(cx);
-        if let Some(column) = self.column_width(window) {
-            let rem_size = window.rem_size();
-            let room = column - rems(1.).to_pixels(rem_size);
-            let separator = FOOTER_SEPARATOR_GAPS.to_pixels(rem_size)
-                + text_width("·".into(), AgentText::Caption, window, cx);
+        if let Some(column) = self.column_width() {
+            let separator =
+                FOOTER_ITEM_GAP * 2. + text_width("·".into(), AgentText::Caption, window, cx);
             let mut widths = parts
                 .iter()
                 .map(|part| {
+                    let padding = FOOTER_ITEM_PADDING * 2.;
                     let icon = part
                         .icon
-                        .map_or(px(0.), |_| FOOTER_ICON_WIDTH.to_pixels(rem_size));
+                        .map_or(px(0.), |_| FOOTER_ICON_SIDE + FOOTER_ICON_GAP);
                     let text = text_width(part.text.clone(), AgentText::Caption, window, cx);
                     let text = if part.rank == FooterRank::Branch {
-                        text.min(FOOTER_BRANCH_WIDTH.to_pixels(rem_size))
+                        text.min(FOOTER_BRANCH_WIDTH)
                     } else {
                         text
                     };
-                    icon + separator + text
+                    let separator = if part.is_trailing { separator } else { px(0.) };
+                    padding + icon + text + separator
                 })
                 .collect::<Vec<_>>();
             if self.thread.read(cx).harness != Harness::Omp {
-                let quota = |(index, part): (usize, &FooterPart)| {
-                    (part.rank == FooterRank::Quota).then_some(index)
-                };
                 let quota = parts
                     .iter()
                     .enumerate()
-                    .filter_map(quota)
+                    .filter_map(|(index, part)| (part.rank == FooterRank::Quota).then_some(index))
                     .collect::<Vec<_>>();
                 let used = quota
                     .iter()
@@ -1590,6 +1797,7 @@ impl ComposerArea {
                     widths[*first] += (reserved - used).max(px(0.));
                 }
             }
+            let room = column - FOOTER_SIDE_PADDING * 2.;
             let mut order = parts.iter().zip(widths).enumerate().collect::<Vec<_>>();
             order.sort_by_key(|(_, (part, _))| part.rank);
             let mut used = px(0.);
@@ -1607,19 +1815,32 @@ impl ComposerArea {
                 is_kept
             });
         }
-        let (trailing, leading): (Vec<_>, Vec<_>) =
-            parts.into_iter().partition(|part| part.is_trailing);
+        let (right, left): (Vec<_>, Vec<_>) = parts.into_iter().partition(|part| part.is_trailing);
+        let details = self.usage_details(cx);
+        let tooltip_rows = details.clone();
+        let right = h_flex()
+            .id("session-footer-right")
+            .min_w_0()
+            .items_center()
+            .when(!details.is_empty(), |this| {
+                this.tooltip(Tooltip::element(move |_, _| {
+                    usage_details_table(&tooltip_rows)
+                }))
+            })
+            .child(footer_parts_row(right, true));
         h_flex()
             .id("session-footer")
             .debug_selector(|| "session-footer".into())
             .w_full()
             .min_w_0()
+            .h(px(30.))
+            .px(FOOTER_SIDE_PADDING)
+            .gap(FOOTER_ITEM_GAP)
+            .items_center()
             .overflow_hidden()
-            .px_2()
-            .gap_3()
             .justify_between()
-            .child(dotted_row(leading).flex_none())
-            .child(dotted_row(trailing))
+            .child(footer_parts_row(left, false).flex_none())
+            .child(right)
             .into_any_element()
     }
 }
@@ -1723,6 +1944,7 @@ impl Focusable for ComposerArea {
 
 impl Render for ComposerArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.pulses.clear();
         #[cfg(test)]
         {
             self.renders += 1;
@@ -1789,77 +2011,73 @@ impl Render for ComposerArea {
             .block_mouse_except_scroll()
             .child(transcript_edge())
             .child(
-                v_flex()
-                    .relative()
-                    .mx_auto()
-                    .w_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .max_w(px(TIMELINE_WIDTH))
-                    .px_4()
-                    .pt(TRANSCRIPT_FADE_HEIGHT)
-                    .pb_2()
-                    .gap_2()
-                    .debug_selector(|| "thread-composer-column".into())
-                    .when(!cards.is_empty() || shown_panel.is_some(), |this| {
-                        // The composer always stays in sight: cards that would push it out
-                        // scroll instead.
-                        this.child(
-                            v_flex()
-                                .id("thread-composer-cards")
-                                .debug_selector(|| "thread-composer-cards".into())
-                                .w_full()
-                                .min_w_0()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.cards_scroll)
-                                .when(self.harness_panel_presence.is_shown(), |this| {
-                                    this.occlude()
-                                })
-                                .gap_2()
-                                .children(
-                                    cards.into_iter().map(|card| {
+                v_flex().w_full().min_h_0().px(design::COLUMN_MARGIN).child(
+                    design::column()
+                        .v_flex()
+                        .relative()
+                        .min_h_0()
+                        .pt(TRANSCRIPT_FADE_HEIGHT)
+                        .pb_2()
+                        .gap_2()
+                        .debug_selector(|| "thread-composer-column".into())
+                        .when(!cards.is_empty() || shown_panel.is_some(), |this| {
+                            // The composer always stays in sight: cards that would push it out
+                            // scroll instead.
+                            this.child(
+                                v_flex()
+                                    .id("thread-composer-cards")
+                                    .debug_selector(|| "thread-composer-cards".into())
+                                    .w_full()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.cards_scroll)
+                                    .when(self.harness_panel_presence.is_shown(), |this| {
+                                        this.occlude()
+                                    })
+                                    .gap_2()
+                                    .children(cards.into_iter().map(|card| {
                                         div().flex_none().w_full().min_w_0().child(card)
-                                    }),
-                                )
-                                .children(shown_panel.map(|panel| {
-                                    v_flex().w_full().min_w_0().min_h_0().child(panel)
-                                })),
+                                    }))
+                                    .children(shown_panel.map(|panel| {
+                                        v_flex().w_full().min_w_0().min_h_0().child(panel)
+                                    })),
+                            )
+                        })
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .child(composer)
+                                .children(leaving_panel.map(|panel| {
+                                    // Closed, it has no room of its own any more: it fades out where
+                                    // it stood, over the transcript.
+                                    deferred(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .bottom(relative(1.))
+                                            .w_full()
+                                            .pb_2()
+                                            .child(panel),
+                                    )
+                                }))
+                                .children(suggestions.map(|suggestions| {
+                                    deferred(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .bottom(relative(1.))
+                                            .w_full()
+                                            .pb_2()
+                                            .occlude()
+                                            .child(suggestions),
+                                    )
+                                }))
+                                .children(model_hub),
                         )
-                    })
-                    .child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .child(composer)
-                            .children(leaving_panel.map(|panel| {
-                                // Closed, it has no room of its own any more: it fades out where
-                                // it stood, over the transcript.
-                                deferred(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .bottom(relative(1.))
-                                        .w_full()
-                                        .pb_2()
-                                        .child(panel),
-                                )
-                            }))
-                            .children(suggestions.map(|suggestions| {
-                                deferred(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .bottom(relative(1.))
-                                        .w_full()
-                                        .pb_2()
-                                        .occlude()
-                                        .child(suggestions),
-                                )
-                            }))
-                            .children(model_hub),
-                    )
-                    .child(div().flex_none().child(footer)),
+                        .child(div().flex_none().child(footer)),
+                ),
             )
     }
 }
@@ -1899,15 +2117,57 @@ fn find_option<'a>(thread: &'a AgentThread, id: &str) -> Option<&'a ThreadOption
 }
 
 fn option_trigger(id: &'static str, label: SharedString) -> Button {
+    option_trigger_colored(id, label, Color::Default)
+}
+
+fn option_trigger_colored(id: &'static str, label: SharedString, color: Color) -> Button {
     Button::new(id, label)
         .style(ButtonStyle::Transparent)
         .size(ButtonSize::Compact)
         .truncate(true)
+        .color(color)
         .end_icon(
             Icon::new(IconName::ChevronDown)
                 .size(IconSize::XSmall)
                 .color(Color::Muted),
         )
+}
+
+fn model_trigger(id: &'static str, label: SharedString, with_chevron: bool) -> Button {
+    let button = Button::new(id, label)
+        .style(ButtonStyle::Transparent)
+        .size(ButtonSize::Compact)
+        .truncate(true)
+        .color(Color::Default);
+    if with_chevron {
+        button.end_icon(
+            Icon::new(IconName::ChevronDown)
+                .size(IconSize::XSmall)
+                .color(Color::Muted),
+        )
+    } else {
+        button
+    }
+}
+
+fn without_claude_prefix(label: SharedString) -> SharedString {
+    match label.strip_prefix("Claude ") {
+        Some(rest) => rest.to_string().into(),
+        None => label,
+    }
+}
+
+fn round_action_button(icon: IconName, fill: Hsla, button: ButtonLike) -> AnyElement {
+    named(
+        format!("ICON-{icon:?}"),
+        div()
+            .size(design::ROUND_BUTTON_SIDE)
+            .rounded_full()
+            .flex_none()
+            .bg(fill)
+            .child(button),
+    )
+    .into_any_element()
 }
 
 fn option_menu(
@@ -1990,57 +2250,92 @@ fn quota_color(used_percent: f32) -> Color {
     }
 }
 
-fn dotted_row(parts: Vec<FooterPart>) -> Div {
-    let count = parts
+fn footer_parts_row(parts: Vec<FooterPart>, with_separators: bool) -> Div {
+    let visible_count = parts
         .iter()
         .filter(|part| part.selector != USAGE_PENDING_SELECTOR)
         .count();
+    let mut elements = Vec::new();
+    let mut shown = 0;
+    for part in parts {
+        let is_pending = part.selector == USAGE_PENDING_SELECTOR;
+        let selector = part.selector;
+        let item = h_flex()
+            .debug_selector(move || selector.into())
+            .px(FOOTER_ITEM_PADDING)
+            .items_center()
+            .gap(FOOTER_ICON_GAP)
+            .when(part.rank == FooterRank::Branch, |item| item.min_w_0())
+            .when(is_pending, |item| item.invisible())
+            .when(!is_pending, |item| item.flex_none())
+            .children(
+                part.icon
+                    .map(|icon| Icon::new(icon).size(IconSize::Small).color(part.color)),
+            )
+            .child(
+                Label::new(part.text)
+                    .size(LabelSize::Small)
+                    .color(part.color)
+                    .truncate(),
+            );
+        let item = match part.tooltip {
+            Some(tooltip) => item
+                .id(selector)
+                .tooltip(Tooltip::text(tooltip))
+                .into_any_element(),
+            None => item.into_any_element(),
+        };
+        elements.push(item);
+        if !is_pending {
+            shown += 1;
+            if with_separators && shown < visible_count {
+                elements.push(
+                    Label::new("·")
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder)
+                        .into_any_element(),
+                );
+            }
+        }
+    }
     h_flex()
         .min_w_0()
-        .gap_1()
-        .children(
-            parts
-                .into_iter()
-                .enumerate()
-                .flat_map(move |(index, part)| {
-                    let separator = (index + 1 < count).then(|| {
-                        Label::new("·")
-                            .size(LabelSize::Small)
-                            .color(Color::Placeholder)
-                            .into_any_element()
-                    });
-                    let selector = part.selector;
-                    let item =
-                        h_flex()
-                            .debug_selector(move || selector.into())
-                            .gap_1()
-                            .when(selector == USAGE_PENDING_SELECTOR, |item| item.invisible())
-                            .map(|item| {
-                                if part.rank == FooterRank::Branch {
-                                    item.min_w_0()
-                                } else {
-                                    item.flex_none()
-                                }
-                            })
-                            .children(part.icon.map(|icon| {
-                                Icon::new(icon).size(IconSize::XSmall).color(Color::Muted)
-                            }))
-                            .child(
-                                Label::new(part.text)
-                                    .size(LabelSize::Small)
-                                    .color(part.color)
-                                    .truncate(),
-                            );
-                    let item = match part.tooltip {
-                        Some(tooltip) => item
-                            .id(selector)
-                            .tooltip(Tooltip::text(tooltip))
-                            .into_any_element(),
-                        None => item.into_any_element(),
-                    };
-                    std::iter::once(item).chain(separator)
-                }),
-        )
+        .items_center()
+        .gap(FOOTER_ITEM_GAP)
+        .children(elements)
+}
+
+fn usage_details_table(rows: &[(SharedString, SharedString)]) -> AnyElement {
+    v_flex()
+        .w(px(330.))
+        .gap(px(2.))
+        .children(rows.iter().map(|(label, value)| {
+            if value.is_empty() {
+                Label::new(label.clone())
+                    .color(Color::Default)
+                    .into_any_element()
+            } else {
+                h_flex()
+                    .w_full()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .w(px(92.))
+                            .flex_none()
+                            .child(Label::new(label.clone()).color(Color::Muted)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .justify_end()
+                            .child(Label::new(value.clone()).color(Color::Placeholder)),
+                    )
+                    .into_any_element()
+            }
+        }))
+        .into_any_element()
 }
 
 /// Paints the words `harness` acts on in `editor`, the way its terminal does, and returns the

@@ -48,6 +48,55 @@ impl OmpTab {
     }
 }
 
+pub(super) fn add_omp_menu_entries(
+    mut menu: ContextMenu,
+    weak_thread: &WeakEntity<AgentThread>,
+    view: &WeakEntity<ComposerArea>,
+) -> ContextMenu {
+    for tab in [
+        OmpTab::Roles,
+        OmpTab::Agents,
+        OmpTab::Tree,
+        OmpTab::Extensions,
+    ] {
+        let view = view.clone();
+        menu = menu.entry(tab.label(), None, move |_, cx| {
+            view.update(cx, |view, cx| view.open_omp_tab(tab, cx)).ok();
+        });
+    }
+    for (group, actions) in SESSION_ACTIONS {
+        menu = menu.separator().header(*group);
+        for action in *actions {
+            let weak_thread = weak_thread.clone();
+            let view = view.clone();
+            let command = action.command;
+            menu = menu.entry(action.label, None, move |window, cx| {
+                if command == MODELS_COMMAND {
+                    view.update(cx, |view, cx| view.open_model_hub(window, cx))
+                        .ok();
+                } else {
+                    weak_thread
+                        .update(cx, |thread, cx| thread.run_omp_command(command, cx))
+                        .ok();
+                }
+            });
+        }
+    }
+    menu = menu.separator().header("Session");
+    let fork_thread = weak_thread.clone();
+    menu = menu.entry("Fork into a copy", None, move |_, cx| {
+        fork_thread
+            .update(cx, |thread, cx| thread.fork_session(cx))
+            .ok();
+    });
+    let terminal_thread = weak_thread.clone();
+    menu.entry(
+        "Continue in omp's terminal (tree, branch, settings…)",
+        None,
+        move |_, cx| continue_in_terminal(&terminal_thread, cx),
+    )
+}
+
 impl ComposerArea {
     pub(super) fn open_omp_tab(&mut self, tab: OmpTab, cx: &mut Context<Self>) {
         self.omp_tab = Some(tab);
@@ -115,74 +164,6 @@ impl ComposerArea {
                 cx.notify();
             }
         });
-    }
-
-    pub(super) fn render_omp_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let thread = self.thread.read(cx);
-        if thread.harness != Harness::Omp {
-            return None;
-        }
-        let running = thread.status.is_running();
-        let weak_thread = self.thread.downgrade();
-        let view = cx.entity().downgrade();
-        let menu = PopoverMenu::new("omp-menu")
-            .menu(move |window, cx| {
-                let weak_thread = weak_thread.clone();
-                let view = view.clone();
-                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                    for tab in [
-                        OmpTab::Roles,
-                        OmpTab::Agents,
-                        OmpTab::Tree,
-                        OmpTab::Extensions,
-                    ] {
-                        let view = view.clone();
-                        menu = menu.entry(tab.label(), None, move |_, cx| {
-                            view.update(cx, |view, cx| view.open_omp_tab(tab, cx)).ok();
-                        });
-                    }
-                    for (group, actions) in SESSION_ACTIONS {
-                        menu = menu.separator().header(*group);
-                        for action in *actions {
-                            let weak_thread = weak_thread.clone();
-                            let view = view.clone();
-                            let command = action.command;
-                            menu = menu.entry(action.label, None, move |window, cx| {
-                                if command == MODELS_COMMAND {
-                                    view.update(cx, |view, cx| view.open_model_hub(window, cx))
-                                        .ok();
-                                } else {
-                                    weak_thread
-                                        .update(cx, |thread, cx| {
-                                            thread.run_omp_command(command, cx)
-                                        })
-                                        .ok();
-                                }
-                            });
-                        }
-                    }
-                    menu = menu.separator().header("Session");
-                    let fork_thread = weak_thread.clone();
-                    menu = menu.entry("Fork into a copy", None, move |_, cx| {
-                        fork_thread
-                            .update(cx, |thread, cx| thread.fork_session(cx))
-                            .ok();
-                    });
-                    menu.entry(
-                        "Continue in omp's terminal (tree, branch, settings…)",
-                        None,
-                        move |_, cx| continue_in_terminal(&weak_thread, cx),
-                    )
-                }))
-            })
-            .trigger_with_tooltip(
-                IconButton::new("omp-menu-trigger", IconName::Ellipsis)
-                    .icon_size(IconSize::Small)
-                    .disabled(running),
-                Tooltip::text("omp: commands, model roles, agents and sessions"),
-            )
-            .anchor(gpui::Anchor::BottomLeft);
-        Some(named("omp-menu", menu).into_any_element())
     }
 
     /// While the session goes on in omp's terminal, the way back; and the

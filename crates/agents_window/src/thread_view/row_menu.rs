@@ -130,7 +130,7 @@ impl Timeline {
                 .and_then(Option::as_ref)
                 .map(|message| message.markdown.clone()),
             Some(ThreadEntry::Thought { .. }) => self
-                .entry_key(row)
+                .row_key(row)
                 .and_then(|key| self.thoughts.get(&key).cloned()),
             Some(
                 ThreadEntry::Tool(_)
