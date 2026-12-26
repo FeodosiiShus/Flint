@@ -381,47 +381,6 @@ class RepeatTest(PlanTest):
         self.assertEqual(repeat, {"audit"})
 
 
-class UnchangedFilesTest(PlanTest):
-    def fresh(self):
-        """The files that cargo has to see as new."""
-        head = self.snapshot()
-        unchanged = ci_plan.unchanged_files(ci_plan.build_record(self.base), head)
-        return head.source_digests.keys() - set(unchanged)
-
-    def test_the_same_code_is_not_built_again(self):
-        self.assertEqual(self.fresh(), set())
-
-    def test_a_changed_source_is_new_and_the_others_are_not(self):
-        self.append("crates/engine/src/gears.rs")
-        self.assertEqual(self.fresh(), {"crates/engine/src/gears.rs"})
-
-    def test_every_source_of_a_crate_is_new_when_another_file_of_it_changed(self):
-        engine = {path for path in FILES if path.startswith("crates/engine/") and path.endswith(".rs")}
-        self.write("crates/engine/schema.sql", "create")
-        self.assertEqual(self.fresh(), {*engine, "crates/engine/schema.sql"})
-        self.base = self.snapshot()
-        self.write("crates/engine/schema.sql", "drop")
-        self.assertEqual(self.fresh(), {*engine, "crates/engine/schema.sql"})
-        self.base = self.snapshot()
-        (self.root / "crates/engine/schema.sql").unlink()
-        self.assertEqual(self.fresh(), engine)
-
-    def test_a_crate_that_reads_a_changed_file_outside_its_folder_is_built_again(self):
-        self.write("crates/icons/Cargo.toml", manifest("icons"))
-        self.write("crates/icons/src/icons.rs", "")
-        self.write("assets/icons/check.svg", "old")
-        self.base = self.snapshot()
-        self.write("assets/icons/check.svg", "new")
-        self.assertEqual(self.fresh(), {"crates/icons/src/icons.rs", "assets/icons/check.svg"})
-
-    def test_a_crate_that_was_not_built_before_is_new(self):
-        self.write("crates/fresh/Cargo.toml", manifest("fresh"))
-        self.write("crates/fresh/src/fresh.rs", "")
-        self.assertEqual(
-            self.fresh(), {"crates/fresh/Cargo.toml", "crates/fresh/src/fresh.rs"}
-        )
-
-
 class DraftTest(PlanTest):
     def draft(self, passed=frozenset()):
         head = self.snapshot()

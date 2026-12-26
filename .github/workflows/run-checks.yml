@@ -227,37 +227,8 @@ jobs:
         with:
           cache-key: linux-performance
 
-      # The crates that main has built last. mark-unchanged compares contents and sets the times that
-      # cargo goes by, so a crate is compiled again when anything that it reads is different.
-      - name: Restore the crates that main has built
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            target/release-fast
-            target/built-from.json
-          key: built-crates-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-none
-          restore-keys: built-crates-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-
-
-      - name: Find what is unchanged since then
-        run: script/ci-plan mark-unchanged --record target/built-from.json
-
       - name: Build the scenarios
         run: script/ci-performance build "${RUNNER_TEMP}/head"
-
-      - name: Record what was built
-        if: matrix.part == 'editor'
-        run: |
-          script/ci-plan record-build --record target/built-from.json
-          du -sh target target/release-fast
-
-      - name: Trial, keep the crates
-        if: matrix.part == 'editor'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            target/release-fast
-            target/built-from.json
-          key: built-crates-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.run_id }}
 
       - name: Install gungraun-runner and Valgrind
         uses: gungraun/setup-gungraun@c4b0ee72531e780f10f46002e9fbca5d2e31558b
