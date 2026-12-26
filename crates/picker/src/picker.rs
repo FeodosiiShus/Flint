@@ -175,6 +175,10 @@ pub enum PickerEditorPosition {
 }
 
 pub trait PickerDelegate: Sized + 'static {
+    /// How many rows stay in view above the selected one when new matches scroll the list to it.
+    fn rows_kept_above_selection(&self, _cx: &App) -> usize {
+        ITEMS_SHOWN_ABOVE_SELECTION
+    }
     type ListItem: IntoElement;
 
     /// Name of the picker, this is the key for serialization. We could use the
@@ -1354,7 +1358,8 @@ impl<D: PickerDelegate> Picker<D> {
                     state.reset(match_count);
                     let selected_index = self.delegate.selected_index();
                     state.scroll_to(ListOffset {
-                        item_ix: selected_index.saturating_sub(ITEMS_SHOWN_ABOVE_SELECTION),
+                        item_ix: selected_index
+                            .saturating_sub(self.delegate.rows_kept_above_selection(cx)),
                         offset_in_item: Pixels::ZERO,
                     });
                 }

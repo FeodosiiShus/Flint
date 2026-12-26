@@ -602,6 +602,9 @@ impl BranchesDelegate {
                                 picker.delegate.previous_branch = Some(previous_branch);
                                 if picker.delegate.preferred_selection_pending {
                                     picker.delegate.reveal_pending = true;
+                                    // The popup isn't shown yet, and its height depends on
+                                    // where the selection is.
+                                    picker.delegate.pack_requested = true;
                                     picker.refresh(window, cx);
                                     return;
                                 }
@@ -1262,9 +1265,10 @@ impl BranchesDelegate {
             return;
         }
         self.pack_requested = false;
+        // The current branch can be outside the sections `visibleRowCount` counts.
         self.packed_size = Some(super::packed_size(
             self.preferred_row_width(window, cx),
-            self.visible_row_count(),
+            self.visible_row_count().max(self.selected_index + 1),
             DynamicSpacing::Base04.px(cx),
         ));
     }
@@ -2063,6 +2067,19 @@ impl PickerDelegate for BranchesDelegate {
         self.selected_index = ix.min(self.rows.len().saturating_sub(1));
         self.preferred_selection_pending = false;
         cx.notify();
+    }
+
+    fn rows_kept_above_selection(&self, cx: &App) -> usize {
+        let rows = super::rows_that_fit(
+            self.settled_popup_size().height,
+            DynamicSpacing::Base04.px(cx),
+        );
+        // A selection that fits needs no scrolling, so the list stays at its first row.
+        if !is_filtering(&self.query) && self.selected_index < rows {
+            self.selected_index
+        } else {
+            3
+        }
     }
 
     fn can_select(&self, ix: usize, _window: &mut Window, _cx: &mut Context<Picker<Self>>) -> bool {

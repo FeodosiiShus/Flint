@@ -2539,6 +2539,62 @@ impl CommitDetails {
     }
 }
 
+/// `git diff` leaves untracked files out, though all of their lines are added ones.
+async fn add_untracked_line_counts(
+    git_binary: &GitBinary,
+    path_prefixes: &[RepoPath],
+    stat: crate::status::GitDiffStat,
+) -> Result<crate::status::GitDiffStat> {
+    // Every status scan reads these files, so data dumps are left uncounted.
+    const MAX_COUNTED_FILE_SIZE: u64 = 10 * 1024 * 1024;
+
+    let mut args: Vec<String> = vec![
+        "ls-files".into(),
+        "--others".into(),
+        "--exclude-standard".into(),
+        "-z".into(),
+        "--".into(),
+    ];
+    args.extend(
+        path_prefixes
+            .iter()
+            .map(|path| path.as_std_path().to_string_lossy().into_owned()),
+    );
+    let mut command = git_binary.build_stable_command(&args);
+    command.env(LITERAL_PATHSPECS_ENV, "1");
+    let output = ensure_git_success(command.output().await?)?;
+
+    let mut entries = stat.entries.to_vec();
+    for name in String::from_utf8_lossy(&output.stdout).split_terminator('\0') {
+        let file = git_binary.working_directory.join(name);
+        // A file can disappear between the listing and the read.
+        let Ok(metadata) = smol::fs::symlink_metadata(&file).await else {
+            continue;
+        };
+        let added = if metadata.is_symlink() {
+            1
+        } else if metadata.is_file() && metadata.len() <= MAX_COUNTED_FILE_SIZE {
+            let Ok(content) = smol::fs::read(&file).await else {
+                continue;
+            };
+            if is_binary_content(&content) {
+                continue;
+            }
+            content.split_inclusive(|byte| *byte == b'\n').count() as u32
+        } else {
+            continue;
+        };
+        let path = RepoPath::new(name)?;
+        entries.push((path, crate::status::DiffStat { added, deleted: 0 }));
+    }
+    // A file removed from the index alone is both deleted and untracked.
+    entries.sort_by(|(first, _), (second, _)| first.cmp(second));
+    entries.dedup_by(|(later, _), (kept, _)| later == kept);
+    Ok(crate::status::GitDiffStat {
+        entries: entries.into(),
+    })
+}
+
 pub fn is_binary_content(content: &[u8]) -> bool {
     let check_len = content.len().min(8000);
     content[..check_len].contains(&0)
@@ -5781,7 +5837,13 @@ impl GitRepository for RealGitRepository {
                 }
                 let output = ensure_git_success(command.output().await?)?;
                 let stdout = String::from_utf8_lossy(&output.stdout);
-                Ok(crate::status::parse_numstat(&stdout))
+                let stat = crate::status::parse_numstat(&stdout);
+                match diff {
+                    DiffStatType::HeadToIndex => Ok(stat),
+                    DiffStatType::HeadToWorktree | DiffStatType::IndexToWorktree => {
+                        add_untracked_line_counts(&git_binary, &path_prefixes, stat).await
+                    }
+                }
             })
             .boxed()
     }
