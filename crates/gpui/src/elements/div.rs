@@ -18,17 +18,18 @@
 use crate::{
     Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, Bounds, ClickEvent, DispatchPhase,
     Display, Element, ElementId, Entity, EntityId, ExternalDragPayload, ExternalDragPayloadSource,
-    FileDropEvent, FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, HitboxId,
-    InspectorElementId, IntoElement, IsZero, KeyContext, KeyDownEvent, KeyUpEvent, KeyboardButton,
-    KeyboardClickEvent, LayoutId, LongPressEvent, ModifiersChangedEvent, MouseButton,
-    MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent,
-    MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels, Point, Render,
-    ScrollWheelEvent, SharedString, Size, Style, StyleRefinement, Styled, Task, TooltipId,
-    TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
+    FileDropEvent, Fill, FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, HitboxId,
+    Hsla, InspectorElementId, IntoElement, IsZero, KeyContext, KeyDownEvent, KeyUpEvent,
+    KeyboardButton, KeyboardClickEvent, LayoutId, LongPressEvent, ModifiersChangedEvent,
+    MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels,
+    Point, Render, Rgba, ScrollWheelEvent, SharedString, Size, Style, StyleRefinement, Styled,
+    Task, TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
 };
 use collections::HashMap;
 use gpui_util::ResultExt;
 use refineable::Refineable;
+use scheduler::Instant;
 use smallvec::SmallVec;
 use std::{
     any::{Any, TypeId},
@@ -1306,6 +1307,14 @@ pub trait InteractiveElement: Sized {
 /// A trait for elements that want to use the standard GPUI interactivity features
 /// that require state.
 pub trait StatefulInteractiveElement: InteractiveElement {
+    /// Fades the background over `duration` whenever it changes, such as on hover or when the
+    /// element is selected. A pressed element takes its active style at once. Only solid
+    /// backgrounds fade, and nothing does under [`App::reduce_motion`].
+    fn transition_background(mut self, duration: Duration) -> Self {
+        self.interactivity().background_transition = Some(duration);
+        self
+    }
+
     /// Set the accessible role for this element.
     ///
     /// See the [accessibility guide](crate::_accessibility) for an overview.
@@ -2170,6 +2179,7 @@ pub struct Interactivity {
     pub(crate) focus_style: Option<Box<StyleRefinement>>,
     pub(crate) in_focus_style: Option<Box<StyleRefinement>>,
     pub(crate) focus_visible_style: Option<Box<StyleRefinement>>,
+    pub(crate) background_transition: Option<Duration>,
     pub(crate) hover_style: Option<Box<StyleRefinement>>,
     pub(crate) group_hover_style: Option<GroupStyle>,
     pub(crate) active_style: Option<Box<StyleRefinement>>,
@@ -3525,6 +3535,7 @@ impl Interactivity {
         }
 
         if let Some(element_state) = element_state {
+            let mut is_pressed = false;
             let clicked_state = element_state
                 .clicked_state
                 .get_or_insert_with(Default::default)
@@ -3538,7 +3549,25 @@ impl Interactivity {
             if let Some(active_style) = self.active_style.as_ref()
                 && clicked_state.element
             {
+                is_pressed = true;
                 style.refine(active_style)
+            }
+            drop(clicked_state);
+
+            // Only the passes that have a hitbox know for sure whether the mouse is over the
+            // element, so the others would restart the fade.
+            if let Some(duration) = self.background_transition
+                && hitbox.is_some()
+                && !cx.reduce_motion()
+            {
+                BackgroundTransition::apply(
+                    &mut element_state.background_transition,
+                    &mut style,
+                    duration,
+                    is_pressed,
+                    window,
+                    cx,
+                );
             }
         }
 
@@ -3626,6 +3655,7 @@ impl Interactivity {
 #[derive(Default)]
 pub struct InteractiveElementState {
     pub(crate) focus_handle: Option<FocusHandle>,
+    background_transition: Option<BackgroundTransition>,
     pub(crate) clicked_state: Option<Rc<RefCell<ElementClickedState>>>,
     pub(crate) hover_state: Option<Rc<RefCell<ElementHoverState>>>,
     pub(crate) hover_listener_state: Option<Rc<RefCell<bool>>>,
@@ -3642,6 +3672,85 @@ pub struct InteractiveElementState {
     ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
     pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
     long_press_tooltip_active: Option<Rc<Cell<bool>>>,
+}
+
+/// The fade of an element's background from the color it had to the one it has now.
+struct BackgroundTransition {
+    from: Option<Hsla>,
+    to: Option<Hsla>,
+    started: Instant,
+}
+
+impl BackgroundTransition {
+    fn apply(
+        state: &mut Option<Self>,
+        style: &mut Style,
+        duration: Duration,
+        at_once: bool,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let target = match style.background.as_ref() {
+            Some(Fill::Color(background)) => match background.as_solid() {
+                Some(color) => Some(color),
+                None => {
+                    *state = None;
+                    return;
+                }
+            },
+            None => None,
+        };
+        let now = cx.background_executor().now();
+        let transition = state.get_or_insert_with(|| Self {
+            from: target,
+            to: target,
+            started: now,
+        });
+        if transition.to != target {
+            transition.from = transition.color_at(now, duration);
+            transition.to = target;
+            transition.started = now;
+        }
+        if at_once {
+            transition.from = target;
+        }
+        if transition.from == target
+            || now.saturating_duration_since(transition.started) >= duration
+        {
+            transition.from = target;
+            return;
+        }
+        style.background = transition
+            .color_at(now, duration)
+            .map(|color| Fill::Color(color.into()));
+        window.request_animation_frame();
+    }
+
+    fn color_at(&self, now: Instant, duration: Duration) -> Option<Hsla> {
+        let elapsed = now.saturating_duration_since(self.started);
+        let progress = (elapsed.as_secs_f32() / duration.as_secs_f32()).min(1.);
+        let eased = 1. - (1. - progress) * (1. - progress);
+        // A missing background is the other color seen through completely.
+        let from = self
+            .from
+            .or_else(|| self.to.map(|color| color.opacity(0.)))?;
+        let to = self.to.unwrap_or_else(|| from.opacity(0.));
+        let (from, to) = (Rgba::from(from), Rgba::from(to));
+        let alpha = from.a + (to.a - from.a) * eased;
+        let channel = |from_channel: f32, to_channel: f32| {
+            if alpha <= 0. {
+                return to_channel;
+            }
+            let premultiplied = from_channel * from.a * (1. - eased) + to_channel * to.a * eased;
+            premultiplied / alpha
+        };
+        Some(Hsla::from(Rgba {
+            r: channel(from.r, to.r),
+            g: channel(from.g, to.g),
+            b: channel(from.b, to.b),
+            a: alpha,
+        }))
+    }
 }
 
 /// Whether or not the element or a group that contains it is clicked by the mouse.
@@ -4488,6 +4597,143 @@ mod tests {
         MouseMoveEvent, TestAppContext, TouchEvent, TouchId, canvas, util::FluentBuilder as _,
     };
     use std::{cell::Cell, rc::Weak};
+
+    struct FadingRow {
+        content: crate::Entity<CountedContent>,
+    }
+
+    struct CountedContent(Rc<Cell<usize>>);
+
+    impl Render for CountedContent {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.set(self.0.get() + 1);
+            div().size_full()
+        }
+    }
+
+    struct FadingButtons;
+
+    impl Render for FadingButtons {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().flex().children((0..4).map(|index| {
+                div()
+                    .id(index)
+                    .size(px(20.))
+                    .bg(crate::black())
+                    .hover(|style| style.bg(crate::white()))
+                    .active(|style| style.bg(crate::red()))
+                    .transition_background(Duration::from_millis(80))
+            }))
+        }
+    }
+
+    impl Render for FadingRow {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let buttons = cx.new(|_| FadingButtons);
+            div().size_full().child(buttons).child(
+                crate::AnyView::from(self.content.clone())
+                    .cached(StyleRefinement::default().w(px(100.)).h(px(100.))),
+            )
+        }
+    }
+
+    /// The lightness and hue of the first button as painted.
+    fn button_color(cx: &mut crate::VisualTestContext) -> Hsla {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window
+                .painted_quads()
+                .first()
+                .and_then(|quad| quad.background.as_solid())
+                .expect("the first button is painted")
+        })
+    }
+
+    fn next_frame(cx: &mut crate::VisualTestContext) -> usize {
+        let requested = cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        requested
+    }
+
+    fn hover_button(index: usize, cx: &mut crate::VisualTestContext) {
+        cx.simulate_mouse_move(
+            point(px(10. + 20. * index as f32), px(10.)),
+            None,
+            crate::Modifiers::none(),
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_background_fades_on_hover_and_stands_still_after(cx: &mut TestAppContext) {
+        let renders = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let renders = renders.clone();
+            move |_, cx| FadingRow {
+                content: cx.new(|_| CountedContent(renders)),
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(button_color(cx).l, 0.);
+        let renders_before = renders.get();
+
+        hover_button(0, cx);
+        cx.executor().advance_clock(Duration::from_millis(40));
+        next_frame(cx);
+        let halfway = button_color(cx).l;
+        assert!(halfway > 0. && halfway < 1., "on its way: {halfway}");
+        cx.executor().advance_clock(Duration::from_millis(60));
+        next_frame(cx);
+        assert_eq!(button_color(cx).l, 1.);
+        next_frame(cx);
+        assert_eq!(next_frame(cx), 0, "it stands still");
+
+        for index in 1..4 {
+            hover_button(index, cx);
+            cx.executor().advance_clock(Duration::from_millis(8));
+            next_frame(cx);
+        }
+        cx.simulate_mouse_move(point(px(150.), px(150.)), None, crate::Modifiers::none());
+        cx.executor().advance_clock(Duration::from_millis(200));
+        next_frame(cx);
+        next_frame(cx);
+        assert_eq!(next_frame(cx), 0, "nothing is left moving");
+        assert_eq!(button_color(cx).l, 0.);
+        assert_eq!(
+            renders.get(),
+            renders_before,
+            "cached content beside the buttons is not drawn again"
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_press_shows_at_once(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| FadingButtons);
+        cx.run_until_parked();
+        hover_button(0, cx);
+        cx.simulate_mouse_down(
+            point(px(10.), px(10.)),
+            MouseButton::Left,
+            crate::Modifiers::none(),
+        );
+        let pressed = button_color(cx);
+        assert_eq!(
+            (pressed.l, pressed.s),
+            (0.5, 1.),
+            "red from the first frame"
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_background_does_not_fade_with_reduced_motion(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, cx) = cx.add_window_view(|_, _| FadingButtons);
+        cx.run_until_parked();
+        button_color(cx);
+        hover_button(0, cx);
+        assert_eq!(button_color(cx).l, 1.);
+        next_frame(cx);
+        assert_eq!(next_frame(cx), 0);
+    }
 
     struct GroupHoverTestView {
         render_count: Rc<Cell<usize>>,

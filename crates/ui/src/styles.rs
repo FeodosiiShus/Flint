@@ -19,7 +19,8 @@ mod units;
 mod window_shell;
 
 pub use animation::{
-    PanelEdge, SurfaceMotion, SurfacePresence, enable_surface_motion, surfaces_move,
+    CONTROL_TRANSITION, PanelEdge, SurfaceMotion, SurfacePresence, enable_surface_motion,
+    surfaces_move, toggle_motion, transition_control,
 };
 pub use appearance::*;
 pub use background_image::*;

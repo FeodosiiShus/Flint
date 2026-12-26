@@ -266,7 +266,7 @@ impl RenderOnce for PillTab {
             Some(self.tint.map_or(hover, |tint| layered(tint, hover)))
         };
 
-        self.base
+        crate::transition_control(self.base, cx)
             .relative()
             .group(PILL_TAB_GROUP)
             .flex()

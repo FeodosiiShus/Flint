@@ -1013,6 +1013,7 @@ impl RenderOnce for ButtonLike {
                 }
                 this
             })
+            .map(|this| crate::transition_control(this, cx))
             .children(self.children)
             .when(shows_focus_ring, |this| {
                 this.child(
