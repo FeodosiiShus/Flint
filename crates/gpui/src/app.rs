@@ -1908,7 +1908,10 @@ impl App {
     /// Called at the end of [`App::update`] to complete any side effects
     /// such as notifying observers, emitting events, etc. Effects can themselves
     /// cause effects, so we continue looping until all effects are processed.
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
+    #[cfg_attr(
+        any(test, feature = "test-support"),
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     fn flush_effects(&mut self) {
         loop {
             self.release_dropped_entities();
