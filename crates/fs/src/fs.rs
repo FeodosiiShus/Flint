@@ -2623,6 +2623,18 @@ impl FakeFs {
         .unwrap();
     }
 
+    /// Reports `added` and `deleted` lines for `path`, which has to be changed, instead of
+    /// the fake's own counts.
+    pub fn set_diff_stat_for_repo(&self, dot_git: &Path, path: &str, added: u32, deleted: u32) {
+        self.with_git_state(dot_git, true, |state| {
+            state.diff_stat_overrides.insert(
+                git::repository::RepoPath::new(path).unwrap(),
+                git::status::DiffStat { added, deleted },
+            );
+        })
+        .unwrap();
+    }
+
     pub fn set_recent_branches_for_repo(&self, dot_git: &Path, branches: &[&str]) {
         self.with_git_state(dot_git, true, |state| {
             state.recent_branches = branches.iter().map(ToString::to_string).collect();
