@@ -5152,12 +5152,20 @@ impl AgentsWindow {
                     }
                     ThreadEvent::NewEntry(row) | ThreadEvent::EntryUpdated(row) => {
                         this.read_subagent_checkouts(id, cx);
-                        if thread.read(cx).may_have_run_a_command(*row) {
+                        let entries = thread.read(cx).shown_entries();
+                        if entries
+                            .get(*row)
+                            .is_some_and(thread::ThreadEntry::may_have_run_a_command)
+                        {
                             this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                         }
                         return;
                     }
                     ThreadEvent::EntriesRemoved(_) | ThreadEvent::EntriesReset => return,
+                    ThreadEvent::SubagentRanCommand => {
+                        this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
+                        return;
+                    }
                     ThreadEvent::QueueChanged => {
                         this.schedule_state_save(cx);
                         return;
@@ -5509,12 +5517,11 @@ impl AgentsWindow {
                 })
                 .await;
             match start {
-                Ok(Some(start)) => {
+                Ok(start) => {
                     thread
                         .update(cx, |thread, _| thread.remember_turn_start(start))
                         .ok();
                 }
-                Ok(None) => {}
                 Err(error) => log::warn!(
                     "looking for changes in {} before a turn: {error:#}",
                     directory.display()

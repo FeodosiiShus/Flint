@@ -106,7 +106,7 @@ impl NewTurn {
         fs: &dyn Fs,
         folder: &Path,
         git_binary: Option<&Path>,
-    ) -> Result<Option<TurnStart>> {
+    ) -> Result<TurnStart> {
         let mut start = TurnStart {
             started: self.started,
             earlier_edits: self.earlier_edits,
@@ -124,7 +124,8 @@ impl NewTurn {
                 start.add(Arc::new(checkout));
             }
         }
-        Ok((!start.checkouts.is_empty()).then_some(start))
+        // Kept even without a checkout: a subagent may work in one below the session's folder.
+        Ok(start)
     }
 }
 
@@ -165,9 +166,11 @@ impl Checkout {
             };
             files.insert(path, state);
         }
+        // A folder reached through a link is the same checkout.
+        let work_directory = fs.canonicalize(&found.work_directory).await?;
         Ok(Some(Self {
             folder: folder.to_path_buf(),
-            work_directory: found.work_directory.to_path_buf(),
+            work_directory,
             head,
             files,
         }))
