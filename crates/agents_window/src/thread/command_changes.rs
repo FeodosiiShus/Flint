@@ -564,3 +564,81 @@ impl AgentThread {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[allow(clippy::disallowed_methods)]
+    fn git(directory: &Path, arguments: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(arguments)
+            .current_dir(directory)
+            .env("GIT_CONFIG_GLOBAL", "")
+            .env("GIT_CONFIG_SYSTEM", "")
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@zed.dev")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@zed.dev")
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {arguments:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[gpui::test]
+    async fn committed_texts_have_the_line_endings_of_the_checkout(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let folder = directory
+            .path()
+            .canonicalize()
+            .expect("the directory exists");
+        let file = folder.join("a.txt");
+        std::fs::write(folder.join(".gitattributes"), "*.txt text eol=crlf\n")
+            .expect("the attributes are written");
+        std::fs::write(&file, "one\r\ntwo\r\n").expect("the file is written");
+        git(&folder, &["init", "-b", "main"]);
+        git(&folder, &["add", "-A"]);
+        git(&folder, &["commit", "-m", "first"]);
+        let fs = fs::RealFs::new(None, cx.executor());
+        let git_binary = which::which("git").expect("git is installed");
+
+        let start = NewTurn {
+            started: Instant::now(),
+            earlier_edits: Vec::new(),
+            subagent_folders: Vec::new(),
+        }
+        .read_checkouts(fs.as_ref(), &folder, Some(&git_binary))
+        .await
+        .expect("the repository is read");
+        std::fs::write(&file, "one\r\nTWO\r\n").expect("the file is written");
+        let found = CommandCheck {
+            start: Arc::new(start),
+            is_last: true,
+            files: Vec::new(),
+            known: Vec::new(),
+        }
+        .run(fs.as_ref(), &folder, Some(&git_binary))
+        .await
+        .expect("the changes are found");
+
+        let changes = found
+            .files
+            .iter()
+            .map(|change| {
+                (
+                    change.diff.file.old_text.as_deref(),
+                    change.diff.added,
+                    change.diff.removed,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(changes, [(Some("one\r\ntwo\r\n"), 1, 1)]);
+    }
+}
