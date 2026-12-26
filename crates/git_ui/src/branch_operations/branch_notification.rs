@@ -15,7 +15,7 @@ const MINIMUM_RESUME_DELAY: Duration = Duration::from_millis(800);
 const MORE_ACTIONS_LABEL: &str = "More";
 
 fn should_auto_dismiss(notice: &BranchNotice) -> bool {
-    notice.severity == NoticeSeverity::Info
+    notice.severity == NoticeSeverity::Info && !notice.stays_until_closed
 }
 
 fn severity(severity: NoticeSeverity) -> Severity {
