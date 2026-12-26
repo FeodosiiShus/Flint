@@ -149,8 +149,8 @@ pub(super) struct AnswerFiles {
     named: Vec<AgentFile>,
     /// Up to where the lines are looked at for the end of a paragraph.
     scanned: usize,
-    /// The marker and the start of the code block that is open.
-    fence: Option<(&'static str, usize)>,
+    /// The code block that is open: its marker, how many of them open it, and where it starts.
+    fence: Option<(char, usize, usize)>,
     after_blank_line: bool,
     files: Rc<[AgentFile]>,
 }
@@ -162,6 +162,12 @@ fn starts_block(line: &str) -> bool {
         || line.starts_with("* ")
         || line.starts_with('|')
         || (after_number.len() < line.len() && after_number.starts_with(". "))
+}
+
+fn fence_length(line: &str, marker: char) -> usize {
+    line.chars()
+        .take_while(|character| *character == marker)
+        .count()
 }
 
 impl AnswerFiles {
@@ -182,7 +188,7 @@ impl AnswerFiles {
         self.seen = Some((text.len(), sent.len()));
         self.read_finished_paragraphs(text, directory);
         // Code is left alone, so an open block is not read at all.
-        let end = self.fence.map_or(text.len(), |(_, start)| start);
+        let end = self.fence.map_or(text.len(), |(_, _, start)| start);
         let growing = text.get(self.read..end).unwrap_or_default();
         self.files = resolved(
             sent.iter()
@@ -204,8 +210,10 @@ impl AnswerFiles {
             let start = self.scanned;
             self.scanned += line.len();
             let trimmed = line.trim();
-            if let Some((marker, _)) = self.fence {
-                if trimmed.starts_with(marker) && trimmed.trim_start_matches(marker).is_empty() {
+            if let Some((marker, length, _)) = self.fence {
+                if fence_length(trimmed, marker) >= length
+                    && trimmed.trim_start_matches(marker).is_empty()
+                {
                     self.fence = None;
                 }
                 continue;
@@ -223,10 +231,11 @@ impl AnswerFiles {
                 self.read = start;
             }
             self.after_blank_line = false;
-            let marker = ["```", "~~~"]
+            self.fence = ['`', '~']
                 .into_iter()
-                .find(|marker| trimmed.starts_with(marker));
-            self.fence = marker.map(|marker| (marker, start));
+                .map(|marker| (marker, fence_length(trimmed, marker)))
+                .find(|(_, length)| *length >= 3)
+                .map(|(marker, length)| (marker, length, start));
         }
     }
 }
@@ -419,7 +428,7 @@ fn open(file: &AgentFile, timeline: &WeakEntity<Timeline>, window: &mut Window, 
             let Some(app_state) = AppState::try_global(cx) else {
                 return;
             };
-            let (data, is_base64, name) = (data.clone(), *is_base64, file.name.clone());
+            let (data, is_base64, name) = ((**data).clone(), *is_base64, file.name.clone());
             let timeline = timeline.clone();
             window
                 .spawn(cx, async move |cx| {
@@ -649,6 +658,18 @@ pub(super) fn render_file_cards(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_code_block_ends_with_as_many_marks_as_opened_it() {
+        let text = "````md\n```\n./no.mp4\n```\n````\n\nSee ./yes.mp4\n\nThen ./too.mp4\n";
+        let mut answer = AnswerFiles::default();
+        let files = answer.update(text, &[], Path::new("/code/app"));
+        let names = files
+            .iter()
+            .map(|file| file.name.as_ref())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["yes.mp4", "too.mp4"]);
+    }
 
     #[test]
     fn an_answer_that_arrives_in_pieces_names_the_same_files() {

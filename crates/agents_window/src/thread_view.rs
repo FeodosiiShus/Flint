@@ -523,6 +523,7 @@ impl ThreadView {
     pub fn toggle_review(&mut self, _: &ToggleReview, window: &mut Window, cx: &mut Context<Self>) {
         if self.review_open {
             self.review_open = false;
+            self.pause_media(cx);
             let was_covered = std::mem::take(&mut self.conversation_covered);
             // The panel takes what it has focused with it.
             if was_covered
@@ -535,6 +536,13 @@ impl ThreadView {
             cx.notify();
         } else {
             self.show_panel(window, cx);
+        }
+    }
+
+    /// Stops what would go on being heard although the session or its panel is out of sight.
+    pub(crate) fn pause_media(&mut self, cx: &mut Context<Self>) {
+        if let Some(inspector) = &self.inspector {
+            inspector.update(cx, |inspector, cx| inspector.pause_videos(cx));
         }
     }
 

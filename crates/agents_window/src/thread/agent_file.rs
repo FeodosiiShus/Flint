@@ -1,7 +1,10 @@
 //! A file an agent sent, however its harness sends it: a block of the protocol, a tool's own
 //! arguments, or the result of an MCP tool.
 
-use std::path::{Path, PathBuf};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    path::{Path, PathBuf},
+};
 
 use agent_client_protocol_schema::v1::{ContentBlock, EmbeddedResourceResource};
 use gpui::SharedString;
@@ -18,7 +21,48 @@ pub enum FileSource {
     /// Only opened when the user asks, never fetched.
     Remote(SharedString),
     /// The file came with the message.
-    Data { data: SharedString, is_base64: bool },
+    Data { data: FileData, is_base64: bool },
+}
+
+/// The bytes of a file that came with a message, megabytes of them at times. They are hashed once,
+/// because cards are compared and hashed for every frame.
+#[derive(Clone)]
+pub struct FileData {
+    text: SharedString,
+    hash: u64,
+}
+
+impl From<&str> for FileData {
+    fn from(text: &str) -> Self {
+        let mut hasher = DefaultHasher::new();
+        text.hash(&mut hasher);
+        Self {
+            text: text.to_string().into(),
+            hash: hasher.finish(),
+        }
+    }
+}
+
+impl std::ops::Deref for FileData {
+    type Target = SharedString;
+
+    fn deref(&self) -> &SharedString {
+        &self.text
+    }
+}
+
+impl PartialEq for FileData {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash && self.text.len() == other.text.len()
+    }
+}
+
+impl Eq for FileData {}
+
+impl Hash for FileData {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.hash.hash(state);
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -93,7 +137,7 @@ impl AgentFile {
             Self {
                 name: format!("file.{}", extension_of_mime(mime)).into(),
                 source: FileSource::Data {
-                    data: data.to_string().into(),
+                    data: data.into(),
                     is_base64: true,
                 },
             }
@@ -120,7 +164,7 @@ impl AgentFile {
             ContentBlock::Audio(audio) => Some(Self {
                 name: format!("audio.{}", extension_of_mime(&audio.mime_type)).into(),
                 source: FileSource::Data {
-                    data: audio.data.clone().into(),
+                    data: audio.data.as_str().into(),
                     is_base64: true,
                 },
             }),
@@ -141,7 +185,7 @@ impl AgentFile {
                 Some(Self {
                     name: name_of(Path::new(uri)),
                     source: FileSource::Data {
-                        data: data.clone().into(),
+                        data: data.as_str().into(),
                         is_base64,
                     },
                 })
@@ -189,7 +233,7 @@ pub fn files_of_raw(
                 Ok(ContentBlock::Image(image)) => Some(AgentFile {
                     name: format!("image.{}", extension_of_mime(&image.mime_type)).into(),
                     source: FileSource::Data {
-                        data: image.data.into(),
+                        data: image.data.as_str().into(),
                         is_base64: true,
                     },
                 }),

@@ -3324,6 +3324,10 @@ impl AgentsWindow {
             && let Some(session) = self.session_mut(previous)
         {
             session.last_worked = now;
+            session
+                .view
+                .clone()
+                .update(cx, |view, cx| view.pause_media(cx));
         }
         if let Some(id) = id
             && let Some(session) = self.session_mut(id)

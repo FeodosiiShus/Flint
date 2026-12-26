@@ -10,12 +10,13 @@ use std::{
 use anyhow::{Context as _, Result, anyhow};
 use editor::{Editor, EditorElement, EditorStyle};
 use file_icons::FileIcons;
-use fs::Fs;
+use fs::{Fs, MTime};
 use futures::{StreamExt as _, future::Either};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    ListAlignment, ListOffset, ListState, Pixels, ScrollHandle, ScrollStrategy, SharedString,
-    Stateful, Subscription, Task, UniformListScrollHandle, Window, list, px, uniform_list,
+    ImageSource, ListAlignment, ListOffset, ListState, Pixels, ScrollHandle, ScrollStrategy,
+    SharedString, Stateful, Subscription, Task, UniformListScrollHandle, Window, list, px,
+    uniform_list,
 };
 use language::{Buffer, LanguageRegistry, language_settings::SoftWrap};
 use media_viewer::{ImageView, VideoView};
@@ -105,6 +106,8 @@ enum FileContent {
 struct FileTab {
     path: PathBuf,
     content: FileContent,
+    /// When the shown picture or video was last written.
+    modified: Option<MTime>,
     _load: Task<()>,
 }
 
@@ -447,6 +450,7 @@ impl Inspector {
             self.tabs.push(FileTab {
                 path: path.clone(),
                 content: FileContent::Loading,
+                modified: None,
                 _load: load,
             });
             if self.shown_before.is_none() {
@@ -764,19 +768,24 @@ impl Inspector {
         cx.spawn(async move |this, cx| {
             let metadata = fs.metadata(&path).await;
             this.update(cx, |this, cx| {
-                // A file that is shown already goes on, as a video that plays.
-                let is_shown = this.tabs.iter().any(|tab| {
-                    tab.path == path
-                        && matches!(tab.content, FileContent::Image(_) | FileContent::Video(_))
-                });
                 let content = match metadata {
                     Ok(Some(metadata)) if !metadata.is_dir => {
-                        if is_shown {
+                        let Some(tab) = this.tabs.iter_mut().find(|tab| tab.path == path) else {
+                            return;
+                        };
+                        // A file that is shown and was not written since goes on, as a video
+                        // that plays.
+                        let is_shown =
+                            matches!(tab.content, FileContent::Image(_) | FileContent::Video(_));
+                        if is_shown && tab.modified == Some(metadata.mtime) {
                             return;
                         }
+                        tab.modified = Some(metadata.mtime);
                         if kind == FileKind::Video {
                             FileContent::Video(cx.new(|cx| VideoView::for_file(path.clone(), cx)))
                         } else {
+                            // gpui would go on showing what it read before.
+                            ImageSource::from(path.clone()).remove_asset(cx);
                             FileContent::Image(cx.new(|cx| ImageView::for_file(path.clone(), cx)))
                         }
                     }
@@ -787,6 +796,22 @@ impl Inspector {
             })
             .ok();
         })
+    }
+
+    /// Stops what would go on being heard although the panel is out of sight.
+    pub(crate) fn pause_videos(&mut self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if let FileContent::Video(view) = &tab.content {
+                view.update(cx, |view, cx| view.pause(cx));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_playing(&self, cx: &App) -> bool {
+        self.tabs.iter().any(
+            |tab| matches!(&tab.content, FileContent::Video(view) if view.read(cx).is_playing()),
+        )
     }
 
     /// A video that is out of sight would go on being heard.
