@@ -29,6 +29,8 @@ enum ImageSource {
 pub struct ImageView {
     source: ImageSource,
     focus_handle: FocusHandle,
+    /// Shown over something else, which stays visible beside the picture.
+    is_bare: bool,
     _subscription: Option<Subscription>,
 }
 
@@ -44,6 +46,7 @@ impl ImageView {
         Self {
             source: ImageSource::Item(image),
             focus_handle: cx.focus_handle(),
+            is_bare: false,
             _subscription: Some(subscription),
         }
     }
@@ -52,6 +55,7 @@ impl ImageView {
         Self {
             source: ImageSource::File(path),
             focus_handle: cx.focus_handle(),
+            is_bare: false,
             _subscription: None,
         }
     }
@@ -60,8 +64,17 @@ impl ImageView {
         Self {
             source: ImageSource::Data(image),
             focus_handle: cx.focus_handle(),
+            is_bare: false,
             _subscription: None,
         }
+    }
+}
+
+impl ImageView {
+    /// Without the background of an editor tab.
+    pub fn bare(mut self) -> Self {
+        self.is_bare = true;
+        self
     }
 }
 
@@ -84,7 +97,9 @@ impl Render for ImageView {
             .size_full()
             .track_focus(&self.focus_handle)
             .key_context("ImageView")
-            .bg(cx.theme().colors().editor_background)
+            .when(!self.is_bare, |this| {
+                this.bg(cx.theme().colors().editor_background)
+            })
             .items_center()
             .justify_center()
             .overflow_hidden()

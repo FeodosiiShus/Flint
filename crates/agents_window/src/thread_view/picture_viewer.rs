@@ -113,11 +113,11 @@ impl PictureViewer {
                 let path = path.clone();
                 // gpui would go on showing what it read before the file was written again.
                 gpui::ImageSource::from(path.clone()).remove_asset(cx);
-                self.view = Some(cx.new(|cx| ImageView::for_file(path, cx)));
+                self.view = Some(cx.new(|cx| ImageView::for_file(path, cx).bare()));
             }
             ViewedPicture::Data(image) => {
                 let image = image.clone();
-                self.view = Some(cx.new(|cx| ImageView::for_image(image, cx)));
+                self.view = Some(cx.new(|cx| ImageView::for_image(image, cx).bare()));
             }
             ViewedPicture::Agent(picture) => {
                 let picture = picture.clone();
@@ -127,7 +127,8 @@ impl PictureViewer {
                         return;
                     };
                     this.update(cx, |this, cx| {
-                        this.view = Some(cx.new(|cx| ImageView::for_image(Arc::new(image), cx)));
+                        this.view =
+                            Some(cx.new(|cx| ImageView::for_image(Arc::new(image), cx).bare()));
                         cx.notify();
                     })
                     .ok();
@@ -198,9 +199,10 @@ impl Render for PictureViewer {
             .child(
                 div()
                     .debug_selector(|| "picture-viewer-close".into())
+                    // In the margin beside the picture, below the window's own buttons.
                     .absolute()
-                    .top_3()
-                    .right_3()
+                    .top_12()
+                    .right_2p5()
                     .child(close),
             );
         deferred(anchored().position(point(px(0.), px(0.))).child(backdrop))
