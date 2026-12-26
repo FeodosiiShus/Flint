@@ -78,7 +78,7 @@ async fn the_history_finds_sessions_by_what_was_said(cx: &mut TestAppContext) {
     let harnesses = [
         Harness::ClaudeCode,
         Harness::Codex,
-        Harness::Kiro,
+        Harness::KiroCli,
         Harness::Omp,
     ];
     let sessions = harnesses.map(|harness| {

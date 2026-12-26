@@ -165,8 +165,13 @@ impl HistoryView {
                         this.search_texts(window, cx);
                         this.update_items(cx);
                         if this.has_filter_query(cx) {
-                            let first = this.sessions().next().map(|(_, id)| id);
-                            this.selection = first;
+                            // What was found in conversations may be about the previous query.
+                            this.selection = this
+                                .items
+                                .iter()
+                                .filter_map(HistoryItem::session)
+                                .find(|row| row.excerpt.is_none())
+                                .map(|row| row.summary.id);
                         }
                     }
                 },
