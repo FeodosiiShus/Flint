@@ -37,9 +37,10 @@ const LINES_PER_FILE: usize = 200;
 const INPUT_PAUSE: Duration = Duration::from_millis(25);
 const IDLE_CHECKS: usize = 40;
 const IDLE_PAUSE: Duration = Duration::from_millis(50);
-const STEP_QUIET_CHECKS: usize = 5;
+const STEP_QUIET_CHECKS: usize = 3;
 const STEP_PAUSE: Duration = Duration::from_millis(20);
 const QUIET_CHECKS: usize = 20;
+const PREPARE_QUIET_CHECKS: usize = 8;
 /// Longer than the delayed work that follows opening a file, such as hiding the names at the
 /// cursors and saving.
 const IDLE_QUIET_CHECKS: usize = 100;
@@ -125,9 +126,7 @@ pub struct EditorWindow {
 impl EditorWindow {
     /// A window in which timers still fire, as they do for the user.
     pub fn with_running_timers() -> Self {
-        let started = std::time::Instant::now();
         let directory = large_project();
-        eprintln!("TIME project {:?}", started.elapsed());
         let mut app = start_app_on(Some(Box::new(|| {
             Ok(Some(Box::new(SceneRecorder {
                 atlas: Arc::default(),
@@ -172,13 +171,9 @@ impl EditorWindow {
             _project_directory: directory,
             is_looking: true,
         };
-        eprintln!("TIME window {:?}", started.elapsed());
         this.add_panels();
-        eprintln!("TIME panels {:?}", started.elapsed());
         this.open_tabs();
-        eprintln!("TIME tabs {:?}", started.elapsed());
         this.wait_until_quiet(QUIET_CHECKS);
-        eprintln!("TIME quiet {:?}", started.elapsed());
         this
     }
 
@@ -268,20 +263,20 @@ impl EditorWindow {
         if !self.is_looking {
             let drawn = DRAWN_FRAMES.get();
             input(&mut self.window);
-            self.draw_until_nothing_changes();
+            self.draw_until_nothing_changes(STEP_QUIET_CHECKS);
             let frames = DRAWN_FRAMES.get() - drawn;
             assert!(frames > 0, "the action draws the window");
             return Shown { frames, looks: 0 };
         }
-        self.draw_until_nothing_changes();
+        self.draw_until_nothing_changes(1);
         FRAMES.with_borrow_mut(Vec::clear);
         IS_RECORDING.set(true);
         self.window.update(|window, _| window.refresh());
-        self.draw_until_nothing_changes();
+        self.draw_until_nothing_changes(1);
         let before = FRAMES.with_borrow_mut(std::mem::take).pop();
 
         input(&mut self.window);
-        self.draw_until_nothing_changes();
+        self.draw_until_nothing_changes(STEP_QUIET_CHECKS);
         IS_RECORDING.set(false);
         let mut looks = FRAMES.with_borrow_mut(std::mem::take);
         let frames = looks.len();
@@ -301,11 +296,11 @@ impl EditorWindow {
     /// had nothing to draw, as one that opens something once a task is done, and it waits for git,
     /// which answers outside of the executors: else what it says would arrive in a later step or
     /// not at all, as fast as the machine is.
-    fn draw_until_nothing_changes(&self) {
+    fn draw_until_nothing_changes(&self, needed_checks: usize) {
         self.app.draw_scheduled_frames();
         let mut frame_count = 0;
         let mut quiet_checks = 0;
-        while quiet_checks < STEP_QUIET_CHECKS {
+        while quiet_checks < needed_checks {
             self.app.run_until_idle_without_frames();
             if self.app.draw_scheduled_frames() {
                 quiet_checks = 0;
@@ -316,7 +311,9 @@ impl EditorWindow {
                 );
             } else {
                 quiet_checks += 1;
-                thread::sleep(STEP_PAUSE);
+                if quiet_checks < needed_checks {
+                    thread::sleep(STEP_PAUSE);
+                }
             }
         }
     }
@@ -346,11 +343,9 @@ impl EditorWindow {
 
     /// Does the action without looking at what it shows.
     pub fn prepare(&mut self, action: impl Action) {
-        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        eprintln!("TIME prepare {:?}", START.get_or_init(std::time::Instant::now).elapsed());
         self.window
             .update(|window, cx| window.dispatch_action(Box::new(action), cx));
-        self.wait_until_quiet(QUIET_CHECKS);
+        self.wait_until_quiet(PREPARE_QUIET_CHECKS);
     }
 
     pub fn scroll_sidebar(&mut self, step_count: usize) -> Shown {
