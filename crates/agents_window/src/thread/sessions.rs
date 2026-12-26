@@ -4,7 +4,7 @@
 //! the same connection, and a missing login is `authenticate`.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
