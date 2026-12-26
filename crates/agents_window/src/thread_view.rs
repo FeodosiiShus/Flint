@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1193 lines")
+)]
 use std::{cell::Cell, rc::Rc};
 
 use agent_client_protocol_schema::v1::PermissionOptionKind;
@@ -758,6 +762,7 @@ impl Focusable for ThreadView {
 }
 
 impl Render for ThreadView {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         {

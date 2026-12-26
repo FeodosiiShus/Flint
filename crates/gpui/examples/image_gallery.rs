@@ -17,6 +17,7 @@ struct ImageGallery {
 }
 
 impl ImageGallery {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn on_next_image(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.image_cache
             .update(cx, |image_cache, cx| image_cache.clear(window, cx));
@@ -186,6 +187,7 @@ impl SimpleLruCache {
 }
 
 impl ImageCache for SimpleLruCache {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn load(
         &mut self,
         resource: &gpui::Resource,
@@ -230,6 +232,7 @@ impl ImageCache for SimpleLruCache {
 
 actions!(image, [Quit]);
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     let app = gpui_platform::application();
 

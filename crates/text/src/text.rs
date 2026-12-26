@@ -1,3 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3900 lines")
+)]
 mod anchor;
 pub mod locator;
 #[cfg(any(test, feature = "test-support"))]
@@ -266,6 +275,7 @@ impl History {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn end_transaction(&mut self, now: Instant) -> Option<&HistoryEntry> {
         assert_ne!(self.transaction_depth, 0);
         self.transaction_depth -= 1;
@@ -393,6 +403,7 @@ impl History {
         id
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn push_undo(&mut self, op_id: clock::Lamport) {
         assert_ne!(self.transaction_depth, 0);
         if let Some(Operation::Edit(_)) = self.operations.get(&op_id) {
@@ -960,6 +971,8 @@ impl Buffer {
         });
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn apply_remote_edit(
         &mut self,
         version: &clock::Global,
@@ -1329,6 +1342,7 @@ impl Buffer {
         self.end_transaction_at(Instant::now())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn end_transaction_at(&mut self, now: Instant) -> Option<(TransactionId, clock::Global)> {
         if let Some(entry) = self.history.end_transaction(now) {
             let since = entry.transaction.start.clone();
@@ -1745,6 +1759,7 @@ impl Buffer {
         edits
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn check_invariants(&self) {
         // Ensure every fragment is ordered by locator in the fragment tree and corresponds
         // to an insertion fragment in the insertions tree.
@@ -1919,6 +1934,7 @@ impl Deref for Buffer {
 }
 
 impl BufferSnapshot {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn apply_edit_internal(
         &mut self,
         edits: Vec<(Range<usize>, Arc<str>)>,
@@ -2470,6 +2486,7 @@ impl BufferSnapshot {
         .map(|(summary, ())| summary)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn summaries_for_anchors_with_payload_impl<'a, D, A, T, const ALLOW_BACKWARDS: bool>(
         &'a self,
         anchors: A,
@@ -2547,6 +2564,7 @@ impl BufferSnapshot {
         self.text_summary_for_range(0..self.offset_for_anchor(anchor))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn offset_for_anchor(&self, anchor: &Anchor) -> usize {
         if anchor.is_min() {
             0
@@ -2862,6 +2880,7 @@ impl BufferSnapshot {
         false
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn range_to_version(&self, range: Range<usize>, version: &clock::Global) -> Range<usize> {
         let mut offsets = self.offsets_to_version([range.start, range.end], version);
         offsets.next().unwrap()..offsets.next().unwrap()
@@ -3377,6 +3396,7 @@ impl<'a> sum_tree::Dimension<'a, FragmentSummary> for VersionedFullOffset {
         Default::default()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn add_summary(&mut self, summary: &'a FragmentSummary, cx: &Option<clock::Global>) {
         if let Self::Offset(offset) = self {
             let version = cx.as_ref().unwrap();

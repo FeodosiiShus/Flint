@@ -88,6 +88,7 @@ impl Forgejo {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn public_instance() -> Self {
         Self::new("Codeberg", Url::parse("https://codeberg.org").unwrap())
     }
@@ -201,6 +202,7 @@ impl GitHostingProvider for Forgejo {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_commit_permalink(
         &self,
         remote: &ParsedGitRemote,
@@ -214,6 +216,7 @@ impl GitHostingProvider for Forgejo {
             .unwrap()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_permalink(&self, remote: ParsedGitRemote, params: BuildPermalinkParams) -> Url {
         let ParsedGitRemote { owner, repo } = remote;
         let BuildPermalinkParams {

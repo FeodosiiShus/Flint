@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3049 lines")
+)]
 use std::{collections::hash_map, ops::Range, sync::Arc, time::Duration};
 
 use collections::{HashMap, HashSet};
@@ -151,6 +155,7 @@ impl Editor {
         });
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(super) fn refresh_semantic_tokens(
         &mut self,
         buffer_id: Option<BufferId>,
@@ -993,6 +998,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn lsp_semantic_tokens_multiserver_full(cx: &mut TestAppContext) {
         init_test(cx, |_| {});
 
@@ -1214,6 +1220,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn lsp_semantic_tokens_multiserver_precedence(cx: &mut TestAppContext) {
         use gpui::Rgba;
 
@@ -1493,6 +1500,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn lsp_semantic_tokens_multibuffer_part(cx: &mut TestAppContext) {
         init_test(cx, |_| {});
 
@@ -1791,6 +1799,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn lsp_semantic_tokens_singleton_opened_from_multibuffer(cx: &mut TestAppContext) {
         init_test(cx, |_| {});
 

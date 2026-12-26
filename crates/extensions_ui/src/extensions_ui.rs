@@ -1,3 +1,10 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::unwrap_used
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 mod components;
 mod project_extensions;
 
@@ -92,6 +99,7 @@ fn update_rebuild_dev_extension_visibility(store: &Entity<ExtensionStore>, cx: &
     });
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn init(cx: &mut App) {
     project_extensions::init(cx);
     let store = ExtensionStore::global(cx);

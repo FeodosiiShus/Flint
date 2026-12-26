@@ -2,7 +2,10 @@
 //!
 //! A thread per player demuxes and decodes into the bounded queues of [`State`]. The view takes
 //! the frame that is due from there, and the audio device its samples. Both follow [`Clock`].
-
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1138 lines")
+)]
 #![allow(clippy::undocumented_unsafe_blocks)]
 
 use std::{

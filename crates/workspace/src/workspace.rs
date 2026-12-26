@@ -1,3 +1,8 @@
+#![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 20908 lines")
+)]
 mod agent_activity;
 mod autosave;
 mod background_image;
@@ -1038,6 +1043,7 @@ struct ProjectItemRegistry {
 }
 
 impl ProjectItemRegistry {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn register<T: ProjectItem>(&mut self) {
         self.build_project_item_fns_by_type.insert(
             TypeId::of::<T::Item>(),
@@ -1177,6 +1183,7 @@ struct FollowableViewDescriptor {
 impl Global for FollowableViewRegistry {}
 
 impl FollowableViewRegistry {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn register<I: FollowableItem>(cx: &mut App) {
         cx.default_global::<Self>().0.insert(
             TypeId::of::<I>(),
@@ -1291,6 +1298,7 @@ impl SerializableItemRegistry {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn register_serializable_item<I: SerializableItem>(cx: &mut App) {
     let serialized_item_kind = I::serialized_item_kind();
 
@@ -1661,6 +1669,7 @@ pub enum OpenMode {
 }
 
 impl Workspace {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn new(
         workspace_id: Option<WorkspaceId>,
         project: Entity<Project>,
@@ -2104,6 +2113,7 @@ impl Workspace {
 
     /// Like [`Self::new_local`], for callers that decide with [`OpenOptions::raise_window`]
     /// whether the window comes to the front.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn new_local_with_options(
         abs_paths: Vec<PathBuf>,
         app_state: Arc<AppState>,
@@ -3303,6 +3313,7 @@ impl Workspace {
         self.debugger_provider = Some(Arc::new(provider));
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn prompt_for_open_path(
         &mut self,
         path_prompt_options: PathPromptOptions,
@@ -3353,6 +3364,7 @@ impl Workspace {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn prompt_for_new_path(
         &mut self,
         lister: DirectoryLister,
@@ -3644,6 +3656,7 @@ impl Workspace {
         let _ = self.send_keystrokes_impl(keystrokes, window, cx);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn send_keystrokes_impl(
         &mut self,
         keystrokes: Vec<Keystroke>,
@@ -5463,6 +5476,7 @@ impl Workspace {
         window.focus(&last_pane.focus_handle(cx), cx);
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn activate_pane_in_direction(
         &mut self,
         direction: SplitDirection,
@@ -5733,6 +5747,7 @@ impl Workspace {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn move_pane_to_border(&mut self, direction: SplitDirection, cx: &mut Context<Self>) {
         if self
             .center
@@ -6093,6 +6108,7 @@ impl Workspace {
         cx.notify();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn remove_pane(
         &mut self,
         pane: Entity<Pane>,
@@ -6862,6 +6878,7 @@ impl Workspace {
         self.serialize_workspace_internal(window, cx)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn force_remove_pane(
         &mut self,
         pane: &Entity<Pane>,
@@ -7217,6 +7234,10 @@ impl Workspace {
                 .await
                 .log_err();
 
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = project
                 .update(cx, |project, cx| {
                     project
@@ -7319,6 +7340,7 @@ impl Workspace {
     }
 
     /// Multiworkspace uses this to add workspace action handling to itself
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn actions(&self, div: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let active_item_is_read_only = self
             .active_item(cx)
@@ -8730,6 +8752,7 @@ impl Render for DraggedDock {
 }
 
 impl Render for Workspace {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         static FIRST_PAINT: AtomicBool = AtomicBool::new(true);
         if FIRST_PAINT.swap(false, std::sync::atomic::Ordering::Relaxed) {
@@ -10108,6 +10131,7 @@ pub fn open_workspace_by_id(
 }
 
 #[allow(clippy::type_complexity)]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn open_paths(
     abs_paths: &[PathBuf],
     app_state: Arc<AppState>,
@@ -17286,6 +17310,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_panels(cx: &mut gpui::TestAppContext) {
         init_test(cx);
         let fs = FakeFs::new(cx.executor());

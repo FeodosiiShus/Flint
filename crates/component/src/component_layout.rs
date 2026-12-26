@@ -1,70 +1,78 @@
 use gpui::{
-    AnyElement, App, IntoElement, Pixels, RenderOnce, SharedString, Window, div, pattern_slash,
-    prelude::*, px, rems,
+    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, Pixels, RenderOnce,
+    SharedString, Window, div, prelude::*, px,
 };
 use theme::ActiveTheme;
 
-/// A single example of a component.
+const TITLE_COLUMN_WIDTH: Pixels = px(200.);
+const TITLE_COLUMN_GAP: Pixels = px(32.);
+const SECTION_PADDING: Pixels = px(20.);
+const EXAMPLE_GAP: Pixels = px(24.);
+const CAPTION_GAP: Pixels = px(8.);
+const TITLE_SIZE: Pixels = px(13.);
+const CAPTION_SIZE: Pixels = px(12.);
+const CAPTION_LINE_HEIGHT: Pixels = px(17.);
+
+/// What the mouse or the keyboard does to an example while its picture is taken. The example is
+/// the ordinary element: whoever takes the picture finds it by [`ExampleState::selector_prefix`]
+/// and really points at it, presses it or moves the focus to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExampleState {
+    Hovered,
+    Pressed,
+    Focused,
+}
+
+impl ExampleState {
+    pub const ALL: [ExampleState; 3] = [Self::Hovered, Self::Pressed, Self::Focused];
+
+    pub fn selector_prefix(self) -> &'static str {
+        match self {
+            Self::Hovered => "EXAMPLE_HOVERED-",
+            Self::Pressed => "EXAMPLE_PRESSED-",
+            Self::Focused => "EXAMPLE_FOCUSED-",
+        }
+    }
+}
+
+/// A single example of a component: the element, and under it what it shows.
 #[derive(IntoElement)]
 pub struct ComponentExample {
     pub variant_name: SharedString,
     pub description: Option<SharedString>,
     pub element: AnyElement,
     pub width: Option<Pixels>,
+    pub state: Option<ExampleState>,
 }
 
 impl RenderOnce for ComponentExample {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let name = self.variant_name.clone();
         div()
-            .pt_2()
-            .map(|this| {
-                if let Some(width) = self.width {
-                    this.w(width)
-                } else {
-                    this.w_full()
-                }
-            })
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(CAPTION_GAP)
+            .min_w_0()
+            .when_some(self.width, |this, width| this.w(width))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .child(self.variant_name.clone())
-                            .text_size(rems(1.0))
-                            .text_color(cx.theme().colors().text),
-                    )
-                    .when_some(self.description, |this, description| {
-                        this.child(
-                            div()
-                                .text_size(rems(0.875))
-                                .text_color(cx.theme().colors().text_muted)
-                                .child(description),
-                        )
-                    }),
+                    .items_start()
+                    .when_some(self.state, |this, state| {
+                        this.debug_selector(|| format!("{}{name}", state.selector_prefix()))
+                    })
+                    .child(self.element),
             )
             .child(
                 div()
-                    .min_h(px(100.))
-                    .w_full()
-                    .p_8()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_xl()
-                    .border_1()
-                    .border_color(cx.theme().colors().border.opacity(0.5))
-                    .bg(pattern_slash(
-                        cx.theme().colors().surface_background.opacity(0.25),
-                        12.0,
-                        12.0,
-                    ))
-                    .child(self.element),
+                    .text_size(CAPTION_SIZE)
+                    .line_height(CAPTION_LINE_HEIGHT)
+                    .text_color(colors.text_placeholder)
+                    .child(self.variant_name)
+                    .children(self.description),
             )
-            .into_any_element()
     }
 }
 
@@ -75,6 +83,7 @@ impl ComponentExample {
             element,
             description: None,
             width: None,
+            state: None,
         }
     }
 
@@ -87,65 +96,64 @@ impl ComponentExample {
         self.width = Some(width);
         self
     }
+
+    pub fn state(mut self, state: ExampleState) -> Self {
+        self.state = Some(state);
+        self
+    }
 }
 
-/// A group of component examples.
+/// A group of component examples: its title in a column at the left, the examples beside it.
 #[derive(IntoElement)]
 pub struct ComponentExampleGroup {
     pub title: Option<SharedString>,
+    pub description: Option<SharedString>,
     pub examples: Vec<ComponentExample>,
-    pub width: Option<Pixels>,
-    pub grow: bool,
     pub vertical: bool,
 }
 
 impl RenderOnce for ComponentExampleGroup {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = cx.theme().colors();
         div()
-            .flex_col()
-            .text_sm()
-            .text_color(cx.theme().colors().text_muted)
-            .map(|this| {
-                if let Some(width) = self.width {
-                    this.w(width)
-                } else {
-                    this.w_full()
-                }
-            })
-            .when_some(self.title, |this, title| {
-                this.gap_4().child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .mt_4()
-                        .mb_1()
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(10.))
-                                .child(title.to_uppercase()),
-                        )
-                        .child(
-                            div()
-                                .h_px()
-                                .w_full()
-                                .flex_1()
-                                .bg(cx.theme().colors().border),
-                        ),
-                )
-            })
+            .flex()
+            .items_start()
+            .w_full()
+            .gap(TITLE_COLUMN_GAP)
+            .py(SECTION_PADDING)
+            .border_t_1()
+            .border_color(colors.border_variant)
+            .child(
+                div()
+                    .flex_none()
+                    .w(TITLE_COLUMN_WIDTH)
+                    .text_size(CAPTION_SIZE)
+                    .line_height(CAPTION_LINE_HEIGHT)
+                    .text_color(colors.text_placeholder)
+                    .children(self.title.map(|title| {
+                        div()
+                            .text_size(TITLE_SIZE)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(colors.text)
+                            .child(title)
+                    }))
+                    .children(self.description),
+            )
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .items_start()
-                    .w_full()
-                    .gap_6()
-                    .children(self.examples)
-                    .into_any_element(),
+                    .flex_1()
+                    .min_w_0()
+                    .gap(EXAMPLE_GAP)
+                    .map(|this| {
+                        if self.vertical {
+                            this.flex_col()
+                        } else {
+                            this.flex_wrap().items_start()
+                        }
+                    })
+                    .children(self.examples),
             )
-            .into_any_element()
     }
 }
 
@@ -153,29 +161,25 @@ impl ComponentExampleGroup {
     pub fn new(examples: Vec<ComponentExample>) -> Self {
         Self {
             title: None,
+            description: None,
             examples,
-            width: None,
-            grow: false,
             vertical: false,
         }
     }
+
     pub fn with_title(title: impl Into<SharedString>, examples: Vec<ComponentExample>) -> Self {
         Self {
             title: Some(title.into()),
-            examples,
-            width: None,
-            grow: false,
-            vertical: false,
+            ..Self::new(examples)
         }
     }
-    pub fn width(mut self, width: Pixels) -> Self {
-        self.width = Some(width);
+
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
         self
     }
-    pub fn grow(mut self) -> Self {
-        self.grow = true;
-        self
-    }
+
+    /// One example per line, as wide as the page. For elements that fill the width they get.
     pub fn vertical(mut self) -> Self {
         self.vertical = true;
         self

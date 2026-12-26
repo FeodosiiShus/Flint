@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 9560 lines")
+)]
 use gpui::{Action, App};
 use itertools::Itertools as _;
 use settings::{LanguageSettingsContent, SemanticTokens, SettingsContent};
@@ -68,6 +72,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
     ]
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn general_page(cx: &App) -> SettingsPage {
     fn agents_window_section() -> [SettingsPageItem; 2] {
         [
@@ -93,6 +98,7 @@ fn general_page(cx: &App) -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn general_settings_section(_cx: &App) -> Vec<SettingsPageItem> {
         vec![
             SettingsPageItem::SectionHeader("General Settings"),
@@ -369,7 +375,9 @@ fn general_page(cx: &App) -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn appearance_page() -> SettingsPage {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn theme_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Theme"),
@@ -726,6 +734,7 @@ fn appearance_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn buffer_font_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader("Buffer Font"),
@@ -1317,6 +1326,7 @@ fn appearance_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn background_image_section() -> [SettingsPageItem; 16] {
         [
             SettingsPageItem::SectionHeader("Background Image"),
@@ -1817,6 +1827,7 @@ fn keymap_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn editor_page() -> SettingsPage {
     fn auto_save_section() -> [SettingsPageItem; 4] {
         [
@@ -2372,6 +2383,7 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn gutter_section() -> [SettingsPageItem; 9] {
         [
             SettingsPageItem::SectionHeader("Gutter"),
@@ -2604,6 +2616,7 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn scrollbar_section() -> [SettingsPageItem; 12] {
         [
             SettingsPageItem::SectionHeader("Scrollbar"),
@@ -2863,6 +2876,7 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn toolbar_section() -> [SettingsPageItem; 9] {
         [
             SettingsPageItem::SectionHeader("Toolbar"),
@@ -3071,6 +3085,7 @@ fn editor_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn languages_and_tools_page(cx: &App) -> SettingsPage {
     fn file_types_section() -> [SettingsPageItem; 2] {
         [
@@ -3377,7 +3392,9 @@ fn languages_and_tools_page(cx: &App) -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn search_and_files_page() -> SettingsPage {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn search_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader("Search"),
@@ -3774,7 +3791,9 @@ fn search_and_files_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn window_and_layout_page() -> SettingsPage {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn title_bar_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader("Title Bar"),
@@ -4049,6 +4068,7 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn tab_bar_section() -> [SettingsPageItem; 13] {
         [
             SettingsPageItem::SectionHeader("Tab Bar"),
@@ -4314,6 +4334,7 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn preview_tabs_section() -> [SettingsPageItem; 8] {
         [
             SettingsPageItem::SectionHeader("Preview Tabs"),
@@ -4814,7 +4835,9 @@ fn window_and_layout_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn panels_page() -> SettingsPage {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn project_panel_section() -> [SettingsPageItem; 32] {
         [
             SettingsPageItem::SectionHeader("Project Panel"),
@@ -5652,6 +5675,7 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn git_panel_section() -> [SettingsPageItem; 14] {
         [
             SettingsPageItem::SectionHeader("Git Panel"),
@@ -6245,7 +6269,9 @@ fn debugger_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn terminal_page() -> SettingsPage {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn environment_section() -> [SettingsPageItem; 5] {
         [
                 SettingsPageItem::SectionHeader("Environment"),
@@ -7112,6 +7138,7 @@ fn terminal_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn version_control_page() -> SettingsPage {
     fn git_integration_section() -> [SettingsPageItem; 2] {
         [
@@ -7659,6 +7686,7 @@ fn language_settings_field_mut<T>(
     write(language_content, value);
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn language_settings_data() -> Box<[SettingsPageItem]> {
     fn indentation_section() -> [SettingsPageItem; 5] {
         [
@@ -7990,6 +8018,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn formatting_section() -> [SettingsPageItem; 8] {
         [
             SettingsPageItem::SectionHeader("Formatting"),
@@ -8443,6 +8472,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn inlay_hints_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader("Inlay Hints"),
@@ -8858,7 +8888,9 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
 
 /// LanguageSettings items that should be included in the "Languages & Tools" page
 /// not the "Editor" page
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn non_editor_language_settings_data() -> Box<[SettingsPageItem]> {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn lsp_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader("LSP"),

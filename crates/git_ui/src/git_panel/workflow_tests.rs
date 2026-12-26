@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2188 lines")
+)]
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 

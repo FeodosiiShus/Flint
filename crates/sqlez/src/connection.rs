@@ -149,6 +149,7 @@ impl Connection {
         self.backup_main(&destination)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn sql_has_syntax_error(&self, sql: &str) -> Option<(String, usize)> {
         let sql = CString::new(sql).unwrap();
         let mut remaining_sql = sql.as_c_str();
@@ -374,6 +375,10 @@ mod test {
         fn new(name: &str) -> Self {
             let paths = literal_named_memory_paths(name);
             for path in &paths {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "The error has to be handled"
+                )]
                 let _ = fs::remove_file(path);
             }
             Self { paths }
@@ -383,6 +388,10 @@ mod test {
     impl Drop for NamedMemoryPathGuard {
         fn drop(&mut self) {
             for path in &self.paths {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "The error has to be handled"
+                )]
                 let _ = fs::remove_file(path);
             }
         }

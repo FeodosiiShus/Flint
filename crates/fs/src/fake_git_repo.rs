@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4557 lines")
+)]
 use std::path::Path;
 
 use crate::{FakeFs, FakeFsEntry, Fs, RemoveOptions, RenameOptions};
@@ -1766,6 +1770,7 @@ impl GitRepository for FakeGitRepository {
         async move { fut.await.unwrap_or_default() }.boxed()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn diff_tree(&self, request: DiffTreeType) -> BoxFuture<'_, Result<TreeDiff>> {
         let worktree_contents =
             matches!(request, DiffTreeType::MergeBaseWithWorktree { .. }).then(|| {
@@ -2044,6 +2049,7 @@ impl GitRepository for FakeGitRepository {
         Task::ready(Ok(repositories))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn status(&self, path_prefixes: &[RepoPath]) -> Task<Result<GitStatus>> {
         let workdir_path = self.dot_git_path.parent().unwrap();
 
@@ -3545,6 +3551,7 @@ impl GitRepository for FakeGitRepository {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn stage_paths(
         &self,
         paths: Vec<RepoPath>,
@@ -4063,6 +4070,7 @@ impl GitRepository for FakeGitRepository {
         future::ready(Ok(String::new())).boxed()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn diff_stat(
         &self,
         diff: git::repository::DiffStatType,
@@ -4217,6 +4225,7 @@ impl GitRepository for FakeGitRepository {
         .boxed()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn checkpoint(&self) -> BoxFuture<'static, Result<GitRepositoryCheckpoint>> {
         let executor = self.executor.clone();
         let fs = self.fs.clone();
@@ -4232,6 +4241,7 @@ impl GitRepository for FakeGitRepository {
         .boxed()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn restore_checkpoint(&self, checkpoint: GitRepositoryCheckpoint) -> BoxFuture<'_, Result<()>> {
         let executor = self.executor.clone();
         let fs = self.fs.clone();
@@ -4249,6 +4259,7 @@ impl GitRepository for FakeGitRepository {
         .boxed()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn create_archive_checkpoint(&self) -> BoxFuture<'_, Result<(String, String)>> {
         let executor = self.executor.clone();
         let fs = self.fs.clone();

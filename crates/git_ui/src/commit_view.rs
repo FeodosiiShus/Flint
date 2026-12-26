@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1771 lines")
+)]
 use anyhow::{Context as _, Result};
 use buffer_diff::BufferDiff;
 use collections::HashMap;
@@ -296,6 +300,7 @@ impl CommitView {
         )
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn open_loaded(
         commit_sha: String,
         commit_diff: Option<Task<Result<CommitDiff>>>,
@@ -378,6 +383,8 @@ impl CommitView {
             .detach();
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn new(
         commit: CommitDetails,
         commit_diff: CommitDiff,
@@ -1244,12 +1251,14 @@ impl Item for CommitView {
         Some(Icon::new(IconName::GitCommit).color(Color::Muted))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         let short_sha = self.commit.sha.get(0..7).unwrap_or(&*self.commit.sha);
         let subject = truncate_and_trailoff(self.commit.message.split('\n').next().unwrap(), 20);
         format!("{short_sha} — {subject}").into()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn tab_tooltip_content(&self, _: &App) -> Option<TabTooltipContent> {
         let short_sha = self.commit.sha.get(0..16).unwrap_or(&*self.commit.sha);
         let subject = self.commit.message.split('\n').next().unwrap();

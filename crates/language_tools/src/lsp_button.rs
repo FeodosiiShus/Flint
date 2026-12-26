@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1164 lines")
+)]
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
@@ -761,6 +765,7 @@ impl LanguageServerState {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(crate) fn regenerate_items(&mut self, cx: &mut Context<Self>) {
         let active_worktrees = self
             .active_editor

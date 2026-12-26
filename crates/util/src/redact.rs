@@ -1,5 +1,6 @@
 use std::sync::LazyLock;
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 static REDACT_REGEX: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r#"([A-Z_][A-Z0-9_]*)=("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S+)"#).unwrap()
 });

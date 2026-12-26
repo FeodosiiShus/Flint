@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3467 lines")
+)]
 use std::{
     iter,
     ops::{Range, RangeInclusive},

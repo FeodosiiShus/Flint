@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1407 lines")
+)]
 use std::{
     cmp::Ordering,
     path::{Path, PathBuf},

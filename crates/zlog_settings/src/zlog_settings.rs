@@ -1,4 +1,11 @@
 //! # zlog_settings
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 use collections::HashMap;
 
 use gpui::App;
@@ -22,6 +29,7 @@ pub struct ZlogSettings {
 }
 
 impl Settings for ZlogSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         ZlogSettings {
             scopes: content.log.clone().unwrap(),

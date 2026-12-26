@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2049 lines")
+)]
 use alacritty_terminal::{
     Term,
     event::EventListener,
@@ -311,6 +315,7 @@ fn first_unbalanced_open_paren(s: &str) -> Option<usize> {
     first_unmatched.filter(|_| balance > 0)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn path_match<T>(
     term: &Term<T>,
     line_start: AlacPoint,
@@ -1577,6 +1582,7 @@ mod tests {
 
     /// Converts to Windows style paths on Windows, like path!(), but at runtime for improved test
     /// readability.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn build_term_from_test_lines<'a>(
         hyperlink_kind: HyperlinkKind,
         term_size: TermSize,

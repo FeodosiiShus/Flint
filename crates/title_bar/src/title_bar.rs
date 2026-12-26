@@ -1,3 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4094 lines")
+)]
 mod application_menu;
 mod title_bar_settings;
 mod toolbar_widgets;
@@ -315,6 +324,7 @@ impl Render for DraggedProjectTab {
 }
 
 impl Render for TitleBar {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.multi_workspace.is_none() {
             if let Some(mw) = self
@@ -510,6 +520,7 @@ impl Render for TitleBar {
 }
 
 impl TitleBar {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new(
         id: impl Into<ElementId>,
         workspace: &Workspace,
@@ -835,6 +846,7 @@ impl TitleBar {
     }
 
     /// One tab per project of the window. A project is a folder or a worktree, not an agent session.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_project_tabs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let multi_workspace = self.multi_workspace.as_ref()?.upgrade()?;
         let (tabs, active_workspace) = {
@@ -1245,6 +1257,7 @@ impl TitleBar {
             )
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_worktree_and_branch(
         &self,
         repository: Entity<project::git_store::Repository>,

@@ -2,6 +2,10 @@
 //! its own tools read (a command's output, a file's numbered lines, search
 //! hits, the todo list, the answers to `ask`), its builtin commands, its
 //! model roles and agents, and the session moves only its terminal offers.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2490 lines")
+)]
 
 use std::{
     path::{Path, PathBuf},
@@ -489,6 +493,7 @@ pub fn tool_view(tool: &ToolEntry) -> Option<OmpTool> {
     parse_tool(tool, true).map(OmpToolParts::into_view)
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn parse_tool(tool: &ToolEntry, with_body: bool) -> Option<OmpToolParts> {
     let name = tool.tool_name.as_deref()?;
     let input = tool.raw_input.as_ref();
