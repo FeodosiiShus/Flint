@@ -183,14 +183,6 @@ impl Tooltip {
         }
     }
 
-    /// The title, unless it is an element of its own.
-    pub(crate) fn title_text(&self) -> Option<SharedString> {
-        match &self.title {
-            Title::Str(title) => Some(title.clone()),
-            Title::Callback(_) => None,
-        }
-    }
-
     pub fn meta(mut self, meta: impl Into<SharedString>) -> Self {
         self.meta = Some(meta.into());
         self

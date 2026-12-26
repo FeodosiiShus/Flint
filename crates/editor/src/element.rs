@@ -1,4 +1,3 @@
-mod accessibility;
 pub(crate) mod gutter_geometry;
 mod header;
 pub(crate) mod inlay_hint_pill;
@@ -9177,23 +9176,6 @@ impl Element for EditorElement {
                         let scroll_pixel_position = point(
                             scroll_position.x * f64::from(em_layout_width),
                             scroll_position.y * f64::from(line_height),
-                        );
-                        let first_line_origin = content_origin
-                            + point(
-                                Pixels::ZERO,
-                                Pixels::from(
-                                    start_row.as_f64() * f64::from(line_height)
-                                        - scroll_pixel_position.y,
-                                ),
-                            );
-                        self.add_accessible_lines(
-                            &snapshot,
-                            start_row..end_row,
-                            first_line_origin,
-                            line_height,
-                            bounds,
-                            window,
-                            cx,
                         );
                         let sticky_headers = if is_singleton
                             && EditorSettings::get_global(cx).sticky_scroll.enabled

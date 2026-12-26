@@ -101,9 +101,6 @@
 use crate::*;
 
 pub(crate) mod debug;
-mod journal;
-
-pub(crate) use self::journal::{JournalEntry, scaled_rect};
 
 use crate::{App, Bounds, FocusId, Pixels, SharedString, Window};
 use accesskit::{Action, NodeId, TreeUpdate};
@@ -152,7 +149,6 @@ pub(crate) struct A11y {
     pub(crate) focus_ids: FxHashMap<NodeId, FocusId>,
     pub(crate) node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
     pub(crate) action_listeners: FxHashMap<NodeId, Vec<(Action, A11yActionListener)>>,
-    previous_action_listeners: FxHashMap<NodeId, Vec<(Action, A11yActionListener)>>,
     /// The window's title, used to label the root node so assistive
     /// technology can tell windows apart.
     window_title: Option<SharedString>,
@@ -181,7 +177,6 @@ impl A11y {
             focus_ids: FxHashMap::default(),
             node_bounds: FxHashMap::default(),
             action_listeners: FxHashMap::default(),
-            previous_action_listeners: FxHashMap::default(),
             window_title,
             last_focus_without_node: None,
             debug: debug::A11yDebug::default(),
@@ -228,10 +223,6 @@ impl A11y {
 
     pub(crate) fn set_focusable(&mut self, node_id: NodeId, focus_id: FocusId) {
         self.focus_ids.insert(node_id, focus_id);
-        self.nodes.journal.push(JournalEntry::Focusable {
-            id: node_id,
-            focus_id,
-        });
     }
 
     /// Report `node_id` as the currently-focused node, if it is present in the
@@ -250,9 +241,6 @@ impl A11y {
                 );
             }
         }
-        self.nodes
-            .journal
-            .push(JournalEntry::Focused { id: node_id });
         if self.nodes.has_node(node_id) {
             // The focused element is properly exposed; reset the dedup so a
             // later focus on a node-less element logs again.
@@ -287,7 +275,7 @@ impl A11y {
     pub(crate) fn begin_frame(&mut self) {
         self.focus_ids.clear();
         self.node_bounds.clear();
-        self.previous_action_listeners = std::mem::take(&mut self.action_listeners);
+        self.action_listeners.clear();
         self.nodes.begin_frame(self.window_title.as_ref());
     }
 
@@ -383,12 +371,6 @@ impl<'a> A11ySubtreeBuilder<'a> {
 pub(crate) struct A11yNodeBuilder {
     ids_stack: SmallVec<[NodeId; 16]>,
     nodes_stack: SmallVec<[accesskit::Node; 16]>,
-    /// The text found so far in each open node that takes its name from its text.
-    names_stack: SmallVec<[String; 16]>,
-    /// How many texts each place in the element tree has so far, to tell them apart.
-    texts_in_place: FxHashMap<u64, usize>,
-    pub(crate) journal: Vec<JournalEntry>,
-    previous_journal: Vec<JournalEntry>,
     /// This is the exact type required by accesskit, so we can't just make it a
     /// `HashMap<NodeId, Node>` to remove the need for `seen_ids`
     all_nodes: Vec<(NodeId, accesskit::Node)>,
@@ -403,8 +385,6 @@ pub(crate) struct A11yNodeBuilder {
     active_descendant: Option<NodeId>,
     #[cfg(debug_assertions)]
     node_info: FxHashMap<NodeId, debug::NodeDebugInfo>,
-    #[cfg(debug_assertions)]
-    previous_node_info: FxHashMap<NodeId, debug::NodeDebugInfo>,
 }
 
 impl A11yNodeBuilder {
@@ -412,18 +392,12 @@ impl A11yNodeBuilder {
         Self {
             ids_stack: SmallVec::new(),
             nodes_stack: SmallVec::new(),
-            names_stack: SmallVec::new(),
-            texts_in_place: FxHashMap::default(),
-            journal: Vec::new(),
-            previous_journal: Vec::new(),
             all_nodes: Vec::new(),
             seen_ids: FxHashSet::default(),
             focus: None,
             active_descendant: None,
             #[cfg(debug_assertions)]
             node_info: FxHashMap::default(),
-            #[cfg(debug_assertions)]
-            previous_node_info: FxHashMap::default(),
         }
     }
 
@@ -431,14 +405,6 @@ impl A11yNodeBuilder {
     #[cfg(debug_assertions)]
     pub(crate) fn record_node_info(&mut self, id: NodeId, info: debug::NodeDebugInfo) {
         self.node_info.insert(id, info);
-    }
-
-    /// Takes over what the frame before knew about a node that is added again.
-    #[cfg(debug_assertions)]
-    fn keep_node_info(&mut self, id: NodeId) {
-        if let Some(info) = self.previous_node_info.remove(&id) {
-            self.node_info.insert(id, info);
-        }
     }
 
     #[must_use]
@@ -470,7 +436,6 @@ impl A11yNodeBuilder {
         }
         self.ids_stack.push(id);
         self.nodes_stack.push(node);
-        self.names_stack.push(String::new());
         true
     }
 
@@ -480,14 +445,6 @@ impl A11yNodeBuilder {
     ///
     /// Returns `true` if the node was successfully pushed.
     pub(crate) fn push_leaf(&mut self, id: NodeId, node: accesskit::Node) -> bool {
-        self.journal.push(JournalEntry::Leaf {
-            id,
-            node: node.clone(),
-        });
-        self.add_leaf(id, node)
-    }
-
-    fn add_leaf(&mut self, id: NodeId, node: accesskit::Node) -> bool {
         if !self.can_push(id) {
             return false;
         }
@@ -508,10 +465,7 @@ impl A11yNodeBuilder {
     pub(crate) fn pop(&mut self) {
         debug_assert!(self.ids_stack.len() > 1, "pop would remove the root node");
 
-        if let (Some(id), Some(mut node)) = (self.ids_stack.pop(), self.nodes_stack.pop()) {
-            Self::name_by_content(&mut node, self.names_stack.pop().unwrap_or_default());
-            self.journal
-                .push(JournalEntry::Close { node: node.clone() });
+        if let (Some(id), Some(node)) = (self.ids_stack.pop(), self.nodes_stack.pop()) {
             self.all_nodes.push((id, node));
         }
     }
@@ -522,14 +476,8 @@ impl A11yNodeBuilder {
         self.ids_stack.clear();
         self.nodes_stack.clear();
         self.seen_ids.clear();
-        self.names_stack.clear();
-        self.texts_in_place.clear();
-        std::mem::swap(&mut self.journal, &mut self.previous_journal);
-        self.journal.clear();
         #[cfg(debug_assertions)]
-        {
-            self.previous_node_info = std::mem::take(&mut self.node_info);
-        }
+        self.node_info.clear();
         let mut root_node = accesskit::Node::new(accesskit::Role::Window);
         if let Some(title) = window_title {
             root_node.set_label(title.to_string());
@@ -537,7 +485,6 @@ impl A11yNodeBuilder {
 
         self.ids_stack.push(ROOT_NODE_ID);
         self.nodes_stack.push(root_node);
-        self.names_stack.push(String::new());
         self.focus = None;
         self.active_descendant = None;
     }
@@ -578,7 +525,6 @@ impl A11yNodeBuilder {
             }
         }
         self.active_descendant = Some(id);
-        self.journal.push(JournalEntry::ActiveDescendant { id });
     }
 
     pub(crate) fn set_focus(&mut self, id: NodeId) {

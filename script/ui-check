@@ -19,6 +19,7 @@ and no network.
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -175,6 +176,11 @@ def xa11y(arguments, quiet=False, capture=False):
         arguments = [*arguments, "--pid", str(flint.process_id)]
     environment = {**os.environ, **desktop.environment}
     command = [str(Path(python()).parent / "xa11y"), *arguments]
+    if arguments[0] == "tree":
+        # The object paths are longer than all the rest and of no use here.
+        shown = subprocess.run(command, env=environment, stdout=subprocess.PIPE, text=True)
+        print(re.sub(r' id="/org/a11y[^"]*"', "", shown.stdout), end="")
+        return shown.returncode
     if capture:
         return subprocess.run(command, env=environment, stdout=subprocess.PIPE, text=True)
     output = subprocess.DEVNULL if quiet else None

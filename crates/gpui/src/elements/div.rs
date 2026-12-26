@@ -1408,12 +1408,6 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
-    /// Tell assistive technology that this element is shown but can't be used now.
-    fn aria_disabled(mut self, disabled: bool) -> Self {
-        self.interactivity().aria.disabled = disabled;
-        self
-    }
-
     /// Set the expanded state for this element.
     fn aria_expanded(mut self, expanded: bool) -> Self {
         self.interactivity().aria.expanded = Some(expanded);
@@ -1925,9 +1919,6 @@ impl Element for Div {
         // Equivalent to an HTML div with no role.
         self.interactivity
             .override_role
-            .or_else(|| {
-                (!self.interactivity.click_listeners.is_empty()).then_some(accesskit::Role::Button)
-            })
             .filter(|role| *role != accesskit::Role::GenericContainer)
     }
 
@@ -2143,7 +2134,6 @@ pub(crate) struct AriaProperties {
     pub(crate) label: Option<SharedString>,
     pub(crate) description: Option<SharedString>,
     pub(crate) keyshortcuts: Option<SharedString>,
-    pub(crate) disabled: bool,
     pub(crate) selected: Option<bool>,
     pub(crate) expanded: Option<bool>,
     pub(crate) toggled: Option<accesskit::Toggled>,
@@ -3605,9 +3595,6 @@ impl Interactivity {
         }
         if let Some(selected) = self.aria.selected {
             node.set_selected(selected);
-        }
-        if self.aria.disabled {
-            node.set_disabled();
         }
         if let Some(expanded) = self.aria.expanded {
             node.set_expanded(expanded);
