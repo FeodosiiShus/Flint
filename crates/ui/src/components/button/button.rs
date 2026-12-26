@@ -659,6 +659,23 @@ impl Component for Button {
                             Button::new("default_state", "Default").into_any_element(),
                         ),
                         single_example(
+                            "Hovered",
+                            Button::new("hovered", "Hovered").into_any_element(),
+                        )
+                        .state(ExampleState::Hovered),
+                        single_example(
+                            "Pressed",
+                            Button::new("pressed", "Pressed").into_any_element(),
+                        )
+                        .state(ExampleState::Pressed),
+                        single_example(
+                            "Focused",
+                            Button::new("focused", "Focused")
+                                .tab_index(0isize)
+                                .into_any_element(),
+                        )
+                        .state(ExampleState::Focused),
+                        single_example(
                             "Disabled",
                             Button::new("disabled", "Disabled")
                                 .disabled(true)

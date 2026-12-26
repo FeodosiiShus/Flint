@@ -47,7 +47,7 @@ use toolbar_widgets::{ToolbarWidget, toolbar_widget_icon_color, upstream_trackin
 use ui::{
     ActivityIndicator, ActivityIndicatorKind, ChromeRegion, CloseButton, CloseButtonSize,
     ContextMenu, ContextMenuEntry, LoadingGate, PILL_TAB_GAP, PILL_TAB_HEIGHT, PILL_TAB_PADDING,
-    PillTab, PopoverMenu, StyledSurface as _, TintColor, Tooltip, prelude::*,
+    PillTab, PopoverMenu, StyledSurface as _, TabCloseSlot, TintColor, Tooltip, prelude::*,
     utils::platform_title_bar_height,
 };
 use util::{ResultExt, paths::PathExt as _};
@@ -65,7 +65,6 @@ const PROJECT_TABS_DEBUG_SELECTOR: &str = "title_bar_project_tabs";
 const PROJECT_TAB_UNCUT_CHARACTERS: usize = 12;
 const PROJECT_TAB_MIN_WIDTH: Pixels = px(96.);
 const PROJECT_TAB_MAX_WIDTH: Pixels = px(220.);
-const PROJECT_TAB_CLOSE_INSET: Pixels = px(2.);
 const PROJECT_TAB_GROUP: &str = "title_bar_project_tab";
 const VERSION_CONTROL_SLOT_MIN_WIDTH: Pixels = px(180.);
 const VERSION_CONTROL_SLOT_SHRINK: f32 = 1000.;
@@ -861,7 +860,6 @@ impl TitleBar {
         }
 
         let icon_scale = ui::chrome_icon_scale(ChromeRegion::TitleBar, cx).unwrap_or(1.);
-        let close_background = cx.theme().colors().elevated_surface_background;
         let menu_workspace_id = self.project_tab_menu.as_ref().map(|menu| menu.workspace_id);
         let weak_multi_workspace = multi_workspace.downgrade();
         let tab_elements = tabs.into_iter().map(|tab| {
@@ -883,65 +881,43 @@ impl TitleBar {
                 title: tab.title.clone(),
             };
 
-            // Lies over the end of the tab, so that showing it moves nothing.
             let close_button = shows_close_button.then(|| {
                 let multi_workspace = weak_multi_workspace.clone();
                 let workspace = tab.workspace.clone();
                 div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right(PROJECT_TAB_CLOSE_INSET)
-                    .flex()
-                    .items_center()
+                    .debug_selector(move || format!("PROJECT_TAB_CLOSE-{close_debug_title}"))
                     .child(
-                        div()
-                            .debug_selector(move || {
-                                format!("PROJECT_TAB_CLOSE-{close_debug_title}")
-                            })
-                            .rounded(ui::GLASS_RADIUS_XSMALL)
-                            .bg(close_background)
-                            .child(
-                                CloseButton::new(
-                                    ("project_tab_close", workspace_id.as_u64()),
-                                    CloseButtonSize::Inline,
-                                )
-                                .scale(icon_scale)
-                                .tooltip(Tooltip::text(PROJECT_TAB_CLOSE_TOOLTIP))
-                                .on_click(
-                                    move |event: &ClickEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        let workspace = workspace.clone();
-                                        if event.modifiers().alt {
-                                            update_multi_workspace_later(
-                                                multi_workspace.clone(),
-                                                window,
-                                                cx,
-                                                move |multi_workspace, window, cx| {
-                                                    multi_workspace
-                                                        .close_other_workspaces(
-                                                            &workspace, window, cx,
-                                                        )
-                                                        .detach_and_log_err(cx);
-                                                },
-                                            );
-                                        } else {
-                                            close_project_tab(
-                                                multi_workspace.clone(),
-                                                workspace,
-                                                window,
-                                                cx,
-                                            );
-                                        }
+                        CloseButton::new(
+                            ("project_tab_close", workspace_id.as_u64()),
+                            CloseButtonSize::Inline,
+                        )
+                        .scale(icon_scale)
+                        .tooltip(Tooltip::text(PROJECT_TAB_CLOSE_TOOLTIP))
+                        .on_click(move |event: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            let workspace = workspace.clone();
+                            if event.modifiers().alt {
+                                update_multi_workspace_later(
+                                    multi_workspace.clone(),
+                                    window,
+                                    cx,
+                                    move |multi_workspace, window, cx| {
+                                        multi_workspace
+                                            .close_other_workspaces(&workspace, window, cx)
+                                            .detach_and_log_err(cx);
                                     },
-                                ),
-                            ),
+                                );
+                            } else {
+                                close_project_tab(multi_workspace.clone(), workspace, window, cx);
+                            }
+                        }),
                     )
             });
 
             let pill = PillTab::new(("project_tab", workspace_id.as_u64()))
                 .shrinkable()
                 .toggle_state(is_active)
+                .close_slot(TabCloseSlot::new(icon_scale).content(close_button))
                 .debug_selector(move || format!("PROJECT_TAB-{debug_title}"))
                 .tooltip(Tooltip::text(tooltip))
                 .on_click({
@@ -1038,7 +1014,6 @@ impl TitleBar {
             div()
                 .id(("project_tab_slot", workspace_id.as_u64()))
                 .group(PROJECT_TAB_GROUP)
-                .relative()
                 .flex()
                 .map(|slot| match shrinks {
                     true => slot.flex_shrink_1().min_w(PROJECT_TAB_MIN_WIDTH),
@@ -1054,7 +1029,6 @@ impl TitleBar {
                     cx.notify();
                 }))
                 .child(pill)
-                .children(close_button)
         });
         let tab_elements = tab_elements.collect::<Vec<_>>();
 
@@ -1585,6 +1559,8 @@ fn incoming_outgoing_tooltip(incoming: u32, outgoing: u32) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    mod close_room;
+
     use super::*;
     use git::repository::{UpstreamTracking, UpstreamTrackingStatus};
     use gpui::{
@@ -2226,7 +2202,11 @@ mod tests {
         let flint_tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
         let flint_label = project_tab_bounds(cx, "PROJECT_TAB_LABEL-flint");
         assert_eq!(flint_label.left() - flint_tab.left(), PILL_TAB_PADDING);
-        assert_eq!(flint_tab.right() - flint_label.right(), PILL_TAB_PADDING);
+        // The padding, the 10 px of the cross's place and the 8 px before it.
+        assert_eq!(
+            flint_tab.right() - flint_label.right(),
+            PILL_TAB_PADDING + px(18.)
+        );
 
         for root in [
             "/a-project-with-a-really-long-folder-name-number-one",
@@ -2363,7 +2343,7 @@ mod tests {
         );
         assert!(
             close_button.right() <= zed_tab.right() && close_button.left() >= zed_tab.center().x,
-            "the close button lies over the end of its tab: {close_button:?}, {zed_tab:?}"
+            "the close button stands at the end of its tab: {close_button:?}, {zed_tab:?}"
         );
 
         cx.simulate_click(close_button.center(), Modifiers::none());
@@ -3095,9 +3075,13 @@ mod tests {
                 close_button.left() >= tab.left() && close_button.right() <= tab.right(),
                 "close button stays inside the tab at {description}: tab={tab:?}, close={close_button:?}"
             );
+            // The name and the place of the cross are centred together. The cross reaches 3 px
+            // beyond its place.
+            let before_name = label.left() - tab.left();
+            let after_slot = tab.right() - close_button.right() + px(3.);
             assert!(
-                (label.center().x - tab.center().x).abs() <= px(2.),
-                "project tab label stays centered at {description}: tab={tab:?}, label={label:?}"
+                (before_name - after_slot).abs() <= px(2.),
+                "project tab content stays centered at {description}: tab={tab:?}, label={label:?}, close={close_button:?}"
             );
         }
     }
