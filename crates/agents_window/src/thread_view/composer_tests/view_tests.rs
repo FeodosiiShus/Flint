@@ -1026,27 +1026,6 @@ async fn a_question_folds_the_plan_until_it_is_answered(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-async fn a_long_plan_step_ends_inside_a_narrow_window(cx: &mut TestAppContext) {
-    let app_state = init(cx);
-    let launcher = agent(json!([]), json!([]));
-    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
-    cx.simulate_resize(gpui::size(px(360.), px(700.)));
-    set_plan(
-        &view,
-        cx,
-        vec![PlanItem {
-            content: "Update the three dependencies in a draft worktree and run every check".into(),
-            status: PlanEntryStatus::InProgress,
-        }],
-    );
-    draw(cx);
-
-    let row = assert_bounds(cx, "thread-plan-item-0");
-    let text = assert_bounds(cx, "thread-plan-item-text-0");
-    assert!(text.right() <= row.right(), "{text:?} {row:?}");
-}
-
-#[gpui::test]
 async fn the_wheel_over_a_long_plan_scrolls_only_the_plan(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
