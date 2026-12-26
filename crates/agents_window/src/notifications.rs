@@ -175,36 +175,40 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 fn open_notified_session(response: SystemNotificationResponse, cx: &mut App) {
-    cx.defer(move |cx| {
-        let Some(agents_window) = agents_window_handle(cx) else {
-            return;
-        };
-        let Some((id, is_visible)) = agents_window
-            .update(cx, |this, window, _| {
-                let session = this
-                    .sessions
-                    .iter()
-                    .find(|session| tag(session.id) == response.tag)?;
-                Some((session.id, window.is_visible()))
-            })
-            .log_err()
-            .flatten()
-        else {
-            return;
-        };
-        let code_window = (!is_visible)
-            .then(|| {
-                active_code_window(cx)
-                    .or_else(|| workspace::last_used_workspace_window(cx).map(Into::into))
-            })
-            .flatten();
-        open_agents_window(Vec::new(), code_window, cx);
-        agents_window
-            .update(cx, |this, window, cx| {
-                this.activate_session(Some(id), window, cx)
-            })
-            .log_err();
-    });
+    // The platform calls this outside an app update, where nothing runs what is deferred.
+    cx.spawn(async move |cx| {
+        cx.update(|cx| {
+            let Some(agents_window) = agents_window_handle(cx) else {
+                return;
+            };
+            let Some((id, is_visible)) = agents_window
+                .update(cx, |this, window, _| {
+                    let session = this
+                        .sessions
+                        .iter()
+                        .find(|session| tag(session.id) == response.tag)?;
+                    Some((session.id, window.is_visible()))
+                })
+                .log_err()
+                .flatten()
+            else {
+                return;
+            };
+            let code_window = (!is_visible)
+                .then(|| {
+                    active_code_window(cx)
+                        .or_else(|| workspace::last_used_workspace_window(cx).map(Into::into))
+                })
+                .flatten();
+            open_agents_window(Vec::new(), code_window, cx);
+            agents_window
+                .update(cx, |this, window, cx| {
+                    this.activate_session(Some(id), window, cx)
+                })
+                .log_err();
+        })
+    })
+    .detach();
 }
 
 #[cfg(test)]
