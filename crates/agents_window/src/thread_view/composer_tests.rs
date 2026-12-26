@@ -1370,6 +1370,7 @@ fn tool_entry(
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     }
 }

@@ -1182,6 +1182,7 @@ fn finished_subagents_take_their_results() {
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     };
     let subagents = tool.subagents();
@@ -3021,6 +3022,7 @@ fn subagents_say_which_model_they_ran_on() {
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     };
     let subagents = tool.subagents();
@@ -3656,6 +3658,7 @@ fn task_tool(details: Value) -> ToolEntry {
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     }
 }

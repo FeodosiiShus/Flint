@@ -507,6 +507,7 @@ fn read_ranges_and_answers() {
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     };
     assert_eq!(
@@ -1599,6 +1600,7 @@ fn omp_tool(
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     }
 }
@@ -3192,6 +3194,7 @@ fn omp_subagents_prefer_assignments_and_format_recent_tools() {
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     };
     let subagents = tool.subagents();

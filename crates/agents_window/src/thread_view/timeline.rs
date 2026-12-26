@@ -2,7 +2,7 @@
 //! a view of its own, drawn again only when the transcript or how it is shown changed.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
@@ -28,6 +28,7 @@ use super::{
     attachments::{sent_images, shown_text},
     child_session_view::{OpenedSubagent, SubagentClocks},
     code_blocks::{MAX_SHOWN_LINES, PreparedOutput, copy_button, copyable, render_output},
+    file_cards,
     format::{format_duration, line_counts, thought_preview},
     links::{self, NamedFiles},
     named,
@@ -43,7 +44,8 @@ use crate::{
     harness::Harness,
     text_style::{AgentText, StyledAgentText as _, markdown_style},
     thread::{
-        AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus, ToolEntry, ToolOutput,
+        AgentFile, AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus, ToolEntry,
+        ToolOutput,
         keywords::{self, KeywordLetter},
     },
 };
@@ -121,9 +123,13 @@ fn message_is_long(text: &str) -> bool {
         || text.chars().count() > MESSAGE_FOLD_AFTER_LINES * MESSAGE_LINE_CHARS
 }
 
+type AnswerFiles = ((usize, usize), Rc<[AgentFile]>);
+
 pub(crate) enum TimelineEvent {
     OpenedSubagent(Option<EntryKey>),
     TextsChanged,
+    /// A picture or a video to show beside the conversation.
+    OpenFile(std::path::PathBuf),
 }
 
 impl EventEmitter<TimelineEvent> for Timeline {}
@@ -138,6 +144,8 @@ pub(crate) struct Timeline {
     runs: Vec<steps::Run>,
     waited_tools: HashSet<SharedString>,
     pub(super) messages: Vec<Option<UserMessageText>>,
+    /// The files of each answer, with the length of its text and the number of files sent with it.
+    text_files: RefCell<HashMap<EntityId, AnswerFiles>>,
     /// What the rows show of a stored conversation until all of it is there.
     stored_tail: Option<Rc<[ThreadEntry]>>,
     /// How many thoughts started at each instant.
@@ -233,6 +241,7 @@ impl Timeline {
             runs: Vec::new(),
             waited_tools: existing_waited_tools,
             messages: Vec::new(),
+            text_files: RefCell::default(),
             stored_tail,
             thoughts_started: HashMap::default(),
             messages_sent: HashMap::default(),
@@ -1879,8 +1888,16 @@ impl Timeline {
                 let images = self.thread.read(cx).answer_images(index);
                 let pictures = (!images.is_empty())
                     .then(|| render_pictures(&format!("answer-{index}"), images));
-                if text.is_empty() && !images.is_empty() {
-                    return div().w_full().children(pictures).into_any_element();
+                let files = self.answer_files(index, text, markdown.entity_id(), cx);
+                let cards = self.file_cards(&format!("answer-{index}"), &files, cx);
+                let has_attachments = pictures.is_some() || cards.is_some();
+                if text.is_empty() && has_attachments {
+                    return v_flex()
+                        .w_full()
+                        .gap_2()
+                        .children(pictures)
+                        .children(cards)
+                        .into_any_element();
                 }
                 let answer = self.agent_markdown(markdown, &self.markdown_style, cx);
                 let copied = markdown.downgrade();
@@ -1894,24 +1911,88 @@ impl Timeline {
                     },
                     cx,
                 );
-                if pictures.is_none() {
+                if !has_attachments {
                     return message.into_any_element();
                 }
                 v_flex()
                     .w_full()
                     .min_w_0()
+                    .gap_2()
                     .child(message)
                     .children(pictures)
+                    .children(cards)
                     .into_any_element()
             }
             ThreadEntry::Thought { text, .. } => self.render_thought_single(index, text, cx),
-            ThreadEntry::Tool(tool) => self.render_tool(index, tool, window, cx),
+            ThreadEntry::Tool(tool) => {
+                let step = self.render_tool(index, tool, window, cx);
+                if !tool.has_files() {
+                    return step;
+                }
+                let directory = self.thread.read(cx).directory.clone();
+                let files = file_cards::resolved(
+                    tool.files
+                        .iter()
+                        .chain(tool.reading(ToolEntry::sent_files).iter())
+                        .cloned(),
+                    &directory,
+                );
+                let cards = self.file_cards(&format!("tool-{}", tool.id), &files, cx);
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .child(step)
+                    .children(cards)
+                    .into_any_element()
+            }
             ThreadEntry::Subagent(session_id) => self.render_child_session(index, session_id, cx),
             ThreadEntry::TurnEnd(stats) => self
                 .render_turn_footer(index, Some(stats), cx)
                 .unwrap_or_else(|| gpui::Empty.into_any_element()),
             ThreadEntry::Notice { text, is_error } => render_notice_row(index, text, *is_error),
         }
+    }
+
+    /// The files of an answer: those that came with it, and those its text names.
+    fn answer_files(
+        &self,
+        index: usize,
+        text: &str,
+        markdown: EntityId,
+        cx: &App,
+    ) -> Rc<[AgentFile]> {
+        let thread = self.thread.read(cx);
+        let sent = thread.answer_files(index);
+        // Reading the text again for every frame would cost more the longer it gets.
+        let key = (text.len(), sent.len());
+        if let Some((known, files)) = self.text_files.borrow().get(&markdown)
+            && *known == key
+        {
+            return files.clone();
+        }
+        let directory = thread.directory.clone();
+        let files: Rc<[AgentFile]> = file_cards::resolved(
+            sent.iter()
+                .cloned()
+                .chain(file_cards::files_in_text(text, &directory)),
+            &directory,
+        )
+        .into();
+        self.text_files
+            .borrow_mut()
+            .insert(markdown, (key, files.clone()));
+        files
+    }
+
+    fn file_cards(
+        &self,
+        prefix: &str,
+        files: &[AgentFile],
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let is_working = matches!(self.thread.read(cx).status, ThreadStatus::Working { .. });
+        file_cards::render_file_cards(prefix, files, is_working, cx.weak_entity())
     }
 
     fn render_start_state(&self, cx: &App) -> Option<AnyElement> {

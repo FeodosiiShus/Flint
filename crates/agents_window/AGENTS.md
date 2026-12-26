@@ -13,6 +13,7 @@ Sizes and radii are in `src/design.rs`, what the editor window shares with this 
 - Blocks stand 16 px apart. The conversation has no cards. The only surfaces in it are the user's bubble, a question that waits for an answer, and code or output that was opened.
 - Surfaces the user acts on are raised, that is lighter than what is behind them (`ui::raised_card`). Only code and output are sunken.
 - The background picture stays visible behind the conversation.
+- A file the agent hands over is a raised card below its answer or step (`thread_view/file_cards.rs`), of one height whatever it shows, and never in a fold. A video does not play in the conversation: it would draw all of it again for every frame.
 - The user's message is a grey bubble at the right, at most 80 % of the column wide. The agent's answer is plain text at the left.
 
 ## Steps of the agent

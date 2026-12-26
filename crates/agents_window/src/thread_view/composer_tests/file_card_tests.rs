@@ -5,7 +5,7 @@ use std::path::Path;
 use fs::Fs as _;
 use gpui::{Modifiers, MouseButton, MouseDownEvent};
 
-use super::*;
+use super::{view_tests::copied, *};
 
 const CLIP: &[u8] = include_bytes!("../../../test_data/red_then_blue.webm");
 
@@ -85,7 +85,12 @@ async fn a_linked_video_is_a_card_that_opens_in_the_panel(cx: &mut TestAppContex
 async fn claude_codes_sent_files_are_cards(cx: &mut TestAppContext) {
     let app_state = init(cx);
     write(&app_state, Path::new("/code/app/out/shot.png"), &png()).await;
-    write(&app_state, Path::new("/code/app/out/report.pdf"), b"%PDF-1.7").await;
+    write(
+        &app_state,
+        Path::new("/code/app/out/report.pdf"),
+        b"%PDF-1.7",
+    )
+    .await;
     let launcher = agent(json!([]), json!([]));
     let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     send(
@@ -244,8 +249,4 @@ async fn a_cards_menu_copies_its_path(cx: &mut TestAppContext) {
     assert_bounds(cx, "MENU_ITEM-Open in Editor");
     click_at(cx, "MENU_ITEM-Copy Path");
     assert_eq!(copied(cx).as_deref(), Some("/code/app/build.zip"));
-}
-
-fn copied(cx: &mut VisualTestContext) -> Option<String> {
-    cx.read_from_clipboard().and_then(|item| item.text())
 }

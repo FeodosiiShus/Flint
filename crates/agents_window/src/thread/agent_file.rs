@@ -1,0 +1,230 @@
+//! A file an agent sent, however its harness sends it: a block of the protocol, a tool's own
+//! arguments, or the result of an MCP tool.
+
+use std::path::{Path, PathBuf};
+
+use agent_client_protocol_schema::v1::{ContentBlock, EmbeddedResourceResource};
+use gpui::SharedString;
+use serde_json::Value;
+use url::Url;
+
+/// Claude Code's tool that hands files to the user.
+const SEND_FILE_TOOL: &str = "SendUserFile";
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum FileSource {
+    /// Relative paths start in the session's folder.
+    Local(PathBuf),
+    /// Only opened when the user asks, never fetched.
+    Remote(SharedString),
+    /// The file came with the message.
+    Data { data: SharedString, is_base64: bool },
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct AgentFile {
+    pub source: FileSource,
+    pub name: SharedString,
+}
+
+impl std::fmt::Debug for AgentFile {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let source = match &self.source {
+            FileSource::Local(path) => path.to_string_lossy().into_owned(),
+            FileSource::Remote(url) => url.to_string(),
+            FileSource::Data { data, .. } => format!("{} bytes of data", data.len()),
+        };
+        write!(formatter, "AgentFile({}, {source})", self.name)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    Image,
+    Video,
+    Audio,
+    Other,
+}
+
+const IMAGE_EXTENSIONS: &[&str] = &[
+    "avif", "bmp", "gif", "ico", "jpeg", "jpg", "png", "svg", "tif", "tiff", "webp",
+];
+const AUDIO_EXTENSIONS: &[&str] = &["aac", "aiff", "flac", "m4a", "mp3", "oga", "opus", "wav"];
+
+impl FileKind {
+    pub fn of(path: &Path) -> Self {
+        let extension = path
+            .extension()
+            .map(|extension| extension.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if IMAGE_EXTENSIONS.contains(&extension.as_str()) {
+            Self::Image
+        } else if media_viewer::is_video_path(path) {
+            Self::Video
+        } else if AUDIO_EXTENSIONS.contains(&extension.as_str()) {
+            Self::Audio
+        } else {
+            Self::Other
+        }
+    }
+}
+
+impl AgentFile {
+    pub fn local(path: PathBuf) -> Self {
+        Self {
+            name: name_of(&path),
+            source: FileSource::Local(path),
+        }
+    }
+
+    /// The file that `uri` points to: a path, a `file:` or `data:` URL, or anything else,
+    /// which is left where it is.
+    pub fn of_uri(uri: &str, name: Option<&str>) -> Self {
+        let mut file = if let Some(path) = Url::parse(uri)
+            .ok()
+            .filter(|url| url.scheme() == "file")
+            .and_then(|url| url.to_file_path().ok())
+        {
+            Self::local(path)
+        } else if let Some((mime, data)) = uri
+            .strip_prefix("data:")
+            .and_then(|rest| rest.split_once(";base64,"))
+        {
+            Self {
+                name: format!("file.{}", extension_of_mime(mime)).into(),
+                source: FileSource::Data {
+                    data: data.to_string().into(),
+                    is_base64: true,
+                },
+            }
+        } else if uri.contains("://") || uri.starts_with("mailto:") || uri.starts_with("data:") {
+            let path = uri.split(['?', '#']).next().unwrap_or(uri);
+            Self {
+                name: name_of(Path::new(path.trim_end_matches('/'))),
+                source: FileSource::Remote(uri.to_string().into()),
+            }
+        } else {
+            Self::local(PathBuf::from(uri))
+        };
+        // Codex names a link after its whole path.
+        if let Some(name) = name.filter(|name| !name.is_empty() && !name.contains(['/', '\\'])) {
+            file.name = name.to_string().into();
+        }
+        file
+    }
+
+    /// The file in a block of the protocol. Pictures are shown as pictures instead.
+    pub fn of(content: &ContentBlock) -> Option<Self> {
+        match content {
+            ContentBlock::ResourceLink(link) => Some(Self::of_uri(&link.uri, Some(&link.name))),
+            ContentBlock::Audio(audio) => Some(Self {
+                name: format!("audio.{}", extension_of_mime(&audio.mime_type)).into(),
+                source: FileSource::Data {
+                    data: audio.data.clone().into(),
+                    is_base64: true,
+                },
+            }),
+            ContentBlock::Resource(resource) => {
+                let (uri, data, is_base64) = match &resource.resource {
+                    EmbeddedResourceResource::TextResourceContents(text) => {
+                        (&text.uri, &text.text, false)
+                    }
+                    EmbeddedResourceResource::BlobResourceContents(blob) => {
+                        (&blob.uri, &blob.blob, true)
+                    }
+                    _ => return None,
+                };
+                let file = Self::of_uri(uri, None);
+                if matches!(file.source, FileSource::Local(_)) && uri.starts_with("file:") {
+                    return Some(file);
+                }
+                Some(Self {
+                    name: name_of(Path::new(uri)),
+                    source: FileSource::Data {
+                        data: data.clone().into(),
+                        is_base64,
+                    },
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub fn kind(&self) -> FileKind {
+        match &self.source {
+            FileSource::Local(path) => FileKind::of(path),
+            FileSource::Remote(url) => {
+                FileKind::of(Path::new(url.split(['?', '#']).next().unwrap_or_default()))
+            }
+            FileSource::Data { .. } => FileKind::of(Path::new(self.name.as_ref())),
+        }
+    }
+}
+
+/// The files a tool names in its arguments or in the result of the MCP server it called.
+pub fn files_of_raw(
+    tool_name: Option<&str>,
+    raw_input: Option<&Value>,
+    raw_output: Option<&Value>,
+) -> Vec<AgentFile> {
+    let mut files = Vec::new();
+    if tool_name == Some(SEND_FILE_TOOL)
+        && let Some(paths) = raw_input
+            .and_then(|input| input.get("files"))
+            .and_then(Value::as_array)
+    {
+        files.extend(
+            paths
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|path| AgentFile::of_uri(path, None)),
+        );
+    }
+    // Codex passes what an MCP tool returned on only here.
+    if let Some(blocks) =
+        raw_output.and_then(|output| output.get("result")?.get("content")?.as_array())
+    {
+        for block in blocks {
+            let file = match serde_json::from_value::<ContentBlock>(block.clone()) {
+                Ok(ContentBlock::Image(image)) => Some(AgentFile {
+                    name: format!("image.{}", extension_of_mime(&image.mime_type)).into(),
+                    source: FileSource::Data {
+                        data: image.data.into(),
+                        is_base64: true,
+                    },
+                }),
+                Ok(block) => AgentFile::of(&block),
+                Err(_) => None,
+            };
+            files.extend(file);
+        }
+    }
+    files
+}
+
+fn name_of(path: &Path) -> SharedString {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+        .into()
+}
+
+fn extension_of_mime(mime: &str) -> &str {
+    match mime.split(';').next().unwrap_or_default() {
+        "audio/mpeg" => "mp3",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "audio/mp4" => "m4a",
+        "image/jpeg" => "jpg",
+        "image/svg+xml" => "svg",
+        "video/quicktime" => "mov",
+        "text/plain" => "txt",
+        mime => mime
+            .rsplit_once('/')
+            .map(|(_, subtype)| subtype)
+            .filter(|subtype| {
+                !subtype.is_empty() && subtype.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+            .unwrap_or("bin"),
+    }
+}
