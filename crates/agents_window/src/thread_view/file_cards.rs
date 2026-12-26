@@ -144,9 +144,13 @@ pub(super) fn resolved(
 pub(super) struct AnswerFiles {
     /// The length of the text and the number of files sent with it, as last seen.
     seen: Option<(usize, usize)>,
-    /// Up to where the text is read for good, and what it names.
+    /// Up to where the text is read for good, and what it names, each file once.
     read: usize,
     named: Vec<AgentFile>,
+    known: HashSet<FileSource>,
+    /// What the paragraph that still grows names besides those.
+    growing: Vec<AgentFile>,
+    is_changed: bool,
     /// Up to where the lines are looked at for the end of a paragraph.
     scanned: usize,
     /// The code block that is open: its marker, how many of them open it, and where it starts.
@@ -180,6 +184,7 @@ impl AnswerFiles {
         if self.seen == Some((text.len(), sent.len())) {
             return self.files.clone();
         }
+        let sent_before = self.seen.map(|(_, sent)| sent);
         if self.seen.is_some_and(|(length, _)| text.len() < length)
             || !text.is_char_boundary(self.scanned)
         {
@@ -189,15 +194,21 @@ impl AnswerFiles {
         self.read_finished_paragraphs(text, directory);
         // Code is left alone, so an open block is not read at all.
         let end = self.fence.map_or(text.len(), |(_, _, start)| start);
-        let growing = text.get(self.read..end).unwrap_or_default();
-        self.files = resolved(
-            sent.iter()
-                .cloned()
-                .chain(self.named.iter().cloned())
-                .chain(files_in_text(growing, directory)),
+        let mut growing = resolved(
+            files_in_text(text.get(self.read..end).unwrap_or_default(), directory),
             directory,
-        )
-        .into();
+        );
+        growing.retain(|file| !self.known.contains(&file.source));
+        // Most pieces of an answer name nothing new, and then the list stays as it is.
+        if self.is_changed || growing != self.growing || sent_before != Some(sent.len()) {
+            self.is_changed = false;
+            self.growing = growing;
+            self.files = resolved(
+                sent.iter().chain(&self.named).chain(&self.growing).cloned(),
+                directory,
+            )
+            .into();
+        }
         self.files.clone()
     }
 
@@ -227,7 +238,12 @@ impl AnswerFiles {
                 && (self.after_blank_line || starts_block(line))
                 && let Some(finished) = text.get(self.read..start)
             {
-                self.named.extend(files_in_text(finished, directory));
+                for file in resolved(files_in_text(finished, directory), directory) {
+                    if self.known.insert(file.source.clone()) {
+                        self.named.push(file);
+                        self.is_changed = true;
+                    }
+                }
                 self.read = start;
             }
             self.after_blank_line = false;
