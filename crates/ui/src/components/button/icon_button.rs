@@ -2,8 +2,8 @@ use gpui::{AnyView, DefiniteLength, Hsla, Transformation, radians};
 
 use super::button_like::{ButtonCommon, ButtonLike, ButtonSize, ButtonStyle};
 use crate::{
-    ElevationIndex, Icon, IconWithIndicator, Indicator, SelectableButton, TintColor, Tooltip,
-    icon_button_icon_size, icon_button_side, prelude::*, ui_density,
+    ElevationIndex, Icon, IconWithIndicator, Indicator, SelectableButton, icon_button_icon_size,
+    icon_button_side, prelude::*, ui_density,
 };
 use crate::{IconName, IconSize, traits::transformable::Transformable as _};
 
@@ -277,8 +277,10 @@ impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> ButtonLike {
         let is_disabled = self.base.disabled;
         let is_selected = self.base.selected;
-        let pressed_fill =
-            is_selected && self.selected_style.is_none() && self.base.style == ButtonStyle::Subtle;
+        // The fill already says that it is open, so the icon keeps its colour.
+        let has_open_fill = is_selected
+            && self.selected_style.is_none()
+            && matches!(self.base.style, ButtonStyle::Ghost | ButtonStyle::Subtle);
 
         let icon = self
             .selected_icon
@@ -289,7 +291,7 @@ impl RenderOnce for IconButton {
             Color::Custom(cx.theme().colors().icon_disabled)
         } else if let Some(selected_style) = self.selected_style.filter(|_| is_selected) {
             Color::Custom(icon_foreground(selected_style.into(), cx))
-        } else if is_selected && !pressed_fill {
+        } else if is_selected && !has_open_fill {
             let selected_color = self.selected_icon_color.unwrap_or(Color::Selected);
             Color::Custom(icon_foreground(selected_color, cx))
         } else {
@@ -297,6 +299,10 @@ impl RenderOnce for IconButton {
                 .selected_icon_color
                 .filter(|_| is_selected)
                 .unwrap_or(self.icon_color);
+            let base_color = match base_color {
+                Color::Default => self.base.style.text_color(cx),
+                color => color,
+            };
             Color::Custom(icon_foreground(base_color, cx).opacity(self.alpha.unwrap_or(1.0)))
         };
 
@@ -342,7 +348,6 @@ impl RenderOnce for IconButton {
         };
 
         let mut base = self.base;
-        base.selected_fill_pressed = pressed_fill;
         base.fixed_side = fixed_side;
         base.child(match self.indicator {
             Some(indicator) => IconWithIndicator::new(icon_element, Some(indicator))
@@ -390,171 +395,65 @@ impl Component for IconButton {
     }
 
     fn description() -> &'static str {
-        "A compact button that displays a single icon with an optional tooltip.\
-        The most frequently used button in the Zed codebase."
+        "An icon that triggers an action, in a toolbar or a row. Its tooltip says what it does."
     }
 
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
+    fn preview(_window: &mut Window, cx: &mut App) -> AnyElement {
+        let states = |name: &'static str, button: &dyn Fn(&'static str) -> IconButton| {
+            let example = |state: &'static str| {
+                single_example(state, button(state).tab_index(0isize).into_any_element())
+            };
+            example_group_with_title(
+                name,
+                vec![
+                    example("Rest"),
+                    example("Mouse over it").state(ExampleState::Hovered),
+                    example("Pressed").state(ExampleState::Pressed),
+                    example("Keyboard focus").state(ExampleState::Focused),
+                    single_example("Open", button("Open").toggle_state(true).into_any_element()),
+                    single_example(
+                        "Can't be used",
+                        button("Can't be used").disabled(true).into_any_element(),
+                    ),
+                ],
+            )
+        };
+        let toolbar = |state: &'static str| {
+            IconButton::new(example_id("toolbar", state), IconName::Filter).icon_color(Color::Muted)
+        };
+        let tab_row = |state: &'static str| {
+            crate::tab_row_button(
+                IconButton::new(example_id("tab-row", state), IconName::EllipsisVertical),
+                cx,
+            )
+        };
         v_flex()
-            .gap_6()
-            .children(vec![
-                example_group_with_title(
-                    "Icon Button Styles",
-                    vec![
-                        single_example(
-                            "Default",
-                            IconButton::new("default", IconName::Check)
-                                .layer(ElevationIndex::Background)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Filled",
-                            IconButton::new("filled", IconName::Check)
-                                .layer(ElevationIndex::Background)
-                                .style(ButtonStyle::Filled)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Subtle",
-                            IconButton::new("subtle", IconName::Check)
-                                .layer(ElevationIndex::Background)
-                                .style(ButtonStyle::Subtle)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Tinted",
-                            IconButton::new("tinted", IconName::Check)
-                                .layer(ElevationIndex::Background)
-                                .style(ButtonStyle::Tinted(TintColor::Accent))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Transparent",
-                            IconButton::new("transparent", IconName::Check)
-                                .layer(ElevationIndex::Background)
-                                .style(ButtonStyle::Transparent)
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-                example_group_with_title(
-                    "Icon Button Shapes",
-                    vec![
-                        single_example(
-                            "Square",
-                            IconButton::new("square", IconName::Check)
-                                .shape(IconButtonShape::Square)
-                                .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Wide",
-                            IconButton::new("wide", IconName::Check)
-                                .shape(IconButtonShape::Wide)
-                                .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-                example_group_with_title(
-                    "Icon Button Sizes",
-                    vec![
-                        single_example(
-                            "XSmall",
-                            IconButton::new("xsmall", IconName::Check)
-                                .icon_size(IconSize::XSmall)
-                                .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Small",
-                            IconButton::new("small", IconName::Check)
-                                .icon_size(IconSize::Small)
-                                .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Medium",
-                            IconButton::new("medium", IconName::Check)
-                                .icon_size(IconSize::Medium)
-                                .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "XLarge",
-                            IconButton::new("xlarge", IconName::Check)
-                                .icon_size(IconSize::XLarge)
-                                .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-                example_group_with_title(
-                    "Special States",
-                    vec![
-                        single_example(
-                            "Disabled",
-                            IconButton::new("disabled", IconName::Check)
-                                .disabled(true)
-                                .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Selected",
-                            IconButton::new("selected", IconName::Check)
-                                .toggle_state(true)
-                                .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "With Indicator",
-                            IconButton::new("indicator", IconName::Check)
-                                .indicator(Indicator::dot().color(Color::Success))
-                                .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "With Tooltip",
-                            IconButton::new("tooltip", IconName::Check)
-                                .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
-                                .tooltip(Tooltip::text("As mentioned - with a tooltip"))
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-                example_group_with_title(
-                    "Custom Colors",
-                    vec![
-                        single_example(
-                            "Custom Icon Color",
-                            IconButton::new("custom_color", IconName::Check)
-                                .icon_color(Color::Accent)
-                                .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "With Alpha",
-                            IconButton::new("alpha", IconName::Check)
-                                .alpha(0.5)
-                                .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-            ])
+            .child(states("In a toolbar", &toolbar).description("22 px, radius 6, icon 16 px."))
+            .child(
+                states("At the end of a row of tabs", &tab_row)
+                    .description("28 px, radius 8. Take tab_row_button."),
+            )
+            .child(example_group_with_title(
+                "Close",
+                vec![
+                    single_example(
+                        "Header",
+                        crate::CloseButton::new("close-header", crate::CloseButtonSize::Header)
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Mouse over it",
+                        crate::CloseButton::new("close-hovered", crate::CloseButtonSize::Header)
+                            .into_any_element(),
+                    )
+                    .state(ExampleState::Hovered),
+                    single_example(
+                        "In a tab or a field",
+                        crate::CloseButton::new("close-inline", crate::CloseButtonSize::Inline)
+                            .into_any_element(),
+                    ),
+                ],
+            ))
             .into_any_element()
     }
 }

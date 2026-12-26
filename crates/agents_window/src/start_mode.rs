@@ -179,8 +179,7 @@ impl AgentsWindow {
                             label,
                             Color::Default,
                         )
-                        .tab_index(3isize)
-                        .focus_ring(),
+                        .tab_index(3isize),
                         Tooltip::text(tooltip),
                     ),
             )
