@@ -15,9 +15,11 @@ pub(crate) const THUMBNAIL_MAX_WIDTH: Pixels = px(144.);
 pub(crate) const ROUND_BUTTON_SIDE: Pixels = px(28.);
 /// How far the effort button moves over the empty end of the model button beside it.
 pub(crate) const EFFORT_PULL: Pixels = px(-4.);
+pub(crate) const HARNESS_ICON_GAP: Pixels = px(8.);
 
 const DARK_RAISED_LIGHT: f32 = 0.06;
 const LIGHT_RAISED_SHADE: f32 = 0.04;
+const DARK_LINK_LIGHTENING: f32 = 0.25;
 const DARK_COMPOSER_BORDER: f32 = 0.12;
 const LIGHT_COMPOSER_BORDER: f32 = 0.12;
 
@@ -26,6 +28,16 @@ pub(crate) fn raised_fill(cx: &App) -> Hsla {
         gpui::black().opacity(LIGHT_RAISED_SHADE)
     } else {
         gpui::white().opacity(DARK_RAISED_LIGHT)
+    }
+}
+
+/// Links and "Review". On a dark theme lighter than its accent, which is too dim on these surfaces.
+pub(crate) fn link_color(cx: &App) -> Hsla {
+    let accent = cx.theme().colors().text_accent;
+    if cx.theme().appearance().is_light() {
+        accent
+    } else {
+        accent.blend(gpui::white().opacity(DARK_LINK_LIGHTENING))
     }
 }
 

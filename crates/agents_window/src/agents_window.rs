@@ -6110,29 +6110,35 @@ impl AgentsWindow {
             Color::Muted
         };
         let fills = row_fills(cx);
-        let button = Button::new(
-            SharedString::from(format!("harness-{}", harness.program())),
-            harness.name(),
-        )
-        .style(ButtonStyle::Transparent)
-        .size(ButtonSize::Default)
-        .label_size(LabelSize::Default)
-        .color(color)
-        .start_icon(
-            Icon::new(harness.icon())
-                .size(IconSize::Medium)
-                .color(color),
-        )
-        .tab_index(1isize)
-        .focus_ring()
-        .when(missing, |this| {
-            this.tooltip(Tooltip::text(format!(
-                "{} is not installed. Install it with: {}",
-                harness.name(),
-                harness.install_hint()
-            )))
-        })
-        .on_click(cx.listener(move |this, _, _, cx| this.select_harness(harness, cx)));
+        let button =
+            ui::ButtonLike::new(SharedString::from(format!("harness-{}", harness.program())))
+                .style(ButtonStyle::Transparent)
+                .size(ButtonSize::Default)
+                .child(
+                    h_flex()
+                        .gap(design::HARNESS_ICON_GAP)
+                        .child(
+                            Icon::new(harness.icon())
+                                .size(IconSize::Medium)
+                                .color(color),
+                        )
+                        .child(
+                            Label::new(harness.name())
+                                .size(LabelSize::Default)
+                                .color(color),
+                        ),
+                )
+                .aria_label(harness.name())
+                .tab_index(1isize)
+                .focus_ring()
+                .when(missing, |this| {
+                    this.tooltip(Tooltip::text(format!(
+                        "{} is not installed. Install it with: {}",
+                        harness.name(),
+                        harness.install_hint()
+                    )))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.select_harness(harness, cx)));
         div()
             .debug_selector(move || format!("harness-pill-{}", harness.program()))
             .flex()

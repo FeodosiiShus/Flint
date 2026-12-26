@@ -567,7 +567,7 @@ impl ComposerArea {
             Button::new("review-changes", "Review")
                 .size(ButtonSize::Compact)
                 .label_size(LabelSize::Small)
-                .color(Color::Accent)
+                .color(Color::Custom(crate::design::link_color(cx)))
                 .tooltip(Tooltip::for_action_title(
                     "Review Changes",
                     &crate::ToggleReview,
