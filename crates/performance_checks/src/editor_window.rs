@@ -125,7 +125,9 @@ pub struct EditorWindow {
 impl EditorWindow {
     /// A window in which timers still fire, as they do for the user.
     pub fn with_running_timers() -> Self {
+        let started = std::time::Instant::now();
         let directory = large_project();
+        eprintln!("TIME project {:?}", started.elapsed());
         let mut app = start_app_on(Some(Box::new(|| {
             Ok(Some(Box::new(SceneRecorder {
                 atlas: Arc::default(),
@@ -170,9 +172,13 @@ impl EditorWindow {
             _project_directory: directory,
             is_looking: true,
         };
+        eprintln!("TIME window {:?}", started.elapsed());
         this.add_panels();
+        eprintln!("TIME panels {:?}", started.elapsed());
         this.open_tabs();
+        eprintln!("TIME tabs {:?}", started.elapsed());
         this.wait_until_quiet(QUIET_CHECKS);
+        eprintln!("TIME quiet {:?}", started.elapsed());
         this
     }
 
@@ -340,6 +346,8 @@ impl EditorWindow {
 
     /// Does the action without looking at what it shows.
     pub fn prepare(&mut self, action: impl Action) {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        eprintln!("TIME prepare {:?}", START.get_or_init(std::time::Instant::now).elapsed());
         self.window
             .update(|window, cx| window.dispatch_action(Box::new(action), cx));
         self.wait_until_quiet(QUIET_CHECKS);
