@@ -39,4 +39,4 @@ Every new lint needs `ui/<lint_name>.rs` and `ui/<lint_name>.stderr`. Put the co
 
 1. Run it on real code: `tooling/lints/single-lint <lint_name> -p <crate>`, or without `-p` on everything. Look at the reports. False positives belong in the "should not fire" half.
 2. Add the lint to the table in `tooling/lints/README.md`.
-3. CI denies lints by name in the `dylint` job of `.github/workflows/checks.yml`. If the lint should block pull requests, add `-D <lint_name>` there once `title_bar` is clean.
+3. CI denies lints by name in the `dylint` job of `.github/workflows/run-checks.yml`. If the lint should block pull requests, add `-D <lint_name>` there once `title_bar` is clean.

@@ -11,7 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # cancel-closed.yml uses the same group.
+  group: Checks-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -20,7 +21,8 @@ defaults:
 
 jobs:
   plan:
-    name: Plan
+    # script/ci-watch reads from this name which merge with main the run has tested.
+    name: ${{ github.event_name == 'pull_request' && format('Plan (merge {0})', github.sha) || 'Plan' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -38,6 +40,8 @@ jobs:
       measured-code: ${{ steps.plan.outputs.measured-code }}
       measured-base-code: ${{ steps.plan.outputs.measured-base-code }}
       shards: ${{ steps.plan.outputs.shards }}
+      # Empty when the run takes no place among the full runs.
+      slot: ${{ steps.plan.outputs.takes-slot == 'true' && steps.load.outputs.slot || '' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -78,14 +82,22 @@ jobs:
             echo "::warning::Could not download previous test timings; planning shards without them."
           fi
 
+      - name: Look for other full runs
+        id: load
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: script/ci-plan load --run "$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+
       - name: Plan the jobs
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
+          MAXIMUM_SHARDS: ${{ steps.load.outputs.maximum-shards }}
           IS_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
         run: |
           mkdir -p "${RUNNER_TEMP}/plan"
           arguments=(plan --timings "${RUNNER_TEMP}/plan/test-timings.json" --output "${RUNNER_TEMP}/plan/plan.json")
+          arguments+=(--maximum-shards "$MAXIMUM_SHARDS")
           if [ "$EVENT_NAME" = "pull_request" ]; then
             arguments+=(--base HEAD^1 --passed "${RUNNER_TEMP}/passed-checks.json")
           fi
@@ -102,346 +114,38 @@ jobs:
           retention-days: 1
           overwrite: true
 
-  format:
-    name: Format
+      # The next runs count these to find the place with the shortest queue.
+      - name: Say which place this run takes
+        if: steps.plan.outputs.takes-slot == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: full-checks-${{ steps.load.outputs.slot }}
+          path: ${{ runner.temp }}/plan/plan.json
+          retention-days: 1
+          overwrite: true
+
+  checks:
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'Draft checks' || 'Full checks' }}
     needs: plan
-    if: needs.plan.outputs.format == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Check formatting
-        run: |
-          rustup toolchain install
-          cargo fmt --all -- --check
-
-      # The limits are in loq.toml. Nothing is compiled.
-      - name: Check that no file is too long
-        if: ${{ !cancelled() }}
-        run: pipx run loq==0.2.0 check
-
-      - name: Install cargo-shear
-        if: ${{ !cancelled() }}
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
-        with:
-          tool: cargo-shear
-
-      - name: Check for unused dependencies
-        if: ${{ !cancelled() }}
-        run: cargo shear --locked --deny-warnings
-
-  check-app:
-    name: Check app
-    needs: plan
-    if: needs.plan.outputs.check-app == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Set up Rust
-        uses: ./.github/actions/setup-rust
-        with:
-          cache-key: linux-check
-
-      - name: Check app crates compile
-        run: cargo check --locked --package zed --package cli
-
-  clippy:
-    name: Clippy
-    needs: plan
-    if: needs.plan.outputs.clippy == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Set up Rust
-        uses: ./.github/actions/setup-rust
-        with:
-          cache-key: linux-check
-
-      # The workspace lints in Cargo.toml only hold if something checks them.
-      - name: Run clippy
-        run: cargo clippy --locked --workspace --all-targets -- --deny warnings
-
-  dylint:
-    name: Dylint
-    needs: plan
-    if: needs.plan.outputs.dylint == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    env:
-      CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      # Restored before the install, so `cargo install` finds the cached dylint binaries.
-      - name: Set up Rust
-        uses: ./.github/actions/setup-rust
-        with:
-          cache-key: linux-dylint
-
-      - name: Install dylint tools and pinned nightly
-        run: |
-          # The release tooling/lints/Cargo.toml pins dylint_linting and dylint_testing to.
-          cargo install --locked cargo-dylint@6.3.2 dylint-link@6.3.2
-          toolchain="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
-          rustup toolchain install "$toolchain" --component rustc-dev,rust-src,llvm-tools-preview --profile minimal
-
-      # Deny the custom lints proven green on title_bar. entity_update_in_render
-      # is excluded: TitleBar::render intentionally syncs the platform
-      # titlebar (set_button_layout/set_children) during render, so that lint
-      # fires there by design. Widen the scope only from a green baseline.
-      - name: Run custom dylint suite on title_bar
-        run: |
-          set -o pipefail
-          DYLINT_RUSTFLAGS="-D shared_string_from_str_literal -D async_block_without_await -D blocking_io_on_foreground -D map_lookup_then_insert -D notify_in_render -D owned_string_into_shared" \
-            cargo dylint --all -- --locked -p title_bar 2>&1 | tee "${RUNNER_TEMP}/dylint.log"
-
-      - name: Run custom lint UI tests
-        if: always()
-        working-directory: tooling/lints
-        run: |
-          set -o pipefail
-          cargo test 2>&1 | tee -a "${RUNNER_TEMP}/dylint.log"
-
-      - name: Failure summary
-        if: always()
-        env:
-          SUMMARY_TITLE: Dylint
-          SUMMARY_LOG_NAME: dylint.log
-        run: python3 script/ci-failure-summary.py
-
-  performance:
-    name: Memory and performance
-    needs: plan
-    if: needs.plan.outputs.performance == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Only as many full runs as there are places work at once. The others wait here in the order
+    # they came, without a runner. A newer push, a draft or a closed pull request gives up its turn.
+    concurrency:
+      group: ${{ needs.plan.outputs.slot != '' && format('full-checks-{0}', needs.plan.outputs.slot) || format('checks-{0}', github.run_id) }}
+      queue: max
     permissions:
       contents: read
       actions: read
-    env:
-      CARGO_PROFILE_RELEASE_FAST_DEBUG: line-tables-only
-      GH_TOKEN: ${{ github.token }}
-      MEASURED_CODE: ${{ needs.plan.outputs.measured-code }}
-      MEASURED_BASE_CODE: ${{ needs.plan.outputs.measured-base-code }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-
-      - name: Set up Rust
-        uses: ./.github/actions/setup-rust
-        with:
-          cache-key: linux-performance
-
-      - name: Build the scenarios
-        id: build
-        run: script/ci-performance build "${RUNNER_TEMP}/head"
-
-      - name: Check that closing editors and agent sessions frees their memory
-        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test memory
-
-      - name: Check that nothing is drawn more often than before
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test frames
-
-      - name: Install gungraun-runner and Valgrind
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: gungraun/setup-gungraun@c4b0ee72531e780f10f46002e9fbca5d2e31558b
-
-      - name: Measure this branch
-        id: head
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          environment="$(script/ci-performance environment "${RUNNER_TEMP}/head")"
-          echo "environment=${environment}" >> "$GITHUB_OUTPUT"
-          script/ci-performance measure "${RUNNER_TEMP}/head" --numbers "${RUNNER_TEMP}/numbers/head"
-
-      # Once this is merged, these are the numbers of the base of the next pull request.
-      - name: Keep the numbers of this branch
-        if: ${{ !cancelled() && steps.head.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: performance-${{ needs.plan.outputs.measured-code }}-${{ steps.head.outputs.environment }}
-          path: ${{ runner.temp }}/numbers/head
-          if-no-files-found: error
-          retention-days: 30
-          overwrite: true
-
-      - name: Check that the comparison fails for slower numbers
-        if: ${{ !cancelled() && steps.head.outcome == 'success' }}
-        run: script/ci-performance check-comparison "${RUNNER_TEMP}/head" --numbers "${RUNNER_TEMP}/numbers/head"
-
-      - name: Find the numbers of the base branch
-        id: base
-        if: ${{ !cancelled() && steps.head.outcome == 'success' && needs.plan.outputs.measured-base-code != '' }}
-        env:
-          MEASURED_ENVIRONMENT: ${{ steps.head.outputs.environment }}
-        run: |
-          if [ "$MEASURED_BASE_CODE" = "$MEASURED_CODE" ]; then
-            echo "This branch doesn't change the code that is measured."
-            cp -R "${RUNNER_TEMP}/numbers/head" "${RUNNER_TEMP}/numbers/base"
-            echo "found=true" >> "$GITHUB_OUTPUT"
-          else
-            script/ci-performance find "performance-${MEASURED_BASE_CODE}-${MEASURED_ENVIRONMENT}" \
-              --numbers "${RUNNER_TEMP}/numbers/base"
-          fi
-
-      - name: Measure the base branch
-        id: measure-base
-        if: ${{ !cancelled() && steps.base.outputs.found == 'false' }}
-        run: |
-          script/ci-performance build-base "${RUNNER_TEMP}/base" --revision HEAD^1
-          script/ci-performance measure "${RUNNER_TEMP}/base" --numbers "${RUNNER_TEMP}/numbers/base"
-
-      - name: Keep the numbers of the base branch
-        if: ${{ !cancelled() && steps.measure-base.outcome == 'success' && steps.measure-base.outputs.scenarios == 'head' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: performance-${{ needs.plan.outputs.measured-base-code }}-${{ steps.head.outputs.environment }}
-          path: ${{ runner.temp }}/numbers/base
-          if-no-files-found: error
-          retention-days: 30
-          overwrite: true
-
-      - name: Compare this branch with the base branch
-        # Runs without the numbers of the base branch too, because then it has to fail.
-        if: ${{ !cancelled() && steps.head.outcome == 'success' && github.event_name == 'pull_request' }}
-        run: >-
-          script/ci-performance compare "${RUNNER_TEMP}/head"
-          --head "${RUNNER_TEMP}/numbers/head" --base "${RUNNER_TEMP}/numbers/base"
-
-  audit:
-    name: Security advisories
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Install cargo-audit
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
-        with:
-          tool: cargo-audit
-
-      # RustSec's database of vulnerable, unsound and unmaintained crates, checked against the
-      # locked versions; unmaintained crates only warn.
-      - name: Check Cargo.lock against the RustSec advisory database
-        run: cargo audit
-
-  test:
-    name: Tests (${{ matrix.shard.name }})
-    needs: plan
-    if: needs.plan.outputs.shards != '[]'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Set up Rust
-        id: setup
-        uses: ./.github/actions/setup-rust
-        with:
-          cache-key: linux-tests
-          test-environment: "true"
-
-      - name: Configure git identity
-        run: |
-          git config --global user.name "Flint CI"
-          git config --global user.email "flint-ci@users.noreply.github.com"
-
-      - name: Run tests
-        env:
-          SHARD_PACKAGES: ${{ matrix.shard.packages }}
-          SHARD_FEATURES: ${{ matrix.shard.features }}
-          SHARD_PARTITION: ${{ matrix.shard.partition }}
-        run: |
-          set -o pipefail
-          arguments=(nextest run --locked --profile ci --tests --no-tests=warn)
-          for package in ${SHARD_PACKAGES}; do
-            arguments+=(--package "${package}")
-          done
-          if [ -n "${SHARD_FEATURES}" ]; then
-            arguments+=(--features "${SHARD_FEATURES}")
-          fi
-          if [ -n "${SHARD_PARTITION}" ]; then
-            arguments+=(--partition "${SHARD_PARTITION}")
-          fi
-          mkdir -p target/nextest/ci
-          exit_code=0
-          cargo "${arguments[@]}" 2>&1 | tee "${RUNNER_TEMP}/nextest.log" || exit_code=$?
-          echo "$exit_code" > target/nextest/ci/exit-code
-          exit "$exit_code"
-
-      - name: Run gpui doctests
-        if: >-
-          !cancelled() && steps.setup.outcome == 'success'
-          && contains(format(' {0} ', matrix.shard.packages), ' gpui ')
-          && (matrix.shard.partition == '' || startsWith(matrix.shard.partition, 'slice:1/'))
-        run: |
-          set -o pipefail
-          exit_code=0
-          cargo test --locked --doc --package gpui 2>&1 | tee -a "${RUNNER_TEMP}/nextest.log" || exit_code=$?
-          if [ "$exit_code" -ne 0 ]; then
-            echo "$exit_code" > target/nextest/ci/exit-code
-          fi
-          exit "$exit_code"
-
-      - name: Failure summary
-        if: always()
-        env:
-          SUMMARY_TITLE: Tests (${{ matrix.shard.name }})
-          SUMMARY_LOG_NAME: nextest.log
-        run: python3 script/ci-failure-summary.py
-
-      # A report that is downloaded alone gets no folder, so its files have to name the shard.
-      - name: Number the test report
-        if: ${{ !cancelled() }}
-        env:
-          SHARD_INDEX: ${{ strategy.job-index }}
-        run: |
-          mkdir -p "${RUNNER_TEMP}/report"
-          if [ -f target/nextest/ci/junit.xml ]; then
-            cp target/nextest/ci/junit.xml "${RUNNER_TEMP}/report/junit-${SHARD_INDEX}.xml"
-          fi
-          if [ -f target/nextest/ci/exit-code ]; then
-            cp target/nextest/ci/exit-code "${RUNNER_TEMP}/report/exit-code-${SHARD_INDEX}"
-          fi
-
-      - name: Upload test report
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: junit-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/report
-          retention-days: 1
-          overwrite: true
+    uses: ./.github/workflows/run-checks.yml
+    with:
+      format: ${{ needs.plan.outputs.format == 'true' }}
+      check-app: ${{ needs.plan.outputs.check-app == 'true' }}
+      clippy: ${{ needs.plan.outputs.clippy == 'true' }}
+      dylint: ${{ needs.plan.outputs.dylint == 'true' }}
+      performance: ${{ needs.plan.outputs.performance == 'true' }}
+      audit: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+      measured-code: ${{ needs.plan.outputs.measured-code }}
+      measured-base-code: ${{ needs.plan.outputs.measured-base-code }}
+      shards: ${{ needs.plan.outputs.shards }}
 
   result:
     # script/ci-watch merges only after a run in which "Checks result" succeeded, so the quick
@@ -449,100 +153,13 @@ jobs:
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'Draft checks result' || 'Checks result' }}
     needs:
       - plan
-      - format
-      - check-app
-      - clippy
-      - dylint
-      - performance
-      - audit
-      - test
+      - checks
     # A run that a newer push cancelled ends as cancelled instead of failed. Without the second part
     # a failure followed by a cancellation would be hidden too.
     if: ${{ !cancelled() || contains(needs.*.result, 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Fail when a needed job failed or was cancelled
-        if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+      - name: Fail unless everything that was planned passed
+        if: always() && (needs.plan.result != 'success' || needs.checks.result != 'success')
         run: exit 1
-
-  record:
-    name: Record what passed
-    needs:
-      - plan
-      - format
-      - check-app
-      - clippy
-      - dylint
-      - performance
-      - audit
-      - test
-    # Also after a failure or a newer push, so that the next run only repeats what has not passed yet.
-    if: always() && needs.plan.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Check out repository
-        if: always()
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Download the plan
-        if: always()
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: plan
-          path: ${{ runner.temp }}/plan
-
-      - name: Download test reports
-        if: always()
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: junit-*
-          path: ${{ runner.temp }}/reports
-
-      - name: Restore what already passed in this pull request
-        if: always() && github.event_name == 'pull_request'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/passed-checks.json
-          key: passed-checks-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: passed-checks-
-
-      - name: Record what passed
-        id: record
-        if: always() && github.event_name == 'pull_request'
-        env:
-          JOB_RESULTS: ${{ toJSON(needs) }}
-        run: |
-          mkdir -p "${RUNNER_TEMP}/reports"
-          script/ci-plan record \
-            --plan "${RUNNER_TEMP}/plan/plan.json" \
-            --reports "${RUNNER_TEMP}/reports" \
-            --job-results "$JOB_RESULTS" \
-            --passed "${RUNNER_TEMP}/passed-checks.json"
-
-      - name: Save what passed
-        if: always() && steps.record.outcome == 'success'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/passed-checks.json
-          key: passed-checks-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Merge test timings
-        if: ${{ !cancelled() && needs.test.result == 'success' }}
-        run: |
-          script/ci-plan timings \
-            --junit "${RUNNER_TEMP}/reports" \
-            --previous "${RUNNER_TEMP}/plan/test-timings.json" \
-            --output "${RUNNER_TEMP}/test-timings.json"
-
-      - name: Upload test timings
-        if: ${{ !cancelled() && needs.test.result == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: test-timings
-          path: ${{ runner.temp }}/test-timings.json
-          retention-days: 90
-          overwrite: true

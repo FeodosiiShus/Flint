@@ -99,7 +99,7 @@ class WorkflowTest(unittest.TestCase):
     as those of a pull request."""
 
     def setUp(self):
-        self.checks = (WORKFLOWS / "checks.yml").read_text()
+        self.checks = (WORKFLOWS / "run-checks.yml").read_text()
         self.measure = (WORKFLOWS / "measure-main.yml").read_text()
 
     def found(self, pattern, text):
@@ -125,7 +125,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn("measured-base-code", self.measure)
 
     def test_the_numbers_get_the_name_that_pull_requests_look_for(self):
-        self.assertIn("name: performance-${{ needs.plan.outputs.measured-base-code }}-", self.checks)
+        self.assertIn("name: performance-${{ inputs.measured-base-code }}-", self.checks)
         self.assertIn("name: performance-${{ needs.plan.outputs.code }}-", self.measure)
         self.assertIn('script/ci-performance environment "${RUNNER_TEMP}/head"', self.measure)
 

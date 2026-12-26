@@ -27,6 +27,7 @@ FULL_RUN_FILES = frozenset(
         "rust-toolchain.toml",
         "script/ci-plan",
         ".github/workflows/checks.yml",
+        ".github/workflows/run-checks.yml",
     }
 )
 FULL_RUN_PREFIXES = (".cargo/", ".github/actions/")
@@ -86,7 +87,12 @@ NEXTEST_TESTS_FAILED = 100
 SOURCE_BYTES_PER_COMPILE_SECOND = 116_000
 TESTS_AT_ONCE = 4
 MINIMUM_SHARD_BUDGET_SECONDS = 400
-MAXIMUM_SHARDS = 5
+# How many full runs of checks.yml work at once, and into how many shards each splits its tests when
+# it is alone and when it is not. Next to the tests a full run has six jobs, so two runs that are
+# not alone use 2 * (6 + 3) = 18 runners. The rest of the runners is for drafts.
+FULL_RUN_SLOTS, MAXIMUM_SHARDS, MAXIMUM_SHARDS_WHEN_BUSY = 2, 5, 3
+SLOT_ARTIFACT = "full-checks-{}"
+UNFINISHED_STATUSES = ("in_progress", "queued", "pending", "waiting", "requested")
 MAXIMUM_PLAUSIBLE_TEST_SECONDS = 1_000_000_000
 
 
@@ -582,14 +588,16 @@ def package_costs(
     return costs
 
 
-def partition_counts(costs: list[PackageCost], budget: float) -> dict[str, int]:
+def partition_counts(
+    costs: list[PackageCost], budget: float, maximum_shards: int
+) -> dict[str, int]:
     test_seconds = {cost.name: cost.test_seconds for cost in costs}
     counts = {
         cost.name: math.ceil(cost.test_seconds / budget)
         for cost in costs
         if cost.test_seconds > budget
     }
-    while sum(counts.values()) + (len(counts) < len(costs)) > MAXIMUM_SHARDS:
+    while sum(counts.values()) + (len(counts) < len(costs)) > maximum_shards:
         name = min(counts, key=lambda name: (test_seconds[name] / (counts[name] - 1), name))
         counts[name] -= 1
         if counts[name] == 1:
@@ -631,11 +639,11 @@ def packed_shards(costs: list[PackageCost], budget: float, available: int) -> li
     ]
 
 
-def build_shards(costs: list[PackageCost]) -> list[Shard]:
+def build_shards(costs: list[PackageCost], maximum_shards: int = MAXIMUM_SHARDS) -> list[Shard]:
     ordered = sorted(costs, key=lambda cost: (-cost.total_seconds, cost.name))
     total_seconds = sum(cost.total_seconds for cost in ordered)
-    budget = max(MINIMUM_SHARD_BUDGET_SECONDS, total_seconds / MAXIMUM_SHARDS)
-    counts = partition_counts(ordered, budget)
+    budget = max(MINIMUM_SHARD_BUDGET_SECONDS, total_seconds / maximum_shards)
+    counts = partition_counts(ordered, budget, maximum_shards)
     shards = [
         shard
         for cost in ordered
@@ -643,7 +651,7 @@ def build_shards(costs: list[PackageCost]) -> list[Shard]:
         for shard in partitioned_shards(cost, counts[cost.name])
     ]
     unpartitioned = [cost for cost in ordered if cost.name not in counts]
-    shards += packed_shards(unpartitioned, budget, MAXIMUM_SHARDS - len(shards))
+    shards += packed_shards(unpartitioned, budget, maximum_shards - len(shards))
     return sorted(shards, key=lambda shard: (-shard.seconds, shard.name))
 
 
@@ -665,6 +673,92 @@ def macos_filter_packages(snapshot: Snapshot) -> set[str]:
     return names
 
 
+def merged(base: str, head: str) -> str:
+    """The commit that merges `head` into `base`, made without touching a branch or the checkout."""
+    tree = command_output("git", "merge-tree", "--write-tree", base, head).decode().strip()
+    identity = ("-c", "user.name=ci-plan", "-c", "user.email=ci-plan@localhost")
+    commit = command_output(
+        "git", *identity, "commit-tree", tree, "-p", base, "-p", head, "-m", "Merge for ci-plan"
+    )
+    return commit.decode().strip()
+
+
+def always_run_keys(snapshot: Snapshot) -> dict[str, str]:
+    """The inputs of the checks that checks.yml never skips."""
+    scripts = {
+        path: content_digest
+        for path, content_digest in snapshot.source_digests.items()
+        if path.startswith(("script/", ".github/"))
+    }
+    return {
+        "script tests": digest(["scripts", scripts]),
+        "audit": digest(["audit", snapshot.source_digests[LOCKFILE]]),
+    }
+
+
+def checks_to_repeat(tested: Snapshot, merge: Snapshot, base: Snapshot) -> list[str]:
+    """The checks of `merge` whose inputs are neither those of `tested`, for which all checks
+    passed, nor those of `base`, the branch it goes into."""
+    passed = frozenset(
+        {
+            *(tested.test_key(name) for name in tested.packages),
+            *(key for job in JOBS if (key := tested.job_key(job)) is not None),
+        }
+    )
+    pending = pending_checks(merge, base, passed)
+    known = {*always_run_keys(tested).values(), *always_run_keys(base).values()}
+    always = [name for name, key in always_run_keys(merge).items() if key not in known]
+    return [*always, *pending.jobs, *(f"tests of {name}" for name in pending.tests)]
+
+
+def list_checks_to_repeat(tested_base: str, head: str, base: str) -> None:
+    snapshots = [
+        snapshot_of(revision) for revision in (merged(tested_base, head), merged(base, head), base)
+    ]
+    print(json.dumps(checks_to_repeat(*snapshots)))
+
+
+def is_heavy(pending: PendingChecks) -> bool:
+    return bool(pending.tests or pending.jobs.keys() - set(DRAFT_JOBS))
+
+
+def github_ids(repository: str, path: str, query: str) -> set[int]:
+    output = subprocess.run(
+        ["gh", "api", f"repos/{repository}/actions/{path}", "--jq", query],
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    ).stdout
+    return {int(line) for line in output.split()}
+
+
+def count_full_runs(repository: str, own_run: int) -> dict[int, int]:
+    """How many other full runs work in each place or wait for it."""
+    unfinished: set[int] = set()
+    for status in UNFINISHED_STATUSES:
+        path = f"workflows/checks.yml/runs?status={status}&per_page=100"
+        unfinished |= github_ids(repository, path, ".workflow_runs[].id")
+    counts = {}
+    for slot in range(1, FULL_RUN_SLOTS + 1):
+        path = f"artifacts?name={SLOT_ARTIFACT.format(slot)}&per_page=100"
+        runs = github_ids(repository, path, ".artifacts[].workflow_run.id")
+        counts[slot] = len((runs & unfinished) - {own_run})
+    return counts
+
+
+def load(repository: str, own_run: int) -> None:
+    try:
+        counts = count_full_runs(repository, own_run)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"::warning::Could not count the other full runs: {error}", file=sys.stderr)
+        slot, is_busy = own_run % FULL_RUN_SLOTS + 1, True
+    else:
+        report(f"other full runs in each place: {counts}")
+        slot, is_busy = min(counts, key=lambda slot: (counts[slot], slot)), any(counts.values())
+    print(f"slot={slot}")
+    print(f"maximum-shards={MAXIMUM_SHARDS_WHEN_BUSY if is_busy else MAXIMUM_SHARDS}")
+
+
 def list_macos_packages(base_revision: str | None) -> None:
     head = take_snapshot(REPOSITORY_ROOT)
     affected = pending_checks(head, snapshot_of(base_revision), frozenset()).tests
@@ -684,13 +778,15 @@ def plan(
     passed_path: Path | None,
     output_path: Path,
     is_draft: bool = False,
+    maximum_shards: int = MAXIMUM_SHARDS,
 ) -> None:
     head = take_snapshot(REPOSITORY_ROOT)
     base = snapshot_of(base_revision)
     passed = load_passed(passed_path)
     all_pending = pending_checks(head, base, passed)
     pending = draft_checks(all_pending, head, base) if is_draft else all_pending
-    shards = build_shards(package_costs(head, pending.tests, load_timings(timings_path)))
+    costs = package_costs(head, pending.tests, load_timings(timings_path))
+    shards = build_shards(costs, maximum_shards)
     matrix = [shard.matrix_entry() for shard in shards]
 
     if base is None:
@@ -716,6 +812,7 @@ def plan(
     )
     for job in JOBS:
         print(f"{job}={json.dumps(job in pending.jobs)}")
+    print(f"takes-slot={json.dumps(not is_draft and is_heavy(pending))}")
     print(f"measured-code={head.measured_code(head) or ''}")
     print(f"measured-base-code={base and base.measured_code(head) or ''}")
     print(f"shards={json.dumps(matrix, separators=(',', ':'))}")
@@ -792,6 +889,13 @@ def parse_arguments() -> argparse.Namespace:
     plan_parser.add_argument("--passed", type=Path)
     plan_parser.add_argument("--output", type=Path, required=True)
     plan_parser.add_argument("--draft", action="store_true")
+    plan_parser.add_argument("--maximum-shards", type=int, default=MAXIMUM_SHARDS)
+    repeat_parser = commands.add_parser("repeat")
+    repeat_parser.add_argument("--tested-base", required=True)
+    repeat_parser.add_argument("--head", required=True)
+    repeat_parser.add_argument("--base", required=True)
+    load_parser = commands.add_parser("load")
+    load_parser.add_argument("--run", type=int, required=True)
     macos_parser = commands.add_parser("macos-packages")
     macos_parser.add_argument("--base")
     record_parser = commands.add_parser("record")
@@ -815,7 +919,12 @@ def main() -> None:
             arguments.passed,
             arguments.output,
             arguments.draft,
+            arguments.maximum_shards,
         )
+    elif arguments.command == "repeat":
+        list_checks_to_repeat(arguments.tested_base, arguments.head, arguments.base)
+    elif arguments.command == "load":
+        load(os.environ["GITHUB_REPOSITORY"], arguments.run)
     elif arguments.command == "macos-packages":
         list_macos_packages(arguments.base)
     elif arguments.command == "record":

@@ -21,7 +21,7 @@ class FileLengthTest(unittest.TestCase):
 
     def test_the_checks_and_the_hook_run_the_same_version(self):
         command = "pipx run loq==0.2.0 check"
-        self.assertIn(command, (ROOT / ".github" / "workflows" / "checks.yml").read_text())
+        self.assertIn(command, (ROOT / ".github" / "workflows" / "run-checks.yml").read_text())
         self.assertIn(command, (ROOT / "script" / "lint-changed").read_text())
 
 
