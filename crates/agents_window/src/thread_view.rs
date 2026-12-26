@@ -14,7 +14,7 @@ use gpui::{
 };
 use settings::{Settings as _, SettingsStore};
 use theme_settings::ThemeSettings;
-use ui::{IslandMetrics, PanelEdge, SurfaceMotion, SurfacePresence, prelude::*};
+use ui::{IslandMetrics, PanelEdge, SurfaceMotion, SurfacePresence, outlined_island, prelude::*};
 use workspace::AppState;
 
 use crate::{
@@ -185,9 +185,9 @@ pub(crate) fn present_island(
     cx: &App,
 ) -> AnyElement {
     if presence.is_shown() {
-        ui::island(presence.present_side_panel(id, edge, content, cx), cx).into_any_element()
+        outlined_island(presence.present_side_panel(id, edge, content, cx), cx).into_any_element()
     } else {
-        presence.present_side_panel(id, edge, ui::island(content, cx), cx)
+        presence.present_side_panel(id, edge, outlined_island(content, cx), cx)
     }
 }
 
@@ -926,7 +926,7 @@ impl Render for ThreadView {
                         .min_w_0()
                         .min_h_0()
                         .h_full()
-                        .child(ui::island(conversation, cx)),
+                        .child(outlined_island(conversation, cx)),
                 )
             })
             .children(review)

@@ -7203,10 +7203,10 @@ impl AgentsWindow {
         if is_stored && self.content_on_screen().is_none() {
             // Its conversation is still being read.
             let page = v_flex().size_full().into_any_element();
-            return ui::island(page, cx).into_any_element();
+            return ui::outlined_island(page, cx).into_any_element();
         }
         let start_page = self.render_composer(window, cx).into_any_element();
-        ui::island(start_page, cx).into_any_element()
+        ui::outlined_island(start_page, cx).into_any_element()
     }
 }
 

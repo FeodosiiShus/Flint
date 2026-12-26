@@ -52,6 +52,19 @@ fn is_filled(window: &mut TestWindow, selector: &str) -> bool {
     })
 }
 
+fn is_outlined(window: &mut TestWindow, selector: &str) -> bool {
+    window.draw();
+    let bounds = window.expect_bounds(selector);
+    window.cx.update(|window, cx| {
+        let edge = ui::separator_color(cx);
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .into_iter()
+            .any(|quad| quad.border_color == edge && quad.bounds == bounds.scale(scale))
+    })
+}
+
 #[gpui::test]
 async fn every_button_is_hit_at_the_corners_of_its_box(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
@@ -311,4 +324,13 @@ async fn only_the_free_room_of_the_title_row_moves_the_window(cx: &mut TestAppCo
     assert_eq!(window.cx.window_drag_requests(handle), (1, 0));
     double_click(&mut window, free);
     assert_eq!(window.cx.window_drag_requests(handle), (1, 1));
+}
+
+#[gpui::test]
+async fn the_content_below_the_title_row_has_an_outline(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    assert!(is_outlined(&mut window, "agents-window-content"));
+    window.add("/code/app", "first");
+    window.draw();
+    assert!(is_outlined(&mut window, "thread-island"));
 }
